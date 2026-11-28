@@ -107,7 +107,7 @@ pub async fn delete_api_key(project: String) -> Result<ApiKeyChange, String> {
         delete_api_key_then(
             speedwave_runtime::consts::data_dir(),
             &project,
-            crate::integrations_cmd::restage_container_secrets_now,
+            crate::integrations_cmd::restage_container_secrets_after_key_deletion,
         )
     })
     .await

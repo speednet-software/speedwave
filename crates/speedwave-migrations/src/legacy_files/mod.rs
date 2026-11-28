@@ -115,37 +115,53 @@ enum Segment<'a> {
 struct Outcome {
     removed: usize,
     failed: usize,
+    error_kinds: Vec<std::io::ErrorKind>,
 }
 
-fn remove_legacy_paths(data_dir: &Path) -> Result<(), String> {
-    remove_paths(data_dir, LEGACY_PATHS)
+impl Outcome {
+    fn fail(&mut self, kind: std::io::ErrorKind) {
+        self.failed += 1;
+        self.error_kinds.push(kind);
+    }
 }
 
-fn remove_paths(data_dir: &Path, paths: &[LegacyPath]) -> Result<(), String> {
+fn remove_legacy_paths(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
+    remove_paths(data_dir, LEGACY_PATHS, messages)
+}
+
+fn note(messages: &mut Vec<String>, level: log::Level, text: String) {
+    log::log!(level, "{text}");
+    messages.push(text);
+}
+
+fn remove_paths(
+    data_dir: &Path,
+    paths: &[LegacyPath],
+    messages: &mut Vec<String>,
+) -> Result<(), String> {
     let mut failed = 0;
     for legacy in paths {
         let Some(segments) = parse_pattern(legacy.pattern) else {
-            log::warn!("legacy path pattern {} is not valid", legacy.pattern);
+            let text = format!("legacy path pattern {} is not valid", legacy.pattern);
+            note(messages, log::Level::Warn, text);
             failed += 1;
             continue;
         };
         let mut outcome = Outcome::default();
         remove_matching(data_dir, &segments, &mut outcome);
         if outcome.removed > 0 {
-            log::info!(
+            let text = format!(
                 "removed {} legacy path(s) matching {} ({}, listed since {})",
-                outcome.removed,
-                legacy.pattern,
-                legacy.reason,
-                legacy.added_in
+                outcome.removed, legacy.pattern, legacy.reason, legacy.added_in
             );
+            note(messages, log::Level::Info, text);
         }
         if outcome.failed > 0 {
-            log::warn!(
-                "{} legacy path(s) matching {} could not be removed",
-                outcome.failed,
-                legacy.pattern
+            let text = format!(
+                "{} legacy path(s) matching {} could not be removed (error kinds {:?})",
+                outcome.failed, legacy.pattern, outcome.error_kinds
             );
+            note(messages, log::Level::Warn, text);
         }
         failed += outcome.failed;
     }
@@ -208,8 +224,8 @@ fn remove_matching(base: &Path, segments: &[Segment<'_>], outcome: &mut Outcome)
             let entries = match std::fs::read_dir(base) {
                 Ok(entries) => entries,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-                Err(_) => {
-                    outcome.failed += 1;
+                Err(e) => {
+                    outcome.fail(e.kind());
                     return;
                 }
             };
@@ -235,24 +251,36 @@ fn remove_entry(path: &Path, outcome: &mut Outcome) {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(_) => {
-            outcome.failed += 1;
+        Err(e) => {
+            outcome.fail(e.kind());
             return;
         }
     };
     let result = if meta.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
-        std::fs::remove_file(path)
+        remove_link_or_file(path, &meta)
     };
     match result {
         Ok(()) => outcome.removed += 1,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            log::warn!("a legacy path could not be removed: {:?}", e.kind());
-            outcome.failed += 1;
-        }
+        Err(e) => outcome.fail(e.kind()),
     }
+}
+
+#[cfg(windows)]
+fn remove_link_or_file(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::windows::fs::FileTypeExt;
+    if meta.file_type().is_symlink_dir() {
+        std::fs::remove_dir(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_link_or_file(path: &Path, _meta: &std::fs::Metadata) -> std::io::Result<()> {
+    std::fs::remove_file(path)
 }
 
 fn is_real_dir(path: &Path) -> bool {
@@ -271,6 +299,14 @@ fn matches_affixes(name: &str, prefix: &str, suffix: &str) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    fn remove_legacy_paths(data_dir: &Path) -> Result<(), String> {
+        super::remove_legacy_paths(data_dir, &mut Vec::new())
+    }
+
+    fn remove_paths(data_dir: &Path, paths: &[LegacyPath]) -> Result<(), String> {
+        super::remove_paths(data_dir, paths, &mut Vec::new())
+    }
 
     fn write(path: &Path, content: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -501,6 +537,60 @@ mod tests {
         assert!(std::fs::symlink_metadata(&linked_host_exec).is_err());
         assert!(std::fs::symlink_metadata(&linked_auth_token).is_err());
         assert!(std::fs::symlink_metadata(&linked_sharepoint).is_ok());
+    }
+
+    #[cfg(unix)]
+    fn symlink_to_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    fn symlink_to_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_symlink_to_a_directory_is_removed_and_the_target_directory_survives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let target = tmp.path().join("target");
+        write(&target.join("inside"), "kept");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let link = data_dir.join("host-exec");
+        if symlink_to_dir(&target, &link).is_err() {
+            return;
+        }
+
+        let mut messages = Vec::new();
+        let result = super::remove_legacy_paths(&data_dir, &mut messages);
+
+        assert!(result.is_ok());
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(
+            std::fs::read_to_string(target.join("inside")).unwrap(),
+            "kept"
+        );
+        assert!(messages
+            .iter()
+            .any(|m| m.starts_with("removed 1 legacy path(s) matching host-exec")));
+    }
+
+    #[test]
+    fn messages_report_removals_and_invalid_patterns_without_paths_or_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join("mcp-os-port"), "SECRET-VALUE");
+        let mut messages = Vec::new();
+
+        let result = super::remove_paths(tmp.path(), &custom("../x"), &mut messages);
+        let _ = super::remove_legacy_paths(tmp.path(), &mut messages);
+
+        assert!(result.is_err());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0], "legacy path pattern ../x is not valid");
+        assert!(messages[1].starts_with("removed 1 legacy path(s) matching mcp-os-port"));
+        assert!(!messages.join(" ").contains("SECRET-VALUE"));
+        assert!(!messages.join(" ").contains(tmp.path().to_str().unwrap()));
     }
 
     #[cfg(unix)]

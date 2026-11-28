@@ -1331,6 +1331,25 @@ pub(crate) fn restage_container_secrets_now(project: &str) -> Result<(), String>
     restage_secrets(&speedwave_runtime::runtime::detect_runtime(), project)
 }
 
+pub(crate) fn restage_container_secrets_after_key_deletion(project: &str) -> Result<(), String> {
+    restage_after_key_deletion_in(
+        speedwave_runtime::consts::data_dir(),
+        project,
+        restage_container_secrets_now,
+    )
+}
+
+fn restage_after_key_deletion_in(
+    data_dir: &std::path::Path,
+    project: &str,
+    restage: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if project_has_no_llm_provider_in(data_dir, project)? {
+        return Err("The key is deleted on this computer, but the running containers still hold it until the project restarts. Restart the project to remove it.".to_string());
+    }
+    restage(project)
+}
+
 fn project_has_no_llm_provider_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -2588,6 +2607,38 @@ mod tests {
             project_has_no_llm_provider_in(dir.path(), "acme"),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn deleting_a_key_without_a_provider_asks_for_a_restart_instead_of_restaging() {
+        let dir = data_dir_with_llm(None);
+        let restaged = std::cell::Cell::new(false);
+
+        let result = restage_after_key_deletion_in(dir.path(), "acme", |_| {
+            restaged.set(true);
+            Ok(())
+        });
+
+        assert!(result.unwrap_err().contains("Restart the project"));
+        assert!(!restaged.get());
+    }
+
+    #[test]
+    fn deleting_a_key_with_a_provider_restages_the_project() {
+        let dir = data_dir_with_llm(Some(serde_json::json!({
+            "schema_version": 3,
+            "providers": [{ "id": "anthropic", "kind": "anthropic_oauth" }],
+            "active": { "provider_id": "anthropic" }
+        })));
+        let restaged = std::cell::RefCell::new(Vec::new());
+
+        let result = restage_after_key_deletion_in(dir.path(), "acme", |p| {
+            restaged.borrow_mut().push(p.to_string());
+            Ok(())
+        });
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(*restaged.borrow(), vec!["acme".to_string()]);
     }
 
     #[test]

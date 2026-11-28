@@ -653,9 +653,17 @@ fn main() {
             log::set_max_level(log::LevelFilter::Trace);
             logging_cmd::init_bundle_identifier(app.config().identifier.clone());
             match &migrations {
-                Ok(report) if report.failures.is_empty() => log::debug!("migrations: {report}"),
+                Ok(report) if report.failures.is_empty() => {
+                    log::debug!("migrations: {report}");
+                    for message in &report.messages {
+                        log::info!("migration: {message}");
+                    }
+                }
                 Ok(report) => {
                     log::warn!("migrations: {report}");
+                    for message in &report.messages {
+                        log::info!("migration: {message}");
+                    }
                     for (name, reason) in &report.failures {
                         log::warn!("migration {name} failed: {reason}");
                     }

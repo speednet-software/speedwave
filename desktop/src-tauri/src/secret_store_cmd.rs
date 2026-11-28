@@ -198,6 +198,7 @@ mod tests {
         MigrationReport {
             executed: Vec::new(),
             failures,
+            messages: Vec::new(),
         }
     }
 

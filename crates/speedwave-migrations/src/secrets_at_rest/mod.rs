@@ -28,8 +28,12 @@ use crate::Migration;
 
 pub(super) const MIGRATION: Migration = Migration {
     name: "secrets_at_rest",
-    run: migrate,
+    run: run_migrate,
 };
+
+fn run_migrate(data_dir: &Path, _messages: &mut Vec<String>) -> Result<(), String> {
+    migrate(data_dir)
+}
 
 struct Run<'a> {
     data_dir: &'a Path,

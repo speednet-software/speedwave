@@ -14,7 +14,7 @@ const MIGRATIONS: &[Migration] = &[secrets_at_rest::MIGRATION, legacy_files::MIG
 
 struct Migration {
     name: &'static str,
-    run: fn(&Path) -> Result<(), String>,
+    run: fn(&Path, &mut Vec<String>) -> Result<(), String>,
 }
 
 /// Names and error texts, never values, of the migrations one [`run_all`] call ran.
@@ -25,6 +25,9 @@ pub struct MigrationReport {
     /// Name and error text of every failed migration, in the order they ran; the migrations after
     /// a failed one still ran and the text carries names and counts only.
     pub failures: Vec<(&'static str, String)>,
+    /// Messages the migrations wrote while they ran, for a caller whose logger is not ready yet:
+    /// patterns, counts and error kinds, never paths of user files or values.
+    pub messages: Vec<String>,
 }
 
 impl MigrationReport {
@@ -69,7 +72,7 @@ pub fn run_all(data_dir: &Path) -> Result<MigrationReport, MigrationError> {
 fn run_steps(data_dir: &Path, steps: &[Migration]) -> MigrationReport {
     let mut report = MigrationReport::default();
     for step in steps {
-        match (step.run)(data_dir) {
+        match (step.run)(data_dir, &mut report.messages) {
             Ok(()) => report.executed.push(step.name),
             Err(reason) => {
                 log::warn!("migration {} failed: {reason}", step.name);
@@ -91,11 +94,16 @@ mod tests {
     use std::sync::{mpsc, Arc};
     use std::time::Duration;
 
-    fn succeeds(_: &Path) -> Result<(), String> {
+    fn succeeds(_: &Path, _: &mut Vec<String>) -> Result<(), String> {
         Ok(())
     }
 
-    fn fails(_: &Path) -> Result<(), String> {
+    fn says_something(_: &Path, messages: &mut Vec<String>) -> Result<(), String> {
+        messages.push("a note".to_string());
+        Ok(())
+    }
+
+    fn fails(_: &Path, _: &mut Vec<String>) -> Result<(), String> {
         Err("2 paths could not be removed".to_string())
     }
 
@@ -122,12 +130,55 @@ mod tests {
                 ("second", "reason".to_string()),
                 ("third", "other".to_string()),
             ],
+            messages: vec!["not shown".to_string()],
         };
 
         assert_eq!(
             report.to_string(),
             r#"executed ["first"], failed ["second", "third"]"#
         );
+    }
+
+    #[test]
+    fn run_all_returns_the_messages_of_the_steps() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("mcp-os-port"), "SECRET-VALUE").unwrap();
+
+        let report = run_all(tmp.path()).unwrap();
+
+        assert_eq!(
+            report.messages,
+            vec![
+                "removed 1 legacy path(s) matching mcp-os-port (mcp-os port file from before the \
+                 lock file, listed since v0.23.0)"
+                    .to_string()
+            ]
+        );
+        assert!(!format!("{report:?}").contains("SECRET-VALUE"));
+    }
+
+    #[test]
+    fn messages_of_every_step_are_kept_in_order_even_when_a_step_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steps = [
+            Migration {
+                name: "first",
+                run: says_something,
+            },
+            Migration {
+                name: "second",
+                run: fails,
+            },
+            Migration {
+                name: "third",
+                run: says_something,
+            },
+        ];
+
+        let report = run_steps(tmp.path(), &steps);
+
+        assert_eq!(report.messages, vec!["a note", "a note"]);
+        assert_eq!(report.failed(), vec!["second"]);
     }
 
     #[test]
