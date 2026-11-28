@@ -297,6 +297,28 @@ describe('RedmineClient', () => {
       });
     });
 
+    it('sends the filters of the issue field table as query parameters', async () => {
+      mockAxiosInstance.get.mockResolvedValue({ data: { issues: [], total_count: 0 } });
+
+      await client.listIssues({
+        project_id: 'my-project',
+        category_id: '!*',
+        due_date: '<=2026-11-30',
+        cf: { '1': '2.4' },
+      });
+
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/issues.json', {
+        params: {
+          limit: 25,
+          offset: 0,
+          project_id: 'my-project',
+          category_id: '!*',
+          due_date: '<=2026-11-30',
+          cf_1: '2.4',
+        },
+      });
+    });
+
     it('should clamp an oversized limit down to 100', async () => {
       mockAxiosInstance.get.mockResolvedValue({ data: { issues: [], total_count: 0 } });
 
@@ -512,211 +534,53 @@ describe('RedmineClient', () => {
   });
 
   describe('createIssue', () => {
-    it('should create issue with required fields only', async () => {
-      const mockIssue: Partial<RedmineIssue> = {
-        id: 1,
+    const created = { id: 1, subject: 'New Issue', project: { id: 1, name: 'Test Project' } };
+
+    it('posts the payload as it is and returns the issue read back after the write', async () => {
+      const readBack = { ...created, done_ratio: 20 };
+      mockAxiosInstance.post.mockResolvedValue({ data: { issue: created } });
+      mockAxiosInstance.get.mockResolvedValue({ data: { issue: readBack } });
+
+      const payload = {
+        project_id: 'test-project',
         subject: 'New Issue',
-        project: { id: 1, name: 'Test Project' },
+        done_ratio: 20,
+        custom_fields: [{ id: 1, value: '2.4' }],
       };
+      const result = await client.createIssue(payload);
 
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: mockIssue },
-      });
-
-      const result = await client.createIssue({
-        project_id: 'test-project',
-        subject: '  New Issue  ',
-      });
-
-      expect(mockAxiosInstance.post).toHaveBeenCalledWith('/issues.json', {
-        issue: {
-          project_id: 'test-project',
-          subject: 'New Issue',
-        },
-      });
-      expect(result).toEqual(mockIssue);
+      expect(mockAxiosInstance.post).toHaveBeenCalledWith('/issues.json', { issue: payload });
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/issues/1.json', { params: {} });
+      expect(result).toEqual(readBack);
     });
 
-    it('should create issue with all optional fields', async () => {
-      const mockIssue: Partial<RedmineIssue> = {
-        id: 1,
-        subject: 'New Issue',
-      };
+    it('reads watchers back when watcher_user_ids was sent', async () => {
+      mockAxiosInstance.post.mockResolvedValue({ data: { issue: created } });
+      mockAxiosInstance.get.mockResolvedValue({ data: { issue: created } });
 
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: mockIssue },
-      });
+      await client.createIssue({ project_id: 'p', subject: 's', watcher_user_ids: [1739] });
 
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'New Issue',
-        description: 'Test description',
-        tracker_id: 1,
-        status_id: 2,
-        priority_id: 3,
-        assigned_to_id: 4,
-        parent_issue_id: 5,
-        estimated_hours: 8.5,
-        fixed_version_id: 87,
-      });
-
-      expect(mockAxiosInstance.post).toHaveBeenCalledWith('/issues.json', {
-        issue: {
-          project_id: 'test-project',
-          subject: 'New Issue',
-          description: 'Test description',
-          tracker_id: 1,
-          status_id: 2,
-          priority_id: 3,
-          assigned_to_id: 4,
-          parent_issue_id: 5,
-          estimated_hours: 8.5,
-          fixed_version_id: 87,
-        },
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/issues/1.json', {
+        params: { include: 'watchers' },
       });
     });
 
-    it('should sanitize description', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
+    it('says the issue exists and must not be created again when reading it back fails', async () => {
+      mockAxiosInstance.post.mockResolvedValue({ data: { issue: created } });
+      mockAxiosInstance.get.mockRejectedValue(new Error('read failed'));
 
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'Test',
-        description: '<script>alert("xss")</script>Safe text',
-      });
+      const failure = client.createIssue({ project_id: 'p', subject: 's' });
 
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('<script>');
-      expect(call[1].issue.description).toContain('Safe text');
+      await expect(failure).rejects.toThrow('Issue 1 was created, but reading it back failed');
+      await expect(failure).rejects.toThrow('do not create it again');
     });
 
-    it('should sanitize multiline script tags', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
+    it('propagates the error Redmine returns for the create request', async () => {
+      const rejection = new Error('Unprocessable Entity');
+      mockAxiosInstance.post.mockRejectedValue(rejection);
 
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'Test',
-        description: '<script type="text/javascript">\nalert("xss")\n</script >Safe text',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('alert');
-      expect(call[1].issue.description).toContain('Safe text');
-    });
-
-    it('should sanitize event handler attributes', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'Test',
-        description: '<img src="x" onerror="alert(1)">Safe text',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('onerror');
-      expect(call[1].issue.description).toContain('Safe text');
-    });
-
-    it('should sanitize vbscript: and data: URI schemes', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'Test',
-        description:
-          '<a href="vbscript:MsgBox">click</a> <img src="data:text/html;base64,PHNjcml">Safe',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('vbscript:');
-      expect(call[1].issue.description).not.toContain('data:');
-      expect(call[1].issue.description).toContain('Safe');
-    });
-
-    it('should handle nested dangerous tag payloads', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'Test',
-        description: '<scr<script>ipt>alert(1)</script>Safe text',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('<script');
-      expect(call[1].issue.description).toContain('Safe text');
-    });
-
-    it('should sanitize closing tags with junk before >', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'Test',
-        description: '<script>alert(1)</script\t\n bar>Safe text',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('<script');
-      expect(call[1].issue.description).not.toContain('alert');
-      expect(call[1].issue.description).toContain('Safe text');
-    });
-
-    it('should sanitize data: URIs in plain text', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'Test',
-        description: '"Click":data:text/html,<img onerror="alert(1)"> Safe text',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('data:');
-      expect(call[1].issue.description).toContain('Safe text');
-    });
-
-    it('should sanitize form tags', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test-project',
-        subject: 'Test',
-        description: '<form action="evil"><input type="submit"></form>Safe text',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('<form');
-      expect(call[1].issue.description).toContain('Safe text');
-    });
-
-    it('should throw when subject is empty string', async () => {
-      await expect(client.createIssue({ project_id: 'test-project', subject: '' })).rejects.toThrow(
-        'Subject cannot be empty'
-      );
-    });
-
-    it('should throw when subject is whitespace only', async () => {
-      await expect(
-        client.createIssue({ project_id: 'test-project', subject: '   ' })
-      ).rejects.toThrow('Subject cannot be empty');
+      await expect(client.createIssue({ project_id: 'p', subject: 's' })).rejects.toBe(rejection);
+      expect(mockAxiosInstance.get).not.toHaveBeenCalled();
     });
   });
 
@@ -729,137 +593,46 @@ describe('RedmineClient', () => {
       project: { id: 1, name: 'Test Project' },
     };
 
-    it('should update issue with provided fields', async () => {
+    it('puts the payload as it is and returns the issue read back after the write', async () => {
       mockAxiosInstance.put.mockResolvedValue({ data: {} });
       mockAxiosInstance.get.mockResolvedValue({ data: { issue: mockUpdatedIssue } });
 
-      const result = await client.updateIssue(1, {
-        subject: '  Updated Subject  ',
-        status_id: 2,
-        priority_id: 3,
-        tracker_id: 4,
-      });
+      const payload = { subject: 'Updated Subject', due_date: null, done_ratio: 50 };
+      const result = await client.updateIssue(1, payload);
 
-      expect(mockAxiosInstance.put).toHaveBeenCalledWith('/issues/1.json', {
-        issue: {
-          subject: 'Updated Subject',
-          status_id: 2,
-          priority_id: 3,
-          tracker_id: 4,
-        },
-      });
-      expect(result.id).toBe(1);
+      expect(mockAxiosInstance.put).toHaveBeenCalledWith('/issues/1.json', { issue: payload });
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/issues/1.json', { params: {} });
+      expect(result).toEqual(mockUpdatedIssue);
     });
 
-    it('should handle undefined values correctly', async () => {
+    it('returns the issue as Redmine holds it, even when the change did not apply', async () => {
       mockAxiosInstance.put.mockResolvedValue({ data: {} });
-      mockAxiosInstance.get.mockResolvedValue({ data: { issue: mockUpdatedIssue } });
-
-      await client.updateIssue(1, {
-        description: '',
-        assigned_to_id: 0,
-        parent_issue_id: 0,
-        estimated_hours: 0,
+      mockAxiosInstance.get.mockResolvedValue({
+        data: { issue: { ...mockUpdatedIssue, assigned_to: undefined } },
       });
 
-      const call = mockAxiosInstance.put.mock.calls[0];
-      expect(call[1].issue).toHaveProperty('description');
-      expect(call[1].issue).toHaveProperty('assigned_to_id');
-      expect(call[1].issue).toHaveProperty('parent_issue_id');
-      expect(call[1].issue).toHaveProperty('estimated_hours');
+      const result = await client.updateIssue(123, { assigned_to_id: 5 });
+
+      expect(result.assigned_to).toBeUndefined();
     });
 
-    it('should sanitize notes and description', async () => {
-      mockAxiosInstance.put.mockResolvedValue({ data: {} });
-      mockAxiosInstance.get.mockResolvedValue({ data: { issue: mockUpdatedIssue } });
-
-      await client.updateIssue(1, {
-        description: '<iframe src="evil"></iframe>Good text',
-        notes: '<object data="bad"></object>Safe note',
-      });
-
-      const call = mockAxiosInstance.put.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('<iframe>');
-      expect(call[1].issue.notes).not.toContain('<object>');
-    });
-
-    it('should update with notes only', async () => {
-      mockAxiosInstance.put.mockResolvedValue({ data: {} });
-      mockAxiosInstance.get.mockResolvedValue({ data: { issue: mockUpdatedIssue } });
-
-      await client.updateIssue(1, {
-        notes: 'Adding a comment',
-      });
-
-      expect(mockAxiosInstance.put).toHaveBeenCalledWith('/issues/1.json', {
-        issue: {
-          notes: 'Adding a comment',
-        },
-      });
-    });
-
-    it('should move issue to another project', async () => {
+    it('moves an issue to another project', async () => {
       mockAxiosInstance.put.mockResolvedValue({ data: {} });
       mockAxiosInstance.get.mockResolvedValue({
         data: { issue: { ...mockUpdatedIssue, id: 123, project: { id: 2, name: 'app' } } },
       });
 
-      const result = await client.updateIssue(123, {
-        project_id: 'app',
-      });
+      const result = await client.updateIssue(123, { project_id: 'app' });
 
       expect(mockAxiosInstance.put).toHaveBeenCalledWith('/issues/123.json', {
-        issue: {
-          project_id: 'app',
-        },
+        issue: { project_id: 'app' },
       });
       expect(result.project.name).toBe('app');
     });
 
-    it('should return updated issue for verification', async () => {
-      mockAxiosInstance.put.mockResolvedValue({ data: {} });
-      mockAxiosInstance.get.mockResolvedValue({
-        data: {
-          issue: {
-            id: 123,
-            subject: 'Test Issue',
-            status: { id: 6, name: 'Odrzucony' },
-            assigned_to: null,
-            project: { id: 1, name: 'Test' },
-          },
-        },
-      });
-
-      const result = await client.updateIssue(123, {
-        assigned_to_id: 5,
-      });
-
-      expect(result.assigned_to).toBeNull();
-    });
-
-    it('sends fixed_version_id and returns the issue with its new target version', async () => {
-      mockAxiosInstance.put.mockResolvedValue({ data: {} });
-      mockAxiosInstance.get.mockResolvedValue({
-        data: { issue: { ...mockUpdatedIssue, fixed_version: { id: 87, name: 'Week 10' } } },
-      });
-
-      const result = await client.updateIssue(1, { fixed_version_id: 87 });
-
-      expect(mockAxiosInstance.put).toHaveBeenCalledWith('/issues/1.json', {
-        issue: { fixed_version_id: 87 },
-      });
-      expect(result.fixed_version).toEqual({ id: 87, name: 'Week 10' });
-    });
-
-    it.each([
-      [{}],
-      [{ subject: '' }],
-      [{ notes: '' }],
-      [{ status_id: 0 }],
-      [{ fixed_version_id: 0 }],
-    ])('sends nothing and throws when every field in %j is empty', async (options) => {
-      await expect(client.updateIssue(5, options)).rejects.toThrow(
-        'Nothing to update on issue 5: every field given was empty or unset, so no request was sent to Redmine.'
+    it('throws and sends nothing when the payload is empty', async () => {
+      await expect(client.updateIssue(5, {})).rejects.toThrow(
+        'Nothing to update on issue 5: no field was given, so no request was sent to Redmine.'
       );
       expect(mockAxiosInstance.put).not.toHaveBeenCalled();
     });
@@ -871,13 +644,14 @@ describe('RedmineClient', () => {
       expect(mockAxiosInstance.put).not.toHaveBeenCalled();
     });
 
-    it('leaves the target version out of the payload when fixed_version_id is not given', async () => {
+    it('says the issue was updated and must not be updated again when reading it back fails', async () => {
       mockAxiosInstance.put.mockResolvedValue({ data: {} });
-      mockAxiosInstance.get.mockResolvedValue({ data: { issue: mockUpdatedIssue } });
+      mockAxiosInstance.get.mockRejectedValue(new Error('read failed'));
 
-      await client.updateIssue(1, { notes: 'n' });
+      const failure = client.updateIssue(1, { notes: 'n' });
 
-      expect(mockAxiosInstance.put.mock.calls[0][1].issue).not.toHaveProperty('fixed_version_id');
+      await expect(failure).rejects.toThrow('Issue 1 was updated, but reading it back failed');
+      await expect(failure).rejects.toThrow('do not repeat the update');
     });
 
     it('propagates the 422 Redmine returns for a version the issue cannot use', async () => {
@@ -1415,6 +1189,271 @@ describe('RedmineClient', () => {
       mockAxiosInstance.get.mockRejectedValue(notFound);
 
       await expect(client.listVersions('missing')).rejects.toBe(notFound);
+    });
+  });
+
+  describe('categories', () => {
+    const category = {
+      id: 5,
+      project: { id: 3, name: 'My project' },
+      name: 'Backend',
+      assigned_to: { id: 7, name: 'Jan Kowalski' },
+    };
+
+    const httpError = (status: number, data: unknown = {}) =>
+      Object.assign(new Error(`HTTP ${status}`), {
+        isAxiosError: true,
+        response: { status, data },
+      });
+
+    beforeEach(() => {
+      vi.spyOn(axios, 'isAxiosError').mockImplementation(
+        (error) => (error as { isAxiosError?: boolean })?.isAxiosError === true
+      );
+    });
+
+    describe('listCategories', () => {
+      it("returns the project's categories and Redmine's total", async () => {
+        mockAxiosInstance.get.mockResolvedValue({
+          data: { issue_categories: [category], total_count: 1 },
+        });
+
+        const result = await client.listCategories('my-project');
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledWith(
+          '/projects/my-project/issue_categories.json'
+        );
+        expect(result).toEqual({ categories: [category], total_count: 1 });
+      });
+
+      it('counts the categories when Redmine sends no total_count', async () => {
+        mockAxiosInstance.get.mockResolvedValue({
+          data: { issue_categories: [category, category] },
+        });
+
+        const result = await client.listCategories(3);
+
+        expect(result.total_count).toBe(2);
+      });
+
+      it('returns an empty list when the project has no issue_categories key', async () => {
+        mockAxiosInstance.get.mockResolvedValue({ data: {} });
+
+        const result = await client.listCategories('my-project');
+
+        expect(result).toEqual({ categories: [], total_count: 0 });
+      });
+
+      it('encodes the project identifier as a single path segment', async () => {
+        mockAxiosInstance.get.mockResolvedValue({ data: {} });
+
+        await client.listCategories('../users/current');
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledWith(
+          '/projects/..%2Fusers%2Fcurrent/issue_categories.json'
+        );
+      });
+
+      it.each(['.', '..', ''])('refuses the dot or empty segment %j', async (projectId) => {
+        await expect(client.listCategories(projectId)).rejects.toThrow('Invalid identifier');
+        expect(mockAxiosInstance.get).not.toHaveBeenCalled();
+      });
+
+      it('propagates a 404 for an unknown project', async () => {
+        const notFound = httpError(404);
+        mockAxiosInstance.get.mockRejectedValue(notFound);
+
+        await expect(client.listCategories('missing')).rejects.toBe(notFound);
+      });
+    });
+
+    describe('showCategory', () => {
+      it('returns the category by its ID alone', async () => {
+        mockAxiosInstance.get.mockResolvedValue({ data: { issue_category: category } });
+
+        const result = await client.showCategory(5);
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledWith('/issue_categories/5.json');
+        expect(result).toEqual(category);
+      });
+
+      it('does not check the category project against the configured one', async () => {
+        const scopedClient = new RedmineClient(config, {
+          host_url: 'https://redmine.example.com',
+          project_id: 'other-project',
+        });
+        mockAxiosInstance.get.mockResolvedValue({ data: { issue_category: category } });
+
+        await scopedClient.showCategory(5);
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1);
+        expect(mockAxiosInstance.get).toHaveBeenCalledWith('/issue_categories/5.json');
+      });
+
+      it('refuses an ID that would climb out of the /issue_categories/ path', async () => {
+        await expect(client.showCategory('..' as unknown as number)).rejects.toThrow(
+          'Invalid identifier ".."'
+        );
+        expect(mockAxiosInstance.get).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('createCategory', () => {
+      it('posts the name and the default assignee and returns the created category', async () => {
+        mockAxiosInstance.post.mockResolvedValue({ data: { issue_category: category } });
+
+        const result = await client.createCategory('my-project', {
+          name: 'Backend',
+          assigned_to_id: 7,
+        });
+
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+          '/projects/my-project/issue_categories.json',
+          { issue_category: { name: 'Backend', assigned_to_id: 7 } }
+        );
+        expect(result).toEqual(category);
+      });
+
+      it('leaves the assignee out of the payload when it is not given', async () => {
+        mockAxiosInstance.post.mockResolvedValue({ data: { issue_category: category } });
+
+        await client.createCategory(3, { name: 'Backend' });
+
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/projects/3/issue_categories.json', {
+          issue_category: { name: 'Backend' },
+        });
+      });
+
+      it('refuses a dot segment as the project', async () => {
+        await expect(client.createCategory('..', { name: 'x' })).rejects.toThrow(
+          'Invalid identifier'
+        );
+        expect(mockAxiosInstance.post).not.toHaveBeenCalled();
+      });
+
+      it('names the manage_categories permission on a 403', async () => {
+        mockAxiosInstance.post.mockRejectedValue(httpError(403));
+
+        await expect(client.createCategory('my-project', { name: 'x' })).rejects.toThrow(
+          'Manage issue categories" (manage_categories)'
+        );
+      });
+
+      it('propagates a 422 for a duplicate name unchanged', async () => {
+        const rejection = httpError(422, { errors: ['Name has already been taken'] });
+        mockAxiosInstance.post.mockRejectedValue(rejection);
+
+        await expect(client.createCategory('my-project', { name: 'Backend' })).rejects.toBe(
+          rejection
+        );
+      });
+    });
+
+    describe('updateCategory', () => {
+      it('puts only the fields given', async () => {
+        mockAxiosInstance.put.mockResolvedValue({ data: '' });
+
+        await client.updateCategory(5, { name: 'API' });
+
+        expect(mockAxiosInstance.put).toHaveBeenCalledWith('/issue_categories/5.json', {
+          issue_category: { name: 'API' },
+        });
+      });
+
+      it('sends a null assignee to clear the default assignee', async () => {
+        mockAxiosInstance.put.mockResolvedValue({ data: '' });
+
+        await client.updateCategory(5, { name: 'API', assigned_to_id: null });
+
+        expect(mockAxiosInstance.put).toHaveBeenCalledWith('/issue_categories/5.json', {
+          issue_category: { name: 'API', assigned_to_id: null },
+        });
+      });
+
+      it('sends nothing and throws when no field is given', async () => {
+        await expect(client.updateCategory(5, {})).rejects.toThrow(
+          'Nothing to update on category 5'
+        );
+        expect(mockAxiosInstance.put).not.toHaveBeenCalled();
+      });
+
+      it('does not check the category project against the configured one', async () => {
+        const scopedClient = new RedmineClient(config, {
+          host_url: 'https://redmine.example.com',
+          project_id: 'other-project',
+        });
+        mockAxiosInstance.put.mockResolvedValue({ data: '' });
+
+        await scopedClient.updateCategory(5, { name: 'API' });
+
+        expect(mockAxiosInstance.get).not.toHaveBeenCalled();
+        expect(mockAxiosInstance.put).toHaveBeenCalledTimes(1);
+      });
+
+      it('names the manage_categories permission on a 403', async () => {
+        mockAxiosInstance.put.mockRejectedValue(httpError(403));
+
+        await expect(client.updateCategory(5, { name: 'API' })).rejects.toThrow(
+          'Manage issue categories" (manage_categories)'
+        );
+      });
+
+      it('propagates a 404 for an unknown category unchanged', async () => {
+        const notFound = httpError(404);
+        mockAxiosInstance.put.mockRejectedValue(notFound);
+
+        await expect(client.updateCategory(999, { name: 'API' })).rejects.toBe(notFound);
+      });
+    });
+
+    describe('deleteCategory', () => {
+      it('deletes without a reassignment when none is given', async () => {
+        mockAxiosInstance.delete.mockResolvedValue({ data: '' });
+
+        await client.deleteCategory(5);
+
+        expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/issue_categories/5.json', {
+          params: {},
+        });
+      });
+
+      it('sends reassign_to_id as a query parameter', async () => {
+        mockAxiosInstance.delete.mockResolvedValue({ data: '' });
+
+        await client.deleteCategory(5, 6);
+
+        expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/issue_categories/5.json', {
+          params: { reassign_to_id: 6 },
+        });
+      });
+
+      it('does not check the category project against the configured one', async () => {
+        const scopedClient = new RedmineClient(config, {
+          host_url: 'https://redmine.example.com',
+          project_id: 'other-project',
+        });
+        mockAxiosInstance.delete.mockResolvedValue({ data: '' });
+
+        await scopedClient.deleteCategory(5);
+
+        expect(mockAxiosInstance.get).not.toHaveBeenCalled();
+        expect(mockAxiosInstance.delete).toHaveBeenCalledTimes(1);
+      });
+
+      it('names the manage_categories permission on a 403', async () => {
+        mockAxiosInstance.delete.mockRejectedValue(httpError(403));
+
+        await expect(client.deleteCategory(5)).rejects.toThrow(
+          'Manage issue categories" (manage_categories)'
+        );
+      });
+
+      it('propagates any other failure unchanged', async () => {
+        const failure = new Error('socket hang up');
+        mockAxiosInstance.delete.mockRejectedValue(failure);
+
+        await expect(client.deleteCategory(5)).rejects.toBe(failure);
+      });
     });
   });
 
@@ -2054,6 +2093,63 @@ describe('RedmineClient', () => {
       expect(result).toContain('Call getMappings for valid values in this project.');
     });
 
+    it('appends a listCategories hint when a 422 validation error names the category', () => {
+      const error = {
+        isAxiosError: true,
+        response: {
+          status: 422,
+          data: { errors: ['Category is not included in the list'] },
+        },
+        message: 'Unprocessable Entity',
+      } as AxiosError;
+
+      const result = RedmineClient.formatError(error, { issue_id: 83432 });
+      expect(result).toBe(
+        'Validation error: ["Category is not included in the list"] (issue_id=83432). ' +
+          "If the error is about the category, call listCategories for the issue's project and pick one of its categories."
+      );
+    });
+
+    it('keeps the listVersions and listCategories hints together', () => {
+      const error = {
+        isAxiosError: true,
+        response: {
+          status: 422,
+          data: { errors: ['Target version is not included in the list', 'Category is invalid'] },
+        },
+        message: 'Unprocessable Entity',
+      } as AxiosError;
+
+      const result = RedmineClient.formatError(error);
+      expect(result).toContain('listVersions');
+      expect(result).toContain('listCategories');
+    });
+
+    it('does not append a listCategories hint for a category name error', () => {
+      const error = {
+        isAxiosError: true,
+        response: {
+          status: 422,
+          data: { errors: ['Name has already been taken'] },
+        },
+        message: 'Unprocessable Entity',
+      } as AxiosError;
+
+      expect(RedmineClient.formatError(error)).not.toContain('listCategories');
+    });
+
+    it('names listCategories when a category ID is not found', () => {
+      const error = {
+        isAxiosError: true,
+        response: { status: 404, data: {} },
+        message: 'Not Found',
+      } as AxiosError;
+
+      expect(RedmineClient.formatError(error, { category_id: 999 })).toBe(
+        'Resource not found in Redmine: category_id=999. Verify the category ID with listCategories(project_id).'
+      );
+    });
+
     it('does not append a listVersions hint for a field that merely starts with "target version"', () => {
       const error = {
         isAxiosError: true,
@@ -2369,101 +2465,6 @@ describe('RedmineClient', () => {
       const successHandler = mockInterceptors.response.use.mock.calls[0][0];
       const response = { status: 200, data: { ok: true } };
       expect(successHandler(response)).toBe(response);
-    });
-  });
-
-  describe('input sanitization', () => {
-    it('should remove script tags from input', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test',
-        subject: 'Test',
-        description: 'Before <script>alert("xss")</script> After',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).toBe('Before  After');
-    });
-
-    it('should remove iframe tags from input', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test',
-        subject: 'Test',
-        description: '<iframe src="evil.com">content</iframe>safe',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('iframe');
-      expect(call[1].issue.description).toContain('safe');
-    });
-
-    it('should remove object tags from input', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test',
-        subject: 'Test',
-        description: '<object data="bad.swf"></object>clean',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('object');
-    });
-
-    it('should remove embed tags from input', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test',
-        subject: 'Test',
-        description: '<embed src="evil.swf">text',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('embed');
-    });
-
-    it('should remove javascript: protocol from input', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test',
-        subject: 'Test',
-        description: 'Link: javascript:alert("xss") safe text',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('javascript:');
-    });
-
-    it('should handle case-insensitive tag matching', async () => {
-      mockAxiosInstance.post.mockResolvedValue({
-        data: { issue: { id: 1 } },
-      });
-
-      await client.createIssue({
-        project_id: 'test',
-        subject: 'Test',
-        description: '<SCRIPT>alert()</SCRIPT><iFrAmE></iFrAmE>safe',
-      });
-
-      const call = mockAxiosInstance.post.mock.calls[0];
-      expect(call[1].issue.description).not.toContain('SCRIPT');
-      expect(call[1].issue.description).not.toContain('iFrAmE');
-      expect(call[1].issue.description).toContain('safe');
     });
   });
 
@@ -3206,6 +3207,15 @@ describe('RedmineClient', () => {
     });
 
     describe('updateIssue() scoping', () => {
+      it('sends no request at all for an empty payload', async () => {
+        const scopedClient = new RedmineClient(config, scopedProjectConfig);
+
+        await expect(scopedClient.updateIssue(1, {})).rejects.toThrow('Nothing to update');
+
+        expect(mockAxiosInstance.get).not.toHaveBeenCalled();
+        expect(mockAxiosInstance.put).not.toHaveBeenCalled();
+      });
+
       it('should validate issue scope before PUT when scoped', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
         setupScopedGetMock();
@@ -3528,6 +3538,68 @@ describe('RedmineClient', () => {
       });
     });
 
+    describe('listCategories() and createCategory() scoping', () => {
+      it('reads the categories of the configured project', async () => {
+        const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        mockAxiosInstance.get.mockResolvedValue({ data: { issue_categories: [] } });
+
+        await scopedClient.listCategories('my-project');
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledWith(
+          '/projects/my-project/issue_categories.json'
+        );
+      });
+
+      it('rejects another project without reading its categories', async () => {
+        const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock({
+          '/projects/other-project.json': { data: { project: { id: 99 } } },
+        });
+
+        await expect(scopedClient.listCategories('other-project')).rejects.toThrow(
+          ProjectScopeError
+        );
+        expect(mockAxiosInstance.get).not.toHaveBeenCalledWith(
+          '/projects/other-project/issue_categories.json'
+        );
+      });
+
+      it("accepts the configured project's numeric id", async () => {
+        const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock({
+          '/projects/42/issue_categories.json': { data: { issue_categories: [] } },
+        });
+
+        await scopedClient.listCategories(42);
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledWith('/projects/42/issue_categories.json');
+      });
+
+      it('rejects another project without creating a category in it', async () => {
+        const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock({
+          '/projects/other-project.json': { data: { project: { id: 99 } } },
+        });
+
+        await expect(scopedClient.createCategory('other-project', { name: 'x' })).rejects.toThrow(
+          ProjectScopeError
+        );
+        expect(mockAxiosInstance.post).not.toHaveBeenCalled();
+      });
+
+      it('creates a category in the configured project', async () => {
+        const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        mockAxiosInstance.post.mockResolvedValue({ data: { issue_category: { id: 5 } } });
+
+        await scopedClient.createCategory('my-project', { name: 'x' });
+
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+          '/projects/my-project/issue_categories.json',
+          { issue_category: { name: 'x' } }
+        );
+      });
+    });
+
     describe('createRelation() scoping', () => {
       it('should succeed when scoped and both issues are in scope', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
@@ -3587,6 +3659,7 @@ describe('RedmineClient', () => {
       it('should succeed when scoped and project_id matches', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
         const createdIssue = { ...inScopeIssue, id: 10, subject: 'New issue' };
+        setupScopedGetMock({ '/issues/10.json': { data: { issue: createdIssue } } });
         mockAxiosInstance.post.mockResolvedValue({ data: { issue: createdIssue } });
 
         const result = await scopedClient.createIssue({
@@ -3617,7 +3690,9 @@ describe('RedmineClient', () => {
 
       it('should create a subtask of an in-scope parent', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        setupScopedGetMock();
+        setupScopedGetMock({
+          '/issues/11.json': { data: { issue: { ...inScopeIssue, id: 11 } } },
+        });
         mockAxiosInstance.post.mockResolvedValue({ data: { issue: { id: 11 } } });
 
         await scopedClient.createIssue({
