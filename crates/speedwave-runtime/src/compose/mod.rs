@@ -4935,6 +4935,7 @@ services:
             client_id_field: "client_id".to_string(),
             client_secret_field: None,
             redirect_port: None,
+            redirect_host: plugin::OAuthRedirectHost::Loopback,
         });
         let mut integrations = ResolvedIntegrationsConfig::default();
         integrations
