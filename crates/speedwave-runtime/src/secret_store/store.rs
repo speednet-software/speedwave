@@ -84,10 +84,7 @@ impl SecretStore {
         )
     }
 
-    pub(crate) fn open_with(
-        data_dir: &Path,
-        source: Box<dyn KeySource>,
-    ) -> Result<Self, SecretStoreError> {
+    fn open_with(data_dir: &Path, source: Box<dyn KeySource>) -> Result<Self, SecretStoreError> {
         let secrets_dir = data_dir.join(SECRETS_DIR);
         let mut key = source.load()?;
         if key.is_none() && layout::may_hold_ciphertext(&secrets_dir)? {

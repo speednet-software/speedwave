@@ -10,6 +10,8 @@ mod recovery;
 mod state;
 mod store;
 
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
 pub use error::SecretStoreError;
 pub use fields::{builtin_secret_fields, is_builtin_secret_field};
 pub use name::SecretName;

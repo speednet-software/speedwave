@@ -1,8 +1,10 @@
 use std::fs::DirEntry;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use super::error::{io_failure, SecretStoreError};
 use super::name::ENCRYPTED_SUFFIX;
+use super::STALE_TEMP_AGE;
 
 pub(super) const LOCK_SUFFIX: &str = ".lock";
 const TEMP_INFIX: &str = ".enc.tmp";
@@ -161,7 +163,7 @@ fn is_expected_in_project_dir(entry: &DirEntry) -> bool {
     };
     name.ends_with(ENCRYPTED_SUFFIX)
         || is_legacy_plaintext_file(name)
-        || is_atomic_write_temp(name)
+        || is_live_atomic_write_temp(entry, name)
         || (name.ends_with(LOCK_SUFFIX) && entry.metadata().is_ok_and(|meta| meta.len() == 0))
 }
 
@@ -170,8 +172,19 @@ fn is_legacy_plaintext_file(name: &str) -> bool {
         || (name.len() > LEGACY_AUTH_TOKEN_SUFFIX.len() && name.ends_with(LEGACY_AUTH_TOKEN_SUFFIX))
 }
 
-fn is_atomic_write_temp(name: &str) -> bool {
-    name.starts_with(crate::fs_perms::ATOMIC_WRITE_TEMP_PREFIX) || is_renamed_write_temp(name)
+fn is_live_atomic_write_temp(entry: &DirEntry, name: &str) -> bool {
+    is_renamed_write_temp(name)
+        || (name.starts_with(crate::fs_perms::ATOMIC_WRITE_TEMP_PREFIX)
+            && !is_older_than(entry, STALE_TEMP_AGE))
+}
+
+fn is_older_than(entry: &DirEntry, min_age: Duration) -> bool {
+    entry
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age >= min_age)
 }
 
 fn is_renamed_write_temp(name: &str) -> bool {
@@ -187,7 +200,7 @@ fn is_renamed_write_temp(name: &str) -> bool {
     }
 }
 
-fn is_number(value: &str) -> bool {
+pub(super) fn is_number(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -516,8 +529,8 @@ mod tests {
 
     #[test]
     fn temp_file_names_are_matched_strictly() {
-        assert!(is_atomic_write_temp(".slack.token.enc.tmp.1.0"));
-        assert!(is_atomic_write_temp(".slack.token.enc.tmp.4242.17"));
+        assert!(is_renamed_write_temp(".slack.token.enc.tmp.1.0"));
+        assert!(is_renamed_write_temp(".slack.token.enc.tmp.4242.17"));
         for name in [
             "slack.token.enc.tmp.1.0",
             ".slack.token.tmp.1.0",
@@ -528,7 +541,7 @@ mod tests {
             ".",
             "",
         ] {
-            assert!(!is_atomic_write_temp(name), "{name:?}");
+            assert!(!is_renamed_write_temp(name), "{name:?}");
         }
     }
 
@@ -548,5 +561,28 @@ mod tests {
         assert_eq!(removed, 1);
         assert!(live.path().is_file());
         assert!(!dir.join("junk.txt").exists());
+    }
+
+    #[test]
+    fn remove_unexpected_removes_a_write_temp_file_older_than_an_hour() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = project_dir(tmp.path());
+        let orphan = dir.join(format!(
+            "{}orphan",
+            crate::fs_perms::ATOMIC_WRITE_TEMP_PREFIX
+        ));
+        std::fs::write(&orphan, "x").unwrap();
+        let two_hours_ago = SystemTime::now() - Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&orphan)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+
+        let removed = remove_unexpected(&tmp.path().join("secrets")).unwrap();
+
+        assert_eq!(removed, 1);
+        assert!(!orphan.exists());
     }
 }

@@ -637,7 +637,7 @@ fn a_symlinked_project_directory_is_never_followed() {
     std::os::unix::fs::symlink(&outside, dir.join("tokens/alpha")).unwrap();
     std::os::unix::fs::symlink(&outside, dir.join("compose/alpha")).unwrap();
 
-    migrate(&dir).unwrap();
+    migrate(&dir, &mut Vec::new()).unwrap();
 
     assert!(outside.join("gitlab/token").is_file());
     assert!(outside.join("compose.yml").is_file());
