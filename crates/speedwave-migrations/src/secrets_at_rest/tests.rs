@@ -122,7 +122,7 @@ fn built_in_secret_fields_move_into_the_store_and_other_files_stay() {
         "https://gitlab.example",
     );
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(
         stored(dir, &name("alpha", "slack", "access_token")).as_deref(),
@@ -170,7 +170,7 @@ fn plugin_secret_fields_and_the_oauth_access_token_move_by_manifest() {
     );
     write(&tokens(dir, "alpha", "acme", "_settings.json"), "{}");
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(
         stored(dir, &name("alpha", "acme", "api_secret")).as_deref(),
@@ -194,7 +194,7 @@ fn a_plugin_directory_without_a_manifest_is_left_alone_without_an_error() {
         "SENTINEL-ghost",
     );
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert!(tokens(dir, "alpha", "ghost", "api_secret").is_file());
     assert!(!dir.join("secret-store.key").exists());
@@ -222,7 +222,7 @@ fn llm_keys_the_local_llm_files_and_the_anthropic_key_move() {
         "SENTINEL-anthropic",
     );
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     let read = |secret: SecretName| stored(dir, &secret);
     assert_eq!(
@@ -253,7 +253,7 @@ fn the_pii_key_moves_trimmed() {
     write(&dir.join("policies/alpha/key"), &format!("{PII_KEY}\n"));
     write(&dir.join("policies/alpha/policy.json"), "{}");
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(
         stored(dir, &SecretName::pii_key("alpha").unwrap()).as_deref(),
@@ -271,7 +271,7 @@ fn a_malformed_pii_key_fails_the_run_and_stays_in_place() {
     write(&dir.join("policies/alpha/key"), "SENTINEL-not-hex");
     write(&tokens(dir, "alpha", "gitlab", "token"), GITLAB_TOKEN);
 
-    let error = migrate(dir).unwrap_err();
+    let error = migrate(dir, &mut Vec::new()).unwrap_err();
 
     assert!(error.contains("project alpha: the PII key could not be migrated"));
     assert!(!error.contains("SENTINEL"));
@@ -303,7 +303,7 @@ fn oauth_state_loses_its_secrets_and_keeps_every_other_key() {
     let path = dir.join("oauth/alpha/acme.json");
     write(&path, &state.to_string());
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     let rewritten: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let mut expected = state.clone();
@@ -342,7 +342,7 @@ fn an_empty_oauth_refresh_token_is_dropped_without_creating_the_key() {
         &json!({"provider": "generic", "refreshToken": "", "providerData": {}}).to_string(),
     );
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     let rewritten: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
@@ -364,7 +364,7 @@ fn oauth_files_that_are_not_state_are_skipped_untouched() {
     );
     let before = snapshot(dir);
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(snapshot(dir), before);
 }
@@ -385,7 +385,7 @@ fn the_seed_loses_its_secret_values_and_keeps_the_rest() {
         .to_string(),
     );
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     let seed: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
@@ -408,7 +408,7 @@ fn a_seed_without_a_manifest_is_skipped() {
         r#"{"client_secret":"SENTINEL-ghost"}"#,
     );
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert!(tree_contains(dir, "SENTINEL-ghost"));
     assert!(!dir.join("secret-store.key").exists());
@@ -424,7 +424,7 @@ fn an_existing_encrypted_secret_wins_over_the_plaintext() {
         .unwrap();
     write(&tokens(dir, "alpha", "gitlab", "token"), "SENTINEL-old");
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(
         stored(dir, &name("alpha", "gitlab", "token")).as_deref(),
@@ -442,7 +442,7 @@ fn empty_plaintext_files_are_deleted_and_no_key_appears() {
     write(&tokens(dir, "alpha", "slack", "access_token"), " \n");
     write(&dir.join("secrets/alpha/anthropic_api_key"), "");
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert!(!tokens(dir, "alpha", "gitlab", "token").exists());
     assert!(!tokens(dir, "alpha", "slack", "access_token").exists());
@@ -462,7 +462,7 @@ fn nothing_to_migrate_leaves_the_data_dir_untouched() {
     write(&dir.join("config.json"), "{}");
     let before = snapshot(dir);
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(snapshot(dir), before);
     assert!(!dir.join("secret-store.key").exists());
@@ -479,10 +479,10 @@ fn a_second_run_changes_nothing() {
         &dir.join("oauth/alpha/slack.json"),
         &json!({"provider": "slack", "refreshToken": "SENTINEL-refresh"}).to_string(),
     );
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
     let after_first = snapshot(dir);
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(snapshot(dir), after_first);
 }
@@ -496,7 +496,7 @@ fn a_secret_that_cannot_be_written_keeps_its_plaintext_and_the_rest_migrates() {
     write(&tokens(dir, "alpha", "gitlab", "token"), GITLAB_TOKEN);
     write(&tokens(dir, "alpha", "slack", "access_token"), SLACK_ACCESS);
 
-    let error = migrate(dir).unwrap_err();
+    let error = migrate(dir, &mut Vec::new()).unwrap_err();
 
     assert!(error.contains(
         "Integration gitlab (project alpha): could not encrypt the secret. Speedwave will try again on the next start."
@@ -522,7 +522,7 @@ fn a_missing_install_key_beside_ciphertexts_fails_every_secret_and_creates_no_ke
     write(&dir.join("secrets/alpha/slack.access_token.enc"), "x");
     write(&tokens(dir, "alpha", "gitlab", "token"), GITLAB_TOKEN);
 
-    let error = migrate(dir).unwrap_err();
+    let error = migrate(dir, &mut Vec::new()).unwrap_err();
 
     assert!(error.contains("Integration gitlab (project alpha)"));
     assert!(tokens(dir, "alpha", "gitlab", "token").is_file());
@@ -540,7 +540,7 @@ fn a_missing_install_key_beside_the_same_ciphertext_keeps_the_plaintext() {
     std::fs::remove_file(dir.join("secret-store.key")).unwrap();
     write(&tokens(dir, "alpha", "gitlab", "token"), GITLAB_TOKEN);
 
-    let error = migrate(dir).unwrap_err();
+    let error = migrate(dir, &mut Vec::new()).unwrap_err();
 
     assert!(error.contains("Integration gitlab (project alpha)"));
     assert_eq!(
@@ -562,7 +562,7 @@ fn an_unreadable_ciphertext_wins_and_the_plaintext_is_removed() {
     write(&dir.join("secrets/alpha/gitlab.token.enc"), "garbage");
     write(&tokens(dir, "alpha", "gitlab", "token"), GITLAB_TOKEN);
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(
         std::fs::read_to_string(dir.join("secrets/alpha/gitlab.token.enc")).unwrap(),
@@ -584,7 +584,7 @@ fn an_unreadable_pii_key_ciphertext_wins_and_the_plaintext_key_is_removed() {
     write(&dir.join("secrets/alpha/pii.key.enc"), "garbage");
     write(&dir.join("policies/alpha/key"), PII_KEY);
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert_eq!(
         std::fs::read_to_string(dir.join("secrets/alpha/pii.key.enc")).unwrap(),
@@ -612,7 +612,7 @@ fn generated_files_with_plaintext_secrets_are_removed_and_clean_ones_stay() {
         r#"{"compose_yml":"services: {}"}"#,
     );
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert!(!dir.join("compose/alpha/compose.yml").exists());
     assert!(!dir.join("snapshots/alpha/snapshot.json").exists());
@@ -650,7 +650,7 @@ fn directories_that_are_not_valid_project_names_are_skipped() {
     let dir = tmp.path();
     write(&tokens(dir, "Bad Name", "gitlab", "token"), GITLAB_TOKEN);
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert!(tokens(dir, "Bad Name", "gitlab", "token").is_file());
 }
@@ -716,7 +716,7 @@ fn the_superseded_sharepoint_refresh_token_file_is_not_carried_into_the_store() 
         "SENTINEL-v2",
     );
 
-    migrate(dir).unwrap();
+    migrate(dir, &mut Vec::new()).unwrap();
 
     assert!(tokens(dir, "alpha", "sharepoint", "refresh_token").is_file());
     assert!(!enc_exists(
@@ -727,4 +727,46 @@ fn the_superseded_sharepoint_refresh_token_file_is_not_carried_into_the_store() 
         dir,
         &name("alpha", "sharepoint", "access_token")
     ));
+}
+
+#[test]
+fn moved_secrets_are_counted_in_the_messages_without_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(&tokens(dir, "alpha", "gitlab", "token"), GITLAB_TOKEN);
+    let mut messages = Vec::new();
+
+    migrate(dir, &mut messages).unwrap();
+
+    assert_eq!(
+        messages,
+        vec!["secrets at rest: 1 secret(s) moved into the store, 0 item(s) skipped".to_string()]
+    );
+    assert!(!format!("{messages:?}").contains("SENTINEL"));
+}
+
+#[test]
+fn an_unreadable_plugin_manifest_fails_the_run_and_the_built_in_secrets_still_move() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    install_plugin(dir, &acme_manifest());
+    std::fs::create_dir_all(dir.join("plugins/broken/plugin.json")).unwrap();
+    write(&tokens(dir, "alpha", "gitlab", "token"), GITLAB_TOKEN);
+    write(&tokens(dir, "alpha", "acme", "api_secret"), "SENTINEL-acme");
+
+    let error = migrate(dir, &mut Vec::new()).unwrap_err();
+
+    assert!(error.contains("The installed plugin manifests could not be listed."));
+    assert!(!error.contains("SENTINEL"));
+    assert!(!tokens(dir, "alpha", "gitlab", "token").exists());
+    assert!(tokens(dir, "alpha", "acme", "api_secret").is_file());
+}
+
+#[test]
+fn an_absent_plugins_directory_is_not_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(&tokens(dir, "alpha", "gitlab", "token"), GITLAB_TOKEN);
+
+    migrate(dir, &mut Vec::new()).unwrap();
 }

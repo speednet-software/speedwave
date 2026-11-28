@@ -22,10 +22,6 @@ export interface BootWorkerOptions<C> {
   defaultPort?: string;
   /** Display name for "not configured" messages (e.g. `GitHub`). Defaults to `serverName`. */
   displayName?: string;
-  /**
-   * Env var holding the required Bearer token, or whose `_FILE` sibling names a file holding it
-   * (the file wins). When unset, no auth gate is applied.
-   */
   authTokenEnv?: string;
   /** Bind host. Containers pass `'0.0.0.0'`; host-side workers omit it. */
   host?: string;

@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// Cryptographic or encoding failure; never reveals which check failed.
+/// Cryptographic or encoding failure.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CryptoError {
     /// Authentication or format check failed.

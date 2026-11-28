@@ -279,8 +279,6 @@ mod tests {
         proc.stop().unwrap();
     }
 
-    /// Spawn against the *real* bundled mcp-os worker. Gated behind `mcp-os-bundle-e2e`
-    /// (run via `make test-mcp-os-bundle`).
     #[cfg(all(unix, feature = "mcp-os-bundle-e2e"))]
     #[test]
     #[serial_test::parallel(host_addressing)]

@@ -472,7 +472,6 @@ fn main() {
     }));
 
     let migrations = speedwave_migrations::run_all(speedwave_runtime::consts::data_dir());
-    secret_store_cmd::log_startup_state(speedwave_runtime::consts::data_dir());
     let migration_notices =
         secret_store_cmd::MigrationNotices::from_report(migrations.as_ref().ok());
 
@@ -681,6 +680,7 @@ fn main() {
                     );
                 }
             }
+            secret_store_cmd::log_startup_state(speedwave_runtime::consts::data_dir());
 
             notifications::install(app.handle());
             keep_awake::install();

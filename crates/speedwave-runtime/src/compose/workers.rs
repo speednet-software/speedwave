@@ -16,6 +16,7 @@ use crate::plugin;
 use crate::secret_store::{ProjectSecrets, SecretStore};
 
 const BEARER_PURPOSE: &str = "bearer";
+pub(super) const DIGEST_PURPOSE: &str = "digest";
 
 pub(crate) fn apply_credentials_digests_in(
     data_dir: &std::path::Path,
@@ -24,8 +25,17 @@ pub(crate) fn apply_credentials_digests_in(
     plugin_manifests: &[plugin::PluginManifest],
 ) -> anyhow::Result<String> {
     let tokens_root = super::resolve_tokens_dir_in(data_dir, project_name);
-    let secrets = SecretStore::open(data_dir)?.read_project(project_name)?;
-    apply_credentials_digests(yaml, project_name, &tokens_root, &secrets, plugin_manifests)
+    let store = SecretStore::open(data_dir)?;
+    let secrets = store.read_project(project_name)?;
+    let salt = store.derive_token(DIGEST_PURPOSE, project_name, "credentials")?;
+    apply_credentials_digests(
+        yaml,
+        project_name,
+        &tokens_root,
+        &secrets,
+        &salt,
+        plugin_manifests,
+    )
 }
 
 /// Testable core of [`apply_credentials_digests_in`] with explicit roots.
@@ -34,6 +44,7 @@ fn apply_credentials_digests(
     project: &str,
     tokens_root: &std::path::Path,
     secrets: &ProjectSecrets,
+    salt: &str,
     plugin_manifests: &[plugin::PluginManifest],
 ) -> anyhow::Result<String> {
     let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
@@ -51,7 +62,7 @@ fn apply_credentials_digests(
     for name in service_names {
         let key = name.strip_prefix("mcp-").unwrap_or(&name);
         let credentials = worker_credentials(&name, plugin_manifests);
-        match credentials_digest(&credentials, project, &tokens_root.join(key), secrets) {
+        match credentials_digest(&credentials, project, &tokens_root.join(key), secrets, salt) {
             Ok(Some(digest)) => {
                 add_service_env_var(&mut doc, &name, "SPW_CREDENTIALS_DIGEST", &digest)?;
             }
@@ -104,12 +115,15 @@ fn credentials_digest(
     project: &str,
     token_dir: &std::path::Path,
     secrets: &ProjectSecrets,
+    salt: &str,
 ) -> anyhow::Result<Option<String>> {
     use sha2::{Digest, Sha256};
     let Some(files) = credentials.files(project, token_dir, secrets)? else {
         return Ok(None);
     };
     let mut hasher = Sha256::new();
+    hasher.update(salt.as_bytes());
+    hasher.update([0u8]);
     let mut found = false;
     for file in files
         .iter()
@@ -353,9 +367,6 @@ fn running_host_worker(
     (!token.is_empty()).then_some((port, token))
 }
 
-/// Inject `<env_var>=<gateway-url>` and the host gateway entry into the hub iff `lock.json` names a
-/// live process and the token file holds a value; the bearer itself reaches the hub through its
-/// `secrets` slot.
 pub(crate) fn apply_worker_config(
     yaml: &str,
     label: &str,
@@ -425,7 +436,6 @@ pub fn worker_os_url_state(yaml: &str, current_port: u16) -> RenderedUrlState {
     }
 }
 
-/// Value of `<env_name>=<value>` in the `environment` sequence of `service`, if present.
 pub(super) fn service_env_value(
     doc: &serde_yaml_ng::Value,
     service: &str,
@@ -494,7 +504,18 @@ mod credentials_digest_tests {
             .unwrap()
             .read_project(PROJECT)
             .unwrap();
-        apply_credentials_digests(yaml, PROJECT, &root.join("tokens"), &secrets, manifests)
+        let salt = SecretStore::open(root)
+            .unwrap()
+            .derive_token(DIGEST_PURPOSE, PROJECT, "credentials")
+            .unwrap();
+        apply_credentials_digests(
+            yaml,
+            PROJECT,
+            &root.join("tokens"),
+            &secrets,
+            &salt,
+            manifests,
+        )
     }
 
     fn digests(yaml: &str, root: &std::path::Path) -> String {
@@ -555,6 +576,37 @@ mod credentials_digest_tests {
         assert_eq!(digest.len(), 16);
         assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(!out.contains("ghp-secret"));
+    }
+
+    #[test]
+    fn the_digest_is_not_an_unsalted_hash_of_the_secret() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        put_secret(tmp.path(), "github", "token", "ghp-secret");
+        let out = digests(YAML, tmp.path());
+        let env = env_of(&out, "mcp-github").unwrap();
+        let digest = env.strip_prefix("SPW_CREDENTIALS_DIGEST=").unwrap();
+
+        let mut unsalted = Sha256::new();
+        unsalted.update(b"token\0ghp-secret");
+        let mut guess = crate::bundle::bytes_to_hex(&unsalted.finalize());
+        guess.truncate(16);
+        assert_ne!(digest, guess);
+    }
+
+    #[test]
+    fn the_same_value_gives_the_same_digest_and_another_install_gives_another() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        put_secret(first.path(), "github", "token", "same");
+        let before = digests(YAML, first.path());
+        put_secret(first.path(), "github", "token", "same");
+        let after = digests(YAML, first.path());
+        assert_eq!(env_of(&before, "mcp-github"), env_of(&after, "mcp-github"));
+
+        put_secret(second.path(), "github", "token", "same");
+        let other = digests(YAML, second.path());
+        assert_ne!(env_of(&before, "mcp-github"), env_of(&other, "mcp-github"));
     }
 
     #[test]

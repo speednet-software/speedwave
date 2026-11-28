@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use rand::TryRng;
 use speedwave_crypto::Key;
@@ -9,6 +10,7 @@ use zeroize::Zeroizing;
 use super::error::{io_failure, operation_failure, SecretStoreError};
 
 const KEY_LEN: usize = 32;
+const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -44,6 +46,65 @@ impl FileKeySource {
             std::process::id()
         ))
     }
+
+    fn remove_stale_temp_keys(&self, min_age: Duration) {
+        let (Some(parent), Some(file_name)) = (
+            self.path.parent(),
+            self.path.file_name().and_then(|name| name.to_str()),
+        ) else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            return;
+        };
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let is_stale = name
+                .to_str()
+                .is_some_and(|name| is_temp_key(name, file_name))
+                && entry.metadata().is_ok_and(|meta| {
+                    meta.is_file()
+                        && meta
+                            .modified()
+                            .ok()
+                            .and_then(|modified| now.duration_since(modified).ok())
+                            .is_some_and(|age| age >= min_age)
+                });
+            if is_stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn is_temp_key(name: &str, key_file_name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_prefix(key_file_name))
+        .and_then(|rest| rest.strip_prefix(".tmp."))
+    else {
+        return false;
+    };
+    match rest.split_once('.') {
+        Some((pid, sequence)) => is_number(pid) && is_number(sequence),
+        None => false,
+    }
+}
+
+fn is_number(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn create_key_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
 }
 
 impl KeySource for FileKeySource {
@@ -54,15 +115,15 @@ impl KeySource for FileKeySource {
             Err(e) => return Err(io_failure("read key file", &e)),
         };
         let text = std::str::from_utf8(&content).map_err(|_| SecretStoreError::KeyUnreadable)?;
-        Key::from_hex(text)
-            .map(Some)
-            .map_err(|_| SecretStoreError::KeyUnreadable)
+        let key = Key::from_hex(text).map_err(|_| SecretStoreError::KeyUnreadable)?;
+        self.remove_stale_temp_keys(STALE_TEMP_AGE);
+        Ok(Some(key))
     }
 
     fn create(&self) -> Result<Key, SecretStoreError> {
         let parent = self.path.parent();
         if let Some(parent) = parent {
-            std::fs::create_dir_all(parent).map_err(|e| io_failure("create key directory", &e))?;
+            create_key_dir(parent).map_err(|e| io_failure("create key directory", &e))?;
         }
         let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
         rand::rngs::SysRng
@@ -90,9 +151,14 @@ impl KeySource for FileKeySource {
 
 fn write_temp_key(temp: &Path, bytes: &[u8; KEY_LEN]) -> Result<(), SecretStoreError> {
     let _ = std::fs::remove_file(temp);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
         .open(temp)
         .map_err(|e| io_failure("create key file", &e))?;
     crate::fs_perms::set_owner_only(temp).map_err(|_| operation_failure("restrict key file"))?;
@@ -285,5 +351,64 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_created_parent_directory_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let nested = tmp.path().join("a").join("b");
+        FileKeySource::new(nested.join("secret-store.key"))
+            .create()
+            .unwrap();
+        for dir in [tmp.path().join("a"), nested] {
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{dir:?}");
+        }
+    }
+
+    #[test]
+    fn load_removes_old_temp_keys_and_keeps_fresh_and_unrelated_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = source(tmp.path());
+        src.create().unwrap();
+        let old = tmp.path().join(".secret-store.key.tmp.1.0");
+        let fresh = tmp.path().join(".secret-store.key.tmp.2.0");
+        let unrelated = tmp.path().join(".other.key.tmp.1.0");
+        for path in [&old, &fresh, &unrelated] {
+            std::fs::write(path, "x").unwrap();
+        }
+        let two_hours_ago = std::time::SystemTime::now() - Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+
+        src.load().unwrap().unwrap();
+
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn temp_key_names_are_matched_strictly() {
+        assert!(is_temp_key(
+            ".secret-store.key.tmp.4242.17",
+            "secret-store.key"
+        ));
+        for name in [
+            "secret-store.key",
+            ".secret-store.key.tmp.1",
+            ".secret-store.key.tmp.x.0",
+            ".secret-store.key.tmp.1.",
+            "secret-store.key.tmp.1.0",
+            ".secret-store.key.tmp.1.0.bak",
+        ] {
+            assert!(!is_temp_key(name, "secret-store.key"), "{name:?}");
+        }
     }
 }

@@ -140,6 +140,7 @@ pub(crate) fn collect_security_paths(
     }
 
     files.push(data_dir.join("bundle-state.json"));
+    files.push(data_dir.join(crate::secret_store::KEY_FILE));
     files.push(data_dir.join(consts::MCP_OS_LOCK_FILE));
 
     let secrets_dir = data_dir.join("secrets").join(project);
@@ -250,6 +251,7 @@ mod tests {
             data_dir.join("snapshots/proj/snapshot.json"),
             data_dir.join("ide-bridge/1234.lock"),
             data_dir.join("bundle-state.json"),
+            data_dir.join("secret-store.key"),
             data_dir.join("mcp-os.lock.json"),
             data_dir.join("oauth/proj/sharepoint.json"),
             data_dir.join("oauth/proj/.bearer-map.json"),
@@ -292,7 +294,7 @@ mod tests {
         assert!(dirs.contains(&data_dir.join("claude-managed")));
         assert!(dirs.contains(&data_dir.join("claude-managed/proj")));
 
-        assert_eq!(files.len(), 16, "expected 16 files, got: {files:?}");
+        assert_eq!(files.len(), 17, "expected 17 files, got: {files:?}");
         assert!(files.contains(&data_dir.join("secrets/proj/slack.token.enc")));
         assert!(files.contains(&data_dir.join("tokens/proj/slack/token.txt")));
         assert!(files.contains(&data_dir.join("tokens/proj/gitlab/key.txt")));
@@ -301,6 +303,7 @@ mod tests {
         assert!(files.contains(&data_dir.join("snapshots/proj/snapshot.json")));
         assert!(files.contains(&data_dir.join("ide-bridge/1234.lock")));
         assert!(files.contains(&data_dir.join("bundle-state.json")));
+        assert!(files.contains(&data_dir.join("secret-store.key")));
         assert!(files.contains(&data_dir.join("mcp-os.lock.json")));
         assert!(files.contains(&data_dir.join("oauth/proj/sharepoint.json")));
         assert!(files.contains(&data_dir.join("oauth/proj/.bearer-map.json")));
@@ -340,6 +343,25 @@ mod tests {
     }
 
     #[test]
+    fn test_check_reports_a_key_file_with_wider_permissions() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        create_test_tree(data_dir, true);
+        let key = data_dir.join("secret-store.key");
+        std::fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
+
+        let uid = std::fs::metadata(data_dir).unwrap().uid();
+        let violations =
+            crate::compose::SecurityCheck::check_file_security_with_uid(data_dir, "proj", uid);
+
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].message.contains("secret-store.key"));
+    }
+
+    #[test]
     fn test_ensure_fixes_wrong_permissions() {
         use std::os::unix::fs::MetadataExt as _;
 
@@ -369,6 +391,7 @@ mod tests {
             0o600
         );
         assert_eq!(get_mode(&data_dir.join("bundle-state.json")), 0o600);
+        assert_eq!(get_mode(&data_dir.join("secret-store.key")), 0o600);
         assert_eq!(
             get_mode(&data_dir.join("snapshots/proj/snapshot.json")),
             0o600

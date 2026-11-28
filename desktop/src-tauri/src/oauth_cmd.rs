@@ -775,17 +775,11 @@ mod tests {
     fn save_tokens_fails_without_writing_the_state_when_the_install_key_is_missing() {
         let tmp = tempfile::tempdir().unwrap();
         let other = SecretName::integration("test-project", "gitlab", "token").unwrap();
-        let elsewhere = tmp.path().join("elsewhere");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        SecretStore::open_with(
-            tmp.path(),
-            Box::new(speedwave_runtime::secret_store::FileKeySource::new(
-                elsewhere.join("k"),
-            )),
-        )
-        .unwrap()
-        .write(&other, "x")
-        .unwrap();
+        SecretStore::open(tmp.path())
+            .unwrap()
+            .write(&other, "x")
+            .unwrap();
+        std::fs::remove_file(tmp.path().join("secret-store.key")).unwrap();
         let tokens = MsTokenResponse {
             access_token: SENTINEL_AT.to_string(),
             refresh_token: SENTINEL_RT.to_string(),

@@ -31,12 +31,13 @@ pub(super) const MIGRATION: Migration = Migration {
     run: run_migrate,
 };
 
-fn run_migrate(data_dir: &Path, _messages: &mut Vec<String>) -> Result<(), String> {
-    migrate(data_dir)
+fn run_migrate(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
+    migrate(data_dir, messages)
 }
 
 struct Run<'a> {
     data_dir: &'a Path,
+    messages: &'a mut Vec<String>,
     manifests: Vec<PluginManifest>,
     store: Option<SecretStore>,
     failures: Vec<String>,
@@ -46,8 +47,8 @@ struct Run<'a> {
     stale_files: usize,
 }
 
-fn migrate(data_dir: &Path) -> Result<(), String> {
-    let mut run = Run::new(data_dir);
+fn migrate(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
+    let mut run = Run::new(data_dir, messages);
     oauth::migrate(&mut run);
     tokens::migrate(&mut run);
     project_files::migrate(&mut run);
@@ -56,17 +57,22 @@ fn migrate(data_dir: &Path) -> Result<(), String> {
 }
 
 impl<'a> Run<'a> {
-    fn new(data_dir: &'a Path) -> Self {
-        let manifests =
-            plugin::list_installed_from_dir(&data_dir.join("plugins")).unwrap_or_else(|_| {
-                log::warn!("the installed plugin manifests could not be listed");
+    fn new(data_dir: &'a Path, messages: &'a mut Vec<String>) -> Self {
+        let mut failures = Vec::new();
+        let manifests = plugin::list_installed_from_dir(&data_dir.join("plugins"))
+            .unwrap_or_else(|_| {
+                failures.push(
+                    "The installed plugin manifests could not be listed. Speedwave will try again on the next start."
+                        .to_owned(),
+                );
                 Vec::new()
             });
         Self {
             data_dir,
+            messages,
             manifests,
             store: None,
-            failures: Vec::new(),
+            failures,
             migrated: 0,
             skipped: 0,
             unlisted: 0,
@@ -76,11 +82,12 @@ impl<'a> Run<'a> {
 
     fn finish(self) -> Result<(), String> {
         if self.migrated > 0 || self.skipped > 0 {
-            log::info!(
+            let message = format!(
                 "secrets at rest: {} secret(s) moved into the store, {} item(s) skipped",
-                self.migrated,
-                self.skipped
+                self.migrated, self.skipped
             );
+            log::info!("{message}");
+            self.messages.push(message);
         }
         let mut problems = self.failures;
         if self.unlisted > 0 {

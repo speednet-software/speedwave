@@ -171,6 +171,10 @@ fn is_legacy_plaintext_file(name: &str) -> bool {
 }
 
 fn is_atomic_write_temp(name: &str) -> bool {
+    name.starts_with(crate::fs_perms::ATOMIC_WRITE_TEMP_PREFIX) || is_renamed_write_temp(name)
+}
+
+fn is_renamed_write_temp(name: &str) -> bool {
     let Some(rest) = name.strip_prefix('.') else {
         return false;
     };
@@ -526,5 +530,23 @@ mod tests {
         ] {
             assert!(!is_atomic_write_temp(name), "{name:?}");
         }
+    }
+
+    #[test]
+    fn remove_unexpected_keeps_the_temp_file_of_a_write_in_progress() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = project_dir(tmp.path());
+        let live = tempfile::NamedTempFile::with_prefix_in(
+            crate::fs_perms::ATOMIC_WRITE_TEMP_PREFIX,
+            &dir,
+        )
+        .unwrap();
+        std::fs::write(dir.join("junk.txt"), "x").unwrap();
+
+        let removed = remove_unexpected(&tmp.path().join("secrets")).unwrap();
+
+        assert_eq!(removed, 1);
+        assert!(live.path().is_file());
+        assert!(!dir.join("junk.txt").exists());
     }
 }

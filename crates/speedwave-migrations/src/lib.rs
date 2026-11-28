@@ -22,11 +22,9 @@ struct Migration {
 pub struct MigrationReport {
     /// Migrations that finished without an error, in the order they ran.
     pub executed: Vec<&'static str>,
-    /// Name and error text of every failed migration, in the order they ran; the migrations after
-    /// a failed one still ran and the text carries names and counts only.
+    /// Name and error text of every failed migration.
     pub failures: Vec<(&'static str, String)>,
-    /// Messages the migrations wrote while they ran, for a caller whose logger is not ready yet:
-    /// patterns, counts and error kinds, never paths of user files or values.
+    /// Messages the migrations wrote while they ran.
     pub messages: Vec<String>,
 }
 

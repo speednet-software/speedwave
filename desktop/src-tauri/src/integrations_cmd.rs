@@ -1592,13 +1592,11 @@ mod tests {
     ) {
         std::fs::create_dir_all(data_dir).unwrap();
         let name = SecretName::integration(project, service, field).unwrap();
-        let elsewhere = data_dir.join("elsewhere");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        let source = speedwave_runtime::secret_store::FileKeySource::new(elsewhere.join("k"));
-        SecretStore::open_with(data_dir, Box::new(source))
+        SecretStore::open(data_dir)
             .unwrap()
             .write(&name, value)
             .unwrap();
+        std::fs::remove_file(data_dir.join("secret-store.key")).unwrap();
     }
 
     fn read_secret(

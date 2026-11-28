@@ -95,6 +95,12 @@ const LEGACY_PATHS: &[LegacyPath] = &[
         added_in: ADDED_IN,
     },
     LegacyPath {
+        pattern: "proxy/{project}/proxy.json",
+        reason:
+            "proxy config with the caller token in plaintext, now rendered into the VM tmpfs only",
+        added_in: ADDED_IN,
+    },
+    LegacyPath {
         pattern: "claude-home/{project}/.config/speedwave/git-transport.gitconfig",
         reason: "git transport gitconfig that held the caller token, now a credential helper",
         added_in: ADDED_IN,
@@ -348,6 +354,7 @@ mod tests {
             files.push(secrets.join("sharepoint-auth-token"));
             files.push(secrets.join("worker-auth-token"));
             files.push(data_dir.join("proxy").join(project).join("caller-token"));
+            files.push(data_dir.join("proxy").join(project).join("proxy.json"));
             files.push(
                 data_dir
                     .join("claude-home")

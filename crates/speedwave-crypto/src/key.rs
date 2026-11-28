@@ -5,7 +5,7 @@ use aes_siv::KeyInit;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-/// 32-byte secret key (AES-128-SIV per RFC 5297: SIV keys are double-width).
+/// 32-byte secret key.
 pub struct Key([u8; 32]);
 
 impl Key {
@@ -14,8 +14,7 @@ impl Key {
         Self(bytes)
     }
 
-    /// Decodes 64 hex chars (trimmed, either case) into a key; fails closed on any
-    /// length or non-hex mismatch without carrying key material in the error.
+    /// Decodes 64 hex chars into a key.
     pub fn from_hex(s: &str) -> Result<Self, CryptoError> {
         let trimmed = s.trim();
         if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {

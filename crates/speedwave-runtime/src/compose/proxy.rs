@@ -302,7 +302,11 @@ pub(super) fn proxy_state_digest_in(
     hasher.update(b"\0");
     hasher.update(content.as_bytes());
     hasher.update(b"\0");
-    let secrets = SecretStore::open(data_dir)?.read_project(project)?;
+    let store = SecretStore::open(data_dir)?;
+    let salt = store.derive_token(super::workers::DIGEST_PURPOSE, project, "proxy")?;
+    hasher.update(salt.as_bytes());
+    hasher.update(b"\0");
+    let secrets = store.read_project(project)?;
     for (name, value) in &secrets.values {
         if name.service() != super::LLM_TOKEN_SERVICE {
             continue;
@@ -1161,6 +1165,45 @@ mod tests {
         assert_ne!(
             d1,
             proxy_state_digest_in(&content2, dir.path(), "proj").unwrap()
+        );
+    }
+
+    #[test]
+    fn state_digest_is_not_an_unsalted_hash_of_the_key() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-weak").unwrap();
+        let content = r#"{"routes":[]}"#;
+        let digest = proxy_state_digest_in(content, dir.path(), "proj").unwrap();
+
+        let mut unsalted = Sha256::new();
+        unsalted.update(super::super::secret_slots::PROXY_CONFIG_FILE.as_bytes());
+        unsalted.update(b"\0");
+        unsalted.update(content.as_bytes());
+        unsalted.update(b"\0");
+        unsalted.update(b"openrouter_api_key\0");
+        unsalted.update(Sha256::digest(b"sk-weak"));
+        unsalted.update(b"\n");
+        assert_ne!(digest, crate::bundle::bytes_to_hex(&unsalted.finalize()));
+    }
+
+    #[test]
+    fn state_digest_of_the_same_key_differs_between_installs() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let content = r#"{"routes":[]}"#;
+        for dir in [&first, &second] {
+            write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-same").unwrap();
+        }
+        let before = proxy_state_digest_in(content, first.path(), "proj").unwrap();
+        write_llm_provider_key_in(first.path(), "proj", "openrouter", "sk-same").unwrap();
+        assert_eq!(
+            before,
+            proxy_state_digest_in(content, first.path(), "proj").unwrap()
+        );
+        assert_ne!(
+            before,
+            proxy_state_digest_in(content, second.path(), "proj").unwrap()
         );
     }
 

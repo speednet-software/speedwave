@@ -750,13 +750,11 @@ mod tests {
         sid: &str,
         key: &str,
     ) {
-        let elsewhere = data_dir.join("elsewhere");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        let source = speedwave_runtime::secret_store::FileKeySource::new(elsewhere.join("k"));
-        SecretStore::open_with(data_dir, Box::new(source))
+        SecretStore::open(data_dir)
             .unwrap()
             .write(&secret_name(project, sid, key), SENTINEL)
             .unwrap();
+        std::fs::remove_file(data_dir.join("secret-store.key")).unwrap();
     }
 
     fn read_secret(
