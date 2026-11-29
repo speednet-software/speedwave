@@ -1,5 +1,5 @@
 /**
- * PII policy engine — startup file read (mirrors auth-tokens.ts).
+ * PII policy engine — startup file read.
  * @module policy
  *
  * Loads the WASM PII engine from `POLICY_FILE` + its sibling key file via `loadEngine()`.
