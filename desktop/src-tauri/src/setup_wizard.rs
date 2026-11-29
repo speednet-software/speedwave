@@ -82,7 +82,7 @@ impl SetupState {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        speedwave_runtime::fs_perms::write_shared_file_atomic(path, &json)
+        speedwave_fs::perms::write_shared_file_atomic(path, &json)
     }
 
     pub fn is_complete(&self) -> bool {
@@ -575,9 +575,9 @@ fn heal_permissions_tree(path: &std::path::Path, depth: u32) {
     }
     let is_dir = metadata.is_dir();
     let _ = if is_dir {
-        speedwave_runtime::fs_perms::set_owner_only_dir(path)
+        speedwave_fs::perms::set_owner_only_dir(path)
     } else {
-        speedwave_runtime::fs_perms::set_owner_only(path)
+        speedwave_fs::perms::set_owner_only(path)
     };
     if depth == 0 || !is_dir {
         return;
@@ -1521,7 +1521,7 @@ mod tests {
 
     #[test]
     fn wipe_data_dir_removes_the_install_key_and_every_encrypted_secret() {
-        use speedwave_runtime::secret_store::{SecretName, SecretStore};
+        use speedwave_secret_store::{SecretName, SecretStore};
 
         let tmp = tempfile::tempdir().expect("failed to create temp dir");
         let data_dir = tmp.path().join("speedwave-data");
@@ -1543,7 +1543,7 @@ mod tests {
 
     #[test]
     fn a_secret_written_after_a_wipe_is_sealed_under_a_new_key() {
-        use speedwave_runtime::secret_store::{SecretName, SecretStore};
+        use speedwave_secret_store::{SecretName, SecretStore};
 
         let tmp = tempfile::tempdir().expect("failed to create temp dir");
         let data_dir = tmp.path().join("speedwave-data");

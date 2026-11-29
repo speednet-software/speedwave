@@ -521,10 +521,10 @@ mod tests {
             ..Default::default()
         };
         crate::config::save_user_config_to(&config, &data_dir.path().join("config.json")).unwrap();
-        crate::secret_store::SecretStore::open(data_dir.path())
+        speedwave_secret_store::SecretStore::open(data_dir.path())
             .unwrap()
             .write(
-                &crate::secret_store::SecretName::anthropic_api_key(project).unwrap(),
+                &speedwave_secret_store::SecretName::anthropic_api_key(project).unwrap(),
                 "sk-ant-test",
             )
             .unwrap();

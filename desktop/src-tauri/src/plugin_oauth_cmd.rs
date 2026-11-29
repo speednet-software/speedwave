@@ -663,9 +663,8 @@ mod tests {
     }
 
     fn read_secret(data_dir: &std::path::Path, field: &str) -> Option<String> {
-        let name = speedwave_runtime::secret_store::SecretName::integration("proj", "plug", field)
-            .unwrap();
-        speedwave_runtime::secret_store::SecretStore::open(data_dir)
+        let name = speedwave_secret_store::SecretName::integration("proj", "plug", field).unwrap();
+        speedwave_secret_store::SecretStore::open(data_dir)
             .unwrap()
             .read(&name)
             .unwrap()

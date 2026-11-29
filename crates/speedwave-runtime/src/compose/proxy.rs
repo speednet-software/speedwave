@@ -3,9 +3,9 @@ use crate::config::{
     ResolvedIntegrationsConfig,
 };
 use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService};
-use crate::secret_store::{SecretName, SecretStore};
 use serde::Serialize;
 use speedwave_access_policy::{AccessMode, AccessPolicy};
+use speedwave_secret_store::{SecretName, SecretStore};
 use std::path::Path;
 
 #[derive(Serialize)]
@@ -316,7 +316,7 @@ pub(super) fn proxy_state_digest_in(
         hasher.update(Sha256::digest(value.as_bytes()));
         hasher.update(b"\n");
     }
-    Ok(crate::bundle::bytes_to_hex(&hasher.finalize()))
+    Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
 }
 
 /// Stores one provider's API key in the secret store.
@@ -1184,7 +1184,7 @@ mod tests {
         unsalted.update(b"openrouter_api_key\0");
         unsalted.update(Sha256::digest(b"sk-weak"));
         unsalted.update(b"\n");
-        assert_ne!(digest, crate::bundle::bytes_to_hex(&unsalted.finalize()));
+        assert_ne!(digest, speedwave_crypto::hex_encode(&unsalted.finalize()));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rand::TryRng;
 
-use crate::secret_store::{SecretName, SecretStore, SecretStoreError};
+use speedwave_secret_store::{SecretName, SecretStore, SecretStoreError};
 
 const LEGACY_KEY_FILE: &str = "key";
 
@@ -16,7 +16,7 @@ pub fn ensure_project_key_in(data_dir: &Path, project: &str) -> anyhow::Result<(
     if has_readable_key(&store, &name)? {
         return Ok(());
     }
-    crate::fs_perms::with_file_lock_in(&store.lock_path(&name), || {
+    speedwave_fs::perms::with_file_lock_in(&store.lock_path(&name), || {
         if has_readable_key(&store, &name)? {
             return Ok(());
         }
@@ -51,7 +51,7 @@ fn generate_key_hex() -> anyhow::Result<String> {
     rand::rngs::SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(|e| anyhow::anyhow!("failed to read OS entropy for the PII key: {e}"))?;
-    Ok(crate::bundle::bytes_to_hex(&bytes))
+    Ok(speedwave_crypto::hex_encode(&bytes))
 }
 
 /// Reads and decodes the key; `Err` when absent, unreadable, or malformed
@@ -134,7 +134,7 @@ mod tests {
         ensure_project_key_in(tmp.path(), "proj").unwrap();
         let stored = store_entry(tmp.path(), "proj");
         let legacy = legacy_key_file(tmp.path(), "proj");
-        crate::fs_perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, "f".repeat(64)).unwrap();
 
         ensure_project_key_in(tmp.path(), "proj").unwrap();
@@ -146,7 +146,7 @@ mod tests {
     fn ensure_refuses_to_mint_a_key_while_a_legacy_plaintext_key_awaits_migration() {
         let tmp = tempfile::tempdir().unwrap();
         let legacy = legacy_key_file(tmp.path(), "proj");
-        crate::fs_perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         let legacy_content = "ab".repeat(32);
         std::fs::write(&legacy, &legacy_content).unwrap();
 
@@ -188,7 +188,7 @@ mod tests {
 
         assert!(keys.windows(2).all(|pair| pair[0] == pair[1]));
         assert_eq!(
-            crate::bundle::bytes_to_hex(&keys[0]),
+            speedwave_crypto::hex_encode(&keys[0]),
             store_entry(tmp.path(), "proj").unwrap()
         );
     }
@@ -200,7 +200,7 @@ mod tests {
 
         let key = read_project_key_in(tmp.path(), "proj").unwrap();
         assert_eq!(
-            crate::bundle::bytes_to_hex(&key),
+            speedwave_crypto::hex_encode(&key),
             store_entry(tmp.path(), "proj").unwrap()
         );
     }
@@ -266,7 +266,7 @@ mod tests {
 
         let key = read_project_key_in(tmp.path(), "proj").unwrap();
         assert_eq!(
-            crate::bundle::bytes_to_hex(&key),
+            speedwave_crypto::hex_encode(&key),
             store_entry(tmp.path(), "proj").unwrap()
         );
         assert!(!std::fs::read_to_string(&path).unwrap().contains("garbage"));
@@ -279,7 +279,7 @@ mod tests {
         let path = tmp.path().join("secrets/proj/pii.key.enc");
         std::fs::write(&path, "garbage\n").unwrap();
         let legacy = legacy_key_file(tmp.path(), "proj");
-        crate::fs_perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, "ab".repeat(32)).unwrap();
 
         let err = ensure_project_key_in(tmp.path(), "proj")

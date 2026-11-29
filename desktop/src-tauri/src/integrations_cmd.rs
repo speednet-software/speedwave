@@ -4,9 +4,8 @@ use crate::types::{
 };
 use speedwave_runtime::config;
 use speedwave_runtime::plugin;
-use speedwave_runtime::secret_store::{
-    builtin_secret_fields, is_builtin_secret_field, secret_exists_in, SecretName, SecretStore,
-};
+use speedwave_runtime::secret_store::{builtin_secret_fields, is_builtin_secret_field};
+use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
 /// Re-auth banner trigger (SharePoint, Slack). ScopeMismatch, Stale, and an
 /// expired Slack refresh token all collapse to one UI code.
@@ -304,7 +303,7 @@ fn save_redmine_credentials(
     if has_config_fields {
         std::fs::create_dir_all(&svc_dir).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(&config_obj).map_err(|e| e.to_string())?;
-        speedwave_runtime::fs_perms::write_restricted_file(&config_path, &json)
+        speedwave_fs::perms::write_restricted_file(&config_path, &json)
             .map_err(|e| e.to_string())?;
     }
 
@@ -342,7 +341,7 @@ fn write_plain_token_files(
     }
     std::fs::create_dir_all(svc_dir).map_err(|e| e.to_string())?;
     for (key, value) in files {
-        speedwave_runtime::fs_perms::write_restricted_file(&svc_dir.join(key), value)
+        speedwave_fs::perms::write_restricted_file(&svc_dir.join(key), value)
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -1111,7 +1110,7 @@ fn merge_oauth_state_json_in(
     let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, service);
     let parent = path.parent().ok_or_else(|| "no parent".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    speedwave_runtime::fs_perms::set_owner_only_dir(parent)?;
+    speedwave_fs::perms::set_owner_only_dir(parent)?;
     let mut state: serde_json::Value = read_existing_oauth_state(&path, provider)?;
     let obj = state
         .as_object_mut()
@@ -1134,7 +1133,7 @@ fn merge_oauth_state_json_in(
         }
     }
     let body = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())? + "\n";
-    speedwave_runtime::fs_perms::write_restricted_file(&path, &body).map_err(|e| e.to_string())
+    speedwave_fs::perms::write_restricted_file(&path, &body).map_err(|e| e.to_string())
 }
 
 /// Corrupt JSON: warn + fresh skeleton (silent loss would orphan the user).
@@ -1211,8 +1210,7 @@ pub fn save_redmine_mappings(
     config_obj["mappings"] = serde_json::Value::Object(mappings.into_iter().collect());
 
     let json = serde_json::to_string_pretty(&config_obj).map_err(|e| e.to_string())?;
-    speedwave_runtime::fs_perms::write_restricted_file(&config_path, &json)
-        .map_err(|e| e.to_string())?;
+    speedwave_fs::perms::write_restricted_file(&config_path, &json).map_err(|e| e.to_string())?;
     restage_container_secrets(&project);
 
     Ok(())

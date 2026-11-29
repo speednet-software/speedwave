@@ -422,9 +422,8 @@ mod tests {
             PollStep::Emit { status, .. } => assert_eq!(status, ProgressStatus::Success),
             PollStep::KeepPolling { .. } => panic!("success must terminate"),
         }
-        let name = speedwave_runtime::secret_store::SecretName::integration("p", "github", "token")
-            .unwrap();
-        let stored = speedwave_runtime::secret_store::SecretStore::open(tmp.path())
+        let name = speedwave_secret_store::SecretName::integration("p", "github", "token").unwrap();
+        let stored = speedwave_secret_store::SecretStore::open(tmp.path())
             .unwrap()
             .read(&name)
             .unwrap();

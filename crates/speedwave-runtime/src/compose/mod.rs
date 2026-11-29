@@ -288,7 +288,7 @@ pub fn render_compose_in(
 
     let ide_lock_dir = data_dir.join("ide-bridge");
     std::fs::create_dir_all(&ide_lock_dir)?;
-    crate::fs_perms::set_owner_only_dir(&ide_lock_dir).map_err(|e| {
+    speedwave_fs::perms::set_owner_only_dir(&ide_lock_dir).map_err(|e| {
         anyhow::anyhow!(
             "failed to set owner-only perms on {}: {e}",
             ide_lock_dir.display()
@@ -302,7 +302,7 @@ pub fn render_compose_in(
     } = proxy::project_proxy_config_in(data_dir, project_name, resolved_config, integrations)?;
     let proxy_usage_dir = data_dir.join("usage").join(project_name).join("proxy");
     std::fs::create_dir_all(&proxy_usage_dir)?;
-    crate::fs_perms::set_owner_only_dir(&proxy_usage_dir).map_err(|e| {
+    speedwave_fs::perms::set_owner_only_dir(&proxy_usage_dir).map_err(|e| {
         anyhow::anyhow!(
             "failed to set owner-only perms on {}: {e}",
             proxy_usage_dir.display()
@@ -327,7 +327,7 @@ pub fn render_compose_in(
     );
 
     let audit_dir = crate::audit::audit_dir_in(data_dir, project_name);
-    crate::fs_perms::ensure_owner_only_dir(&audit_dir)?;
+    speedwave_fs::perms::ensure_owner_only_dir(&audit_dir)?;
     yaml = yaml.replace("${AUDIT_DIR}", &to_engine_path(&audit_dir)?);
 
     yaml = yaml.replace("${HOST_GATEWAY}", &host_gateway_ip()?);
@@ -455,7 +455,7 @@ fn create_missing_levels_owner_only(data_dir: &Path, rel: &str) -> anyhow::Resul
     for seg in rel.split('/') {
         level.push(seg);
         if !level.exists() {
-            crate::fs_perms::ensure_owner_only_dir(&level)?;
+            speedwave_fs::perms::ensure_owner_only_dir(&level)?;
         }
     }
     Ok(())
@@ -572,7 +572,7 @@ pub fn save_compose_in(data_dir: &Path, project: &str, yaml: &str) -> anyhow::Re
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating compose dir {}", parent.display()))?;
     }
-    crate::fs_perms::write_restricted_file_atomic(&path, yaml)
+    speedwave_fs::perms::write_restricted_file_atomic(&path, yaml)
         .with_context(|| format!("writing {}", path.display()))?;
 
     let on_disk = read_back_compose(&path).map_err(|e| {
@@ -838,13 +838,13 @@ fn apply_oauth_compat_in(
 
     let oauth_root = data_dir.join(consts::OAUTH_SUBDIR);
     let state_dir = oauth_root.join(project);
-    crate::fs_perms::ensure_owner_only_dir(&oauth_root)?;
-    crate::fs_perms::ensure_owner_only_dir(&state_dir)?;
+    speedwave_fs::perms::ensure_owner_only_dir(&oauth_root)?;
+    speedwave_fs::perms::ensure_owner_only_dir(&state_dir)?;
     let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
     for service_id in service_ids {
         let compose_service = plugin::derive_compose_name(service_id);
         let bearer_file = state_dir.join(format!("bearer-{service_id}"));
-        crate::fs_perms::write_restricted_file(&bearer_file, consts::OAUTH_COMPAT_BEARER)?;
+        speedwave_fs::perms::write_restricted_file(&bearer_file, consts::OAUTH_COMPAT_BEARER)?;
         inject_env_into(
             &mut doc,
             &compose_service,
@@ -1127,8 +1127,9 @@ mod tests {
     }
 
     fn write_secret(data_dir: &Path, project: &str, service: &str, field: &str, value: &str) {
-        let name = crate::secret_store::SecretName::integration(project, service, field).unwrap();
-        crate::secret_store::SecretStore::open(data_dir)
+        let name =
+            speedwave_secret_store::SecretName::integration(project, service, field).unwrap();
+        speedwave_secret_store::SecretStore::open(data_dir)
             .unwrap()
             .write(&name, value)
             .unwrap();
@@ -4238,7 +4239,7 @@ services:
 
         let caller_token = TEST_CALLER_TOKEN.to_string();
         values.push(caller_token.clone());
-        let store = crate::secret_store::SecretStore::open(data_dir).unwrap();
+        let store = speedwave_secret_store::SecretStore::open(data_dir).unwrap();
         for svc in consts::TOGGLEABLE_MCP_SERVICES {
             values.push(
                 workers::derived_worker_bearer(&store, SECRETS_PROJECT, svc.config_key).unwrap(),
@@ -4457,7 +4458,7 @@ services:
         let text = |service: &str, purpose: &str, name: &str| {
             payload_file_text(&payload, service, purpose, SECRETS_PROJECT, name)
         };
-        let store = crate::secret_store::SecretStore::open(data_dir.path()).unwrap();
+        let store = speedwave_secret_store::SecretStore::open(data_dir.path()).unwrap();
         for svc in consts::TOGGLEABLE_MCP_SERVICES {
             let bearer =
                 workers::derived_worker_bearer(&store, SECRETS_PROJECT, svc.config_key).unwrap();
@@ -4928,7 +4929,7 @@ services:
         )
         .unwrap();
 
-        let store = crate::secret_store::SecretStore::open(data_dir.path()).unwrap();
+        let store = speedwave_secret_store::SecretStore::open(data_dir.path()).unwrap();
         let expected =
             workers::derived_worker_bearer(&store, SECRETS_PROJECT, "example-plugin").unwrap();
         assert_eq!(
@@ -11546,7 +11547,7 @@ networks:
     #[test]
     fn test_worker_auth_tokens_are_derived_64_hex_and_distinct_per_service() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = crate::secret_store::SecretStore::open(tmp.path()).unwrap();
+        let store = speedwave_secret_store::SecretStore::open(tmp.path()).unwrap();
         let mut seen = std::collections::HashSet::new();
 
         for svc in consts::TOGGLEABLE_MCP_SERVICES {
@@ -11567,7 +11568,7 @@ networks:
     fn test_worker_auth_tokens_persist_across_renders() {
         let tmp = tempfile::tempdir().unwrap();
         let bearers = |project: &str| -> Vec<String> {
-            let store = crate::secret_store::SecretStore::open(tmp.path()).unwrap();
+            let store = speedwave_secret_store::SecretStore::open(tmp.path()).unwrap();
             consts::TOGGLEABLE_MCP_SERVICES
                 .iter()
                 .map(|svc| workers::derived_worker_bearer(&store, project, svc.config_key).unwrap())
@@ -11595,7 +11596,7 @@ networks:
             &[],
         )
         .unwrap();
-        let store = crate::secret_store::SecretStore::open(tmp.path()).unwrap();
+        let store = speedwave_secret_store::SecretStore::open(tmp.path()).unwrap();
         let bearer = workers::derived_worker_bearer(&store, "test", "slack").unwrap();
 
         let mut stack = vec![tmp.path().to_path_buf()];
@@ -11767,7 +11768,7 @@ networks:
         );
         assert!(get_hub_volumes(&doc).is_empty());
 
-        let store = crate::secret_store::SecretStore::open(tmp.path()).unwrap();
+        let store = speedwave_secret_store::SecretStore::open(tmp.path()).unwrap();
         let expected = workers::derived_worker_bearer(&store, "test", "example-plugin").unwrap();
         assert_eq!(
             find_env_value(&env, "MCP_EXAMPLE_PLUGIN_AUTH_TOKEN=").as_deref(),
@@ -12087,11 +12088,11 @@ services:
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
         write_secret(data_dir, "testproj", "slack", "access_token", "secret");
-        let store = crate::secret_store::SecretStore::open(data_dir).unwrap();
+        let store = speedwave_secret_store::SecretStore::open(data_dir).unwrap();
         let name =
-            crate::secret_store::SecretName::integration("testproj", "slack", "access_token")
+            speedwave_secret_store::SecretName::integration("testproj", "slack", "access_token")
                 .unwrap();
-        crate::fs_perms::with_file_lock_in(&store.lock_path(&name), || Ok(())).unwrap();
+        speedwave_fs::perms::with_file_lock_in(&store.lock_path(&name), || Ok(())).unwrap();
 
         let violations = SecurityCheck::check_file_security(data_dir, "testproj");
         assert!(
@@ -13620,8 +13621,8 @@ services:
         assert!(!dir.path().join("tokens").exists());
         write_llm_provider_key_in(dir.path(), "myproj", "my-anthropic", "sk-test-2").unwrap();
         let name =
-            crate::secret_store::SecretName::llm_provider_key("myproj", "my-anthropic").unwrap();
-        let stored = crate::secret_store::SecretStore::open(dir.path())
+            speedwave_secret_store::SecretName::llm_provider_key("myproj", "my-anthropic").unwrap();
+        let stored = speedwave_secret_store::SecretStore::open(dir.path())
             .unwrap()
             .read(&name)
             .unwrap()

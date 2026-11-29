@@ -1,5 +1,5 @@
 use speedwave_runtime::config;
-use speedwave_runtime::secret_store::{SecretName, SecretStore};
+use speedwave_secret_store::{SecretName, SecretStore};
 
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
 use crate::setup_wizard;
@@ -175,9 +175,7 @@ fn record_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
         .unwrap_or_default();
     if !entries.iter().any(|e| e == project) {
         entries.push(project.to_string());
-        if let Err(e) =
-            speedwave_runtime::fs_perms::write_shared_file_atomic(&path, &entries.join("\n"))
-        {
+        if let Err(e) = speedwave_fs::perms::write_shared_file_atomic(&path, &entries.join("\n")) {
             log::warn!("failed to record teardown intent for '{project}': {e}");
         }
     }
@@ -193,7 +191,7 @@ fn clear_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
     let result = if entries.is_empty() {
         std::fs::remove_file(&path).map_err(anyhow::Error::from)
     } else {
-        speedwave_runtime::fs_perms::write_shared_file_atomic(&path, &entries.join("\n"))
+        speedwave_fs::perms::write_shared_file_atomic(&path, &entries.join("\n"))
     };
     if let Err(e) = result {
         log::warn!("failed to clear teardown intent for '{project}': {e}");
@@ -207,10 +205,7 @@ pub(crate) fn crashed_teardown_intents() -> Vec<String> {
 }
 
 fn crashed_teardown_intents_in(data_dir: &std::path::Path) -> Vec<String> {
-    speedwave_runtime::fs_perms::sweep_stale_atomic_write_temp_files(
-        data_dir,
-        STALE_ATOMIC_WRITE_TEMP_AGE,
-    );
+    speedwave_fs::perms::sweep_stale_atomic_write_temp_files(data_dir, STALE_ATOMIC_WRITE_TEMP_AGE);
     let path = teardown_intents_path_in(data_dir);
     std::fs::read_to_string(&path)
         .map(|c| c.lines().map(str::to_string).collect())
@@ -3043,7 +3038,7 @@ mod tests {
     }
 
     fn provider_key_exists(data_dir: &std::path::Path, project: &str, provider: &str) -> bool {
-        speedwave_runtime::secret_store::secret_exists_in(
+        speedwave_secret_store::secret_exists_in(
             data_dir,
             &SecretName::llm_provider_key(project, provider).unwrap(),
         )

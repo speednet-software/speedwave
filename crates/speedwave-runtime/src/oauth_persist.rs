@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::secret_store::{SecretName, SecretStore, SecretStoreError};
+use speedwave_secret_store::{SecretName, SecretStore, SecretStoreError};
 
 /// Top-level keys lifted into `providerData` — SSOT for the IdP identity keys, pinned to the
 /// descriptor SSOT by `identity_keys_match_oauth_state_provider_data_descriptors`.
@@ -68,7 +68,7 @@ pub fn write_oauth_state(
     let client_secret = provider_data.remove(CLIENT_SECRET_KEY);
     write_secrets(data_dir, project, service, params, client_secret.as_deref())?;
 
-    crate::fs_perms::ensure_owner_only_dir(parent).map_err(|e| e.to_string())?;
+    speedwave_fs::perms::ensure_owner_only_dir(parent).map_err(|e| e.to_string())?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -100,7 +100,7 @@ pub fn write_oauth_state(
     let body = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
         .map_err(|e| e.to_string())?
         + "\n";
-    crate::fs_perms::write_restricted_file_atomic(&path, &body).map_err(|e| e.to_string())
+    speedwave_fs::perms::write_restricted_file_atomic(&path, &body).map_err(|e| e.to_string())
 }
 
 fn write_secrets(

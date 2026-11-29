@@ -7,7 +7,7 @@ pub(super) fn generate_token() -> anyhow::Result<String> {
     rand::rngs::SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(|e| anyhow::anyhow!("failed to read OS entropy for the caller token: {e}"))?;
-    Ok(crate::bundle::bytes_to_hex(&bytes))
+    Ok(speedwave_crypto::hex_encode(&bytes))
 }
 
 pub(super) fn is_token(value: &str) -> bool {

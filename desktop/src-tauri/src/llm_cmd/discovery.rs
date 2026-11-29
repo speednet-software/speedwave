@@ -1949,13 +1949,11 @@ mod tests {
             ("custom_headers", "X-Team: a"),
         ] {
             let name = match file {
-                "api_key" => {
-                    speedwave_runtime::secret_store::SecretName::local_llm_api_key("alpha")
-                }
-                _ => speedwave_runtime::secret_store::SecretName::local_llm_custom_headers("alpha"),
+                "api_key" => speedwave_secret_store::SecretName::local_llm_api_key("alpha"),
+                _ => speedwave_secret_store::SecretName::local_llm_custom_headers("alpha"),
             }
             .expect("secret name");
-            speedwave_runtime::secret_store::SecretStore::open(tmp.path())
+            speedwave_secret_store::SecretStore::open(tmp.path())
                 .expect("open store")
                 .write(&name, &format!("{value}\n"))
                 .expect("write secret");

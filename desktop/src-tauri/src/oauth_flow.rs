@@ -346,9 +346,9 @@ pub(crate) fn save_secret_credential(
     if value.len() > max {
         return Err(format!("{field} exceeds {max} bytes"));
     }
-    let name = speedwave_runtime::secret_store::SecretName::integration(project, service, field)
+    let name = speedwave_secret_store::SecretName::integration(project, service, field)
         .map_err(|e| e.to_string())?;
-    speedwave_runtime::secret_store::SecretStore::open(data_dir)
+    speedwave_secret_store::SecretStore::open(data_dir)
         .and_then(|store| store.write(&name, value))
         .map_err(|e| e.to_string())
 }
@@ -364,7 +364,7 @@ pub(crate) fn save_credential_file(
     }
     std::fs::create_dir_all(svc_dir).map_err(|e| e.to_string())?;
     let path = svc_dir.join(file_name);
-    speedwave_runtime::fs_perms::write_restricted_file(&path, value).map_err(|e| e.to_string())?;
+    speedwave_fs::perms::write_restricted_file(&path, value).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -545,13 +545,9 @@ mod tests {
         save_secret_credential(tmp.path(), "proj", "github", "token", sentinel).unwrap();
 
         let name =
-            speedwave_runtime::secret_store::SecretName::integration("proj", "github", "token")
-                .unwrap();
-        assert!(speedwave_runtime::secret_store::secret_exists_in(
-            tmp.path(),
-            &name
-        ));
-        let store = speedwave_runtime::secret_store::SecretStore::open(tmp.path()).unwrap();
+            speedwave_secret_store::SecretName::integration("proj", "github", "token").unwrap();
+        assert!(speedwave_secret_store::secret_exists_in(tmp.path(), &name));
+        let store = speedwave_secret_store::SecretStore::open(tmp.path()).unwrap();
         assert_eq!(store.read(&name).unwrap().unwrap().as_str(), sentinel);
         assert!(crate::types::test_support::files_containing(tmp.path(), sentinel).is_empty());
         assert!(!tmp.path().join("tokens").exists());

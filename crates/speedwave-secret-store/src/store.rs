@@ -12,7 +12,8 @@ use super::layout::{self, LOCK_SUFFIX};
 use super::name::{SecretName, ENCRYPTED_SUFFIX};
 
 pub(super) const SECRETS_DIR: &str = "secrets";
-pub(crate) const KEY_FILE: &str = "secret-store.key";
+/// File name of the install key under the data directory.
+pub const KEY_FILE: &str = "secret-store.key";
 
 /// Encrypted secret files of every project, sealed under one install key.
 pub struct SecretStore {
@@ -103,7 +104,8 @@ impl SecretStore {
         self.key_or_create(&mut guard).map(|_| ())
     }
 
-    pub(crate) fn derive_token(
+    /// Derives the HKDF token for `purpose`, `project` and `service` from the install key.
+    pub fn derive_token(
         &self,
         purpose: &str,
         project: &str,
@@ -141,7 +143,7 @@ impl SecretStore {
             format::seal_line(key, name, value)?
         };
         let dir = self.prepare_project_dir(name.project())?;
-        crate::fs_perms::write_restricted_file_atomic(&dir.join(name.file_name()), &line)
+        speedwave_fs::perms::write_restricted_file_atomic(&dir.join(name.file_name()), &line)
             .map_err(|_| operation_failure("write secret"))
     }
 
@@ -156,7 +158,7 @@ impl SecretStore {
 
     /// Removes every secret and lock file of one service in a project.
     pub fn delete_service(&self, project: &str, service: &str) -> Result<(), SecretStoreError> {
-        if crate::validation::validate_project_name(project).is_err() {
+        if speedwave_fs::names::validate_project_name(project).is_err() {
             return Ok(());
         }
         let dir = self.secrets_dir.join(project);
@@ -203,7 +205,7 @@ impl SecretStore {
     /// Reads every secret of a project; a bad file lands in `unreadable` and never fails the call.
     pub fn read_project(&self, project: &str) -> Result<ProjectSecrets, SecretStoreError> {
         let mut secrets = ProjectSecrets::default();
-        if crate::validation::validate_project_name(project).is_err() {
+        if speedwave_fs::names::validate_project_name(project).is_err() {
             return Ok(secrets);
         }
         for file_name in self.enc_file_names(project)? {
@@ -274,9 +276,9 @@ impl SecretStore {
 
     fn prepare_project_dir(&self, project: &str) -> Result<PathBuf, SecretStoreError> {
         let dir = self.secrets_dir.join(project);
-        crate::fs_perms::ensure_owner_only_dir(&self.secrets_dir)
+        speedwave_fs::perms::ensure_owner_only_dir(&self.secrets_dir)
             .map_err(|_| operation_failure("prepare secrets directory"))?;
-        crate::fs_perms::ensure_owner_only_dir(&dir)
+        speedwave_fs::perms::ensure_owner_only_dir(&dir)
             .map_err(|_| operation_failure("prepare project directory"))?;
         Ok(dir)
     }
@@ -914,7 +916,7 @@ mod tests {
                 .join("slack.token.enc.lock")
         );
         assert!(lock.parent().unwrap().is_dir());
-        crate::fs_perms::with_file_lock_in(&lock, || Ok(())).unwrap();
+        speedwave_fs::perms::with_file_lock_in(&lock, || Ok(())).unwrap();
         store.write(&secret, "v").unwrap();
         store.clean_layout().unwrap();
         assert!(lock.is_file());

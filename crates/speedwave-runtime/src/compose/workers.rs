@@ -13,7 +13,7 @@ use super::{
 use crate::config::ResolvedIntegrationsConfig;
 use crate::consts;
 use crate::plugin;
-use crate::secret_store::{ProjectSecrets, SecretStore};
+use speedwave_secret_store::{ProjectSecrets, SecretStore};
 
 const BEARER_PURPOSE: &str = "bearer";
 pub(super) const DIGEST_PURPOSE: &str = "digest";
@@ -137,7 +137,7 @@ fn credentials_digest(
     if !found {
         return Ok(None);
     }
-    let mut hex = crate::bundle::bytes_to_hex(&hasher.finalize());
+    let mut hex = speedwave_crypto::hex_encode(&hasher.finalize());
     hex.truncate(16);
     Ok(Some(hex))
 }
@@ -482,7 +482,8 @@ mod credentials_digest_tests {
     }
 
     fn put_secret(root: &std::path::Path, service: &str, field: &str, value: &str) {
-        let name = crate::secret_store::SecretName::integration(PROJECT, service, field).unwrap();
+        let name =
+            speedwave_secret_store::SecretName::integration(PROJECT, service, field).unwrap();
         SecretStore::open(root)
             .unwrap()
             .write(&name, value)
@@ -589,7 +590,7 @@ mod credentials_digest_tests {
 
         let mut unsalted = Sha256::new();
         unsalted.update(b"token\0ghp-secret");
-        let mut guess = crate::bundle::bytes_to_hex(&unsalted.finalize());
+        let mut guess = speedwave_crypto::hex_encode(&unsalted.finalize());
         guess.truncate(16);
         assert_ne!(digest, guess);
     }

@@ -1,7 +1,7 @@
 use super::inject_claude_env;
 use crate::config::{LlmConfig, LlmProviderKind};
 use crate::consts;
-use crate::secret_store::{SecretName, SecretStore, SecretStoreError};
+use speedwave_secret_store::{SecretName, SecretStore, SecretStoreError};
 use std::path::Path;
 
 const NO_KEY_REQUIRED_TOKEN: &str = "sk-no-key-required";

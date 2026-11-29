@@ -44,7 +44,7 @@ fn append(path: &Path, line: &str) -> std::io::Result<()> {
     let mut file = options.open(path)?;
     file.write_all(line.as_bytes())?;
     if !existed {
-        crate::fs_perms::set_owner_only(path).map_err(std::io::Error::other)?;
+        speedwave_fs::perms::set_owner_only(path).map_err(std::io::Error::other)?;
     }
     Ok(())
 }

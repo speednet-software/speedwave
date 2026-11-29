@@ -19,7 +19,6 @@ pub mod diagnostic_sources;
 pub mod engine_path;
 pub mod export_window;
 pub mod feature_flags;
-pub mod fs_perms;
 pub mod fs_security;
 pub mod git_allowlist;
 pub mod host_mcp_process;

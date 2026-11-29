@@ -10,7 +10,9 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+speedwave-fs = { path = "../speedwave-fs" }
 speedwave-runtime = { path = "../speedwave-runtime" }
+speedwave-secret-store = { path = "../speedwave-secret-store" }
 log = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

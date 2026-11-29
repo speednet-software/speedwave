@@ -10,7 +10,7 @@ use chrono::Utc;
 use super::provider::{ErrorCode, RefreshRequest, RefreshResponse};
 use super::store::{self, Paths};
 use super::{audit, schedule, RefreshOutcome};
-use crate::fs_perms;
+use speedwave_fs::perms;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) enum Hold {
@@ -142,8 +142,7 @@ where
         Ok(secrets) => secrets.lock_path(),
         Err(code) => return failed(&paths, project, service, code),
     };
-    match fs_perms::with_file_lock_in(&lock, || Ok(refresh_locked(&paths, project, service, call)))
-    {
+    match perms::with_file_lock_in(&lock, || Ok(refresh_locked(&paths, project, service, call))) {
         Ok(outcome) => outcome,
         Err(_) => {
             log::warn!("could not take the token refresh lock for service {service}");
@@ -223,10 +222,10 @@ mod tests {
     }
 
     fn put_refresh(data_dir: &Path, value: &str) {
-        crate::secret_store::SecretStore::open(data_dir)
+        speedwave_secret_store::SecretStore::open(data_dir)
             .unwrap()
             .write(
-                &crate::secret_store::SecretName::oauth_refresh_token("proj", "slack").unwrap(),
+                &speedwave_secret_store::SecretName::oauth_refresh_token("proj", "slack").unwrap(),
                 value,
             )
             .unwrap();

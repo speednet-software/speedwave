@@ -9,8 +9,9 @@ use super::{llm, proxy, workers};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts::{self, McpServiceDescriptor};
 use crate::plugin::PluginManifest;
-use crate::secret_store::{builtin_secret_fields, ProjectSecrets, SecretName, SecretStore};
+use crate::secret_store::builtin_secret_fields;
 use crate::secrets_tmpfs::layout::{validate_file_name, ProjectPayload, SecretFile, SlotFiles};
+use speedwave_secret_store::{ProjectSecrets, SecretName, SecretStore};
 use std::path::Path;
 
 const REFRESH_TOKEN_FIELD: &str = "refresh_token";

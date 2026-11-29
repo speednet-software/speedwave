@@ -1,4 +1,4 @@
-use speedwave_runtime::secret_store::{secret_exists_in, SecretName, SecretStore};
+use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 use std::path::Path;
 
 pub(crate) fn save_api_key_in(data_dir: &Path, project: &str, api_key: &str) -> anyhow::Result<()> {

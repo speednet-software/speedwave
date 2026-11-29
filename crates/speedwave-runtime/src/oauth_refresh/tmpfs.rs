@@ -257,10 +257,10 @@ mod tests {
     }
 
     fn write_access_token(data_dir: &Path, service: &str, token: &str) {
-        crate::secret_store::SecretStore::open(data_dir)
+        speedwave_secret_store::SecretStore::open(data_dir)
             .unwrap()
             .write(
-                &crate::secret_store::SecretName::integration(
+                &speedwave_secret_store::SecretName::integration(
                     "proj",
                     service,
                     store::ACCESS_TOKEN_FILE,

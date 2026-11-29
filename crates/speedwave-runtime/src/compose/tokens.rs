@@ -23,7 +23,8 @@ mod tests {
 
     #[test]
     fn llm_namespace_is_the_service_of_provider_key_secrets() {
-        let name = crate::secret_store::SecretName::llm_provider_key("proj", "openrouter").unwrap();
+        let name =
+            speedwave_secret_store::SecretName::llm_provider_key("proj", "openrouter").unwrap();
         assert_eq!(name.service(), LLM_TOKEN_SERVICE);
     }
 }

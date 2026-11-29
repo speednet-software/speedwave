@@ -31,7 +31,7 @@ impl WorkerSpec for McpOsSpec {
     /// writes `lock.json` (crash-safety order).
     fn pre_spawn(&self, ctx: &SpawnContext) -> anyhow::Result<()> {
         let token_mount_path = ctx.data_dir.join(consts::MCP_OS_AUTH_TOKEN_FILE);
-        crate::fs_perms::write_restricted_file(&token_mount_path, ctx.auth_token)
+        speedwave_fs::perms::write_restricted_file(&token_mount_path, ctx.auth_token)
     }
     fn probe(&self) -> LivenessProbe {
         LivenessProbe::Custom(is_mcp_os_alive_static)

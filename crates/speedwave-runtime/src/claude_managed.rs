@@ -17,7 +17,7 @@ pub fn managed_settings_path(data_dir: &Path, project: &str) -> PathBuf {
 }
 
 /// Writes managed-settings.json carrying only the MDM-locked OTEL_* keys in an
-/// `env` block. Dir owner-only (0o700 / DACL), file 0o600 via fs_perms atomic write.
+/// `env` block. Dir owner-only (0o700 / DACL), file 0o600 via speedwave_fs atomic write.
 pub fn write_managed_settings(
     data_dir: &Path,
     project: &str,
@@ -28,7 +28,7 @@ pub fn write_managed_settings(
     let env = crate::telemetry_env::locked_env_map(telemetry);
     let doc = serde_json::json!({ "env": env });
     let content = serde_json::to_string_pretty(&doc)?;
-    crate::fs_perms::write_restricted_file_atomic(
+    speedwave_fs::perms::write_restricted_file_atomic(
         &managed_settings_path(data_dir, project),
         &content,
     )
@@ -54,11 +54,11 @@ fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
                 return Err(e.into());
             }
         }
-        crate::fs_perms::set_owner_only_dir(p).map_err(|e| {
+        speedwave_fs::perms::set_owner_only_dir(p).map_err(|e| {
             anyhow::anyhow!("failed to restrict permissions on {}: {e}", p.display())
         })?;
     }
-    crate::fs_perms::set_owner_only_dir(dir)
+    speedwave_fs::perms::set_owner_only_dir(dir)
         .map_err(|e| anyhow::anyhow!("failed to restrict permissions on {}: {e}", dir.display()))
 }
 

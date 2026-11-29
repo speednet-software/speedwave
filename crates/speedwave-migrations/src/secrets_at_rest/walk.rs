@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use speedwave_runtime::fs_perms::read_regular_file_no_follow;
-use speedwave_runtime::secret_store::SecretName;
-use speedwave_runtime::validation::validate_project_name;
+use speedwave_fs::names::validate_project_name;
+use speedwave_fs::perms::read_regular_file_no_follow;
+use speedwave_secret_store::SecretName;
 
 use super::Run;
 
