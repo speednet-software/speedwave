@@ -1052,9 +1052,7 @@ pub fn policy_config_path_in(data_dir: &Path, project: &str) -> PathBuf {
     policy_config_dir_in(data_dir, project).join("policy.json")
 }
 
-/// Writes the resolved PII policy as `policy.json`, mounted `:ro` into mcp-hub.
-/// Dir owner-only (0o700 / DACL), file 0o600 via fs_perms atomic write (mirrors
-/// `claude_managed.rs::write_managed_settings`).
+/// Writes the resolved PII policy as `policy.json`.
 pub fn write_policy_config_in(
     data_dir: &Path,
     project: &str,

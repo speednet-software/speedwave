@@ -446,18 +446,19 @@ pub enum SecurityRule {
     ManagedSettingsMount,
 
     /// The resolved PII policy mount on mcp-hub is present, `:ro`, sourced from
-    /// `<data_dir>/policies/<project>/`, and not shadowed or repointed.
+    /// the `mcp-hub/policy` tmpfs slot, and not shadowed or repointed.
     #[strum(to_string = "HUB_POLICY_MOUNT")]
     #[strum(props(
-        description = "mcp-hub policy.json mount is present, :ro, and sourced from the policy dir"
+        description = "mcp-hub policy.json mount is present, :ro, and sourced from its policy slot"
     ))]
     HubPolicyMount,
 
-    /// Mirrors `HubPolicyMount` for the proxy service — same source, target,
-    /// mode, env pin, and hardening against nested/map-form/normalization dodges.
+    /// Mirrors `HubPolicyMount` for the proxy service: same target, mode, env pin,
+    /// and hardening against nested/map-form/normalization dodges, sourced from
+    /// the `proxy/policy` tmpfs slot.
     #[strum(to_string = "PROXY_POLICY_MOUNT")]
     #[strum(props(
-        description = "proxy policy.json mount is present, :ro, and sourced from the policy dir"
+        description = "proxy policy.json mount is present, :ro, and sourced from its policy slot"
     ))]
     ProxyPolicyMount,
 
@@ -1785,17 +1786,6 @@ impl SecurityCheck {
         )
     }
 
-    /// claude must never receive the PII policy or audit directories as a mount
-    /// source, at any target — unlike proxy/hub, which need them to scan and log.
-    /// Covers both volume forms (string and map/long-form, via [`mount_source`])
-    /// and normalizes the host source (via [`normalize_mount_target`]) before
-    /// comparing, so a trailing slash / `.` / `..` cannot mask a match. A mount
-    /// is a violation when its normalized source is the project's policy/audit
-    /// directory, a subdirectory of it, OR their shared parent directories
-    /// (`<data_dir>/policies`, `<data_dir>/audit`) or anything below those —
-    /// which is what mounting the parent directly (exposing every project's
-    /// keys) would otherwise dodge. Reuses [`is_mount_area_target`]'s
-    /// equal-or-nested-prefix check, which is boundary-agnostic despite its name.
     fn check_no_policy_or_audit_mount_on_claude(
         doc: &serde_yaml_ng::Value,
         data_dir: &std::path::Path,
@@ -1817,7 +1807,7 @@ impl SecurityCheck {
                 to_engine_path(&crate::pii_policy::policy_config_dir_in(data_dir, project)),
             ),
             (
-                "policies parent (exposes every project's keys)",
+                "policies parent (exposes every project's policy)",
                 to_engine_path(&data_dir.join("policies")),
             ),
             (
@@ -3769,7 +3759,7 @@ mod tests {
         assert!(
             v.iter()
                 .any(|x| x.rule == SecurityRule::NoPolicyOrAuditMountClaude),
-            "mounting the policies parent dir (all projects' keys) must be a violation, got: {v:?}"
+            "mounting the policies parent dir (all projects' policies) must be a violation, got: {v:?}"
         );
     }
 
