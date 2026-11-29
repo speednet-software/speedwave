@@ -64,7 +64,8 @@ impl fmt::Debug for ProjectSecrets {
 }
 
 impl ProjectSecrets {
-    pub(crate) fn unreadable_messages(&self) -> Vec<String> {
+    /// User-facing messages of the unreadable secrets, one per integration.
+    pub fn unreadable_messages(&self) -> Vec<String> {
         let mut names: Vec<SecretName> = self
             .unreadable
             .iter()
@@ -198,7 +199,8 @@ impl SecretStore {
         self.path_of(name).is_file()
     }
 
-    pub(crate) fn file_path(&self, name: &SecretName) -> PathBuf {
+    /// Path of the sealed file of one secret.
+    pub fn file_path(&self, name: &SecretName) -> PathBuf {
         self.path_of(name)
     }
 

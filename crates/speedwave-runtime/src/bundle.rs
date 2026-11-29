@@ -384,7 +384,7 @@ pub(crate) fn image_content_hash(
         hasher.update(value.as_bytes());
         hasher.update(b"\0");
     }
-    let mut hash = bytes_to_hex(&hasher.finalize());
+    let mut hash = speedwave_crypto::hex_encode(&hasher.finalize());
     hash.truncate(16);
     hash
 }
@@ -406,7 +406,7 @@ fn reconcile_id(
         hasher.update(b"\0");
     }
     hasher.update(claude_resources_hash.as_bytes());
-    let mut id = bytes_to_hex(&hasher.finalize());
+    let mut id = speedwave_crypto::hex_encode(&hasher.finalize());
     id.truncate(16);
     id
 }
@@ -706,7 +706,7 @@ fn digest_paths(paths: &[(&str, &Path)]) -> anyhow::Result<String> {
         hasher.update(b"\0");
         hasher.update(&content);
     }
-    Ok(bytes_to_hex(&hasher.finalize()))
+    Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
 }
 
 /// Host build-output dir names that are never image content — skipped from digests here, skipped at
@@ -895,10 +895,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
-}
-
-pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

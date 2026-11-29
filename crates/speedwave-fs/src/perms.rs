@@ -132,12 +132,12 @@ fn set_windows_acl_owner_only_in(path: &Path, dir_inheritable: bool) -> Result<(
     }
 }
 
+/// Test fixture: removes all read access to `path`.
 #[cfg(any(test, feature = "test-support"))]
 #[expect(
     clippy::expect_used,
     reason = "test fixture: setup failure must panic, not be swallowed"
 )]
-/// Test fixture: removes all read access to `path`.
 pub fn make_unreadable_for_test(path: &Path) {
     #[cfg(unix)]
     {
