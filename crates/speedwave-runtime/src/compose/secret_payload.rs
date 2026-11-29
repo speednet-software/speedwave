@@ -261,6 +261,10 @@ fn claude_secret_files(
     resolved_config: &ResolvedClaudeConfig,
     caller_token: &str,
 ) -> anyhow::Result<Vec<SecretFile>> {
+    let caller_token_file = SecretFile::new(CALLER_TOKEN_FILE, caller_token);
+    if resolved_config.llm.is_unconfigured() {
+        return Ok(vec![caller_token_file]);
+    }
     let mut files = Vec::new();
     if llm::anthropic_provider_active(&resolved_config.llm) {
         if let Some(api_key) = llm::anthropic_api_key_in(data_dir, project)? {
@@ -279,7 +283,7 @@ fn claude_secret_files(
     if let Some(custom_headers) = custom_headers {
         files.push(SecretFile::new(CLAUDE_CUSTOM_HEADERS_FILE, custom_headers));
     }
-    files.push(SecretFile::new(CALLER_TOKEN_FILE, caller_token));
+    files.push(caller_token_file);
     Ok(files)
 }
 

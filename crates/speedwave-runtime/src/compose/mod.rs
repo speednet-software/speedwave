@@ -4573,6 +4573,41 @@ services:
 
     #[test]
     #[serial_test::serial(host_addressing)]
+    fn a_project_without_a_provider_stages_no_llm_credential_for_claude() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let planted = plant_secrets(data_dir.path());
+        let config = ResolvedClaudeConfig {
+            llm: LlmConfig::default(),
+            ..api_key_config()
+        };
+
+        let payload = collect_payload(
+            data_dir.path(),
+            SECRETS_PROJECT,
+            &config,
+            &ResolvedIntegrationsConfig::default(),
+        );
+
+        let claude = payload_slot_files(&payload, "claude", "secrets", SECRETS_PROJECT).unwrap();
+        let names: Vec<&str> = claude.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["caller-token"]);
+        assert_eq!(
+            payload_file_text(&payload, "claude", "secrets", SECRETS_PROJECT, "caller-token")
+                .as_deref(),
+            Some(TEST_CALLER_TOKEN)
+        );
+        assert!(
+            payload
+                .slots
+                .iter()
+                .flat_map(|slot| &slot.files)
+                .all(|file| file.content != planted.anthropic_key.as_bytes()),
+            "the stored Anthropic key stays on the host"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
     fn a_plugin_worker_gets_its_tokens_slot_and_a_bearer_for_the_hub() {
         let data_dir = tempfile::tempdir().unwrap();
         plant_secrets(data_dir.path());
