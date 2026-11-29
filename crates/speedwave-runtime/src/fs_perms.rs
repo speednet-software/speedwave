@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::Context;
 use tempfile::NamedTempFile;
 
-const ATOMIC_WRITE_TEMP_PREFIX: &str = "write-";
+pub(crate) const ATOMIC_WRITE_TEMP_PREFIX: &str = "write-";
 
 /// Restrict file permissions to owner-only access: Unix `chmod 0o600`; Windows DACL with a single
 /// `GENERIC_ALL` ACE for the current user.

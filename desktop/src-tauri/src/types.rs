@@ -76,6 +76,12 @@ pub(crate) enum OauthSignIn {
     None,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct ApiKeyChange {
+    pub(crate) needs_restart: bool,
+    pub(crate) restage_error: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct AuthStatusResponse {
     pub(crate) api_key_configured: bool,
@@ -364,6 +370,39 @@ pub(crate) fn get_auth_fields(service: &str) -> Vec<AuthField> {
 
 pub(crate) fn check_project(name: &str) -> Result<(), String> {
     speedwave_runtime::validation::validate_project_name(name).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    pub(crate) fn files_containing(
+        root: &std::path::Path,
+        needle: &str,
+    ) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                if bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes())
+                {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
 }
 
 #[cfg(test)]

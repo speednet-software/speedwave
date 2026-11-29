@@ -1,7 +1,17 @@
-use super::{inject_claude_env, tokens_path_in};
+use super::inject_claude_env;
 use crate::config::{LlmConfig, LlmProviderKind};
 use crate::consts;
+use crate::secret_store::{SecretName, SecretStore, SecretStoreError};
 use std::path::Path;
+
+const NO_KEY_REQUIRED_TOKEN: &str = "sk-no-key-required";
+
+pub(super) struct ClaudeLlmEnv {
+    pub(super) plain: std::collections::HashMap<String, String>,
+    pub(super) auth_token: Option<String>,
+    pub(super) custom_headers: Option<String>,
+    pub(super) proxied: bool,
+}
 
 pub(crate) fn apply_llm_config_in(
     data_dir: &Path,
@@ -9,6 +19,44 @@ pub(crate) fn apply_llm_config_in(
     llm: &LlmConfig,
     project: &str,
 ) -> anyhow::Result<String> {
+    inject_claude_env(yaml, &claude_llm_env_in(data_dir, llm, project)?.plain)
+}
+
+pub(super) fn anthropic_provider_active(llm: &LlmConfig) -> bool {
+    match llm.active_provider() {
+        Some(entry) => entry.kind.is_anthropic(),
+        None => llm.provider.as_deref().unwrap_or("anthropic") == "anthropic",
+    }
+}
+
+pub(super) fn anthropic_api_key_in(
+    data_dir: &Path,
+    project: &str,
+) -> anyhow::Result<Option<String>> {
+    let name = SecretName::anthropic_api_key(project)?;
+    let Some(value) = read_secret_in(data_dir, &name)? else {
+        return Ok(None);
+    };
+    let api_key = value.trim().to_string();
+    Ok((!api_key.is_empty()).then_some(api_key))
+}
+
+fn read_secret_in(data_dir: &Path, name: &SecretName) -> anyhow::Result<Option<String>> {
+    match SecretStore::open(data_dir)?.read(name) {
+        Ok(value) => Ok(value.map(|value| value.to_string())),
+        Err(SecretStoreError::Unreadable(unreadable)) => {
+            log::warn!("secret {unreadable} cannot be read; the integration is started without it");
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) fn claude_llm_env_in(
+    data_dir: &Path,
+    llm: &LlmConfig,
+    project: &str,
+) -> anyhow::Result<ClaudeLlmEnv> {
     if llm.is_logged_out() {
         anyhow::bail!(
             "No LLM provider selected. Run `speedwave login` to use your Anthropic \
@@ -24,8 +72,7 @@ pub(crate) fn apply_llm_config_in(
         if let Some(entry) = llm.active_provider() {
             let needs_direct = entry.kind == LlmProviderKind::Local && entry.has_custom_headers;
             if !needs_direct {
-                let caller_token = super::proxy::ensure_caller_token_in(data_dir, project)?;
-                return apply_llm_config_proxy(yaml, llm, &caller_token);
+                return proxy_llm_env(llm);
             }
             log::info!("custom headers configured — using the direct (non-proxy) path");
         }
@@ -38,24 +85,17 @@ pub(crate) fn apply_llm_config_in(
             );
         }
     }
-    apply_llm_config_legacy_in(data_dir, yaml, llm, project)
+    legacy_llm_env_in(data_dir, llm, project)
 }
 
-fn apply_llm_config_proxy(
-    yaml: &str,
-    llm: &LlmConfig,
-    caller_token: &str,
-) -> anyhow::Result<String> {
+fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
     let entry = llm
         .active_provider()
         .ok_or_else(|| anyhow::anyhow!("proxy path requires an active provider"))?;
     let model = llm.effective_active_model().unwrap_or_default();
 
     let mut extra_env = std::collections::HashMap::new();
-    extra_env.insert(
-        "ANTHROPIC_CUSTOM_HEADERS".to_string(),
-        format!("{}: {caller_token}", super::proxy::PROXY_CALLER_AUTH_HEADER),
-    );
+    let mut auth_token = None;
     match entry.kind {
         LlmProviderKind::AnthropicOauth | LlmProviderKind::AnthropicApiKey => {
             extra_env.extend(crate::defaults::anthropic_default_models_env());
@@ -77,10 +117,7 @@ fn apply_llm_config_proxy(
                 "ANTHROPIC_BASE_URL".to_string(),
                 super::PROXY_BASE_URL.to_string(),
             );
-            extra_env.insert(
-                "ANTHROPIC_AUTH_TOKEN".to_string(),
-                "sk-no-key-required".to_string(),
-            );
+            auth_token = Some(NO_KEY_REQUIRED_TOKEN.to_string());
             for key in [
                 "ANTHROPIC_MODEL",
                 "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -120,7 +157,12 @@ fn apply_llm_config_proxy(
     if !keeps_attribution_block(entry.kind, &model) {
         extra_env.insert(ATTRIBUTION_HEADER_ENV.to_string(), "0".to_string());
     }
-    inject_claude_env(yaml, &extra_env)
+    Ok(ClaudeLlmEnv {
+        plain: extra_env,
+        auth_token,
+        custom_headers: None,
+        proxied: true,
+    })
 }
 
 pub(crate) const ATTRIBUTION_HEADER_ENV: &str = "CLAUDE_CODE_ATTRIBUTION_HEADER";
@@ -136,12 +178,11 @@ fn keeps_attribution_block(kind: LlmProviderKind, model: &str) -> bool {
     }
 }
 
-fn apply_llm_config_legacy_in(
+fn legacy_llm_env_in(
     data_dir: &Path,
-    yaml: &str,
     llm: &LlmConfig,
     project: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<ClaudeLlmEnv> {
     let provider = llm.provider.as_deref().unwrap_or("anthropic");
     if !crate::config::LOCAL_PROVIDERS.contains(&provider) && provider != "anthropic" {
         anyhow::bail!(
@@ -150,10 +191,12 @@ fn apply_llm_config_legacy_in(
         );
     }
     match provider {
-        "anthropic" => {
-            let extra_env = crate::defaults::anthropic_default_models_env();
-            inject_claude_env(yaml, &extra_env)
-        }
+        "anthropic" => Ok(ClaudeLlmEnv {
+            plain: crate::defaults::anthropic_default_models_env(),
+            auth_token: None,
+            custom_headers: None,
+            proxied: false,
+        }),
         local if crate::config::LOCAL_PROVIDERS.contains(&local) => {
             let base_url = llm
                 .base_url
@@ -170,19 +213,17 @@ fn apply_llm_config_legacy_in(
                 )
             })?;
 
-            const DUMMY_TOKEN: &str = "sk-no-key-required";
             let auth_token = if llm.has_api_key {
                 read_local_llm_token_opt_in(data_dir, project, "api_key").unwrap_or_else(|| {
                     log::warn!("local-llm api_key flagged but unreadable — using dummy");
-                    DUMMY_TOKEN.to_string()
+                    NO_KEY_REQUIRED_TOKEN.to_string()
                 })
             } else {
-                DUMMY_TOKEN.to_string()
+                NO_KEY_REQUIRED_TOKEN.to_string()
             };
 
             let mut extra_env = std::collections::HashMap::from([
                 ("ANTHROPIC_BASE_URL".to_string(), base_url),
-                ("ANTHROPIC_AUTH_TOKEN".to_string(), auth_token),
                 ("ANTHROPIC_MODEL".to_string(), model.to_string()),
                 (
                     "ANTHROPIC_CUSTOM_MODEL_OPTION".to_string(),
@@ -205,6 +246,7 @@ fn apply_llm_config_legacy_in(
                 extra_env.insert(ATTRIBUTION_HEADER_ENV.to_string(), "0".to_string());
             }
 
+            let mut custom_headers = None;
             if llm.has_custom_headers {
                 if let Some(headers) =
                     read_local_llm_token_opt_in(data_dir, project, "custom_headers")
@@ -222,23 +264,32 @@ fn apply_llm_config_legacy_in(
                         .collect::<Vec<_>>()
                         .join(", ");
                     if !flattened.is_empty() {
-                        extra_env.insert("ANTHROPIC_CUSTOM_HEADERS".to_string(), flattened);
+                        custom_headers = Some(flattened);
                     }
                 }
             }
 
-            inject_claude_env(yaml, &extra_env)
+            Ok(ClaudeLlmEnv {
+                plain: extra_env,
+                auth_token: Some(auth_token),
+                custom_headers,
+                proxied: false,
+            })
         }
         _ => unreachable!("provider validated by early guard"),
     }
 }
 
-/// Reads a local-LLM token file under `data_dir`. Returns `None` on any failure (missing
-/// file, I/O error, empty content); callers fall back to a dummy or skip injection.
+/// Reads a local-LLM secret (`api_key` or `custom_headers`) from the secret store.
 pub fn read_local_llm_token_opt_in(data_dir: &Path, project: &str, file: &str) -> Option<String> {
-    let path = tokens_path_in(data_dir, project, "local-llm", file).ok()?;
-    let content = std::fs::read_to_string(&path).ok()?;
-    let trimmed = content.trim_end_matches(['\n', '\r']).to_string();
+    let name = match file {
+        "api_key" => SecretName::local_llm_api_key(project),
+        "custom_headers" => SecretName::local_llm_custom_headers(project),
+        _ => return None,
+    }
+    .ok()?;
+    let value = read_secret_in(data_dir, &name).ok()??;
+    let trimmed = value.trim_end_matches(['\n', '\r']).to_string();
     if trimmed.is_empty() {
         None
     } else {
@@ -375,6 +426,19 @@ pub fn validate_base_url(raw: &str) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    fn rendered_proxy_env(yaml: &str, llm: &crate::config::LlmConfig) -> anyhow::Result<String> {
+        inject_claude_env(yaml, &proxy_llm_env(llm)?.plain)
+    }
+
+    fn rendered_legacy_env(
+        data_dir: &Path,
+        yaml: &str,
+        llm: &crate::config::LlmConfig,
+        project: &str,
+    ) -> anyhow::Result<String> {
+        inject_claude_env(yaml, &legacy_llm_env_in(data_dir, llm, project)?.plain)
+    }
+
     fn proxy_cfg(
         id: &str,
         kind: crate::config::LlmProviderKind,
@@ -419,8 +483,7 @@ mod tests {
                 "claude-sonnet-4-6",
             ),
         ] {
-            let rendered =
-                apply_llm_config_proxy(CLAUDE_ENV_YAML, &cfg, "test-caller-token").unwrap();
+            let rendered = rendered_proxy_env(CLAUDE_ENV_YAML, &cfg).unwrap();
             for line in rendered.lines() {
                 let t = line.trim().trim_start_matches('-').trim().trim_matches('"');
                 if let Some((key, _)) = t.split_once('=') {
@@ -457,12 +520,8 @@ mod tests {
             crate::config::LlmProviderKind::Local,
             crate::config::LlmProviderKind::OpenRouter,
         ] {
-            let rendered = apply_llm_config_proxy(
-                CLAUDE_ENV_YAML,
-                &routed_cfg(kind, Some(131_072)),
-                "test-caller-token",
-            )
-            .unwrap();
+            let rendered =
+                rendered_proxy_env(CLAUDE_ENV_YAML, &routed_cfg(kind, Some(131_072))).unwrap();
             assert!(
                 rendered.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072"),
                 "{kind:?}: probed window must reach CC: {rendered}"
@@ -476,10 +535,9 @@ mod tests {
 
     #[test]
     fn routed_provider_without_window_disables_unknown_model_enforcement() {
-        let rendered = apply_llm_config_proxy(
+        let rendered = rendered_proxy_env(
             CLAUDE_ENV_YAML,
             &routed_cfg(crate::config::LlmProviderKind::Local, None),
-            "test-caller-token",
         )
         .unwrap();
         assert!(
@@ -511,7 +569,7 @@ mod tests {
             proxy_enabled: Some(true),
             ..Default::default()
         };
-        let rendered = apply_llm_config_proxy(CLAUDE_ENV_YAML, &cfg, "test-caller-token").unwrap();
+        let rendered = rendered_proxy_env(CLAUDE_ENV_YAML, &cfg).unwrap();
         assert!(!rendered.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"));
         assert!(!rendered.contains("CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT"));
     }
@@ -550,12 +608,8 @@ mod tests {
                 proxy_enabled: Some(true),
                 ..Default::default()
             };
-            let rendered = apply_llm_config_proxy(
-                "services:\n  claude:\n    environment: []\n",
-                &cfg,
-                "test-caller-token",
-            )
-            .unwrap();
+            let rendered =
+                rendered_proxy_env("services:\n  claude:\n    environment: []\n", &cfg).unwrap();
             let expected_line = format!("ANTHROPIC_MODEL={expected_wire}");
             assert!(
                 rendered.contains(&expected_line),
@@ -696,7 +750,7 @@ mod tests {
             base_url: Some("http://host.docker.internal:9999".to_string()),
             ..Default::default()
         };
-        let err = apply_llm_config_legacy_in(
+        let err = rendered_legacy_env(
             tmp.path(),
             "services:\n  claude:\n    environment: []\n",
             &llm,
@@ -719,7 +773,7 @@ mod tests {
             base_url: Some("http://host.docker.internal:9999".to_string()),
             ..Default::default()
         };
-        let err = apply_llm_config_legacy_in(
+        let err = rendered_legacy_env(
             tmp.path(),
             "services:\n  claude:\n    environment: []\n",
             &llm,
@@ -745,7 +799,7 @@ mod tests {
             model: Some("qwen2.5-coder".to_string()),
             ..Default::default()
         };
-        let rendered = apply_llm_config_legacy_in(
+        let rendered = rendered_legacy_env(
             tmp.path(),
             "services:\n  claude:\n    environment: []\n",
             &llm,
@@ -770,7 +824,7 @@ mod tests {
             model: Some("deepseek-r1".to_string()),
             ..Default::default()
         };
-        let rendered = apply_llm_config_legacy_in(
+        let rendered = rendered_legacy_env(
             tmp.path(),
             "services:\n  claude:\n    environment: []\n",
             &llm,
@@ -795,7 +849,7 @@ mod tests {
             model: Some("deepseek-r1".to_string()),
             ..Default::default()
         };
-        let rendered = apply_llm_config_legacy_in(
+        let rendered = rendered_legacy_env(
             tmp.path(),
             "services:\n  claude:\n    environment: []\n",
             &llm,
@@ -816,7 +870,7 @@ mod tests {
             model: Some("qwen2.5-coder".to_string()),
             ..Default::default()
         };
-        let rendered = apply_llm_config_legacy_in(
+        let rendered = rendered_legacy_env(
             tmp.path(),
             "services:\n  claude:\n    environment: []\n",
             &llm,
@@ -837,7 +891,7 @@ mod tests {
             model: Some("llama3.3".to_string()),
             ..Default::default()
         };
-        let rendered = apply_llm_config_legacy_in(
+        let rendered = rendered_legacy_env(
             tmp.path(),
             "services:\n  claude:\n    environment: []\n",
             &llm,
@@ -869,12 +923,9 @@ mod tests {
             (AnthropicOauth, None, "claude-opus-5-5", true),
         ];
         for (kind, base_url, model, disabled) in cases {
-            let rendered = apply_llm_config_proxy(
-                CLAUDE_ENV_YAML,
-                &proxy_cfg("prov", kind, base_url, model),
-                "test-caller-token",
-            )
-            .unwrap();
+            let rendered =
+                rendered_proxy_env(CLAUDE_ENV_YAML, &proxy_cfg("prov", kind, base_url, model))
+                    .unwrap();
             assert_eq!(
                 rendered.contains("CLAUDE_CODE_ATTRIBUTION_HEADER=0"),
                 disabled,
@@ -893,13 +944,118 @@ mod tests {
                 model: Some(model.to_string()),
                 ..Default::default()
             };
-            let rendered =
-                apply_llm_config_legacy_in(tmp.path(), CLAUDE_ENV_YAML, &llm, "proj").unwrap();
+            let rendered = rendered_legacy_env(tmp.path(), CLAUDE_ENV_YAML, &llm, "proj").unwrap();
             assert_eq!(
                 rendered.contains("CLAUDE_CODE_ATTRIBUTION_HEADER=0"),
                 disabled,
                 "{model}: {rendered}"
             );
         }
+    }
+
+    fn store_anthropic_key(data_dir: &Path, value: &str) {
+        SecretStore::open(data_dir)
+            .unwrap()
+            .write(&SecretName::anthropic_api_key("proj").unwrap(), value)
+            .unwrap();
+    }
+
+    #[test]
+    fn anthropic_api_key_is_read_from_the_store_and_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(anthropic_api_key_in(dir.path(), "proj").unwrap(), None);
+
+        store_anthropic_key(dir.path(), "  sk-ant-1\n");
+
+        assert_eq!(
+            anthropic_api_key_in(dir.path(), "proj").unwrap().as_deref(),
+            Some("sk-ant-1")
+        );
+        assert_eq!(anthropic_api_key_in(dir.path(), "other").unwrap(), None);
+    }
+
+    #[test]
+    fn a_plaintext_anthropic_key_file_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("secrets").join("proj");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("anthropic_api_key"), "sk-plaintext").unwrap();
+
+        assert_eq!(anthropic_api_key_in(dir.path(), "proj").unwrap(), None);
+    }
+
+    #[test]
+    fn an_unreadable_anthropic_key_degrades_to_none() {
+        let dir = tempfile::tempdir().unwrap();
+        store_anthropic_key(dir.path(), "sk-ant-1");
+        std::fs::write(
+            dir.path().join("secrets/proj/anthropic.api_key.enc"),
+            "garbage\n",
+        )
+        .unwrap();
+
+        assert_eq!(anthropic_api_key_in(dir.path(), "proj").unwrap(), None);
+    }
+
+    #[test]
+    fn a_missing_install_key_is_an_error_not_a_silent_none() {
+        let dir = tempfile::tempdir().unwrap();
+        store_anthropic_key(dir.path(), "sk-ant-1");
+        std::fs::remove_file(dir.path().join("secret-store.key")).unwrap();
+
+        assert!(anthropic_api_key_in(dir.path(), "proj").is_err());
+    }
+
+    #[test]
+    fn the_direct_local_path_reads_its_token_and_headers_from_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SecretStore::open(dir.path()).unwrap();
+        store
+            .write(&SecretName::local_llm_api_key("proj").unwrap(), "sk-local")
+            .unwrap();
+        store
+            .write(
+                &SecretName::local_llm_custom_headers("proj").unwrap(),
+                "X-A: 1\nAuthorization: Bearer leaked\nX-B: 2\n",
+            )
+            .unwrap();
+        let llm = crate::config::LlmConfig {
+            provider: Some("local".to_string()),
+            model: Some("qwen3".to_string()),
+            base_url: Some("http://host.docker.internal:9000".to_string()),
+            has_api_key: true,
+            has_custom_headers: true,
+            ..Default::default()
+        };
+
+        let env = legacy_llm_env_in(dir.path(), &llm, "proj").unwrap();
+
+        assert_eq!(env.auth_token.as_deref(), Some("sk-local"));
+        assert_eq!(env.custom_headers.as_deref(), Some("X-A: 1, X-B: 2"));
+    }
+
+    #[test]
+    fn the_direct_local_path_falls_back_to_the_dummy_token_when_the_key_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        SecretStore::open(dir.path())
+            .unwrap()
+            .write(&SecretName::local_llm_api_key("proj").unwrap(), "sk-local")
+            .unwrap();
+        std::fs::write(
+            dir.path().join("secrets/proj/local-llm.api_key.enc"),
+            "garbage\n",
+        )
+        .unwrap();
+        let llm = crate::config::LlmConfig {
+            provider: Some("local".to_string()),
+            model: Some("qwen3".to_string()),
+            base_url: Some("http://host.docker.internal:9000".to_string()),
+            has_api_key: true,
+            ..Default::default()
+        };
+
+        let env = legacy_llm_env_in(dir.path(), &llm, "proj").unwrap();
+
+        assert_eq!(env.auth_token.as_deref(), Some(NO_KEY_REQUIRED_TOKEN));
     }
 }

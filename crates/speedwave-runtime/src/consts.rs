@@ -51,12 +51,6 @@ pub const PORT_WORKER: u16 = 3000;
 /// mcp-os bind-mount token file (hub mounts `/secrets/os-auth-token:ro`).
 /// Dual-written by `mcp_os_process::spawn` so the container sees a token-only file.
 pub const MCP_OS_AUTH_TOKEN_FILE: &str = "mcp-os-auth-token";
-/// Legacy `mcp-os` port file. **Migration-only** — pre-lock.json builds (≤ 0.10)
-/// wrote this; `mcp_os_process::spawn` folds it into the lock then removes it.
-pub const MCP_OS_LEGACY_PORT_FILE: &str = "mcp-os-port";
-/// Legacy `mcp-os` PID file. **Migration-only** — see
-/// [`MCP_OS_LEGACY_PORT_FILE`].
-pub const MCP_OS_LEGACY_PID_FILE: &str = "mcp-os-pid";
 /// Single-file lock for the mcp-os singleton in `data_dir` — carries `{service,
 /// pid, port, authToken, transport}`; SSOT for compose port injection + watchdog.
 pub const MCP_OS_LOCK_FILE: &str = "mcp-os.lock.json";
@@ -118,6 +112,9 @@ pub(crate) const CLI_LOG_FILE: &str = "cli.log";
 pub const ENTRYPOINT_LOG_FILE: &str = ".speedwave-entrypoint.log";
 /// Path to the Claude Code binary inside the container.
 pub const CLAUDE_BINARY: &str = "/usr/local/bin/claude";
+/// Path inside the container to the wrapper that loads the claude secret files into the
+/// environment and then runs `env` with its arguments (`containers/speedwave-exec.sh`).
+pub const SPEEDWAVE_EXEC_WRAPPER: &str = "/usr/local/bin/speedwave-exec";
 /// Claude Code env switch that turns off background prefetches, telemetry and update checks.
 pub const CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV: &str =
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
@@ -1101,8 +1098,7 @@ pub const BUILT_IN_SERVICES: &[&str] = &[
     "mcp-context7",
 ];
 
-/// Built-in service IDs (logical names) — plugin install rejects these slugs.
-/// Hyphen→underscore normalization happens in both Rust and the hub TS.
+/// Built-in service IDs, which plugin install rejects as slugs.
 pub const BUILT_IN_SERVICE_IDS: &[&str] = &[
     "slack",
     "sharepoint",
@@ -1117,6 +1113,9 @@ pub const BUILT_IN_SERVICE_IDS: &[&str] = &[
     "oauth",
     "ide",
     "llm",
+    "pii",
+    "anthropic",
+    "local-llm",
 ];
 
 /// Env names plugins can't set via `extra_env` (Speedwave-reserved or hijack
@@ -3153,6 +3152,7 @@ mod tests {
         let proxy = include_str!("../../../containers/proxy/Cargo.toml");
         let pii_engine = include_str!("../../pii-engine/Cargo.toml");
         let access_policy = include_str!("../../access-policy/Cargo.toml");
+        let crypto = include_str!("../../speedwave-crypto/Cargo.toml");
 
         let root_clippy = lint_table(root, "[workspace.lints.clippy]");
         assert!(
@@ -3198,6 +3198,16 @@ mod tests {
             lint_table(root, "[workspace.lints.rust]"),
             lint_table(access_policy, "[lints.rust]"),
             "root [workspace.lints.rust] must equal access-policy [lints.rust]"
+        );
+        assert_eq!(
+            root_clippy,
+            lint_table(crypto, "[lints.clippy]"),
+            "root [workspace.lints.clippy] must equal speedwave-crypto [lints.clippy]"
+        );
+        assert_eq!(
+            lint_table(root, "[workspace.lints.rust]"),
+            lint_table(crypto, "[lints.rust]"),
+            "root [workspace.lints.rust] must equal speedwave-crypto [lints.rust]"
         );
     }
 
@@ -3370,47 +3380,6 @@ mod tests {
             engine_ts.contains(&format!("`{default_distro}-")),
             "engine.ts wslDistroName() must build '{default_distro}-<suffix>' for non-default \
              basenames; rename it there too"
-        );
-    }
-
-    #[test]
-    fn dirty_state_spec_service_token_path_matches_tokens_and_workers_shape() {
-        let tokens_src = include_str!("../../../crates/speedwave-runtime/src/compose/tokens.rs");
-        let marker = "let secrets_dir = data_dir.join(\"";
-        let after_marker = tokens_src
-            .find(marker)
-            .map(|i| &tokens_src[i + marker.len()..])
-            .expect("tokens.rs must build the secrets dir via data_dir.join(\"...\")");
-        let secrets_dir_name = &after_marker[..after_marker
-            .find('"')
-            .expect("secrets dir name must be a quoted literal")];
-
-        let workers_src = include_str!("../../../crates/speedwave-runtime/src/compose/workers.rs");
-        let marker = "{token_key}";
-        let after_marker = workers_src
-            .find(marker)
-            .map(|i| &workers_src[i + marker.len()..])
-            .expect("workers.rs must format the token filename using {token_key}");
-        let token_suffix = &after_marker[..after_marker
-            .find('"')
-            .expect("token filename suffix must be a quoted literal")];
-        assert!(
-            token_suffix.starts_with('-') && !token_suffix.is_empty(),
-            "token filename suffix must be a non-empty, hyphen-prefixed literal, \
-             got: {token_suffix:?}"
-        );
-
-        let spec_src = include_str!("../../../desktop/e2e/specs/19-dirty-state-self-heal.spec.ts");
-        assert!(
-            spec_src.contains(&format!("'{secrets_dir_name}'")),
-            "19-dirty-state-self-heal.spec.ts serviceTokenPath() must use the same \
-             '{secrets_dir_name}' directory name as tokens::init_secrets_dir_in; \
-             rename it there too"
-        );
-        assert!(
-            spec_src.contains(&format!("{token_suffix}`")),
-            "19-dirty-state-self-heal.spec.ts serviceTokenPath() must keep the '{token_suffix}' \
-             filename suffix from workers::ensure_worker_auth_token; rename it there too"
         );
     }
 

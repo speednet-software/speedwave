@@ -57,6 +57,7 @@ mod queue_cmd;
 mod reconcile;
 mod redmine_api_cmd;
 mod retry_cmd;
+mod secret_store_cmd;
 mod session_model;
 mod session_refresh;
 mod setup_wizard;
@@ -470,6 +471,10 @@ fn main() {
         }
     }));
 
+    let migrations = speedwave_migrations::run_all(speedwave_runtime::consts::data_dir());
+    let migration_notices =
+        secret_store_cmd::MigrationNotices::from_report(migrations.as_ref().ok());
+
     let setup_started = setup_wizard::SetupState::load().runtime_ready;
 
     if let Ok(exe) = std::env::current_exe() {
@@ -628,6 +633,7 @@ fn main() {
             }
         }))
         .manage(chat_sessions)
+        .manage(migration_notices)
         .manage(ide_bridge.clone())
         .manage(clipboard_bridge_slot.clone())
         .manage(plugin_bridges.clone())
@@ -642,14 +648,36 @@ fn main() {
         .setup(move |app| {
             log::set_max_level(log::LevelFilter::Trace);
             logging_cmd::init_bundle_identifier(app.config().identifier.clone());
-            if let Err(e) = speedwave_runtime::config::migrate_drop_log_level_in(
-                speedwave_runtime::consts::data_dir(),
-            ) {
-                log::warn!("config migration failed: {e:#}");
+            match &migrations {
+                Ok(report) if report.failures.is_empty() => {
+                    log::debug!("migrations: {report}");
+                    for message in &report.messages {
+                        log::info!("migration: {message}");
+                    }
+                }
+                Ok(report) => {
+                    log::warn!("migrations: {report}");
+                    for message in &report.messages {
+                        log::info!("migration: {message}");
+                    }
+                    for (name, reason) in &report.failures {
+                        log::warn!("migration {name} failed: {reason}");
+                    }
+                }
+                Err(e) => {
+                    log::error!("startup migrations failed: the migrations lock could not be taken");
+                    let body = format!(
+                        "Speedwave could not update its data directory.\n\n{e}\n\n\
+                         Close other Speedwave windows and start the app again."
+                    );
+                    show_audit_failure_dialog_and_exit(
+                        app.handle(),
+                        "Startup migrations failed",
+                        body,
+                    );
+                }
             }
-            if let Err(e) = speedwave_runtime::config::heal_llm_config_on_disk() {
-                log::warn!("LLM config heal failed: {e:#}");
-            }
+            secret_store_cmd::log_startup_state(speedwave_runtime::consts::data_dir());
 
             notifications::install(app.handle());
             keep_awake::install();
@@ -689,15 +717,6 @@ fn main() {
             }
 
             if setup_started {
-                let cleaned =
-                    speedwave_runtime::legacy_token_cleanup::run_legacy_token_cleanup_at_startup();
-                if cleaned > 0 {
-                    log::info!("legacy token cleanup sanitised {cleaned} project(s)");
-                }
-
-                let _ =
-                    speedwave_runtime::oauth_state_migration::run_oauth_state_migration_at_startup();
-
                 init_and_start_ide_bridge(&ide_bridge, app.handle());
 
                 crate::bridges::plugin_bridge_manager::init_and_start(
@@ -947,6 +966,8 @@ fn main() {
             containers_cmd::set_provider_model,
             containers_cmd::clear_active_llm_provider,
             containers_cmd::restart_llm_proxy,
+            secret_store_cmd::get_secret_store_status,
+            secret_store_cmd::reset_secret_store,
             access_cmd::get_access_settings,
             access_cmd::set_read_only_mode,
             access_cmd::get_integration_access,

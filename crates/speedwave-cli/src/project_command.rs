@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use speedwave_runtime::config::{self, SpeedwaveUserConfig};
 use speedwave_runtime::consts;
 use speedwave_runtime::runtime::{detect_runtime, LockedRuntime};
+use speedwave_runtime::secret_store::{secret_store_state, unreadable_integration_messages};
 use speedwave_runtime::session::CliSessionGuard;
 use speedwave_runtime::validation;
 
@@ -71,11 +72,26 @@ fn resolve_project(action: &CliAction, data_dir: &Path) -> anyhow::Result<Projec
     validation::validate_project_name(&name)?;
     let dir = project_dir(&user_config, &name)?;
     cli_logger::attach_file(&consts::cli_log_path_under(data_dir, &name));
+    ensure_secret_store_ready(data_dir, &name);
     Ok(ProjectContext {
         name,
         dir,
         user_config,
     })
+}
+
+fn ensure_secret_store_ready(data_dir: &Path, project: &str) {
+    if let Some(message) = secret_store_start_error(data_dir) {
+        err!("{message}");
+        std::process::exit(1);
+    }
+    for line in unreadable_integration_messages(data_dir, project) {
+        err!("{line}");
+    }
+}
+
+fn secret_store_start_error(data_dir: &Path) -> Option<String> {
+    secret_store_state(data_dir).refusal("Open Speedwave Desktop to continue.")
 }
 
 fn resolve_action_project(
@@ -306,6 +322,62 @@ mod tests {
             service_id: "svc".to_string(),
             project: project.to_string(),
         }
+    }
+
+    #[test]
+    fn an_empty_data_dir_passes_the_secret_store_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(secret_store_start_error(tmp.path()), None);
+    }
+
+    #[test]
+    fn a_working_secret_store_passes_the_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = speedwave_runtime::secret_store::SecretStore::open(tmp.path()).unwrap();
+        let name =
+            speedwave_runtime::secret_store::SecretName::integration("demo", "slack", "token")
+                .unwrap();
+        store.write(&name, "value").unwrap();
+        assert_eq!(secret_store_start_error(tmp.path()), None);
+    }
+
+    #[test]
+    fn ciphertext_without_a_key_refuses_to_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("secrets").join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("slack.token.enc"), "x").unwrap();
+        assert_eq!(
+            secret_store_start_error(tmp.path()).as_deref(),
+            Some("The secret store key is missing. Open Speedwave Desktop to continue.")
+        );
+        assert!(!tmp.path().join("secret-store.key").exists());
+    }
+
+    #[test]
+    fn a_malformed_key_file_refuses_to_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("secret-store.key"), "garbage").unwrap();
+        assert_eq!(
+            secret_store_start_error(tmp.path()).as_deref(),
+            Some("The secret store key file secret-store.key in the Speedwave data directory is damaged. Restore it from a backup, or remove it together with the encrypted secrets in the secrets directory.")
+        );
+    }
+
+    #[test]
+    fn unknown_entries_in_the_store_are_removed_and_do_not_refuse_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("secrets").join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("slack.token"), "PLAINTEXT-SENTINEL").unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        std::fs::write(tmp.path().join("secrets").join(".DS_Store"), "x").unwrap();
+
+        assert_eq!(secret_store_start_error(tmp.path()), None);
+
+        assert!(!dir.join("slack.token").exists());
+        assert!(!dir.join("notes.txt").exists());
+        assert!(!tmp.path().join("secrets").join(".DS_Store").exists());
     }
 
     #[test]

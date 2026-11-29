@@ -31,13 +31,6 @@ pub(super) fn gather(
     let (resolved, integrations) =
         config::resolve_project_config(&project.dir, &project.user_config, &project.name);
 
-    let cleaned = speedwave_runtime::legacy_token_cleanup::run_legacy_token_cleanup_at_startup();
-    if cleaned > 0 {
-        log::info!("legacy token cleanup sanitised {cleaned} project(s)");
-    }
-
-    let _ = speedwave_runtime::oauth_state_migration::run_oauth_state_migration_at_startup();
-
     let host_bridges = compose::host_bridges_from_disk();
 
     let project_dir = project.dir.to_string_lossy();
@@ -54,7 +47,7 @@ pub(super) fn gather(
         log::warn!("Failed to list installed plugins: {e}");
         Vec::new()
     });
-    let expected_paths = SecurityExpectedPaths::compute(&project.name, &project_dir)?
+    let expected_paths = SecurityExpectedPaths::compute(&project_dir)?
         .with_telemetry_locked(resolved.telemetry.any_locked);
 
     let prereq_violations = os_prereqs::check_os_prereqs();

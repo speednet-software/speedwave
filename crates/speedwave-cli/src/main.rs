@@ -1,6 +1,5 @@
 //! `speedwave` CLI: runs Claude Code in a hardened per-project container.
 
-use speedwave_runtime::config;
 use speedwave_runtime::consts;
 use speedwave_runtime::update_channel::{self, UpdateChannel};
 
@@ -98,11 +97,21 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(0);
     }
 
-    maybe_print_update_hint();
-
-    if let Err(e) = config::heal_llm_config_on_disk() {
-        log::warn!("llm config heal failed: {}", redact_err(&e));
+    match speedwave_migrations::run_all(consts::data_dir()) {
+        Ok(report) if report.failures.is_empty() => log::debug!("migrations: {report}"),
+        Ok(report) => {
+            log::warn!("migrations: {report}");
+            for (name, reason) in &report.failures {
+                err!("Warning: startup migration {name} did not finish: {reason}");
+            }
+        }
+        Err(e) => {
+            err!("Startup migrations failed: {}", redact_err(&e));
+            std::process::exit(1);
+        }
     }
+
+    maybe_print_update_hint();
 
     if command_needs(&action).plugin_audit {
         if let Err(failures) = speedwave_runtime::plugin::audit_all() {
@@ -530,18 +539,6 @@ mod tests {
     #[test]
     fn tag_is_newer_than_errors_on_unparsable_tag() {
         assert!(tag_is_newer_than("0.21.0", "not-a-tag").is_err());
-    }
-
-    #[test]
-    fn main_heals_llm_config_before_project_actions() {
-        let source = include_str!("main.rs");
-        let heal = source
-            .find("heal_llm_config_on_disk")
-            .expect("CLI must persist the LLM schema migration");
-        let audit = source
-            .find("plugin::audit_all")
-            .expect("plugin audit anchor");
-        assert!(heal < audit, "heal must run before project actions");
     }
 
     #[test]
