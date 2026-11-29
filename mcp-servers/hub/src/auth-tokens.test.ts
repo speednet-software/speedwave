@@ -13,13 +13,6 @@ vi.mock('fs', async (importOriginal) => {
   const actual = (await importOriginal()) as typeof import('fs');
   return {
     ...actual,
-    existsSync: (path: string) => {
-      if (typeof path === 'string' && path.startsWith('/secrets/')) {
-        const filename = path.replace('/secrets/', '');
-        return actual.existsSync(join(secretsDir, filename));
-      }
-      return actual.existsSync(path);
-    },
     readFileSync: (path: string, encoding: string) => {
       if (typeof path === 'string' && path.startsWith('/secrets/')) {
         const filename = path.replace('/secrets/', '');
