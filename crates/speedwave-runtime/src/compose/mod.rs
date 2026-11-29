@@ -4592,8 +4592,14 @@ services:
         let names: Vec<&str> = claude.files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["caller-token"]);
         assert_eq!(
-            payload_file_text(&payload, "claude", "secrets", SECRETS_PROJECT, "caller-token")
-                .as_deref(),
+            payload_file_text(
+                &payload,
+                "claude",
+                "secrets",
+                SECRETS_PROJECT,
+                "caller-token"
+            )
+            .as_deref(),
             Some(TEST_CALLER_TOKEN)
         );
         assert!(
