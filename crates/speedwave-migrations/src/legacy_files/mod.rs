@@ -61,7 +61,7 @@ const LEGACY_PATHS: &[LegacyPath] = &[
     },
     LegacyPath {
         pattern: "oauth/{project}/.bearer-map.json",
-        reason: "bearer map of the removed OAuth worker",
+        reason: "token map of the removed OAuth worker",
         added_in: ADDED_IN,
     },
     LegacyPath {
@@ -86,7 +86,7 @@ const LEGACY_PATHS: &[LegacyPath] = &[
     },
     LegacyPath {
         pattern: "secrets/{project}/{service}-auth-token",
-        reason: "worker bearer file, now derived from the install key",
+        reason: "worker auth token file, now derived from the install key",
         added_in: ADDED_IN,
     },
     LegacyPath {
@@ -325,6 +325,18 @@ mod tests {
             reason: "test",
             added_in: "v0",
         }]
+    }
+
+    #[test]
+    fn legacy_path_reasons_survive_the_log_sanitizer() {
+        for legacy in LEGACY_PATHS {
+            assert_eq!(
+                speedwave_runtime::log_sanitizer::sanitize(legacy.reason),
+                legacy.reason,
+                "the log sanitizer rewrites the reason of {}",
+                legacy.pattern
+            );
+        }
     }
 
     fn legacy_samples(data_dir: &Path) -> Vec<PathBuf> {
