@@ -449,15 +449,16 @@ pub enum SecurityRule {
     /// the `mcp-hub/policy` tmpfs slot, and not shadowed or repointed.
     #[strum(to_string = "HUB_POLICY_MOUNT")]
     #[strum(props(
-        description = "mcp-hub policy.json mount is present, :ro, and sourced from the policy dir"
+        description = "mcp-hub policy.json mount is present, :ro, and sourced from its policy slot"
     ))]
     HubPolicyMount,
 
-    /// Mirrors `HubPolicyMount` for the proxy service — same source, target,
-    /// mode, env pin, and hardening against nested/map-form/normalization dodges.
+    /// Mirrors `HubPolicyMount` for the proxy service: same target, mode, env pin,
+    /// and hardening against nested/map-form/normalization dodges, sourced from
+    /// the `proxy/policy` tmpfs slot.
     #[strum(to_string = "PROXY_POLICY_MOUNT")]
     #[strum(props(
-        description = "proxy policy.json mount is present, :ro, and sourced from the policy dir"
+        description = "proxy policy.json mount is present, :ro, and sourced from its policy slot"
     ))]
     ProxyPolicyMount,
 
@@ -3758,7 +3759,7 @@ mod tests {
         assert!(
             v.iter()
                 .any(|x| x.rule == SecurityRule::NoPolicyOrAuditMountClaude),
-            "mounting the policies parent dir (all projects' keys) must be a violation, got: {v:?}"
+            "mounting the policies parent dir (all projects' policies) must be a violation, got: {v:?}"
         );
     }
 
