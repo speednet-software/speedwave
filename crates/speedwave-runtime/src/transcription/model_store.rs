@@ -506,7 +506,7 @@ fn stream_to_path(
         return Err(ModelStoreError::Io(e));
     }
     drop(file);
-    Ok(hex_lower(&hasher.finalize()))
+    Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
 }
 
 /// Maps a `reqwest::Error` to our error type, surfacing a redirect-policy rejection specially
@@ -532,15 +532,6 @@ fn classify_reqwest_err(e: &reqwest::Error) -> ModelStoreError {
     } else {
         ModelStoreError::Http(e.to_string())
     }
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-    }
-    s
 }
 
 /// Recursively sums file sizes under `dir`. Returns 0 if `dir` doesn't exist.
@@ -596,7 +587,7 @@ mod tests {
     fn sha256_hex(b: &[u8]) -> String {
         let mut h = Sha256::new();
         h.update(b);
-        hex_lower(&h.finalize())
+        speedwave_crypto::hex_encode(&h.finalize())
     }
 
     #[test]
