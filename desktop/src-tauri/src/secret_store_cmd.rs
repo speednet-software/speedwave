@@ -3,7 +3,7 @@ use std::path::Path;
 use serde::Serialize;
 use speedwave_migrations::MigrationReport;
 use speedwave_runtime::config;
-use speedwave_runtime::secret_store::{
+use speedwave_secret_store::{
     discard_secrets_without_key, encrypted_integrations, secret_store_state, undiscardable_count,
     unreadable_integration_messages, SecretStoreState,
 };
@@ -184,7 +184,7 @@ fn active_project() -> Option<String> {
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::secret_store::{SecretName, SecretStore};
+    use speedwave_secret_store::{SecretName, SecretStore};
 
     fn seed_enc(root: &Path, project: &str, file: &str) -> std::path::PathBuf {
         let dir = root.join("secrets").join(project);

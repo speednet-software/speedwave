@@ -23,7 +23,9 @@ log = { workspace = true }
 regex = "1"
 speedwave-access-policy = { path = "../access-policy" }
 speedwave-crypto = { path = "../speedwave-crypto" }
+speedwave-fs = { path = "../speedwave-fs" }
 speedwave-pii-engine = { path = "../pii-engine" }
+speedwave-secret-store = { path = "../speedwave-secret-store" }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 ed25519-dalek = "3"
 sha2 = "0.11"
@@ -78,6 +80,7 @@ test-support = []
 mcp-os-bundle-e2e = []
 
 [dev-dependencies]
+speedwave-fs = { path = "../speedwave-fs", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 mockito = "1"
 serial_test = "4"

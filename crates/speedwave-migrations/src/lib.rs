@@ -6,7 +6,7 @@ mod secrets_at_rest;
 
 use std::path::Path;
 
-use speedwave_runtime::fs_perms::with_file_lock_in;
+use speedwave_fs::perms::with_file_lock_in;
 
 const LOCK_FILE: &str = "migrations.lock";
 

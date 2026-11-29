@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use speedwave_runtime::secret_store::{SecretName, SecretStore, SecretStoreError};
+use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore, SecretStoreError};
 
 use super::migrate;
 
@@ -34,14 +34,6 @@ fn stored(data_dir: &Path, name: &SecretName) -> Option<String> {
         .read(name)
         .unwrap()
         .map(|value| (*value).clone())
-}
-
-fn enc_exists(data_dir: &Path, name: &SecretName) -> bool {
-    data_dir
-        .join("secrets")
-        .join(name.project())
-        .join(name.file_name())
-        .is_file()
 }
 
 fn files_under(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -279,7 +271,10 @@ fn a_malformed_pii_key_fails_the_run_and_stays_in_place() {
         std::fs::read_to_string(dir.join("policies/alpha/key")).unwrap(),
         "SENTINEL-not-hex"
     );
-    assert!(!enc_exists(dir, &SecretName::pii_key("alpha").unwrap()));
+    assert!(!secret_exists_in(
+        dir,
+        &SecretName::pii_key("alpha").unwrap()
+    ));
     assert_eq!(
         stored(dir, &name("alpha", "gitlab", "token")).as_deref(),
         Some(GITLAB_TOKEN)
@@ -547,7 +542,7 @@ fn a_missing_install_key_beside_the_same_ciphertext_keeps_the_plaintext() {
         std::fs::read_to_string(tokens(dir, "alpha", "gitlab", "token")).unwrap(),
         GITLAB_TOKEN
     );
-    assert!(enc_exists(dir, &name("alpha", "gitlab", "token")));
+    assert!(secret_exists_in(dir, &name("alpha", "gitlab", "token")));
     assert!(!dir.join("secret-store.key").exists());
 }
 
@@ -678,7 +673,7 @@ fn run_all_runs_this_migration_before_legacy_files() {
     assert!(!dir.join("secrets/alpha/worker-auth-token").exists());
     assert!(!dir.join("proxy/alpha/caller-token").exists());
     assert!(!dir.join("oauth/alpha/slack.lock").exists());
-    assert!(enc_exists(dir, &name("alpha", "gitlab", "token")));
+    assert!(secret_exists_in(dir, &name("alpha", "gitlab", "token")));
     assert!(!tree_contains(dir, "SENTINEL"));
 }
 
@@ -719,11 +714,11 @@ fn the_superseded_sharepoint_refresh_token_file_is_not_carried_into_the_store() 
     migrate(dir, &mut Vec::new()).unwrap();
 
     assert!(tokens(dir, "alpha", "sharepoint", "refresh_token").is_file());
-    assert!(!enc_exists(
+    assert!(!secret_exists_in(
         dir,
         &name("alpha", "sharepoint", "refresh_token")
     ));
-    assert!(enc_exists(
+    assert!(secret_exists_in(
         dir,
         &name("alpha", "sharepoint", "access_token")
     ));

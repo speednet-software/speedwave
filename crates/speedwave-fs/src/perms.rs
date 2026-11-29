@@ -7,7 +7,8 @@ use std::path::Path;
 use anyhow::Context;
 use tempfile::NamedTempFile;
 
-pub(crate) const ATOMIC_WRITE_TEMP_PREFIX: &str = "write-";
+/// Name prefix of the temporary files of an atomic write.
+pub const ATOMIC_WRITE_TEMP_PREFIX: &str = "write-";
 
 /// Restrict file permissions to owner-only access: Unix `chmod 0o600`; Windows DACL with a single
 /// `GENERIC_ALL` ACE for the current user.
@@ -131,12 +132,13 @@ fn set_windows_acl_owner_only_in(path: &Path, dir_inheritable: bool) -> Result<(
     }
 }
 
-#[cfg(test)]
+/// Test fixture: removes all read access to `path`.
+#[cfg(any(test, feature = "test-support"))]
 #[expect(
     clippy::expect_used,
     reason = "test fixture: setup failure must panic, not be swallowed"
 )]
-pub(crate) fn make_unreadable_for_test(path: &Path) {
+pub fn make_unreadable_for_test(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -150,7 +152,7 @@ pub(crate) fn make_unreadable_for_test(path: &Path) {
     }
 }
 
-#[cfg(all(windows, test))]
+#[cfg(all(windows, any(test, feature = "test-support")))]
 #[expect(
     unsafe_code,
     reason = "Windows DACL FFI boundary; every block carries a SAFETY comment"
@@ -191,8 +193,9 @@ fn set_windows_acl_empty_for_test(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Flushes `file` to stable storage.
 #[cfg(unix)]
-pub(crate) fn fsync_file_durable(file: &std::fs::File) -> std::io::Result<()> {
+pub fn fsync_file_durable(file: &std::fs::File) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use rustix::io::Errno;
@@ -220,20 +223,23 @@ pub(crate) fn fsync_file_durable(file: &std::fs::File) -> std::io::Result<()> {
     }
 }
 
+/// Flushes `file` to stable storage.
 #[cfg(not(unix))]
-pub(crate) fn fsync_file_durable(_file: &std::fs::File) -> std::io::Result<()> {
+pub fn fsync_file_durable(_file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Best-effort flush of the directory entry of a file written into `dir`.
 #[cfg(unix)]
-pub(crate) fn fsync_parent_dir(dir: &Path) {
+pub fn fsync_parent_dir(dir: &Path) {
     if let Ok(handle) = std::fs::File::open(dir) {
         let _ = rustix::fs::fsync(&handle);
     }
 }
 
+/// Best-effort flush of the directory entry of a file written into `dir`.
 #[cfg(not(unix))]
-pub(crate) fn fsync_parent_dir(_dir: &Path) {}
+pub fn fsync_parent_dir(_dir: &Path) {}
 
 /// Writes `content` to `path` via write-then-atomic-rename, owner-only perms; destination never
 /// appears world-readable. Windows DACL failure returns `Err` (ADR-009); pre-existing dirs removed.
@@ -335,10 +341,8 @@ pub fn write_restricted_file_atomic(path: &Path, content: &str) -> anyhow::Resul
     Ok(())
 }
 
-pub(crate) fn write_restricted_file_atomic_if_changed(
-    path: &Path,
-    content: &str,
-) -> anyhow::Result<bool> {
+/// Atomically writes `content` unless the file already holds it; returns whether it wrote.
+pub fn write_restricted_file_atomic_if_changed(path: &Path, content: &str) -> anyhow::Result<bool> {
     if std::fs::read(path).is_ok_and(|current| current == content.as_bytes()) {
         return Ok(false);
     }
@@ -1032,7 +1036,7 @@ mod tests {
 
     #[test]
     fn fsync_precedes_persist_in_source() {
-        let src = include_str!("fs_perms.rs");
+        let src = include_str!("perms.rs");
         let body = src
             .split("fn write_restricted_file_synced(")
             .nth(1)

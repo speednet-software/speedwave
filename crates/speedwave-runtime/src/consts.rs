@@ -240,7 +240,7 @@ pub fn nerdctl_addr_hash() -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(CONTAINERD_ADDRESS.as_bytes());
-    let mut hex = crate::bundle::bytes_to_hex(&hasher.finalize());
+    let mut hex = speedwave_crypto::hex_encode(&hasher.finalize());
     hex.truncate(8);
     hex
 }

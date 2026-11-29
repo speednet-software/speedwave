@@ -2,20 +2,14 @@
 
 use crate::compose::container_user;
 use crate::consts;
-use crate::secret_store::{secret_exists_in, SecretName, SecretStore};
 use crate::signing;
 use serde::{Deserialize, Serialize};
+use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Slug validation: lowercase letters, digits, hyphens. Starts with letter. Max 64 chars.
-const SLUG_PATTERN: &str = r"^[a-z][a-z0-9-]{0,63}$";
-
-/// Public predicate version of [`validate_slug`], for callers wanting a `bool` rather than
-/// `Result<()>` (e.g. defense-in-depth checks in worker spec hooks).
-pub fn is_valid_slug(slug: &str) -> bool {
-    validate_slug(slug).is_ok()
-}
+pub use speedwave_fs::names::is_valid_slug;
+use speedwave_fs::names::validate_slug;
 
 /// Token-readiness verdict for a plugin. Test-only: Desktop computes readiness with
 /// `blocks_plugin_readiness` directly (`plugin_cmd.rs`); this crate only models it in tests.
@@ -630,10 +624,10 @@ pub fn write_settings_file_in(
     settings: &serde_json::Value,
 ) -> anyhow::Result<()> {
     let dir = token_dir_in(data_dir, project, service_id);
-    crate::fs_perms::ensure_owner_only_dir(&dir)?;
+    speedwave_fs::perms::ensure_owner_only_dir(&dir)?;
     let path = dir.join(consts::PLUGIN_SETTINGS_FILE);
     let body = serde_json::to_string_pretty(settings)? + "\n";
-    crate::fs_perms::write_restricted_file(&path, &body)?;
+    speedwave_fs::perms::write_restricted_file(&path, &body)?;
     Ok(())
 }
 
@@ -704,10 +698,10 @@ pub fn write_plugin_credentials_in(
     if !plain.is_empty() {
         let token_dir = token_dir_in(data_dir, project, service_id);
         for dir in token_dir.ancestors().take(3) {
-            crate::fs_perms::ensure_owner_only_dir(dir)?;
+            speedwave_fs::perms::ensure_owner_only_dir(dir)?;
         }
         for (key, value) in plain {
-            crate::fs_perms::write_restricted_file(&token_dir.join(key), value)?;
+            speedwave_fs::perms::write_restricted_file(&token_dir.join(key), value)?;
         }
     }
     if !seed.is_empty() {
@@ -841,7 +835,7 @@ fn read_plain_seed(
     slug: &str,
 ) -> anyhow::Result<HashMap<String, String>> {
     let path = oauth_seed_file_in(data_dir, project, slug);
-    match crate::fs_perms::read_regular_file_no_follow(&path) {
+    match speedwave_fs::perms::read_regular_file_no_follow(&path) {
         Ok(Some(text)) => serde_json::from_str(&text)
             .map_err(|_| anyhow::anyhow!("the OAuth seed of plugin '{slug}' is corrupt")),
         Ok(None) => Ok(HashMap::new()),
@@ -859,9 +853,9 @@ fn write_oauth_seed_in(
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("the OAuth seed has no parent directory"))?;
-    crate::fs_perms::ensure_owner_only_dir(parent)?;
+    speedwave_fs::perms::ensure_owner_only_dir(parent)?;
     let body = serde_json::to_string_pretty(seed)? + "\n";
-    crate::fs_perms::write_restricted_file(&path, &body)
+    speedwave_fs::perms::write_restricted_file(&path, &body)
 }
 
 /// Testable version: constructs `<base>/.speedwave/tokens/<project>/<service_id>/`
@@ -953,24 +947,6 @@ pub fn derive_worker_env(service_id: &str) -> String {
 /// Derives compose service name from service_id. E.g. "example-plugin" → "mcp-example-plugin"
 pub fn derive_compose_name(service_id: &str) -> String {
     format!("mcp-{}", service_id)
-}
-
-/// Validates a slug matches the required pattern.
-fn validate_slug(slug: &str) -> anyhow::Result<()> {
-    static SLUG_RE: std::sync::OnceLock<Result<regex::Regex, regex::Error>> =
-        std::sync::OnceLock::new();
-    let re = SLUG_RE
-        .get_or_init(|| regex::Regex::new(SLUG_PATTERN))
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("invalid SLUG_PATTERN regex: {e}"))?;
-    if !re.is_match(slug) {
-        anyhow::bail!(
-            "Invalid plugin slug '{}': must match {} (lowercase, starts with letter, max 64 chars)",
-            slug,
-            SLUG_PATTERN
-        );
-    }
-    Ok(())
 }
 
 fn check_speedwave_compat_against(
@@ -3096,28 +3072,6 @@ mod tests {
     }
 
     #[test]
-    fn test_slug_validation_valid() {
-        assert!(validate_slug("example-plugin").is_ok());
-        assert!(validate_slug("my-plugin").is_ok());
-        assert!(validate_slug("a").is_ok());
-        assert!(validate_slug("plugin123").is_ok());
-    }
-
-    #[test]
-    fn test_slug_validation_invalid() {
-        assert!(validate_slug("").is_err(), "empty");
-        assert!(validate_slug("UPPERCASE").is_err(), "uppercase");
-        assert!(validate_slug("123start").is_err(), "starts with digit");
-        assert!(validate_slug("-dash").is_err(), "starts with dash");
-        assert!(validate_slug("has space").is_err(), "has space");
-        assert!(validate_slug("has_underscore").is_err(), "has underscore");
-        assert!(
-            validate_slug(&"a".repeat(65)).is_err(),
-            "too long (65 chars)"
-        );
-    }
-
-    #[test]
     fn test_slug_not_in_built_in_service_ids() {
         for &sid in consts::BUILT_IN_SERVICE_IDS {
             let manifest = PluginManifest {
@@ -3929,7 +3883,11 @@ mod tests {
             .unwrap()
             .write(&name, "x")
             .unwrap();
-        let file = data_dir.join("secrets").join("proj").join(name.file_name());
+        let file = std::fs::read_dir(data_dir.join("secrets").join("proj"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "enc"))
+            .unwrap();
         std::fs::write(file, "garbage").unwrap();
         assert!(read_oauth_seed_in(data_dir, "proj", "svc", &fields).is_err());
         assert!(oauth_seed_keys_in(data_dir, "proj", "svc", &fields).contains("client_secret"));

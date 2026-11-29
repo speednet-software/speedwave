@@ -772,9 +772,8 @@ mod tests {
     const SENTINEL_RT: &str = "SENTINEL-997-slack-refresh";
 
     fn read_secret(data_dir: &Path, field: &str) -> Option<String> {
-        let name = speedwave_runtime::secret_store::SecretName::integration("proj", "slack", field)
-            .unwrap();
-        speedwave_runtime::secret_store::SecretStore::open(data_dir)
+        let name = speedwave_secret_store::SecretName::integration("proj", "slack", field).unwrap();
+        speedwave_secret_store::SecretStore::open(data_dir)
             .unwrap()
             .read(&name)
             .unwrap()

@@ -715,7 +715,7 @@ fn remove_credential_file_guarded(svc_dir: &std::path::Path, key: &str) -> Resul
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::secret_store::{secret_exists_in, SecretName, SecretStore};
+    use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
     const SENTINEL: &str = "SENTINEL-997-plugins";
 

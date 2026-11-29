@@ -140,7 +140,7 @@ pub(crate) fn collect_security_paths(
     }
 
     files.push(data_dir.join("bundle-state.json"));
-    files.push(data_dir.join(crate::secret_store::KEY_FILE));
+    files.push(data_dir.join(speedwave_secret_store::KEY_FILE));
     files.push(data_dir.join(consts::MCP_OS_LOCK_FILE));
 
     let secrets_dir = data_dir.join("secrets").join(project);

@@ -506,7 +506,7 @@ fn stream_to_path(
         return Err(ModelStoreError::Io(e));
     }
     drop(file);
-    Ok(hex_lower(&hasher.finalize()))
+    Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
 }
 
 /// Maps a `reqwest::Error` to our error type, surfacing a redirect-policy rejection specially
@@ -534,15 +534,6 @@ fn classify_reqwest_err(e: &reqwest::Error) -> ModelStoreError {
     }
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
-
 /// Recursively sums file sizes under `dir`. Returns 0 if `dir` doesn't exist.
 fn dir_size(dir: &Path) -> u64 {
     let mut total = 0u64;
@@ -562,14 +553,14 @@ fn dir_size(dir: &Path) -> u64 {
 
 /// Best-effort owner-only dir perms (Unix `chmod 0o700` / Windows DACL); logs, doesn't fail.
 fn restrict_dir_perms(dir: &Path) {
-    if let Err(e) = crate::fs_perms::set_owner_only_dir(dir) {
+    if let Err(e) = speedwave_fs::perms::set_owner_only_dir(dir) {
         log::warn!(target: "transcription::models", "failed to restrict perms on {}: {e}", dir.display());
     }
 }
 
 /// Best-effort owner-only file perms (Unix `chmod 0o600` / Windows DACL); logs, doesn't fail.
 fn restrict_file_perms(file: &Path) {
-    if let Err(e) = crate::fs_perms::set_owner_only(file) {
+    if let Err(e) = speedwave_fs::perms::set_owner_only(file) {
         log::warn!(target: "transcription::models", "failed to restrict perms on {}: {e}", file.display());
     }
 }
@@ -596,7 +587,7 @@ mod tests {
     fn sha256_hex(b: &[u8]) -> String {
         let mut h = Sha256::new();
         h.update(b);
-        hex_lower(&h.finalize())
+        speedwave_crypto::hex_encode(&h.finalize())
     }
 
     #[test]

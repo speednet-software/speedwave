@@ -6,6 +6,8 @@ members = [
     "crates/speedwave-migrations",
     "crates/access-policy",
     "crates/speedwave-crypto",
+    "crates/speedwave-fs",
+    "crates/speedwave-secret-store",
     "crates/pii-engine",
     "crates/pii-engine-wasm",
     "crates/pii-ner",

@@ -1059,9 +1059,9 @@ pub fn write_policy_config_in(
     policy: &ResolvedPiiPolicy,
 ) -> anyhow::Result<()> {
     let dir = policy_config_dir_in(data_dir, project);
-    crate::fs_perms::ensure_owner_only_dir(&dir)?;
+    speedwave_fs::perms::ensure_owner_only_dir(&dir)?;
     let content = serde_json::to_string_pretty(policy)?;
-    crate::fs_perms::write_restricted_file_atomic_if_changed(
+    speedwave_fs::perms::write_restricted_file_atomic_if_changed(
         &policy_config_path_in(data_dir, project),
         &content,
     )?;
@@ -1084,7 +1084,7 @@ pub(crate) fn policy_state_digest_in(data_dir: &Path, project: &str) -> String {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => hasher.update(b"\0access.json unreadable\0"),
     }
-    crate::bundle::bytes_to_hex(&hasher.finalize())
+    speedwave_crypto::hex_encode(&hasher.finalize())
 }
 
 #[cfg(test)]

@@ -2,7 +2,8 @@ use std::path::Path;
 
 use speedwave_runtime::consts;
 use speedwave_runtime::plugin::PluginManifest;
-use speedwave_runtime::secret_store::{builtin_secret_fields, SecretName};
+use speedwave_runtime::secret_store::builtin_secret_fields;
+use speedwave_secret_store::SecretName;
 
 use super::walk::Kind;
 use super::Run;

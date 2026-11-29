@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use speedwave_runtime::config::{self, SpeedwaveUserConfig};
 use speedwave_runtime::consts;
 use speedwave_runtime::runtime::{detect_runtime, LockedRuntime};
-use speedwave_runtime::secret_store::{secret_store_state, unreadable_integration_messages};
 use speedwave_runtime::session::CliSessionGuard;
 use speedwave_runtime::validation;
+use speedwave_secret_store::{secret_store_state, unreadable_integration_messages};
 
 use crate::cli_action::CliAction;
 use crate::cli_logger;
@@ -333,10 +333,9 @@ mod tests {
     #[test]
     fn a_working_secret_store_passes_the_check() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = speedwave_runtime::secret_store::SecretStore::open(tmp.path()).unwrap();
+        let store = speedwave_secret_store::SecretStore::open(tmp.path()).unwrap();
         let name =
-            speedwave_runtime::secret_store::SecretName::integration("demo", "slack", "token")
-                .unwrap();
+            speedwave_secret_store::SecretName::integration("demo", "slack", "token").unwrap();
         store.write(&name, "value").unwrap();
         assert_eq!(secret_store_start_error(tmp.path()), None);
     }

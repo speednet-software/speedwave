@@ -95,7 +95,7 @@ fn is_discardable(entry: &DirEntry) -> bool {
 )]
 mod tests {
     use super::*;
-    use crate::secret_store::SecretStore;
+    use crate::SecretStore;
 
     fn seed(root: &Path, project: &str, file: &str, content: &str) -> PathBuf {
         let dir = root.join("secrets").join(project);

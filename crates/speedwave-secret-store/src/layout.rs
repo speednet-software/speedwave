@@ -174,7 +174,7 @@ fn is_legacy_plaintext_file(name: &str) -> bool {
 
 fn is_live_atomic_write_temp(entry: &DirEntry, name: &str) -> bool {
     is_renamed_write_temp(name)
-        || (name.starts_with(crate::fs_perms::ATOMIC_WRITE_TEMP_PREFIX)
+        || (name.starts_with(speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX)
             && !is_older_than(entry, STALE_TEMP_AGE))
 }
 
@@ -550,7 +550,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = project_dir(tmp.path());
         let live = tempfile::NamedTempFile::with_prefix_in(
-            crate::fs_perms::ATOMIC_WRITE_TEMP_PREFIX,
+            speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX,
             &dir,
         )
         .unwrap();
@@ -569,7 +569,7 @@ mod tests {
         let dir = project_dir(tmp.path());
         let orphan = dir.join(format!(
             "{}orphan",
-            crate::fs_perms::ATOMIC_WRITE_TEMP_PREFIX
+            speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX
         ));
         std::fs::write(&orphan, "x").unwrap();
         let two_hours_ago = SystemTime::now() - Duration::from_secs(7200);

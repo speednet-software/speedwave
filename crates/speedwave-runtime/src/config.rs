@@ -238,9 +238,10 @@ impl LlmConfig {
     /// Sets each provider's `has_api_key` from the existence of its secret store entry.
     pub fn sync_has_api_key_from_disk_in(&mut self, data_dir: &Path, project: &str) {
         for entry in &mut self.providers {
-            if let Ok(name) = crate::secret_store::SecretName::llm_provider_key(project, &entry.id)
+            if let Ok(name) =
+                speedwave_secret_store::SecretName::llm_provider_key(project, &entry.id)
             {
-                entry.has_api_key = crate::secret_store::secret_exists_in(data_dir, &name);
+                entry.has_api_key = speedwave_secret_store::secret_exists_in(data_dir, &name);
             }
         }
     }
@@ -2028,8 +2029,8 @@ fn apply_repo_model_suggestion(llm: &mut LlmConfig, suggestion: Option<String>) 
 }
 
 fn anthropic_secret_exists_in(data_dir: &Path, project_name: &str) -> bool {
-    crate::secret_store::SecretName::anthropic_api_key(project_name)
-        .is_ok_and(|name| crate::secret_store::secret_exists_in(data_dir, &name))
+    speedwave_secret_store::SecretName::anthropic_api_key(project_name)
+        .is_ok_and(|name| speedwave_secret_store::secret_exists_in(data_dir, &name))
 }
 
 /// Provider names that route through a local LLM server. SSOT for the set;
@@ -2152,7 +2153,7 @@ pub fn save_user_config_to(config: &SpeedwaveUserConfig, path: &Path) -> anyhow:
         std::fs::create_dir_all(parent)?;
     }
     let content = serde_json::to_string_pretty(config)?;
-    crate::fs_perms::write_restricted_file_atomic(path, &content)
+    speedwave_fs::perms::write_restricted_file_atomic(path, &content)
 }
 
 /// Runs `f` holding an exclusive lock on `<data_dir>/config.lock` (serialises
@@ -2161,7 +2162,7 @@ pub fn with_config_lock_in<F, T>(data_dir: &std::path::Path, f: F) -> anyhow::Re
 where
     F: FnOnce() -> anyhow::Result<T>,
 {
-    crate::fs_perms::with_file_lock_in(&data_dir.join("config.lock"), f)
+    speedwave_fs::perms::with_file_lock_in(&data_dir.join("config.lock"), f)
 }
 
 /// Runs `f` holding an exclusive lock on `~/.speedwave/config.lock`.
@@ -4706,10 +4707,10 @@ mod tests {
             AnthropicEvidence::detect_in(dir.path(), "p"),
             AnthropicEvidence::Oauth
         );
-        crate::secret_store::SecretStore::open(dir.path())
+        speedwave_secret_store::SecretStore::open(dir.path())
             .unwrap()
             .write(
-                &crate::secret_store::SecretName::anthropic_api_key("p").unwrap(),
+                &speedwave_secret_store::SecretName::anthropic_api_key("p").unwrap(),
                 "k",
             )
             .unwrap();

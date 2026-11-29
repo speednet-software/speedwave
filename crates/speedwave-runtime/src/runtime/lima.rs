@@ -224,7 +224,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
         } else {
             std::fs::copy(&src_path, &dst_path)?;
             if let Ok(f) = std::fs::File::open(&dst_path) {
-                let _ = crate::fs_perms::fsync_file_durable(&f);
+                let _ = speedwave_fs::perms::fsync_file_durable(&f);
             }
         }
     }

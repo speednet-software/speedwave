@@ -411,7 +411,7 @@ impl TranscriptSession {
         let final_path = dir.join(TRANSCRIPT_JSON);
         let body = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        crate::fs_perms::write_restricted_file_atomic(&final_path, &body)
+        speedwave_fs::perms::write_restricted_file_atomic(&final_path, &body)
             .map_err(|e| std::io::Error::other(e.to_string()))
     }
 }

@@ -123,7 +123,7 @@ fn save_snapshot_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result
 
     let path = snapshot_path_in(data_dir, project);
     let json = serde_json::to_string_pretty(&snapshot)?;
-    crate::fs_perms::write_restricted_file_atomic(&path, &json)?;
+    speedwave_fs::perms::write_restricted_file_atomic(&path, &json)?;
     Ok(())
 }
 
@@ -178,7 +178,7 @@ pub fn save_snapshot(project: &str) -> anyhow::Result<()> {
 
     let path = snapshot_path(project)?;
     let json = serde_json::to_string_pretty(&snapshot)?;
-    crate::fs_perms::write_restricted_file_atomic(&path, &json)?;
+    speedwave_fs::perms::write_restricted_file_atomic(&path, &json)?;
 
     Ok(())
 }

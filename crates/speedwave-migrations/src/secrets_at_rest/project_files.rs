@@ -1,4 +1,4 @@
-use speedwave_runtime::secret_store::{secret_exists_in, SecretName};
+use speedwave_secret_store::{secret_exists_in, SecretName};
 
 use super::walk::{read_plain, Plain};
 use super::Run;

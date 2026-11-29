@@ -62,6 +62,10 @@ Does not protect against:
 
 Item 7 no longer holds for the caller token. The purpose `caller` and `proxy::caller_token_in` are gone: the token is 32 random bytes drawn when a project start recreates the Claude Code sessions, kept only in the tmpfs slots of `claude`, `mcp-hub` and the proxy `config` slot as the file `caller-token`, and read by the proxy and the hub on every request (amendment of 2026-11-27 in [ADR-106](ADR-106-git-push-from-the-container-through-the-proxy.md)). A derived token was the same for the life of the install key and anyone who read `secret-store.key` could compute it; a drawn token exists only in the VM until the next start. Worker bearers stay derived. `proxy/<project>/caller-token` stays in `LEGACY_PATHS`, and the secret env name list of the `generated` migration keeps `SPEEDWAVE_GIT_PROXY_AUTH` because compose files of older releases contain it.
 
+## Amendment (2026-11-29): the store is its own crate (SPEED-1062)
+
+The paths in this ADR that name `speedwave_runtime::secret_store` or `crates/speedwave-runtime/src/secret_store/` now point to `crates/speedwave-secret-store` (package `speedwave-secret-store`, imported as `speedwave_secret_store`); `fs_perms::...` is `speedwave_fs::perms::...` in `crates/speedwave-fs`. Only `builtin_secret_fields` and `is_builtin_secret_field` stay in `speedwave_runtime::secret_store`. Behaviour, format and file names are unchanged. See [ADR-117](ADR-117-secret-store-and-file-primitives-in-own-crates.md).
+
 ## Release note
 
 Text for the release notes:

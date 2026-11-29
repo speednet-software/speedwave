@@ -19,8 +19,31 @@ pub fn is_builtin_secret_field(service: &str, field: &str) -> bool {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test code: panics on setup failure are acceptable"
+)]
 mod tests {
     use super::*;
+    use speedwave_secret_store::SecretName;
+
+    #[test]
+    fn internal_store_services_are_reserved_against_plugin_slugs() {
+        let internal = [
+            SecretName::anthropic_api_key("demo").unwrap(),
+            SecretName::llm_provider_key("demo", "openai").unwrap(),
+            SecretName::local_llm_api_key("demo").unwrap(),
+            SecretName::local_llm_custom_headers("demo").unwrap(),
+            SecretName::pii_key("demo").unwrap(),
+        ];
+        for name in internal {
+            assert!(
+                consts::BUILT_IN_SERVICE_IDS.contains(&name.service()),
+                "{} is not reserved",
+                name.service()
+            );
+        }
+    }
 
     #[test]
     fn slack_keeps_both_tokens_in_the_store() {

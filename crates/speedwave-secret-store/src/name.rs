@@ -17,7 +17,7 @@ pub struct SecretName {
 impl SecretName {
     /// Builds a name for any integration secret after validating all three parts.
     pub fn integration(project: &str, service: &str, field: &str) -> anyhow::Result<Self> {
-        crate::validation::validate_project_name(project)?;
+        speedwave_fs::names::validate_project_name(project)?;
         if !is_valid_part(service, MAX_SERVICE_LEN, SERVICE_EXTRA) {
             anyhow::bail!("invalid secret service name");
         }
@@ -38,7 +38,7 @@ impl SecretName {
 
     /// The API key of one LLM provider; the provider id must be a valid plugin slug.
     pub fn llm_provider_key(project: &str, provider_id: &str) -> anyhow::Result<Self> {
-        if !crate::plugin::is_valid_slug(provider_id) {
+        if !speedwave_fs::names::is_valid_slug(provider_id) {
             anyhow::bail!("invalid LLM provider id");
         }
         Self::integration(project, "llm", &format!("{provider_id}_api_key"))
@@ -75,8 +75,7 @@ impl SecretName {
         Self::integration(project, service, field).ok()
     }
 
-    /// The project part.
-    pub fn project(&self) -> &str {
+    pub(crate) fn project(&self) -> &str {
         &self.project
     }
 
@@ -94,8 +93,7 @@ impl SecretName {
         self.service == "pii" && self.field == "key"
     }
 
-    /// The file name `<service>.<field>.enc`.
-    pub fn file_name(&self) -> String {
+    pub(crate) fn file_name(&self) -> String {
         format!("{}.{}{ENCRYPTED_SUFFIX}", self.service, self.field)
     }
 }
@@ -131,24 +129,6 @@ fn is_valid_part(value: &str, max_len: usize, extra: &[u8]) -> bool {
 )]
 mod tests {
     use super::*;
-
-    #[test]
-    fn internal_store_services_are_reserved_against_plugin_slugs() {
-        let internal = [
-            SecretName::anthropic_api_key("demo").unwrap(),
-            SecretName::llm_provider_key("demo", "openai").unwrap(),
-            SecretName::local_llm_api_key("demo").unwrap(),
-            SecretName::local_llm_custom_headers("demo").unwrap(),
-            SecretName::pii_key("demo").unwrap(),
-        ];
-        for name in internal {
-            assert!(
-                crate::consts::BUILT_IN_SERVICE_IDS.contains(&name.service()),
-                "{} is not reserved",
-                name.service()
-            );
-        }
-    }
 
     #[test]
     fn integration_accepts_valid_parts_and_exposes_them() {

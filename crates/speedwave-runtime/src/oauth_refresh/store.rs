@@ -7,8 +7,9 @@ use zeroize::Zeroizing;
 
 use super::provider::{ErrorCode, GrantType, RefreshResponse};
 use crate::oauth_persist::{write_oauth_state, OAuthStateParams};
-use crate::secret_store::{SecretName, SecretStore};
-use crate::{consts, fs_perms, plugin};
+use crate::{consts, plugin};
+use speedwave_fs::perms;
+use speedwave_secret_store::{SecretName, SecretStore};
 
 pub(super) const ACCESS_TOKEN_FILE: &str = "access_token";
 const CLIENT_SECRET_KEY: &str = "clientSecret";
@@ -137,7 +138,7 @@ fn is_state_file(path: &Path) -> bool {
     if path.file_name().and_then(|n| n.to_str()) == Some(consts::PER_PROJECT_LOCK_FILE) {
         return false;
     }
-    let Ok(Some(text)) = fs_perms::read_regular_file_no_follow(path) else {
+    let Ok(Some(text)) = perms::read_regular_file_no_follow(path) else {
         return true;
     };
     match serde_json::from_str::<serde_json::Value>(&text) {
@@ -147,8 +148,8 @@ fn is_state_file(path: &Path) -> bool {
 }
 
 pub(super) fn load(paths: &Paths) -> Result<Option<OAuthState>, ErrorCode> {
-    let Some(text) = fs_perms::read_regular_file_no_follow(&paths.state)
-        .map_err(|_| ErrorCode::MalformedState)?
+    let Some(text) =
+        perms::read_regular_file_no_follow(&paths.state).map_err(|_| ErrorCode::MalformedState)?
     else {
         return Ok(None);
     };

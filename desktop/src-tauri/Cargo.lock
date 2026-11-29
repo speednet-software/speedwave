@@ -8088,10 +8088,12 @@ dependencies = [
  "serde_with",
  "serial_test",
  "speedwave-access-policy",
+ "speedwave-fs",
  "speedwave-migrations",
  "speedwave-pii-engine",
  "speedwave-pii-ner",
  "speedwave-runtime",
+ "speedwave-secret-store",
  "speedwave-version",
  "tauri",
  "tauri-build",
@@ -8114,12 +8116,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-fs"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "fs2",
+ "log",
+ "regex",
+ "rustix",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "speedwave-migrations"
 version = "0.0.0"
 dependencies = [
  "log",
  "serde_json",
+ "speedwave-fs",
  "speedwave-runtime",
+ "speedwave-secret-store",
  "thiserror 2.0.21",
 ]
 
@@ -8179,7 +8196,9 @@ dependencies = [
  "shlex 2.0.1",
  "speedwave-access-policy",
  "speedwave-crypto",
+ "speedwave-fs",
  "speedwave-pii-engine",
+ "speedwave-secret-store",
  "speedwave-version",
  "strum",
  "strum_macros",
@@ -8195,6 +8214,20 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
  "zip 9.8.1",
+]
+
+[[package]]
+name = "speedwave-secret-store"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "log",
+ "rand 0.10.3",
+ "speedwave-crypto",
+ "speedwave-fs",
+ "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

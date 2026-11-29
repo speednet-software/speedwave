@@ -3,7 +3,7 @@
 
 use crate::http_util::read_body_limited;
 use crate::llm_cmd::{build_llm_probe_client_with_auth, strip_bearer_prefix};
-use speedwave_runtime::secret_store::{SecretName, SecretStore};
+use speedwave_secret_store::{SecretName, SecretStore};
 
 /// OpenRouter generation-cost endpoint — fixed host, never user input.
 const OPENROUTER_GENERATION_URL: &str = "https://openrouter.ai/api/v1/generation";

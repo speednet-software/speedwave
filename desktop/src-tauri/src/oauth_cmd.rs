@@ -363,7 +363,7 @@ pub fn cancel_sharepoint_oauth() {
 #[expect(clippy::unwrap_used, reason = "unwrap is fine in test assertions")]
 mod tests {
     use super::*;
-    use speedwave_runtime::secret_store::{SecretName, SecretStore};
+    use speedwave_secret_store::{SecretName, SecretStore};
 
     const SENTINEL_RT: &str = "SENTINEL-997-sharepoint-refresh";
     const SENTINEL_AT: &str = "SENTINEL-997-sharepoint-access";

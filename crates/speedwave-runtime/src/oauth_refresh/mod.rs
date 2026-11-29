@@ -250,10 +250,10 @@ mod tests {
         let path = crate::plugin::oauth_state_file_in(data_dir, "proj", service);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, json.to_string()).unwrap();
-        crate::secret_store::SecretStore::open(data_dir)
+        speedwave_secret_store::SecretStore::open(data_dir)
             .unwrap()
             .write(
-                &crate::secret_store::SecretName::oauth_refresh_token("proj", service).unwrap(),
+                &speedwave_secret_store::SecretName::oauth_refresh_token("proj", service).unwrap(),
                 "rt",
             )
             .unwrap();

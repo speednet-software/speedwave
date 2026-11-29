@@ -15,10 +15,10 @@ pub(crate) fn write_access_config_in(
     let path = access_config_path_in(data_dir, project);
     let content = speedwave_access_policy::to_access_file(access)
         .map_err(|e| anyhow::anyhow!("invalid access policy: {e}"))?;
-    crate::fs_perms::ensure_owner_only_dir(&crate::pii_policy::policy_config_dir_in(
+    speedwave_fs::perms::ensure_owner_only_dir(&crate::pii_policy::policy_config_dir_in(
         data_dir, project,
     ))?;
-    crate::fs_perms::write_restricted_file_atomic_if_changed(&path, &content)?;
+    speedwave_fs::perms::write_restricted_file_atomic_if_changed(&path, &content)?;
     Ok(())
 }
 
