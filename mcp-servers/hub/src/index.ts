@@ -23,8 +23,6 @@ import { initializeBridges } from './executor.js';
 
 import { initializeRegistry } from './tool-registry.js';
 
-import { loadAuthTokens } from './auth-tokens.js';
-
 import { loadAccess } from './access-config.js';
 import { createCallerAuth } from './caller-auth.js';
 import { OAUTH_COMPAT_PATH, createOAuthCompatHandler, OAuthCompatOptions } from './oauth-compat.js';
@@ -50,8 +48,6 @@ const HUB_RATE_LIMIT_WINDOW_MS = 60_000;
 async function main() {
   console.log(`${ts()} 🚀 Starting Speedwave Code Executor MCP Server...`);
   console.log(`${ts()} 📊 Token reduction: 44 tools → 2 meta-tools (97.6% reduction)`);
-
-  loadAuthTokens();
 
   loadPolicy();
 
