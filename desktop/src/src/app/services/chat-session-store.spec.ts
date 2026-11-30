@@ -34,6 +34,7 @@ import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-ta
 import { createDeferred, type Deferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
 import type {
+  ChatInput,
   ChatMessage,
   ConversationTranscript,
   MessageBlock,
@@ -1728,11 +1729,11 @@ describe('ChatSessionStore', () => {
       expect(store.messagesFromState().some((m) => m.role === 'user')).toBe(false);
     });
 
-    const withAttachment = {
+    const withAttachment: ChatInput = {
       text: 'look at this',
       attachments: [
         {
-          kind: 'image' as const,
+          kind: 'image',
           filename: 'a.png',
           mediaType: 'image/png',
           containerPath: '/workspace/.speedwave/pastes/a.png',

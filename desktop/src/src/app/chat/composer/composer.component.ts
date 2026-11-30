@@ -600,8 +600,9 @@ export class ComposerComponent implements AfterViewInit {
       if (attachments.length > 0) return;
       this.queueRequested.emit(payload);
     } else {
+      const holdsDraft = this.holdsDraftOnSend()(attachments.length);
       this.submitted.emit({ payload, displayText: text, attachments });
-      if (this.holdsDraftOnSend()(attachments.length)) return;
+      if (holdsDraft) return;
     }
     this.text.reset('');
     this.restoreAutoSize();

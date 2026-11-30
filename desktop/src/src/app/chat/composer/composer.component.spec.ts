@@ -309,6 +309,22 @@ describe('ComposerComponent', () => {
       expect(component.attachmentDraft().records()).toHaveLength(1);
     });
 
+    it('keeps the draft when the predicate flips to false during the emit', async () => {
+      let holds = true;
+      fixture.componentRef.setInput('holdsDraftOnSend', (n: number) => holds && n > 0);
+      component.submitted.subscribe(() => {
+        holds = false;
+      });
+      component.text.setValue('with a picture');
+      await attachImage();
+      fixture.detectChanges();
+
+      component.submit();
+
+      expect(component.text.value).toBe('with a picture');
+      expect(component.attachmentDraft().records()).toHaveLength(1);
+    });
+
     it('clears a text-only draft after a submit that resumes the session', () => {
       fixture.componentRef.setInput('holdsDraftOnSend', (n: number) => n > 0);
       component.text.setValue('only text');
