@@ -1,5 +1,5 @@
 /**
- * Atomic owner-only write for OAuth secrets (mirrors Rust `crate::fs_perms::write_restricted_file`); parent dir must
+ * Atomic owner-only write for OAuth secrets (mirrors Rust `speedwave_fs::perms::write_restricted_file`); parent dir must
  * already be owner-only (0o700 POSIX / ACL Windows) — refuses a world-readable POSIX parent. Writes via tmp+chmod+fsync+rename.
  */
 import * as fs from 'node:fs/promises';

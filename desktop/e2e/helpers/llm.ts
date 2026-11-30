@@ -1,5 +1,5 @@
 import { RESTART_WAIT_MS, confirmRestartAndWait, requestBackendRestart } from './shell';
-import { waitForReadySession } from './spawn-args';
+import { activeTabId, chatSpawn, waitForReadySession } from './spawn-args';
 import { invokeOr } from './tauri-invoke';
 
 function requireEnv(name: string): string {
@@ -538,13 +538,11 @@ export async function resumeNewestConversation(): Promise<void> {
 }
 
 export async function startNewConversation(): Promise<void> {
-  const headerPlus = await $('[data-testid="chat-header-new"]');
-  if (await headerPlus.isExisting()) {
-    await headerPlus.click();
-    return;
-  }
+  const tabId = await activeTabId();
+  const mark = tabId === null ? null : await chatSpawn(tabId);
   await browser.keys([process.platform === 'darwin' ? 'Meta' : 'Control', 'r']);
   const confirm = await $('[data-testid="restart-confirm-restart"]');
   await confirm.waitForExist({ timeout: 2_000 }).catch(() => undefined);
   if (await confirm.isExisting()) await confirm.click();
+  await waitForReadySession(mark);
 }

@@ -251,9 +251,6 @@ impl Default for ResolvedPiiPolicy {
     }
 }
 
-/// Fail-closed fallback (every library rule tokenized, no additive rules or
-/// keywords): both `Default` and the empty-effective-set resolution, kept
-/// panic-free so it can back `Default`.
 fn safe_default_policy() -> ResolvedPiiPolicy {
     let rules = rule_library()
         .map(|lib| {
@@ -278,53 +275,19 @@ fn safe_default_policy() -> ResolvedPiiPolicy {
     }
 }
 
-/// The beta-off no-op policy: nothing tokenized or logged, no rules, no
-/// keywords — the proxy and hub engines compile it to zero rules.
-pub fn disabled_policy() -> ResolvedPiiPolicy {
-    ResolvedPiiPolicy {
-        version: 3,
-        source: ResolvedPiiPolicySource::default(),
-        rules: Vec::new(),
-        keywords: Vec::new(),
-    }
+/// Resolves the detector switch: the user opt-in.
+pub fn resolve_pii_ner(user: Option<&crate::config::PiiPolicyUserConfig>) -> bool {
+    user.and_then(|u| u.pii_ner_enabled).unwrap_or(false)
 }
 
-/// PII tokenization is beta-gated (ADR-058); MDM-forced policies apply
-/// regardless of the toggle — an org policy must never silently vanish.
-pub fn pii_feature_enabled(
-    beta_enabled: bool,
-    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
-) -> bool {
-    beta_enabled || managed.is_some_and(|m| !m.forced_policies.is_empty())
-}
-
-/// Resolves the detector switch: the user opt-in, under the PII feature gate.
-pub fn resolve_pii_ner(
-    beta_enabled: bool,
-    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
-    user: Option<&crate::config::PiiPolicyUserConfig>,
-) -> bool {
-    pii_feature_enabled(beta_enabled, managed)
-        && user.and_then(|u| u.pii_ner_enabled).unwrap_or(false)
-}
-
-/// Resolved detector switch for one project, read from the on-disk layers.
+/// Resolved detector switch for one project, read from the user config.
 pub fn pii_ner_enabled_for_project(project: &str) -> bool {
     let user_config = crate::config::load_user_config().unwrap_or_default();
     resolve_pii_ner(
-        user_config.beta_enabled(),
-        managed_pii_policy_from_disk().as_ref(),
         user_config
             .find_project(project)
             .and_then(|p| p.policy.as_ref()),
     )
-}
-
-fn managed_pii_policy_from_disk() -> Option<crate::config::ManagedPiiPolicyConfig> {
-    crate::managed_config::load_managed_config()
-        .ok()
-        .flatten()
-        .and_then(|m| m.pii_policy)
 }
 
 /// Save-time gate, a superset of the TS load lint so a saved rule never gets silently dropped
@@ -895,7 +858,7 @@ pub fn resolve_pii_policy(
     }
 
     if effective.is_empty() {
-        return Ok(safe_default_policy());
+        return Ok(empty_policy());
     }
 
     let mut seen_custom_ids = HashSet::new();
@@ -1045,6 +1008,15 @@ pub fn resolve_pii_policy(
     })
 }
 
+fn empty_policy() -> ResolvedPiiPolicy {
+    ResolvedPiiPolicy {
+        version: 3,
+        source: ResolvedPiiPolicySource::default(),
+        rules: Vec::new(),
+        keywords: Vec::new(),
+    }
+}
+
 /// True when MDM is implicated in a `resolve_pii_policy` failure: present AND
 /// the same user config resolves cleanly without it (mirrors telemetry's helper).
 fn pii_policy_error_implicates_mdm(
@@ -1064,10 +1036,6 @@ pub fn check_pii_policy_at_boot() -> Result<(), String> {
     let managed = crate::managed_config::load_managed_config()
         .map_err(|e| e.to_string())?
         .and_then(|m| m.pii_policy);
-
-    if !pii_feature_enabled(user_config.beta_enabled(), managed.as_ref()) {
-        return Ok(());
-    }
 
     if let Err(e) = resolve_pii_policy(policy, managed.as_ref()) {
         if pii_policy_error_implicates_mdm(policy, managed.as_ref()) {
@@ -1090,18 +1058,16 @@ pub fn policy_config_path_in(data_dir: &Path, project: &str) -> PathBuf {
     policy_config_dir_in(data_dir, project).join("policy.json")
 }
 
-/// Writes the resolved PII policy as `policy.json`, mounted `:ro` into mcp-hub.
-/// Dir owner-only (0o700 / DACL), file 0o600 via fs_perms atomic write (mirrors
-/// `claude_managed.rs::write_managed_settings`).
+/// Writes the resolved PII policy as `policy.json`.
 pub fn write_policy_config_in(
     data_dir: &Path,
     project: &str,
     policy: &ResolvedPiiPolicy,
 ) -> anyhow::Result<()> {
     let dir = policy_config_dir_in(data_dir, project);
-    crate::fs_perms::ensure_owner_only_dir(&dir)?;
+    speedwave_fs::perms::ensure_owner_only_dir(&dir)?;
     let content = serde_json::to_string_pretty(policy)?;
-    crate::fs_perms::write_restricted_file_atomic_if_changed(
+    speedwave_fs::perms::write_restricted_file_atomic_if_changed(
         &policy_config_path_in(data_dir, project),
         &content,
     )?;
@@ -1124,7 +1090,7 @@ pub(crate) fn policy_state_digest_in(data_dir: &Path, project: &str) -> String {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => hasher.update(b"\0access.json unreadable\0"),
     }
-    crate::bundle::bytes_to_hex(&hasher.finalize())
+    speedwave_crypto::hex_encode(&hasher.finalize())
 }
 
 #[cfg(test)]
@@ -1254,7 +1220,6 @@ mod tests {
         let strict = templates.iter().find(|t| t.id == "strict").unwrap();
         assert_eq!(strict.categories, all_on_categories());
         let default = ResolvedPiiPolicy::default();
-        assert_eq!(resolve_pii_policy(None, None).unwrap(), default);
         let strict_resolved = resolve_pii_policy(
             Some(&PiiPolicyUserConfig {
                 policies: vec!["strict".to_string()],
@@ -1352,10 +1317,11 @@ keywords: []
     }
 
     #[test]
-    fn resolve_with_no_user_and_no_managed_is_safe_default() {
+    fn resolve_with_no_user_and_no_managed_is_the_empty_policy() {
         let resolved = resolve_pii_policy(None, None).unwrap();
-        assert_eq!(resolved.rules.len(), 7);
-        assert!(resolved.rules.iter().all(|r| r.tokenize && !r.log));
+        assert_eq!(resolved.version, 3);
+        assert!(resolved.rules.is_empty());
+        assert!(resolved.keywords.is_empty());
         assert_eq!(
             resolved.source,
             ResolvedPiiPolicySource {
@@ -1363,42 +1329,56 @@ keywords: []
                 forced: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn the_empty_policy_compiles_to_engine_noop() {
+        let resolved = resolve_pii_policy(None, None).unwrap();
+        let compiled =
+            speedwave_pii_engine::compile_policy_v3(&serde_json::to_string(&resolved).unwrap())
+                .expect("empty policy must be a valid v3 document for the engine");
+        assert!(compiled.keywords().is_empty());
+        assert!(compiled.rules().is_empty());
+    }
+
+    #[test]
+    fn user_config_without_policies_resolves_the_empty_policy() {
+        let user = PiiPolicyUserConfig {
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        };
+        let resolved =
+            resolve_pii_policy(Some(&user), Some(&ManagedPiiPolicyConfig::default())).unwrap();
+        assert!(resolved.rules.is_empty());
         assert!(resolved.keywords.is_empty());
     }
 
     #[test]
-    fn disabled_policy_compiles_to_engine_noop() {
-        let policy = disabled_policy();
-        assert!(policy.rules.is_empty());
-        assert!(policy.keywords.is_empty());
-        let compiled =
-            speedwave_pii_engine::compile_policy_v3(&serde_json::to_string(&policy).unwrap())
-                .expect("the beta-off policy must be a valid v3 document");
-        assert!(compiled.rules().is_empty(), "no rules");
-        assert!(compiled.keywords().is_empty(), "no keywords");
-    }
-
-    #[test]
-    fn pii_feature_enabled_gates_on_beta_or_mdm_forced() {
-        let forced = ManagedPiiPolicyConfig {
+    fn forced_policy_without_user_policies_enables_its_rules() {
+        let managed = ManagedPiiPolicyConfig {
             forced_policies: vec!["gdpr-art32".to_string()],
         };
-        let empty = ManagedPiiPolicyConfig::default();
-        assert!(pii_feature_enabled(true, None));
-        assert!(pii_feature_enabled(true, Some(&forced)));
-        assert!(
-            pii_feature_enabled(false, Some(&forced)),
-            "MDM-forced policies must apply with beta off"
-        );
-        assert!(!pii_feature_enabled(false, None));
-        assert!(
-            !pii_feature_enabled(false, Some(&empty)),
-            "a managed file forcing nothing must not enable the feature"
+        let resolved = resolve_pii_policy(None, Some(&managed)).unwrap();
+        assert!(resolved.rules.iter().any(|r| r.id == "NIP" && r.tokenize));
+        assert_eq!(
+            resolved.source,
+            ResolvedPiiPolicySource {
+                policies: vec!["gdpr-art32".to_string()],
+                forced: vec!["gdpr-art32".to_string()],
+            }
         );
     }
 
     #[test]
-    fn resolve_pii_ner_follows_the_user_opt_in_under_the_feature_gate() {
+    fn default_policy_tokenizes_every_library_rule() {
+        let default = ResolvedPiiPolicy::default();
+        assert_eq!(default.rules.len(), rule_library().unwrap().len());
+        assert!(default.rules.iter().all(|r| r.tokenize && !r.log));
+        assert!(default.keywords.is_empty());
+    }
+
+    #[test]
+    fn resolve_pii_ner_follows_the_user_opt_in() {
         let user_on = PiiPolicyUserConfig {
             pii_ner_enabled: Some(true),
             ..Default::default()
@@ -1408,29 +1388,11 @@ keywords: []
             ..Default::default()
         };
         let unset = PiiPolicyUserConfig::default();
-        let forced = ManagedPiiPolicyConfig {
-            forced_policies: vec!["gdpr-art32".to_string()],
-        };
 
-        assert!(resolve_pii_ner(true, None, Some(&user_on)));
-        assert!(!resolve_pii_ner(true, None, Some(&user_off)));
-        assert!(
-            !resolve_pii_ner(true, None, Some(&unset)),
-            "an absent switch is off"
-        );
-        assert!(!resolve_pii_ner(true, None, None));
-        assert!(
-            !resolve_pii_ner(false, None, Some(&user_on)),
-            "the PII feature gate wins over the user opt-in"
-        );
-        assert!(
-            resolve_pii_ner(false, Some(&forced), Some(&user_on)),
-            "MDM-forced policies open the gate for the user opt-in with beta off"
-        );
-        assert!(
-            !resolve_pii_ner(false, Some(&forced), None),
-            "MDM-forced policies never turn the detector on by themselves"
-        );
+        assert!(resolve_pii_ner(Some(&user_on)));
+        assert!(!resolve_pii_ner(Some(&user_off)));
+        assert!(!resolve_pii_ner(Some(&unset)), "an absent switch is off");
+        assert!(!resolve_pii_ner(None));
     }
 
     #[test]

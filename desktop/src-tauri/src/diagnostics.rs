@@ -123,7 +123,7 @@ pub(crate) fn build_diagnostics_zip(
     ];
     for (maybe_path, key) in single_files {
         if let Some(path) = maybe_path {
-            match speedwave_runtime::fs_perms::read_regular_file_no_follow(path) {
+            match speedwave_fs::perms::read_regular_file_no_follow(path) {
                 Ok(Some(content)) => {
                     let content = within_window(key, &content, since)?;
                     write_sanitized_entry(&mut zip, options, zip_entry(key), &content)?;
@@ -741,6 +741,41 @@ mod tests {
         assert!(
             !content.contains("xoxp-slack-token"),
             "Slack token should be redacted in compose.yml: {content}"
+        );
+    }
+
+    #[test]
+    fn diagnostics_zip_never_includes_the_secret_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("diag-secret-store.zip");
+
+        let log_dir = tmp.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(
+            log_dir.join("app.log"),
+            "2026-11-13T11:00:00.000+00:00 normal log\n",
+        )
+        .unwrap();
+        std::fs::write(log_dir.join("slack.token.enc"), "STORE-SENTINEL-sealed").unwrap();
+        std::fs::write(log_dir.join("secret-store.key"), "STORE-SENTINEL-key").unwrap();
+        let secrets_dir = tmp.path().join("secrets").join("proj");
+        std::fs::create_dir_all(&secrets_dir).unwrap();
+        std::fs::write(secrets_dir.join("slack.token.enc"), "STORE-SENTINEL-sealed").unwrap();
+
+        let mut input = empty_input();
+        input.log_dir = Some(log_dir);
+        build_zip(&zip_path, &input).unwrap();
+
+        let names = zip_entry_names(&zip_path);
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.contains("secret") || n.ends_with(".enc") || n.ends_with(".key")),
+            "ZIP must never contain secret store entries: {names:?}"
+        );
+        assert!(
+            !all_entries_text(&zip_path).contains("STORE-SENTINEL"),
+            "ZIP must never carry secret store content"
         );
     }
 

@@ -90,7 +90,7 @@ This is distro-internal config — distinct from the host `%USERPROFILE%\.wslcon
 
 The `CLAUDE_CODE_OAUTH_TOKEN` env-var injection path was considered (an earlier draft of this ADR described it) but **rejected**: it requires Speedwave to capture the token from `claude setup-token` stdout, which is a brittle parser dependency on Anthropic's CLI output format. The `claude /login` path requires zero token handling on the Speedwave side — Anthropic owns the entire credential lifecycle. `SecurityCheck::check_no_tokens_in_claude` keeps `CLAUDE_CODE_OAUTH_TOKEN` on its env-var allowlist anyway: a user can still set it via shell environment for CI scenarios, and the allowlist guards against future regressions if we ever revisit injection.
 
-The legacy API-key path (`ANTHROPIC_API_KEY` injected from `~/.speedwave/secrets/<project>/anthropic_api_key`) remains untouched for users who set their key via Settings → Authentication → API key.
+The legacy API-key path (`ANTHROPIC_API_KEY` injected from `~/.speedwave/secrets/<project>/anthropic_api_key`) remains untouched for users who set their key via Settings → Authentication → API key.  *Amended by [ADR-116](ADR-116-secret-store.md) (2026-11-24): the API key is the encrypted secret `anthropic.api_key.enc` in `secrets/<project>/`, not a plaintext file.*
 
 ## Alternatives Considered
 
@@ -176,7 +176,7 @@ Implementation: `containers/osc52-copy.sh`, `containers/Containerfile.claude`
 
 ## Implementation
 
-- `crates/speedwave-cli/src/main.rs` — `CliAction::Login`/`CliAction::Logout` dispatch
+- `crates/speedwave-cli/src/commands/login.rs`, `crates/speedwave-cli/src/commands/logout.rs` — `CliAction::Login`/`CliAction::Logout` handlers
 - `crates/speedwave-runtime/src/claude_home.rs` — `claude_home_dir()` (compose mount + CLI) and `remove_claude_credentials()` (logout); SSOT for the per-project claude-home path layout
 - `crates/speedwave-runtime/src/consts.rs` — `CLAUDE_HOME_SUBDIR` constant
 - `containers/entrypoint.sh` — pre-creates `~/.claude.json`

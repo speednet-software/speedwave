@@ -1,4 +1,5 @@
 use speedwave_runtime::config;
+use speedwave_secret_store::{SecretName, SecretStore};
 
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
 use crate::setup_wizard;
@@ -174,9 +175,7 @@ fn record_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
         .unwrap_or_default();
     if !entries.iter().any(|e| e == project) {
         entries.push(project.to_string());
-        if let Err(e) =
-            speedwave_runtime::fs_perms::write_shared_file_atomic(&path, &entries.join("\n"))
-        {
+        if let Err(e) = speedwave_fs::perms::write_shared_file_atomic(&path, &entries.join("\n")) {
             log::warn!("failed to record teardown intent for '{project}': {e}");
         }
     }
@@ -192,7 +191,7 @@ fn clear_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
     let result = if entries.is_empty() {
         std::fs::remove_file(&path).map_err(anyhow::Error::from)
     } else {
-        speedwave_runtime::fs_perms::write_shared_file_atomic(&path, &entries.join("\n"))
+        speedwave_fs::perms::write_shared_file_atomic(&path, &entries.join("\n"))
     };
     if let Err(e) = result {
         log::warn!("failed to clear teardown intent for '{project}': {e}");
@@ -206,10 +205,7 @@ pub(crate) fn crashed_teardown_intents() -> Vec<String> {
 }
 
 fn crashed_teardown_intents_in(data_dir: &std::path::Path) -> Vec<String> {
-    speedwave_runtime::fs_perms::sweep_stale_atomic_write_temp_files(
-        data_dir,
-        STALE_ATOMIC_WRITE_TEMP_AGE,
-    );
+    speedwave_fs::perms::sweep_stale_atomic_write_temp_files(data_dir, STALE_ATOMIC_WRITE_TEMP_AGE);
     let path = teardown_intents_path_in(data_dir);
     std::fs::read_to_string(&path)
         .map(|c| c.lines().map(str::to_string).collect())
@@ -307,6 +303,7 @@ pub(crate) fn project_llm_is_unconfigured_in(
 }
 
 pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
+    crate::secret_store_cmd::ensure_ready_for_start()?;
     crate::pii_ner_service::start_if_active_wants();
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
     let project_dir = user_config
@@ -333,10 +330,9 @@ pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
         log::warn!("Failed to list installed plugins: {e}");
         Vec::new()
     });
-    let expected_paths =
-        speedwave_runtime::compose::SecurityExpectedPaths::compute(project, &project_dir)
-            .map_err(|e| e.to_string())?
-            .with_telemetry_locked(resolved.telemetry.any_locked);
+    let expected_paths = speedwave_runtime::compose::SecurityExpectedPaths::compute(&project_dir)
+        .map_err(|e| e.to_string())?
+        .with_telemetry_locked(resolved.telemetry.any_locked);
     let prereq_violations = speedwave_runtime::os_prereqs::check_os_prereqs();
     if !prereq_violations.is_empty() {
         return Err(format!(
@@ -659,6 +655,7 @@ pub async fn start_containers(
     crate::session_refresh::start_sync(app.clone());
 
     tokio::task::spawn_blocking(move || {
+        crate::secret_store_cmd::ensure_ready_for_start()?;
         ensure_images_ready()?;
         check_project(&project)?;
         crate::pii_ner_service::sync_with_active_project();
@@ -676,14 +673,11 @@ pub async fn start_containers(
         })
     })
     .await
-    .map_err(|e| e.to_string())??;
-
-    crate::tray::refresh_tray_menu(&app);
-    Ok(())
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn defer_container_start(project: String, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn defer_container_start(project: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         check_project(&project)?;
         setup_wizard::defer_container_start(&project).map_err(|e| {
@@ -692,10 +686,7 @@ pub async fn defer_container_start(project: String, app: tauri::AppHandle) -> Re
         })
     })
     .await
-    .map_err(|e| e.to_string())??;
-
-    crate::tray::refresh_tray_menu(&app);
-    Ok(())
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1209,11 +1200,7 @@ fn get_security_policy_in(
         .and_then(|m| m.pii_policy);
     let resolved =
         speedwave_runtime::pii_policy::resolve_pii_policy(policy.as_ref(), managed.as_ref())?;
-    let pii_ner_enabled = speedwave_runtime::pii_policy::resolve_pii_ner(
-        user_config.beta_enabled(),
-        managed.as_ref(),
-        policy.as_ref(),
-    );
+    let pii_ner_enabled = speedwave_runtime::pii_policy::resolve_pii_ner(policy.as_ref());
     Ok(build_security_policy_response(
         &resolved,
         policy.as_ref(),
@@ -1981,17 +1968,33 @@ fn ensure_saving_for_active_project(active: &str, expected: Option<&str>) -> any
 }
 
 #[tauri::command]
-pub fn set_llm_provider_key(
+pub async fn set_llm_provider_key(
     provider_id: String,
     key: Option<String>,
     project: Option<String>,
-) -> Result<(), String> {
-    set_llm_provider_key_in(
-        speedwave_runtime::consts::data_dir(),
-        &provider_id,
-        key.as_deref(),
-        project.as_deref(),
-    )
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        set_llm_provider_key_then(
+            speedwave_runtime::consts::data_dir(),
+            &provider_id,
+            key.as_deref(),
+            project.as_deref(),
+            crate::integrations_cmd::restage_container_secrets_now,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn set_llm_provider_key_then(
+    data_dir: &std::path::Path,
+    provider_id: &str,
+    key: Option<&str>,
+    project: Option<&str>,
+    restage: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let active = set_llm_provider_key_in(data_dir, provider_id, key, project)?;
+    Ok(restage(&active).err())
 }
 
 fn set_llm_provider_key_in(
@@ -1999,7 +2002,7 @@ fn set_llm_provider_key_in(
     provider_id: &str,
     key: Option<&str>,
     project: Option<&str>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     log::info!(
         "setting LLM provider key provider_id={provider_id} action={}",
         if key.is_some_and(|k| !k.trim().is_empty()) {
@@ -2048,7 +2051,7 @@ fn set_llm_provider_key_in(
             }
         }
         config::save_user_config_to(&user_config, &config_path)?;
-        Ok(())
+        Ok(active)
     })
     .map_err(|e: anyhow::Error| e.to_string())
 }
@@ -2157,29 +2160,30 @@ fn apply_credential_action(
     match action {
         CredentialAction::Keep => Ok(()),
         CredentialAction::Delete => {
-            let path =
-                speedwave_runtime::compose::tokens_path_in(data_dir, project, "local-llm", file)?;
-            match std::fs::remove_file(&path) {
-                Ok(()) => log::info!("removed LLM token file {}", path.display()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
+            let name = local_llm_secret_name(project, file)?;
+            SecretStore::open(data_dir)?.delete(&name)?;
+            log::info!("removed local LLM {file} secret for project={project}");
             mirror_local_key_to_llm_namespace(data_dir, project, file, None)?;
             Ok(())
         }
         CredentialAction::Write(value) => {
-            speedwave_runtime::compose::ensure_token_dir_in(data_dir, project, "local-llm")?;
-            let path =
-                speedwave_runtime::compose::tokens_path_in(data_dir, project, "local-llm", file)?;
-            speedwave_runtime::fs_perms::write_restricted_file_atomic(&path, value)?;
+            let name = local_llm_secret_name(project, file)?;
+            SecretStore::open(data_dir)?.write(&name, value)?;
             log::info!(
-                "wrote LLM token file {} ({} bytes)",
-                path.display(),
+                "stored local LLM {file} secret for project={project} ({} bytes)",
                 value.len()
             );
             mirror_local_key_to_llm_namespace(data_dir, project, file, Some(value))?;
             Ok(())
         }
+    }
+}
+
+fn local_llm_secret_name(project: &str, file: &str) -> anyhow::Result<SecretName> {
+    match file {
+        "api_key" => SecretName::local_llm_api_key(project),
+        "custom_headers" => SecretName::local_llm_custom_headers(project),
+        _ => anyhow::bail!("unknown local LLM credential '{file}'"),
     }
 }
 
@@ -2776,28 +2780,24 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_getter_reports_the_detector_opt_in_only_under_the_feature_gate() {
+    fn the_policy_getter_reports_the_detector_opt_in() {
         let mut cfg = make_config_with_active_project();
         cfg.find_project_mut("beta").unwrap().policy = Some(config::PiiPolicyUserConfig {
             policies: Vec::new(),
             custom_policies: Vec::new(),
             pii_ner_enabled: Some(true),
         });
-        cfg.ui = Some(config::UiPrefsConfig {
-            beta_enabled: Some(true),
-            ..Default::default()
-        });
-        let gate_on = seeded_tempdir(&cfg);
+        let opted_in = seeded_tempdir(&cfg);
         assert!(
-            get_security_policy_in(gate_on.path(), Some("beta"))
+            get_security_policy_in(opted_in.path(), Some("beta"))
                 .unwrap()
                 .pii_ner_enabled
         );
 
-        cfg.ui = None;
-        let gate_off = seeded_tempdir(&cfg);
+        cfg.find_project_mut("beta").unwrap().policy = None;
+        let default = seeded_tempdir(&cfg);
         assert!(
-            !get_security_policy_in(gate_off.path(), Some("beta"))
+            !get_security_policy_in(default.path(), Some("beta"))
                 .unwrap()
                 .pii_ner_enabled
         );
@@ -2993,7 +2993,7 @@ mod tests {
             before
         );
         assert!(
-            !tmp.path().join("tokens").exists(),
+            !tmp.path().join("secrets").exists() && !tmp.path().join("secret-store.key").exists(),
             "the key typed in the form must not reach any project"
         );
     }
@@ -3015,7 +3015,139 @@ mod tests {
             .and_then(|c| c.llm.as_ref())
             .unwrap();
         assert_eq!(llm.providers[0].model.as_deref(), Some("llama-new"));
-        assert!(tmp.path().join("tokens").join("alpha").exists());
+        let store = SecretStore::open(tmp.path()).unwrap();
+        let local_key = store
+            .read(&SecretName::local_llm_api_key("alpha").unwrap())
+            .unwrap();
+        assert_eq!(
+            local_key.as_deref().map(String::as_str),
+            Some("sk-typed-in-the-form")
+        );
+        let mirrored = store
+            .read(&SecretName::llm_provider_key("alpha", "local").unwrap())
+            .unwrap();
+        assert_eq!(
+            mirrored.as_deref().map(String::as_str),
+            Some("sk-typed-in-the-form")
+        );
+        assert!(
+            crate::types::test_support::files_containing(tmp.path(), "sk-typed-in-the-form")
+                .is_empty(),
+            "the key must not appear in any plaintext file"
+        );
+    }
+
+    fn provider_key_exists(data_dir: &std::path::Path, project: &str, provider: &str) -> bool {
+        speedwave_secret_store::secret_exists_in(
+            data_dir,
+            &SecretName::llm_provider_key(project, provider).unwrap(),
+        )
+    }
+
+    fn local_secret(data_dir: &std::path::Path, name: &SecretName) -> Option<String> {
+        SecretStore::open(data_dir)
+            .unwrap()
+            .read(name)
+            .unwrap()
+            .map(|value| value.to_string())
+    }
+
+    #[test]
+    fn writing_the_local_credentials_stores_them_encrypted_and_mirrors_the_api_key() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        apply_credential_action(
+            tmp.path(),
+            "alpha",
+            "api_key",
+            &CredentialAction::Write("sk-LOCAL-SENTINEL".to_string()),
+        )
+        .unwrap();
+        apply_credential_action(
+            tmp.path(),
+            "alpha",
+            "custom_headers",
+            &CredentialAction::Write("X-Team: HEADERS-SENTINEL".to_string()),
+        )
+        .unwrap();
+
+        let api_key = SecretName::local_llm_api_key("alpha").unwrap();
+        let headers = SecretName::local_llm_custom_headers("alpha").unwrap();
+        assert_eq!(
+            local_secret(tmp.path(), &api_key).as_deref(),
+            Some("sk-LOCAL-SENTINEL")
+        );
+        assert_eq!(
+            local_secret(tmp.path(), &headers).as_deref(),
+            Some("X-Team: HEADERS-SENTINEL")
+        );
+        assert!(provider_key_exists(tmp.path(), "alpha", "local"));
+        assert!(!provider_key_exists(tmp.path(), "alpha", "other"));
+        for sentinel in ["LOCAL-SENTINEL", "HEADERS-SENTINEL"] {
+            assert!(
+                crate::types::test_support::files_containing(tmp.path(), sentinel).is_empty(),
+                "{sentinel} must not appear in any plaintext file"
+            );
+        }
+    }
+
+    #[test]
+    fn deleting_the_local_api_key_removes_it_and_its_mirror_but_keeps_the_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (file, value) in [("api_key", "sk-local"), ("custom_headers", "X-Team: a")] {
+            apply_credential_action(
+                tmp.path(),
+                "alpha",
+                file,
+                &CredentialAction::Write(value.to_string()),
+            )
+            .unwrap();
+        }
+
+        apply_credential_action(tmp.path(), "alpha", "api_key", &CredentialAction::Delete).unwrap();
+
+        let api_key = SecretName::local_llm_api_key("alpha").unwrap();
+        let headers = SecretName::local_llm_custom_headers("alpha").unwrap();
+        assert_eq!(local_secret(tmp.path(), &api_key), None);
+        assert!(!provider_key_exists(tmp.path(), "alpha", "local"));
+        assert_eq!(
+            local_secret(tmp.path(), &headers).as_deref(),
+            Some("X-Team: a")
+        );
+    }
+
+    #[test]
+    fn deleting_a_local_credential_that_was_never_stored_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        apply_credential_action(
+            tmp.path(),
+            "alpha",
+            "custom_headers",
+            &CredentialAction::Delete,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn keeping_a_local_credential_touches_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        apply_credential_action(tmp.path(), "alpha", "api_key", &CredentialAction::Keep).unwrap();
+        assert!(!tmp.path().join("secrets").exists());
+        assert!(!tmp.path().join("secret-store.key").exists());
+    }
+
+    #[test]
+    fn an_unknown_local_credential_is_refused_without_echoing_the_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = apply_credential_action(
+            tmp.path(),
+            "alpha",
+            "token",
+            &CredentialAction::Write("VALUE-SENTINEL".to_string()),
+        )
+        .unwrap_err();
+        assert!(!err.to_string().contains("VALUE-SENTINEL"));
+        assert!(!tmp.path().join("secrets").exists());
     }
 
     #[test]
@@ -3027,23 +3159,77 @@ mod tests {
 
         assert!(err.contains("not 'beta'"), "{err}");
         for project in ["alpha", "beta"] {
-            let path =
-                speedwave_runtime::compose::llm_provider_key_path_in(tmp.path(), project, "local")
-                    .unwrap();
-            assert!(!path.exists(), "{project} must not get the key");
+            assert!(
+                !provider_key_exists(tmp.path(), project, "local"),
+                "{project} must not get the key"
+            );
         }
+    }
+
+    #[test]
+    fn a_saved_provider_key_restages_the_active_project_after_the_write() {
+        let tmp = seeded_config_tempdir_with_local_model("llama");
+        let restaged = std::cell::RefCell::new(Vec::new());
+
+        set_llm_provider_key_then(tmp.path(), "local", Some("sk-local"), Some("alpha"), |p| {
+            restaged
+                .borrow_mut()
+                .push((p.to_string(), provider_key_exists(tmp.path(), p, "local")));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(*restaged.borrow(), vec![("alpha".to_string(), true)]);
+    }
+
+    #[test]
+    fn a_failed_restage_after_a_provider_key_change_keeps_the_key_and_is_reported() {
+        let tmp = seeded_config_tempdir_with_local_model("llama");
+
+        let restage_error =
+            set_llm_provider_key_then(tmp.path(), "local", Some("sk-local"), None, |_| {
+                Err("engine did not answer".to_string())
+            })
+            .unwrap();
+
+        assert_eq!(restage_error, Some("engine did not answer".to_string()));
+        assert!(provider_key_exists(tmp.path(), "alpha", "local"));
+    }
+
+    #[test]
+    fn a_refused_provider_key_change_is_not_restaged() {
+        let tmp = seeded_config_tempdir_with_local_model("llama");
+        let restaged = std::cell::Cell::new(false);
+
+        let err =
+            set_llm_provider_key_then(tmp.path(), "local", Some("sk-local"), Some("beta"), |_| {
+                restaged.set(true);
+                Ok(())
+            })
+            .unwrap_err();
+
+        assert!(err.contains("not 'beta'"), "{err}");
+        assert!(!restaged.get());
     }
 
     #[test]
     fn a_provider_key_for_the_active_project_is_written_and_flagged() {
         let tmp = seeded_config_tempdir_with_local_model("llama");
 
-        set_llm_provider_key_in(tmp.path(), "local", Some("sk-local"), Some("alpha")).unwrap();
+        let changed =
+            set_llm_provider_key_in(tmp.path(), "local", Some("sk-local"), Some("alpha")).unwrap();
 
-        let path =
-            speedwave_runtime::compose::llm_provider_key_path_in(tmp.path(), "alpha", "local")
-                .unwrap();
-        assert!(path.exists());
+        assert_eq!(changed, "alpha");
+        assert!(provider_key_exists(tmp.path(), "alpha", "local"));
+        let stored = SecretStore::open(tmp.path())
+            .unwrap()
+            .read(&SecretName::llm_provider_key("alpha", "local").unwrap())
+            .unwrap();
+        assert_eq!(stored.as_deref().map(String::as_str), Some("sk-local"));
+        assert!(
+            crate::types::test_support::files_containing(tmp.path(), "sk-local").is_empty(),
+            "the provider key must not appear in any plaintext file"
+        );
         let saved = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
         let local = saved
             .projects
@@ -5127,45 +5313,6 @@ mod tests {
     }
 
     #[test]
-    fn start_containers_refreshes_tray_after_setup_completes() {
-        let source = include_str!("containers_cmd.rs");
-        let fn_start = source
-            .find("pub async fn start_containers(")
-            .expect("start_containers function must exist");
-        let fn_body = &source[fn_start..];
-        let next_fn = fn_body[1..]
-            .find("\npub ")
-            .map(|i| i + 1)
-            .unwrap_or(fn_body.len());
-        let fn_body = &fn_body[..next_fn];
-        assert!(
-            fn_body.contains("tray::refresh_tray_menu"),
-            "start_containers must call crate::tray::refresh_tray_menu so the \
-             ADR-058 beta toggle appears after the wizard's final step"
-        );
-    }
-
-    #[test]
-    fn create_project_does_not_refresh_tray_prematurely() {
-        let source = include_str!("containers_cmd.rs");
-        let fn_start = source
-            .find("pub async fn create_project(")
-            .expect("create_project function must exist");
-        let fn_body = &source[fn_start..];
-        let next_fn = fn_body[1..]
-            .find("\npub ")
-            .map(|i| i + 1)
-            .unwrap_or(fn_body.len());
-        let fn_body = &fn_body[..next_fn];
-        assert!(
-            !fn_body.contains("tray::refresh_tray_menu"),
-            "create_project must not call refresh_tray_menu — at that point \
-             is_setup_complete() is still false (containers_started is set \
-             later by start_containers)"
-        );
-    }
-
-    #[test]
     fn validate_api_key_accepts_normal_value() {
         let r = super::validate_api_key("sk-test-abcdef0123").unwrap();
         assert_eq!(r, "sk-test-abcdef0123");
@@ -5923,15 +6070,13 @@ mod tests {
     }
 
     #[test]
-    fn build_response_defaults_to_every_library_rule_tokenized_for_unconfigured_project() {
+    fn build_response_has_no_effective_rules_for_unconfigured_project() {
         let resolved = speedwave_runtime::pii_policy::resolve_pii_policy(None, None).unwrap();
         let resp = build_security_policy_response(&resolved, None, false);
         assert!(resp.enabled_policies.is_empty());
         assert!(!resp.pii_ner_enabled);
         assert!(resp.forced_policies.is_empty());
-        let library = speedwave_runtime::pii_policy::rule_library().unwrap();
-        assert_eq!(resp.effective_rules.len(), library.len());
-        assert!(resp.effective_rules.iter().all(|r| r.tokenize && !r.log));
+        assert!(resp.effective_rules.is_empty());
         assert!(resp.custom_policies.is_empty());
     }
 

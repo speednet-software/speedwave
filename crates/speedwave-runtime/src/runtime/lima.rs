@@ -224,7 +224,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
         } else {
             std::fs::copy(&src_path, &dst_path)?;
             if let Ok(f) = std::fs::File::open(&dst_path) {
-                let _ = crate::fs_perms::fsync_file_durable(&f);
+                let _ = speedwave_fs::perms::fsync_file_durable(&f);
             }
         }
     }
@@ -571,6 +571,17 @@ impl ContainerRuntime for LimaRuntime {
             &remote_cmd,
         ]);
         super::vm_exec_run(command, stdin, timeout)
+    }
+
+    fn vm_exec_as_root(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        stdin: &[u8],
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<super::VmExecOutput> {
+        let argv: Vec<&str> = std::iter::once(cmd).chain(args.iter().copied()).collect();
+        self.vm_exec("sudo", &argv, stdin, timeout)
     }
 
     fn is_available(&self) -> bool {

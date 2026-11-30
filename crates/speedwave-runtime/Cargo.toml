@@ -22,7 +22,10 @@ fs2 = "0.4"
 log = { workspace = true }
 regex = "1"
 speedwave-access-policy = { path = "../access-policy" }
+speedwave-crypto = { path = "../speedwave-crypto" }
+speedwave-fs = { path = "../speedwave-fs" }
 speedwave-pii-engine = { path = "../pii-engine" }
+speedwave-secret-store = { path = "../speedwave-secret-store" }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 ed25519-dalek = "3"
 sha2 = "0.11"
@@ -37,6 +40,7 @@ shlex = "2.0"
 strum = { version = "0.28", features = ["derive"] }
 strum_macros = "0.28"
 tempfile = "3"
+zeroize = "1"
 
 hound = { version = "3", optional = true }
 symphonia = { version = "0.6.1", optional = true, default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
@@ -76,6 +80,7 @@ test-support = []
 mcp-os-bundle-e2e = []
 
 [dev-dependencies]
+speedwave-fs = { path = "../speedwave-fs", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 mockito = "1"
 serial_test = "4"

@@ -2,7 +2,6 @@
 
 use crate::defaults;
 use crate::git_allowlist::GitForgeService;
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use speedwave_access_policy::AccessMode;
 use std::collections::BTreeMap;
@@ -236,14 +235,13 @@ impl LlmConfig {
         }
     }
 
-    /// Sets each provider's `has_api_key` from its key file's existence — the
-    /// authoritative source (ADR-073), so a stale echo never reaches the renderer.
+    /// Sets each provider's `has_api_key` from the existence of its secret store entry.
     pub fn sync_has_api_key_from_disk_in(&mut self, data_dir: &Path, project: &str) {
         for entry in &mut self.providers {
-            if let Ok(key_path) =
-                crate::compose::llm_provider_key_path_in(data_dir, project, &entry.id)
+            if let Ok(name) =
+                speedwave_secret_store::SecretName::llm_provider_key(project, &entry.id)
             {
-                entry.has_api_key = key_path.exists();
+                entry.has_api_key = speedwave_secret_store::secret_exists_in(data_dir, &name);
             }
         }
     }
@@ -255,7 +253,7 @@ impl LlmConfig {
 pub enum AnthropicEvidence {
     /// No Anthropic credential on disk.
     None,
-    /// `secrets/<project>/anthropic_api_key` exists.
+    /// The `anthropic.api_key` secret of the project exists in the secret store.
     ApiKey,
     /// Claude Code OAuth credentials exist in the project's claude-home.
     Oauth,
@@ -380,35 +378,6 @@ fn quarantine_foreign_anthropic_models(llm: &mut LlmConfig) {
         if active.model != routed {
             active.model = routed;
         }
-    }
-}
-
-fn anthropic_model_to_carry(llm: &LlmConfig) -> Option<String> {
-    match llm.active_provider() {
-        Some(entry) if entry.kind.is_anthropic() => llm.effective_active_model(),
-        _ => llm
-            .providers
-            .iter()
-            .filter(|entry| entry.kind.is_anthropic())
-            .find_map(|entry| {
-                entry
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-            })
-            .map(str::to_string),
-    }
-}
-
-fn carry_anthropic_model_to_pin(data_dir: &Path, project: &str, model: &str) {
-    match crate::claude_settings::set_model_pin(data_dir, project, model, &[]) {
-        Ok(()) => log::info!(
-            "llm config: moved the Anthropic model {model} of project {project} to its settings.json model pin"
-        ),
-        Err(e) => log::error!(
-            "llm config: cleared the Anthropic model {model} of project {project} from config.json but could not pin it in settings.json: {e}"
-        ),
     }
 }
 
@@ -834,18 +803,42 @@ pub struct SelectedIde {
     pub port: u16,
 }
 
-/// UI preferences (ADR-058). Top-level user-only — a checked-in repo
-/// `.speedwave.json` is not allowed to flip beta UI on or off.
+/// UI preferences. Top-level user-only: a checked-in repo `.speedwave.json`
+/// is not allowed to set them.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(from = "UiPrefsWire")]
 pub struct UiPrefsConfig {
-    /// Reveal hidden / work-in-progress UI surfaces. Default = off.
-    pub beta_enabled: Option<bool>,
+    /// Feature flags by key; an unset flag is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub features: Option<crate::feature_flags::FeatureFlagsConfig>,
     /// Native OS notifications for chat-session events (SPEED-522).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub notifications: Option<NotificationPrefsConfig>,
     /// Keep the computer out of idle sleep while work runs (SPEED-917). Default = on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct UiPrefsWire {
+    #[serde(default)]
+    beta_enabled: Option<bool>,
+    #[serde(default)]
+    features: Option<crate::feature_flags::FeatureFlagsConfig>,
+    #[serde(default)]
+    notifications: Option<NotificationPrefsConfig>,
+    #[serde(default)]
+    keep_awake: Option<bool>,
+}
+
+impl From<UiPrefsWire> for UiPrefsConfig {
+    fn from(wire: UiPrefsWire) -> Self {
+        Self {
+            features: crate::feature_flags::migrate_legacy_beta(wire.features, wire.beta_enabled),
+            notifications: wire.notifications,
+            keep_awake: wire.keep_awake,
+        }
+    }
 }
 
 /// Stored notification switches; an unset switch resolves to on.
@@ -1627,7 +1620,7 @@ pub struct SpeedwaveUserConfig {
     pub active_project: Option<String>,
     /// IDE selected for the bridge.
     pub selected_ide: Option<SelectedIde>,
-    /// UI preferences (ADR-058). Top-level, user-only.
+    /// UI preferences. Top-level, user-only.
     pub ui: Option<UiPrefsConfig>,
     /// OTLP telemetry config. Top-level, user-only.
     pub telemetry: Option<TelemetryConfig>,
@@ -1658,12 +1651,29 @@ impl SpeedwaveUserConfig {
             .and_then(|n| self.find_project(n))
     }
 
-    /// `true` if beta-features UI surface is enabled (top-level only).
-    pub fn beta_enabled(&self) -> bool {
+    /// `true` when the user turned the feature on; a missing flag is off (top-level only).
+    pub fn feature_enabled(&self, feature: crate::feature_flags::Feature) -> bool {
         self.ui
             .as_ref()
-            .and_then(|u| u.beta_enabled)
-            .unwrap_or(false)
+            .and_then(|u| u.features.as_ref())
+            .is_some_and(|f| f.enabled(feature))
+    }
+
+    /// Stores the feature flag explicitly.
+    pub fn set_feature_enabled(&mut self, feature: crate::feature_flags::Feature, enabled: bool) {
+        self.ui
+            .get_or_insert_with(Default::default)
+            .features
+            .get_or_insert_with(Default::default)
+            .set(feature, enabled);
+    }
+
+    /// Every registered feature with its state, keyed by config key (top-level only).
+    pub fn feature_flags(&self) -> std::collections::BTreeMap<&'static str, bool> {
+        crate::feature_flags::Feature::ALL
+            .into_iter()
+            .map(|f| (f.key(), self.feature_enabled(f)))
+            .collect()
     }
 
     /// Notification switches, every unset one resolved to on (top-level only).
@@ -1749,7 +1759,7 @@ impl Default for ResolvedClaudeConfig {
     }
 }
 
-/// reading the repo config file only once.
+/// Resolves a project's config layers, reading the repo config file once.
 pub fn resolve_project_config(
     project_dir: &Path,
     user_config: &SpeedwaveUserConfig,
@@ -1763,7 +1773,8 @@ pub fn resolve_project_config(
     )
 }
 
-pub(crate) fn resolve_project_config_in(
+/// [`resolve_project_config`] under an explicit data dir.
+pub fn resolve_project_config_in(
     data_dir: &Path,
     project_dir: &Path,
     user_config: &SpeedwaveUserConfig,
@@ -1776,6 +1787,32 @@ pub(crate) fn resolve_project_config_in(
         project_name,
         crate::managed_config::load_managed_config(),
     )
+}
+
+pub(crate) struct ProjectSettings {
+    pub(crate) resolved_config: ResolvedClaudeConfig,
+    pub(crate) integrations: ResolvedIntegrationsConfig,
+    pub(crate) plugin_manifests: Vec<crate::plugin::PluginManifest>,
+}
+
+pub(crate) fn load_project_settings(
+    data_dir: &Path,
+    project: &str,
+) -> anyhow::Result<ProjectSettings> {
+    let user_config = load_user_config_from(&data_dir.join("config.json"))?;
+    let entry = user_config.require_project(project)?;
+    let (resolved_config, integrations) =
+        resolve_project_config_in(data_dir, Path::new(&entry.dir), &user_config, project);
+    let plugin_manifests: Vec<crate::plugin::PluginManifest> =
+        crate::plugin::list_verified_from_dir(&crate::plugin::plugins_base_dir_in(data_dir))?
+            .iter()
+            .map(|verified| verified.manifest().clone())
+            .collect();
+    Ok(ProjectSettings {
+        resolved_config,
+        integrations,
+        plugin_manifests,
+    })
 }
 
 pub(crate) fn resolve_project_config_in_with_load(
@@ -1907,8 +1944,6 @@ pub(crate) fn resolve_project_config_in_with_managed(
     );
     apply_repo_model_suggestion(&mut llm, repo_model_suggestion);
 
-    crate::compose::migrate_legacy_local_key_in(data_dir, project_name, &llm);
-
     llm.sync_has_api_key_from_disk_in(data_dir, project_name);
 
     let mut flags: Vec<String> = defaults::DEFAULT_FLAGS
@@ -1929,18 +1964,8 @@ pub(crate) fn resolve_project_config_in_with_managed(
     let project_policy = user_config
         .find_project(project_name)
         .and_then(|p| p.policy.as_ref());
-    let pii_feature_enabled =
-        crate::pii_policy::pii_feature_enabled(user_config.beta_enabled(), managed_pii_policy);
-    let pii_policy = if pii_feature_enabled {
-        crate::pii_policy::resolve_pii_policy(project_policy, managed_pii_policy)
-    } else {
-        Ok(crate::pii_policy::disabled_policy())
-    };
-    let pii_ner_enabled = crate::pii_policy::resolve_pii_ner(
-        user_config.beta_enabled(),
-        managed_pii_policy,
-        project_policy,
-    );
+    let pii_policy = crate::pii_policy::resolve_pii_policy(project_policy, managed_pii_policy);
+    let pii_ner_enabled = crate::pii_policy::resolve_pii_ner(project_policy);
 
     let git_repositories = user_config
         .find_project(project_name)
@@ -2004,11 +2029,8 @@ fn apply_repo_model_suggestion(llm: &mut LlmConfig, suggestion: Option<String>) 
 }
 
 fn anthropic_secret_exists_in(data_dir: &Path, project_name: &str) -> bool {
-    data_dir
-        .join("secrets")
-        .join(project_name)
-        .join("anthropic_api_key")
-        .is_file()
+    speedwave_secret_store::SecretName::anthropic_api_key(project_name)
+        .is_ok_and(|name| speedwave_secret_store::secret_exists_in(data_dir, &name))
 }
 
 /// Provider names that route through a local LLM server. SSOT for the set;
@@ -2131,7 +2153,7 @@ pub fn save_user_config_to(config: &SpeedwaveUserConfig, path: &Path) -> anyhow:
         std::fs::create_dir_all(parent)?;
     }
     let content = serde_json::to_string_pretty(config)?;
-    crate::fs_perms::write_restricted_file_atomic(path, &content)
+    speedwave_fs::perms::write_restricted_file_atomic(path, &content)
 }
 
 /// Runs `f` holding an exclusive lock on `<data_dir>/config.lock` (serialises
@@ -2140,7 +2162,7 @@ pub fn with_config_lock_in<F, T>(data_dir: &std::path::Path, f: F) -> anyhow::Re
 where
     F: FnOnce() -> anyhow::Result<T>,
 {
-    crate::fs_perms::with_file_lock_in(&data_dir.join("config.lock"), f)
+    speedwave_fs::perms::with_file_lock_in(&data_dir.join("config.lock"), f)
 }
 
 /// Runs `f` holding an exclusive lock on `~/.speedwave/config.lock`.
@@ -2150,48 +2172,6 @@ where
     F: FnOnce() -> anyhow::Result<T>,
 {
     with_config_lock_in(crate::consts::data_dir(), f)
-}
-
-/// One-shot self-heal: migrate every project's LLM config and persist if
-/// changed. Idempotent once all are at [`LLM_SCHEMA_VERSION`]; under the config lock.
-pub fn heal_llm_config_on_disk() -> anyhow::Result<()> {
-    heal_llm_config_in(crate::consts::data_dir())
-}
-
-/// Testable variant of [`heal_llm_config_on_disk`] with an explicit data dir.
-pub fn heal_llm_config_in(data_dir: &Path) -> anyhow::Result<()> {
-    with_config_lock_in(data_dir, || {
-        let config_path = data_dir.join("config.json");
-        let mut config = load_user_config_from(&config_path)?;
-        let mut changed = false;
-        let mut carried = Vec::new();
-        for project in &mut config.projects {
-            let evidence = AnthropicEvidence::detect_in(data_dir, &project.name);
-            let has_llm = project.claude.as_ref().is_some_and(|c| c.llm.is_some());
-            if has_llm {
-                if let Some(llm) = project.claude.as_mut().and_then(|c| c.llm.as_mut()) {
-                    changed |= migrate_llm(llm, evidence);
-                    if let Some(model) = anthropic_model_to_carry(llm) {
-                        carried.push((project.name.clone(), model));
-                    }
-                    changed |= llm.clear_anthropic_models();
-                }
-            } else if evidence != AnthropicEvidence::None {
-                let mut llm = LlmConfig::default();
-                migrate_llm(&mut llm, evidence);
-                project.claude.get_or_insert_with(Default::default).llm = Some(llm);
-                changed = true;
-            }
-        }
-        if changed {
-            save_user_config_to(&config, &config_path)?;
-            log::info!("llm config: healed on-disk config to schema v{LLM_SCHEMA_VERSION}");
-        }
-        for (project, model) in carried {
-            carry_anthropic_model_to_pin(data_dir, &project, &model);
-        }
-        Ok(())
-    })
 }
 
 fn merge_env(base: &mut HashMap<String, String>, overlay: Option<HashMap<String, String>>) {
@@ -2204,6 +2184,8 @@ fn merge_env(base: &mut HashMap<String, String>, overlay: Option<HashMap<String,
 
 const REPO_ENV_DENY_ANTHROPIC: &[&str] = &[
     "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "SPEEDWAVE_CALLER_TOKEN",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_CUSTOM_HEADERS",
     "CLAUDE_CODE_ATTRIBUTION_HEADER",
@@ -2270,37 +2252,6 @@ fn merge_llm_repo(base: &mut LlmConfig, overlay: &LlmConfig) {
     }
 }
 
-/// Removes the obsolete `log_level` field from `<data_dir>/config.json`;
-/// `Ok(true)` = removed. Unknown fields preserved (operates on `Value`).
-pub fn migrate_drop_log_level_in(data_dir: &Path) -> anyhow::Result<bool> {
-    with_config_lock_in(data_dir, || {
-        let path = data_dir.join("config.json");
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Ok(false);
-        };
-        let mut value: serde_json::Value = serde_json::from_str(&raw)
-            .with_context(|| format!("config migration: {} is not valid JSON", path.display()))?;
-        let obj = value.as_object_mut().ok_or_else(|| {
-            anyhow::anyhow!(
-                "config migration: {} root is not a JSON object",
-                path.display()
-            )
-        })?;
-        if obj.remove("log_level").is_none() {
-            return Ok(false);
-        }
-        let content = serde_json::to_string_pretty(&value)?;
-        crate::fs_perms::write_restricted_file_atomic(&path, &content).with_context(|| {
-            format!(
-                "config migration: durable write of {} failed",
-                path.display()
-            )
-        })?;
-        log::info!("config migration: removed obsolete log_level field");
-        Ok(true)
-    })
-}
-
 #[cfg(test)]
 fn resolve_project_config_in_for_test(
     data_dir: &Path,
@@ -2354,6 +2305,7 @@ fn resolve_integrations_for_test(
 )]
 mod tests {
     use super::*;
+    use crate::feature_flags::Feature;
     use std::io::Write;
 
     fn anthropic_entry() -> LlmProviderEntry {
@@ -2770,10 +2722,13 @@ mod tests {
                 "default_live_model": "small",
                 "keep_audio_after_finalize": false
             },
-            "ui": { "beta_enabled": true }
+            "ui": { "keep_awake": false }
         }"#;
         let cfg: SpeedwaveUserConfig = serde_json::from_str(old_json).expect("deserialize");
-        assert!(cfg.beta_enabled(), "the rest of the config still parses");
+        assert!(
+            !cfg.keep_awake_enabled(),
+            "the rest of the config still parses"
+        );
         let json_back = serde_json::to_string(&cfg).expect("reserialize");
         assert!(
             !json_back.contains("transcription"),
@@ -2797,51 +2752,129 @@ mod tests {
     }
 
     #[test]
-    fn beta_disabled_by_default() {
+    fn features_are_off_by_default() {
         let cfg = SpeedwaveUserConfig::default();
-        assert!(!cfg.beta_enabled());
+        for feature in Feature::ALL {
+            assert!(!cfg.feature_enabled(feature));
+        }
         assert!(cfg.ui.is_none());
     }
 
     #[test]
-    fn beta_enabled_only_when_user_set_it() {
-        let cfg_on = SpeedwaveUserConfig {
-            ui: Some(UiPrefsConfig {
-                beta_enabled: Some(true),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        assert!(cfg_on.beta_enabled());
+    fn feature_enabled_only_when_user_set_it() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_feature_enabled(Feature::Office, true);
+        assert!(cfg.feature_enabled(Feature::Office));
+        assert!(!cfg.feature_enabled(Feature::TelemetrySettings));
+        cfg.set_feature_enabled(Feature::Office, false);
+        assert!(!cfg.feature_enabled(Feature::Office));
 
-        let cfg_off = SpeedwaveUserConfig {
-            ui: Some(UiPrefsConfig {
-                beta_enabled: Some(false),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        assert!(!cfg_off.beta_enabled());
-
-        let cfg_unset = SpeedwaveUserConfig {
+        let unset = SpeedwaveUserConfig {
             ui: Some(UiPrefsConfig::default()),
             ..Default::default()
         };
-        assert!(!cfg_unset.beta_enabled());
+        assert!(!unset.feature_enabled(Feature::Office));
     }
 
     #[test]
-    fn ui_prefs_round_trip_through_serde() {
-        let cfg = SpeedwaveUserConfig {
-            ui: Some(UiPrefsConfig {
-                beta_enabled: Some(true),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+    fn feature_flags_lists_every_feature_by_key() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_feature_enabled(Feature::TelemetrySettings, true);
+        let flags = cfg.feature_flags();
+        assert_eq!(flags.len(), Feature::ALL.len());
+        assert!(!flags["office"]);
+        assert!(flags["telemetry_settings"]);
+    }
+
+    #[test]
+    fn feature_flags_round_trip_through_serde() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_feature_enabled(Feature::Office, true);
         let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(json.contains(r#""features":{"office":true}"#), "{json}");
         let back: SpeedwaveUserConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.ui, cfg.ui);
+    }
+
+    #[test]
+    fn legacy_beta_true_turns_both_features_on() {
+        let cfg: SpeedwaveUserConfig =
+            serde_json::from_str(r#"{"projects":[],"ui":{"beta_enabled":true}}"#).expect("parse");
+        for feature in Feature::ALL {
+            assert!(cfg.feature_enabled(feature));
+        }
+    }
+
+    #[test]
+    fn legacy_beta_false_turns_both_features_off() {
+        let cfg: SpeedwaveUserConfig =
+            serde_json::from_str(r#"{"projects":[],"ui":{"beta_enabled":false}}"#).expect("parse");
+        for feature in Feature::ALL {
+            assert!(!cfg.feature_enabled(feature));
+        }
+    }
+
+    #[test]
+    fn missing_legacy_beta_leaves_both_features_off() {
+        let cfg: SpeedwaveUserConfig =
+            serde_json::from_str(r#"{"projects":[],"ui":{"keep_awake":true}}"#).expect("parse");
+        for feature in Feature::ALL {
+            assert!(!cfg.feature_enabled(feature));
+        }
+    }
+
+    #[test]
+    fn existing_features_entry_wins_over_legacy_beta() {
+        let cfg: SpeedwaveUserConfig = serde_json::from_str(
+            r#"{"projects":[],"ui":{"beta_enabled":true,"features":{"office":false}}}"#,
+        )
+        .expect("parse");
+        assert!(!cfg.feature_enabled(Feature::Office));
+        assert!(cfg.feature_enabled(Feature::TelemetrySettings));
+
+        let off: SpeedwaveUserConfig = serde_json::from_str(
+            r#"{"projects":[],"ui":{"beta_enabled":false,"features":{"office":true}}}"#,
+        )
+        .expect("parse");
+        assert!(off.feature_enabled(Feature::Office));
+        assert!(!off.feature_enabled(Feature::TelemetrySettings));
+    }
+
+    #[test]
+    fn legacy_beta_key_is_gone_after_the_next_save() {
+        let cfg: SpeedwaveUserConfig = serde_json::from_str(
+            r#"{"projects":[],"ui":{"beta_enabled":true,"keep_awake":false}}"#,
+        )
+        .expect("parse");
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(!json.contains("beta_enabled"), "{json}");
+        assert!(json.contains(r#""office":true"#), "{json}");
+        assert!(json.contains(r#""telemetry_settings":true"#), "{json}");
+        assert!(json.contains(r#""keep_awake":false"#), "{json}");
+    }
+
+    #[test]
+    fn legacy_beta_false_is_dropped_on_save() {
+        let cfg: SpeedwaveUserConfig =
+            serde_json::from_str(r#"{"projects":[],"ui":{"beta_enabled":false}}"#).expect("parse");
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(!json.contains("beta_enabled"), "{json}");
+    }
+
+    #[test]
+    fn migrated_features_survive_a_save_and_load_cycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"projects":[],"ui":{"beta_enabled":true}}"#).unwrap();
+        let loaded = load_user_config_from(&path).unwrap();
+        save_user_config_to(&loaded, &path).unwrap();
+        let reloaded = load_user_config_from(&path).unwrap();
+        for feature in Feature::ALL {
+            assert!(reloaded.feature_enabled(feature));
+        }
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("beta_enabled"));
     }
 
     #[test]
@@ -2880,14 +2913,9 @@ mod tests {
     }
 
     #[test]
-    fn set_notification_prefs_keeps_beta_and_round_trips() {
-        let mut cfg = SpeedwaveUserConfig {
-            ui: Some(UiPrefsConfig {
-                beta_enabled: Some(true),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+    fn set_notification_prefs_keeps_features_and_round_trips() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_feature_enabled(Feature::Office, true);
         let prefs = NotificationPrefs {
             enabled: false,
             turn_finished: true,
@@ -2897,23 +2925,19 @@ mod tests {
         cfg.set_notification_prefs(prefs);
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: SpeedwaveUserConfig = serde_json::from_str(&json).expect("deserialize");
-        assert!(back.beta_enabled());
+        assert!(back.feature_enabled(Feature::Office));
         assert_eq!(back.notification_prefs(), prefs);
     }
 
     #[test]
     fn ui_prefs_without_notifications_serialize_without_the_key() {
-        let cfg = SpeedwaveUserConfig {
-            ui: Some(UiPrefsConfig {
-                beta_enabled: Some(true),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_feature_enabled(Feature::Office, true);
         let json = serde_json::to_string(&cfg).expect("serialize");
         assert!(!json.contains("notifications"), "{json}");
         let parsed: SpeedwaveUserConfig =
-            serde_json::from_str(r#"{"projects":[],"ui":{"beta_enabled":true}}"#).expect("parse");
+            serde_json::from_str(r#"{"projects":[],"ui":{"features":{"office":true}}}"#)
+                .expect("parse");
         assert!(parsed.ui.and_then(|u| u.notifications).is_none());
     }
 
@@ -2932,17 +2956,12 @@ mod tests {
 
     #[test]
     fn set_keep_awake_keeps_the_other_ui_prefs_and_round_trips() {
-        let mut cfg = SpeedwaveUserConfig {
-            ui: Some(UiPrefsConfig {
-                beta_enabled: Some(true),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_feature_enabled(Feature::Office, true);
         cfg.set_keep_awake(false);
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: SpeedwaveUserConfig = serde_json::from_str(&json).expect("deserialize");
-        assert!(back.beta_enabled());
+        assert!(back.feature_enabled(Feature::Office));
         assert!(!back.keep_awake_enabled());
         let mut on = back;
         on.set_keep_awake(true);
@@ -2968,7 +2987,7 @@ mod tests {
         }"#;
         let parsed: SpeedwaveUserConfig = serde_json::from_str(pre_adr_json).expect("parse");
         assert!(parsed.ui.is_none());
-        assert!(!parsed.beta_enabled());
+        assert!(!parsed.feature_enabled(Feature::Office));
     }
 
     #[test]
@@ -2994,6 +3013,45 @@ mod tests {
 
         assert!(!llm.providers[0].has_api_key, "no key file → false");
         assert!(llm.providers[1].has_api_key, "key file present → true");
+    }
+
+    #[test]
+    fn sync_has_api_key_from_disk_needs_no_install_key() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::compose::write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-x")
+            .unwrap();
+        std::fs::remove_file(dir.path().join("secret-store.key")).unwrap();
+        let mut llm = LlmConfig {
+            providers: vec![LlmProviderEntry {
+                id: "openrouter".into(),
+                kind: LlmProviderKind::OpenRouter,
+                base_url: None,
+                model: None,
+                has_api_key: false,
+                context_tokens: None,
+                has_custom_headers: false,
+            }],
+            ..Default::default()
+        };
+
+        llm.sync_has_api_key_from_disk_in(dir.path(), "proj");
+
+        assert!(
+            llm.providers[0].has_api_key,
+            "existence is read from the .enc file, nothing is decrypted"
+        );
+    }
+
+    #[test]
+    fn anthropic_evidence_ignores_a_plaintext_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = dir.path().join("secrets").join("p");
+        std::fs::create_dir_all(&secrets).unwrap();
+        std::fs::write(secrets.join("anthropic_api_key"), "k").unwrap();
+        assert_eq!(
+            AnthropicEvidence::detect_in(dir.path(), "p"),
+            AnthropicEvidence::None
+        );
     }
 
     #[test]
@@ -4565,352 +4623,6 @@ mod tests {
     }
 
     #[test]
-    fn test_heal_llm_config_on_disk_clears_foreign_model() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.json");
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "speedwave".into(),
-                dir: "/x".into(),
-                claude: Some(ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(LlmConfig {
-                        schema_version: Some(2),
-                        providers: vec![LlmProviderEntry {
-                            id: "anthropic".into(),
-                            kind: LlmProviderKind::AnthropicOauth,
-                            base_url: None,
-                            model: Some("nex-agi/nex-n2-pro:free".into()),
-                            has_api_key: false,
-                            context_tokens: None,
-                            has_custom_headers: false,
-                        }],
-                        active: Some(LlmActive {
-                            provider_id: "anthropic".into(),
-                            model: Some("nex-agi/nex-n2-pro:free".into()),
-                        }),
-                        ..Default::default()
-                    }),
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        };
-        save_user_config_to(&config, &config_path).unwrap();
-
-        heal_llm_config_in(dir.path()).unwrap();
-        let healed = load_user_config_from(&config_path).unwrap();
-        let llm = healed.projects[0]
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
-        assert_eq!(llm.schema_version, Some(LLM_SCHEMA_VERSION));
-        assert_eq!(llm.providers[0].model, None);
-        assert_eq!(llm.active.as_ref().unwrap().model, None);
-
-        let after_first = std::fs::read_to_string(&config_path).unwrap();
-        heal_llm_config_in(dir.path()).unwrap();
-        assert_eq!(after_first, std::fs::read_to_string(&config_path).unwrap());
-    }
-
-    #[test]
-    fn test_heal_llm_config_on_disk_clears_anthropic_model() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.json");
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "speedwave".into(),
-                dir: "/x".into(),
-                claude: Some(ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(LlmConfig {
-                        schema_version: Some(LLM_SCHEMA_VERSION),
-                        providers: vec![LlmProviderEntry {
-                            id: "anthropic".into(),
-                            kind: LlmProviderKind::AnthropicOauth,
-                            base_url: None,
-                            model: Some("claude-haiku-4-5".into()),
-                            has_api_key: false,
-                            context_tokens: None,
-                            has_custom_headers: false,
-                        }],
-                        active: Some(LlmActive {
-                            provider_id: "anthropic".into(),
-                            model: Some("claude-haiku-4-5".into()),
-                        }),
-                        ..Default::default()
-                    }),
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        };
-        save_user_config_to(&config, &config_path).unwrap();
-
-        heal_llm_config_in(dir.path()).unwrap();
-
-        let on_disk = std::fs::read_to_string(&config_path).unwrap();
-        assert!(
-            !on_disk.contains("claude-haiku-4-5"),
-            "healed file on disk must not carry the cleared model"
-        );
-        let healed = load_user_config_from(&config_path).unwrap();
-        let llm = healed.projects[0]
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
-        assert_eq!(llm.providers[0].model, None);
-        assert_eq!(llm.active.as_ref().unwrap().model, None);
-    }
-
-    fn write_user_config_json(dir: &Path, llm: serde_json::Value) -> std::path::PathBuf {
-        let config_path = dir.join("config.json");
-        let config = serde_json::json!({
-            "projects": [{ "name": "proj", "dir": "/x", "claude": { "llm": llm } }]
-        });
-        std::fs::write(&config_path, config.to_string()).unwrap();
-        config_path
-    }
-
-    fn healed_llm(config_path: &Path) -> LlmConfig {
-        load_user_config_from(config_path).unwrap().projects[0]
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .clone()
-            .unwrap()
-    }
-
-    fn project_settings_path(dir: &Path) -> std::path::PathBuf {
-        crate::claude_home::claude_config_dir(dir, "proj").join("settings.json")
-    }
-
-    fn anthropic_llm_with_model(model: &str) -> serde_json::Value {
-        serde_json::json!({
-            "provider": "anthropic",
-            "model": model,
-            "context_tokens": 1_000_000,
-            "schema_version": LLM_SCHEMA_VERSION,
-            "providers": [
-                {
-                    "id": "anthropic",
-                    "kind": "anthropic_oauth",
-                    "model": model,
-                    "context_tokens": 1_000_000,
-                    "has_api_key": false,
-                    "has_custom_headers": false
-                },
-                {
-                    "id": "local",
-                    "kind": "local",
-                    "base_url": "https://llm.example/",
-                    "model": "gemma-4-26b-a4b",
-                    "has_api_key": true,
-                    "has_custom_headers": false
-                }
-            ],
-            "active": { "provider_id": "anthropic", "model": model }
-        })
-    }
-
-    #[test]
-    fn heal_moves_the_anthropic_model_of_a_0_18_config_into_the_settings_json_pin() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path =
-            write_user_config_json(dir.path(), anthropic_llm_with_model("claude-fable-5"));
-
-        heal_llm_config_in(dir.path()).unwrap();
-
-        assert_eq!(
-            crate::claude_settings::get_model_pin(dir.path(), "proj").as_deref(),
-            Some("claude-fable-5")
-        );
-        let llm = healed_llm(&config_path);
-        assert_eq!(llm.providers[0].model, None);
-        assert_eq!(llm.active.as_ref().unwrap().model, None);
-        assert_eq!(llm.model, None);
-        assert_eq!(llm.providers[1].model.as_deref(), Some("gemma-4-26b-a4b"));
-
-        let config_after_first = std::fs::read_to_string(&config_path).unwrap();
-        let settings_after_first =
-            std::fs::read_to_string(project_settings_path(dir.path())).unwrap();
-        heal_llm_config_in(dir.path()).unwrap();
-        assert_eq!(
-            config_after_first,
-            std::fs::read_to_string(&config_path).unwrap()
-        );
-        assert_eq!(
-            settings_after_first,
-            std::fs::read_to_string(project_settings_path(dir.path())).unwrap()
-        );
-    }
-
-    #[test]
-    fn heal_overwrites_an_older_pin_with_the_model_0_18_sessions_ran_on_and_keeps_other_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path =
-            write_user_config_json(dir.path(), anthropic_llm_with_model("claude-sonnet-4-6"));
-        let settings = project_settings_path(dir.path());
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        std::fs::write(
-            &settings,
-            r#"{"model":"claude-opus-5","hooks":{"PreToolUse":[]}}"#,
-        )
-        .unwrap();
-
-        heal_llm_config_in(dir.path()).unwrap();
-
-        let value: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({"model":"claude-sonnet-4-6","hooks":{"PreToolUse":[]}})
-        );
-        assert_eq!(healed_llm(&config_path).providers[0].model, None);
-    }
-
-    #[test]
-    fn heal_carries_the_model_of_an_inactive_anthropic_entry_and_leaves_the_active_local_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut llm = anthropic_llm_with_model(" claude-opus-4-8 ");
-        llm["provider"] = serde_json::json!("local");
-        llm["model"] = serde_json::json!("gemma-4-26b-a4b");
-        llm["active"] = serde_json::json!({ "provider_id": "local", "model": "gemma-4-26b-a4b" });
-        let config_path = write_user_config_json(dir.path(), llm);
-
-        heal_llm_config_in(dir.path()).unwrap();
-
-        assert_eq!(
-            crate::claude_settings::get_model_pin(dir.path(), "proj").as_deref(),
-            Some("claude-opus-4-8")
-        );
-        let llm = healed_llm(&config_path);
-        assert_eq!(llm.providers[0].model, None);
-        assert_eq!(
-            llm.effective_active_model().as_deref(),
-            Some("gemma-4-26b-a4b")
-        );
-    }
-
-    #[test]
-    fn heal_drops_an_anthropic_model_the_pin_cannot_hold_without_writing_settings() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path =
-            write_user_config_json(dir.path(), anthropic_llm_with_model("claude-mystery-9"));
-
-        heal_llm_config_in(dir.path()).unwrap();
-
-        assert!(!project_settings_path(dir.path()).exists());
-        let llm = healed_llm(&config_path);
-        assert_eq!(llm.providers[0].model, None);
-        assert_eq!(llm.active.as_ref().unwrap().model, None);
-    }
-
-    #[test]
-    fn heal_without_an_anthropic_model_writes_no_settings_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut llm = anthropic_llm_with_model("claude-fable-5");
-        llm["model"] = serde_json::Value::Null;
-        llm["providers"][0]["model"] = serde_json::Value::Null;
-        llm["active"]["model"] = serde_json::Value::Null;
-        write_user_config_json(dir.path(), llm);
-
-        heal_llm_config_in(dir.path()).unwrap();
-
-        assert!(!crate::claude_home::claude_home_dir(dir.path(), "proj").exists());
-    }
-
-    #[test]
-    fn heal_carries_nothing_when_the_active_anthropic_entry_ran_on_the_account_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut llm = anthropic_llm_with_model("claude-fable-5");
-        llm["model"] = serde_json::Value::Null;
-        llm["providers"][0]["model"] = serde_json::Value::Null;
-        llm["active"]["model"] = serde_json::Value::Null;
-        llm["providers"][1] = serde_json::json!({
-            "id": "anthropic-key",
-            "kind": "anthropic_api_key",
-            "model": "claude-opus-4-8",
-            "has_api_key": true,
-            "has_custom_headers": false
-        });
-        let config_path = write_user_config_json(dir.path(), llm);
-
-        heal_llm_config_in(dir.path()).unwrap();
-
-        assert!(!crate::claude_home::claude_home_dir(dir.path(), "proj").exists());
-        assert_eq!(healed_llm(&config_path).providers[1].model, None);
-    }
-
-    #[test]
-    fn heal_clears_the_config_model_even_when_the_pin_cannot_be_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path =
-            write_user_config_json(dir.path(), anthropic_llm_with_model("claude-fable-5"));
-        let settings = project_settings_path(dir.path());
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        std::fs::write(&settings, "not json").unwrap();
-
-        heal_llm_config_in(dir.path()).unwrap();
-
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "not json");
-        let llm = healed_llm(&config_path);
-        assert_eq!(llm.providers[0].model, None);
-        assert_eq!(llm.active.as_ref().unwrap().model, None);
-
-        std::fs::write(&settings, r#"{"model":"claude-opus-5[1m]"}"#).unwrap();
-        heal_llm_config_in(dir.path()).unwrap();
-        assert_eq!(
-            crate::claude_settings::get_model_pin(dir.path(), "proj").as_deref(),
-            Some("claude-opus-5[1m]"),
-            "a later start must never carry the old model over a pin picked since"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn heal_writes_no_pin_when_the_config_cannot_be_saved() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let config_path =
-            write_user_config_json(dir.path(), anthropic_llm_with_model("claude-fable-5"));
-        let settings = project_settings_path(dir.path());
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        std::fs::write(&settings, "{}").unwrap();
-        std::fs::write(dir.path().join("config.lock"), "").unwrap();
-        let before = std::fs::read_to_string(&config_path).unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-
-        let result = heal_llm_config_in(dir.path());
-
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(
-            result.is_err(),
-            "the config save must fail in a read-only data dir"
-        );
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{}");
-        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
-    }
-
-    #[test]
     fn migrate_llm_fabricates_anthropic_for_unset_provider_with_oauth_evidence() {
         let mut llm = LlmConfig::default();
         assert!(migrate_llm(&mut llm, AnthropicEvidence::Oauth));
@@ -4995,62 +4707,18 @@ mod tests {
             AnthropicEvidence::detect_in(dir.path(), "p"),
             AnthropicEvidence::Oauth
         );
-        let secrets = dir.path().join("secrets").join("p");
-        std::fs::create_dir_all(&secrets).unwrap();
-        std::fs::write(secrets.join("anthropic_api_key"), "k").unwrap();
+        speedwave_secret_store::SecretStore::open(dir.path())
+            .unwrap()
+            .write(
+                &speedwave_secret_store::SecretName::anthropic_api_key("p").unwrap(),
+                "k",
+            )
+            .unwrap();
         assert_eq!(
             AnthropicEvidence::detect_in(dir.path(), "p"),
             AnthropicEvidence::ApiKey,
             "api key beats oauth"
         );
-    }
-
-    #[test]
-    fn heal_fabricates_llm_for_credentialed_blockless_project() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.json");
-        let proj = |name: &str, project_dir: &str| ProjectUserEntry {
-            name: name.into(),
-            dir: project_dir.into(),
-            claude: None,
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
-        };
-        let config = SpeedwaveUserConfig {
-            projects: vec![proj("with-creds", "/x"), proj("fresh", "/y")],
-            ..Default::default()
-        };
-        save_user_config_to(&config, &config_path).unwrap();
-        let home = dir
-            .path()
-            .join(crate::consts::CLAUDE_HOME_SUBDIR)
-            .join("with-creds")
-            .join(".claude");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join(".credentials.json"), "{}").unwrap();
-
-        heal_llm_config_in(dir.path()).unwrap();
-        let healed = load_user_config_from(&config_path).unwrap();
-        let llm = healed.projects[0]
-            .claude
-            .as_ref()
-            .expect("claude block fabricated")
-            .llm
-            .as_ref()
-            .expect("llm block fabricated");
-        assert!(!llm.is_unconfigured());
-        assert_eq!(llm.active_provider().unwrap().id, ANTHROPIC_PROVIDER_ID);
-        assert!(
-            healed.projects[1].claude.is_none(),
-            "credential-less project untouched"
-        );
-
-        let after_first = std::fs::read_to_string(&config_path).unwrap();
-        heal_llm_config_in(dir.path()).unwrap();
-        assert_eq!(after_first, std::fs::read_to_string(&config_path).unwrap());
     }
 
     #[test]
@@ -5185,70 +4853,6 @@ mod tests {
         apply_repo_model_suggestion(&mut llm, Some("claude-opus-4-6".into()));
         assert!(llm.is_unconfigured());
         assert_eq!(llm.model, None);
-    }
-
-    #[test]
-    fn test_heal_llm_config_in_skips_and_preserves() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.json");
-        let clean_llm = |id: &str, model: Option<&str>| LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![LlmProviderEntry {
-                id: id.into(),
-                kind: LlmProviderKind::OpenRouter,
-                base_url: None,
-                model: model.map(str::to_string),
-                has_api_key: true,
-                context_tokens: None,
-                has_custom_headers: false,
-            }],
-            active: Some(LlmActive {
-                provider_id: id.into(),
-                model: model.map(str::to_string),
-            }),
-            ..Default::default()
-        };
-        let proj = |name: &str, llm: Option<LlmConfig>| ProjectUserEntry {
-            name: name.into(),
-            dir: "/x".into(),
-            claude: llm.map(|l| ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(l),
-            }),
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
-        };
-        let config = SpeedwaveUserConfig {
-            projects: vec![
-                proj("no-claude", None),
-                proj("clean", Some(clean_llm("openrouter", Some("z-ai/glm-5.2")))),
-            ],
-            ..Default::default()
-        };
-        save_user_config_to(&config, &config_path).unwrap();
-
-        heal_llm_config_in(dir.path()).unwrap();
-        let steady = std::fs::read_to_string(&config_path).unwrap();
-        heal_llm_config_in(dir.path()).unwrap();
-        assert_eq!(
-            steady,
-            std::fs::read_to_string(&config_path).unwrap(),
-            "a settled config must not be rewritten on subsequent heals"
-        );
-        let healed = load_user_config_from(&config_path).unwrap();
-        let or = healed.projects[1]
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
-        assert_eq!(or.providers[0].model.as_deref(), Some("z-ai/glm-5.2"));
-        assert!(healed.projects[0].claude.is_none());
     }
 
     #[test]
@@ -5523,6 +5127,8 @@ mod tests {
                 "Anthropic key {k} must be denied"
             );
         }
+        assert!(repo_env_key_is_denied("anthropic_api_key"));
+        assert!(repo_env_key_is_denied("SPEEDWAVE_CALLER_TOKEN"));
         assert!(repo_env_key_is_denied(crate::telemetry_env::ENABLE_KEY));
         for f in crate::telemetry_env::TelemetryField::ALL {
             if let Some(k) = crate::telemetry_env::env_key_for(*f) {
@@ -5714,24 +5320,23 @@ mod tests {
     #[test]
     fn test_config_writers_use_durable_helper() {
         let source = include_str!("config.rs");
-        for func in ["fn save_user_config_to(", "fn migrate_drop_log_level_in("] {
-            let start = source.find(func).expect("function must exist");
-            let body = &source[start..];
-            let end = ["\npub fn ", "\nfn ", "\npub(crate) fn ", "\n#[cfg(test)]"]
-                .iter()
-                .filter_map(|marker| body[1..].find(marker).map(|i| i + 1))
-                .min()
-                .unwrap_or(body.len());
-            let body = &body[..end];
-            assert!(
-                body.contains("write_restricted_file_atomic"),
-                "{func} must use the durable write_restricted_file_atomic helper"
-            );
-            assert!(
-                !body.contains("std::fs::rename("),
-                "{func} must not hand-roll write+rename (use the durable helper)"
-            );
-        }
+        let func = "fn save_user_config_to(";
+        let start = source.find(func).expect("function must exist");
+        let body = &source[start..];
+        let end = ["\npub fn ", "\nfn ", "\npub(crate) fn ", "\n#[cfg(test)]"]
+            .iter()
+            .filter_map(|marker| body[1..].find(marker).map(|i| i + 1))
+            .min()
+            .unwrap_or(body.len());
+        let body = &body[..end];
+        assert!(
+            body.contains("write_restricted_file_atomic"),
+            "{func} must use the durable write_restricted_file_atomic helper"
+        );
+        assert!(
+            !body.contains("std::fs::rename("),
+            "{func} must not hand-roll write+rename (use the durable helper)"
+        );
     }
 
     #[cfg(unix)]
@@ -6676,10 +6281,7 @@ mod tests {
             }],
             active_project: None,
             selected_ide: None,
-            ui: Some(UiPrefsConfig {
-                beta_enabled: Some(true),
-                ..Default::default()
-            }),
+            ui: None,
             telemetry: None,
         };
         let (claude, _) = resolve_project_config_in_with_managed(
@@ -6703,47 +6305,25 @@ mod tests {
     }
 
     #[test]
-    fn beta_off_resolves_inert_pii_policy() {
+    fn a_config_without_a_policy_resolves_the_empty_pii_policy() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: Some(PiiPolicyUserConfig {
-                    policies: vec!["gdpr-art32".to_string()],
-                    ..Default::default()
-                }),
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
         let (claude, _) = resolve_project_config_in_with_managed(
             tmp.path(),
             tmp.path(),
-            &user_config,
+            &SpeedwaveUserConfig::default(),
             "p",
             None,
             None,
             None,
         );
         let resolved = claude.pii_policy.unwrap();
-        assert_eq!(
-            resolved,
-            crate::pii_policy::disabled_policy(),
-            "with beta off and no MDM-forced policies, even a configured user \
-             policy must resolve to the inert all-off document"
-        );
+        assert!(resolved.rules.is_empty());
+        assert!(resolved.keywords.is_empty());
+        assert!(!claude.pii_ner_enabled);
     }
 
     #[test]
-    fn beta_off_ignores_invalid_user_policy() {
+    fn an_unknown_user_policy_id_errors() {
         let tmp = tempfile::tempdir().unwrap();
         let user_config = SpeedwaveUserConfig {
             projects: vec![ProjectUserEntry {
@@ -6764,20 +6344,9 @@ mod tests {
             ui: None,
             telemetry: None,
         };
-        let (claude, _) = resolve_project_config_in_with_managed(
-            tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            None,
-            None,
-            None,
-        );
-        assert_eq!(
-            claude.pii_policy,
-            Ok(crate::pii_policy::disabled_policy()),
-            "an invalid policy id must not error while the feature is beta-gated off"
-        );
+        let (claude, _) = resolve_project_config_for_test(tmp.path(), &user_config, "p");
+        let err = claude.pii_policy.unwrap_err();
+        assert!(err.contains("no-such-policy"), "{err}");
     }
 
     fn config_with_read_only(dir: &Path, read_only: bool) -> SpeedwaveUserConfig {
@@ -7158,13 +6727,7 @@ mod tests {
         .unwrap();
         let without_policy_key = tempfile::tempdir().unwrap();
 
-        let user_config = SpeedwaveUserConfig {
-            ui: Some(UiPrefsConfig {
-                beta_enabled: Some(true),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let user_config = SpeedwaveUserConfig::default();
         let (claude_with, _) = resolve_project_config(with_policy_key.path(), &user_config, "p");
         let (claude_without, _) =
             resolve_project_config(without_policy_key.path(), &user_config, "p");
@@ -7176,10 +6739,8 @@ mod tests {
             serde_json::to_string(&resolved_without).unwrap(),
             "repo .speedwave.json must never influence the resolved PII policy"
         );
-        assert_eq!(
-            resolved_with,
-            crate::pii_policy::ResolvedPiiPolicy::default()
-        );
+        assert!(resolved_with.rules.is_empty());
+        assert!(resolved_with.keywords.is_empty());
     }
 
     #[test]
@@ -7612,162 +7173,9 @@ mod tests {
         assert_eq!(r.is_os_service_enabled("unknown"), None);
         assert_eq!(r.is_os_service_enabled("slack"), None);
     }
-
-    #[test]
-    fn migrate_drop_log_level_removes_field_and_preserves_unknown() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.json");
-        std::fs::write(
-            &path,
-            r#"{"projects":[],"active_project":null,"log_level":"trace","__future_field__":"x"}"#,
-        )
-        .unwrap();
-
-        let changed = super::migrate_drop_log_level_in(tmp.path()).unwrap();
-        assert!(changed);
-
-        let after: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let obj = after.as_object().unwrap();
-        assert!(!obj.contains_key("log_level"));
-        assert_eq!(obj.get("__future_field__"), Some(&serde_json::json!("x")));
-    }
-
-    #[test]
-    fn migrate_drop_log_level_noop_when_field_absent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.json");
-        let original = r#"{"projects":[],"active_project":null}"#;
-        std::fs::write(&path, original).unwrap();
-
-        let changed = super::migrate_drop_log_level_in(tmp.path()).unwrap();
-        assert!(!changed);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-    }
-
-    #[test]
-    fn migrate_drop_log_level_is_idempotent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.json");
-        std::fs::write(&path, r#"{"projects":[],"log_level":"trace"}"#).unwrap();
-
-        assert!(super::migrate_drop_log_level_in(tmp.path()).unwrap());
-        let after_first = std::fs::read_to_string(&path).unwrap();
-        assert!(!after_first.contains("log_level"));
-
-        assert!(!super::migrate_drop_log_level_in(tmp.path()).unwrap());
-        let after_second = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            after_first, after_second,
-            "second call must not rewrite the file"
-        );
-    }
-
-    #[test]
-    fn migrate_drop_log_level_noop_when_file_missing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let changed = super::migrate_drop_log_level_in(tmp.path()).unwrap();
-        assert!(!changed);
-        assert!(!tmp.path().join("config.json").exists());
-    }
-
-    #[test]
-    fn migrate_drop_log_level_errs_on_malformed_json() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.json");
-        std::fs::write(&path, "{ not valid json").unwrap();
-
-        let err = super::migrate_drop_log_level_in(tmp.path()).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("not valid JSON"),
-            "expected JSON-parse error, got: {err:#}"
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not valid json");
-    }
-
-    #[test]
-    fn migrate_drop_log_level_errs_when_root_is_not_object() {
-        for original in [
-            r#"["unexpected","array","root"]"#,
-            "null",
-            "42",
-            r#""just a string""#,
-            "true",
-        ] {
-            let tmp = tempfile::tempdir().unwrap();
-            let path = tmp.path().join("config.json");
-            std::fs::write(&path, original).unwrap();
-
-            let err = super::migrate_drop_log_level_in(tmp.path()).unwrap_err();
-            assert!(
-                format!("{err:#}").contains("not a JSON object"),
-                "expected root-shape error for {original:?}, got: {err:#}"
-            );
-            assert_eq!(
-                std::fs::read_to_string(&path).unwrap(),
-                original,
-                "file must be untouched for {original:?}"
-            );
-            assert!(
-                !path.with_extension("json.tmp").exists(),
-                "no orphan tmp for {original:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn migrate_drop_log_level_cleans_orphan_tmp_on_rename_failure() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.json");
-        std::fs::write(&path, r#"{"projects":[],"log_level":"trace"}"#).unwrap();
-        assert!(super::migrate_drop_log_level_in(tmp.path()).unwrap());
-        let tmp_path = path.with_extension("json.tmp");
-        assert!(
-            !tmp_path.exists(),
-            "tmp file must not survive a successful rename"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn migrate_drop_log_level_on_readonly_dir_leaves_file_untouched() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.json");
-        let original = r#"{"projects":[],"log_level":"trace"}"#;
-        std::fs::write(&path, original).unwrap();
-
-        let mut perms = std::fs::metadata(tmp.path()).unwrap().permissions();
-        perms.set_mode(0o555);
-        std::fs::set_permissions(tmp.path(), perms).unwrap();
-
-        let result = super::migrate_drop_log_level_in(tmp.path());
-
-        let mut restore = std::fs::metadata(tmp.path()).unwrap().permissions();
-        restore.set_mode(0o755);
-        std::fs::set_permissions(tmp.path(), restore).unwrap();
-
-        match result {
-            Err(_) => {}
-            Ok(false) => {}
-            Ok(true) => {
-                let after = std::fs::read_to_string(&path).unwrap();
-                assert!(
-                    after.contains("log_level"),
-                    "migration claimed success on read-only dir but field actually removed: {after}"
-                );
-            }
-        }
-    }
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test fixtures assert on setup that must not silently fail"
-)]
 mod plugin_order_tests {
     use super::*;
 
@@ -7785,76 +7193,5 @@ mod plugin_order_tests {
                 "order must be deterministic — env values feed config-hash"
             );
         }
-    }
-
-    #[test]
-    fn resolve_migrates_legacy_local_key_then_syncs_flag_true() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let project = "proj";
-
-        let legacy_dir = data_dir
-            .path()
-            .join("tokens")
-            .join(project)
-            .join("local-llm");
-        std::fs::create_dir_all(&legacy_dir).unwrap();
-        std::fs::write(legacy_dir.join("api_key"), "sk-legacy\n").unwrap();
-
-        let llm = LlmConfig {
-            provider: Some("local".to_string()),
-            base_url: Some("http://host.docker.internal:9000".to_string()),
-            model: Some("qwen".to_string()),
-            has_api_key: true,
-            ..Default::default()
-        };
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: project.to_string(),
-                dir: data_dir.path().to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(llm),
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let (resolved, _) = resolve_project_config_in_for_test(
-            data_dir.path(),
-            data_dir.path(),
-            &user_config,
-            project,
-        );
-
-        let local = resolved
-            .llm
-            .providers
-            .iter()
-            .find(|p| p.id == "local")
-            .expect("a local provider entry must exist after migration");
-        assert!(
-            local.has_api_key,
-            "after resolve the legacy key must be migrated and has_api_key true \
-             (regression: migrate must run before the disk-sync)"
-        );
-        let new_key = data_dir
-            .path()
-            .join("tokens")
-            .join(project)
-            .join("llm")
-            .join("local_api_key");
-        assert!(
-            new_key.exists(),
-            "the legacy key must be copied to the new llm token path"
-        );
     }
 }

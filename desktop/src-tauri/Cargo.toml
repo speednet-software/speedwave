@@ -12,6 +12,9 @@ homepage = "https://github.com/speednet-software/speedwave"
 [dependencies]
 speedwave-runtime = { path = "../../crates/speedwave-runtime", features = ["audio-transcription"] }
 speedwave-access-policy = { path = "../../crates/access-policy" }
+speedwave-fs = { path = "../../crates/speedwave-fs" }
+speedwave-migrations = { path = "../../crates/speedwave-migrations" }
+speedwave-secret-store = { path = "../../crates/speedwave-secret-store" }
 speedwave-pii-engine = { path = "../../crates/pii-engine" }
 speedwave-pii-ner = { path = "../../crates/pii-ner" }
 axum = "0.8"

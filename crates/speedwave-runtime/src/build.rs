@@ -65,6 +65,9 @@ pub const IMAGES: &[ImageDef] = &[
             "containers/install-claude.sh",
             "containers/osc52-copy.sh",
             "containers/git-transport.sh",
+            "containers/git-credential-speedwave.sh",
+            "containers/speedwave-secret-env.sh",
+            "containers/speedwave-exec.sh",
         ],
     },
     ImageDef {
@@ -77,6 +80,7 @@ pub const IMAGES: &[ImageDef] = &[
             "containers/proxy",
             "crates/access-policy",
             "crates/pii-engine",
+            "crates/speedwave-crypto",
             "mcp-servers/policies/rules.yaml",
         ],
     },
@@ -594,7 +598,7 @@ pub fn write_resources_marker(resources_dir: &std::path::Path) -> anyhow::Result
     let marker_dir = crate::consts::data_dir();
     let marker = marker_dir.join(crate::consts::RESOURCES_MARKER);
     std::fs::create_dir_all(marker_dir)?;
-    crate::fs_perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
+    speedwave_fs::perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
 }
 
 /// Internal implementation that accepts an explicit home directory for testability.
@@ -606,7 +610,7 @@ fn write_resources_marker_to(
     let marker_dir = home.join(crate::consts::DATA_DIR);
     let marker = marker_dir.join(crate::consts::RESOURCES_MARKER);
     std::fs::create_dir_all(&marker_dir)?;
-    crate::fs_perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
+    speedwave_fs::perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
 }
 
 /// Containerd overlayfs snapshotter corruption that survived a prune attempt. Produced by
