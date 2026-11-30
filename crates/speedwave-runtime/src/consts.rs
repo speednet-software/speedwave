@@ -1412,14 +1412,9 @@ pub fn derive_instance_name_from(data_dir: &std::path::Path) -> String {
     name.to_string()
 }
 
-/// `^[a-z][a-z0-9-]{0,63}$` — the shape [`derive_instance_name_from`] asserts, as a predicate
-/// for callers that must reject a name rather than panic on it.
+/// Whether `name` is a valid instance name, as a predicate for callers that must reject rather than panic.
 pub fn is_valid_instance_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name.len() <= 64
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    speedwave_fs::names::is_valid_slug(name)
 }
 
 /// WSL2 distro name from a data-dir path: `.speedwave`→`Speedwave`, else
@@ -2595,12 +2590,16 @@ mod tests {
 
     #[test]
     fn test_is_valid_instance_name() {
-        assert!(is_valid_instance_name("speedwave"));
-        assert!(is_valid_instance_name("speedwave-speed-533"));
-        assert!(!is_valid_instance_name("Speedwave"));
-        assert!(!is_valid_instance_name("533-speed"));
-        assert!(!is_valid_instance_name("speed_533"));
-        assert!(!is_valid_instance_name(""));
+        for valid in ["a", "speedwave", "dev-1", "speedwave-speed-533"] {
+            assert!(is_valid_instance_name(valid), "{valid} must be valid");
+        }
+        assert!(is_valid_instance_name(&"a".repeat(64)));
+        for invalid in ["", "1abc", "-a", "Abc", "Speedwave", "a_b", "533-speed"] {
+            assert!(
+                !is_valid_instance_name(invalid),
+                "{invalid} must be invalid"
+            );
+        }
         assert!(!is_valid_instance_name(&"a".repeat(65)));
     }
 
