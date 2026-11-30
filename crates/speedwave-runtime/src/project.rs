@@ -15,7 +15,6 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
         "compose",
         "context",
         crate::consts::CLAUDE_HOME_SUBDIR,
-        "secrets",
         "policies",
         "proxy",
         "snapshots",
@@ -31,6 +30,9 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
                 );
             }
         }
+    }
+    if let Err(e) = speedwave_secret_store::remove_project_secrets(data_dir, project) {
+        log::warn!("cleanup_project_dirs: failed to remove the secrets of '{project}': {e}");
     }
 }
 

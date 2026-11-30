@@ -105,7 +105,7 @@ fn fingerprint(paths: &Paths) -> std::io::Result<Option<u64>> {
     let secrets = store::Secrets::open(paths)
         .map_err(|_| std::io::Error::other("the secret store cannot be opened"))?;
     let state = read_if_present(&paths.state)?;
-    let refresh_token = read_if_present(&secrets.refresh_file())?;
+    let refresh_token = secrets.refresh_token_bytes()?;
     if state.is_none() && refresh_token.is_none() {
         return Ok(None);
     }
@@ -391,7 +391,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path(), "proj", "slack");
         write_state(dir.path(), &paths, 1);
-        std::fs::remove_file(store::Secrets::open(&paths).unwrap().refresh_file()).unwrap();
+        speedwave_secret_store::SecretStore::open(dir.path())
+            .unwrap()
+            .delete(
+                &speedwave_secret_store::SecretName::oauth_refresh_token("proj", "slack").unwrap(),
+            )
+            .unwrap();
         let calls = AtomicUsize::new(0);
         let call = failing_with(ErrorCode::Network, &calls);
         assert_eq!(

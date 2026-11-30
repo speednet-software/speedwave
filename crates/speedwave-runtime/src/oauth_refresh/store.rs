@@ -61,8 +61,10 @@ impl Secrets {
         self.store.lock_path(&self.refresh)
     }
 
-    pub(super) fn refresh_file(&self) -> PathBuf {
-        self.store.file_path(&self.refresh)
+    pub(super) fn refresh_token_bytes(&self) -> std::io::Result<Option<Vec<u8>>> {
+        self.store
+            .sealed_bytes(&self.refresh)
+            .map_err(|_| std::io::Error::other("the sealed refresh token cannot be read"))
     }
 
     fn read(&self, name: &SecretName) -> Result<Option<Zeroizing<String>>, ErrorCode> {
@@ -356,7 +358,11 @@ mod tests {
     fn an_unreadable_secret_asks_for_a_reconnect() {
         let dir = tempfile::tempdir().unwrap();
         let paths = seeded(dir.path());
-        let secret_file = Secrets::open(&paths).unwrap().refresh_file();
+        let secret_file = dir
+            .path()
+            .join("secrets")
+            .join("proj")
+            .join("slack.refresh_token.enc");
         std::fs::write(&secret_file, "not a sealed line").unwrap();
         assert_eq!(load(&paths).err(), Some(ErrorCode::MalformedState));
     }

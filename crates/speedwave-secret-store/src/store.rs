@@ -13,7 +13,7 @@ use super::name::{SecretName, ENCRYPTED_SUFFIX};
 
 pub(super) const SECRETS_DIR: &str = "secrets";
 /// File name of the install key under the data directory.
-pub const KEY_FILE: &str = "secret-store.key";
+pub(super) const KEY_FILE: &str = "secret-store.key";
 
 /// Encrypted secret files of every project, sealed under one install key.
 pub struct SecretStore {
@@ -29,6 +29,45 @@ pub fn secret_exists_in(data_dir: &Path, name: &SecretName) -> bool {
         .join(name.project())
         .join(name.file_name())
         .is_file()
+}
+
+/// Directories and files of the store that need owner-only permissions for one project.
+#[derive(Debug, Default)]
+pub struct PermissionTargets {
+    /// The secrets directory and the project directory under it.
+    pub dirs: Vec<PathBuf>,
+    /// The install key file and every file in the project directory.
+    pub files: Vec<PathBuf>,
+}
+
+/// Where the store keeps `project`'s secrets under `data_dir`, for the permission check; nothing is created.
+pub fn permission_targets(data_dir: &Path, project: &str) -> PermissionTargets {
+    let secrets_dir = data_dir.join(SECRETS_DIR);
+    let project_dir = secrets_dir.join(project);
+    let mut files = vec![data_dir.join(KEY_FILE)];
+    if let Ok(entries) = std::fs::read_dir(&project_dir) {
+        files.extend(
+            entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                .map(|entry| entry.path()),
+        );
+    }
+    PermissionTargets {
+        dirs: vec![secrets_dir, project_dir],
+        files,
+    }
+}
+
+/// Removes the directory of every secret of `project`; a project without secrets is not an error.
+pub fn remove_project_secrets(data_dir: &Path, project: &str) -> std::io::Result<()> {
+    if speedwave_fs::names::validate_project_name(project).is_err() {
+        return Ok(());
+    }
+    match std::fs::remove_dir_all(data_dir.join(SECRETS_DIR).join(project)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// User-facing messages of the secrets of `project` that cannot be read, one per integration.
@@ -199,9 +238,13 @@ impl SecretStore {
         self.path_of(name).is_file()
     }
 
-    /// Path of the sealed file of one secret.
-    pub fn file_path(&self, name: &SecretName) -> PathBuf {
-        self.path_of(name)
+    /// Sealed contents of one secret file for change detection; `Ok(None)` when it does not exist.
+    pub fn sealed_bytes(&self, name: &SecretName) -> Result<Option<Vec<u8>>, SecretStoreError> {
+        match std::fs::read(self.path_of(name)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_failure("read secret", &e)),
+        }
     }
 
     /// Reads every secret of a project; a bad file lands in `unreadable` and never fails the call.
@@ -1138,5 +1181,64 @@ mod tests {
 
         assert!(secret_exists_in(tmp.path(), &secret));
         assert!(!secret_exists_in(tmp.path(), &name("slack", "other")));
+    }
+
+    #[test]
+    fn sealed_bytes_follow_the_file_and_need_no_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = name("slack", "token");
+        let store = SecretStore::open(tmp.path()).unwrap();
+        assert_eq!(store.sealed_bytes(&secret).unwrap(), None);
+
+        store.write(&secret, "one").unwrap();
+        let first = store.sealed_bytes(&secret).unwrap().unwrap();
+        assert_eq!(first, std::fs::read(enc_path(tmp.path(), &secret)).unwrap());
+        assert!(!String::from_utf8_lossy(&first).contains("one"));
+
+        store.write(&secret, "two").unwrap();
+        assert_ne!(store.sealed_bytes(&secret).unwrap().unwrap(), first);
+    }
+
+    #[test]
+    fn remove_project_secrets_leaves_other_projects_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SecretStore::open(tmp.path()).unwrap();
+        let other = SecretName::integration("other", "slack", "token").unwrap();
+        store.write(&name("slack", "token"), "v").unwrap();
+        store.write(&other, "v").unwrap();
+
+        remove_project_secrets(tmp.path(), "demo").unwrap();
+        remove_project_secrets(tmp.path(), "demo").unwrap();
+
+        assert!(!tmp.path().join("secrets/demo").exists());
+        assert!(store.exists(&other));
+    }
+
+    #[test]
+    fn permission_targets_list_the_store_paths_of_a_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = name("slack", "token");
+        SecretStore::open(tmp.path())
+            .unwrap()
+            .write(&secret, "v")
+            .unwrap();
+
+        let targets = permission_targets(tmp.path(), "demo");
+        assert_eq!(
+            targets.dirs,
+            vec![tmp.path().join("secrets"), tmp.path().join("secrets/demo")]
+        );
+        assert!(targets.files.contains(&key_path(tmp.path())));
+        assert!(targets.files.contains(&enc_path(tmp.path(), &secret)));
+        assert!(targets.files.iter().all(|file| file.is_file()));
+    }
+
+    #[test]
+    fn permission_targets_of_an_empty_data_dir_name_only_the_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let targets = permission_targets(tmp.path(), "demo");
+        assert_eq!(targets.dirs.len(), 2);
+        assert_eq!(targets.files, vec![key_path(tmp.path())]);
+        assert!(!tmp.path().join("secrets").exists());
     }
 }

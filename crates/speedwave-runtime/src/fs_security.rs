@@ -103,21 +103,21 @@ pub(crate) fn collect_security_paths(
     data_dir: &std::path::Path,
     project: &str,
 ) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
-    let mut dirs: Vec<std::path::PathBuf> = vec![
-        data_dir.join("secrets"),
+    let store = speedwave_secret_store::permission_targets(data_dir, project);
+    let mut dirs: Vec<std::path::PathBuf> = store.dirs;
+    dirs.extend([
         data_dir.join("snapshots"),
         data_dir.join("tokens"),
         data_dir.join(consts::OAUTH_SUBDIR),
-        data_dir.join("secrets").join(project),
         data_dir.join("snapshots").join(project),
         data_dir.join("ide-bridge"),
         data_dir.join("tokens").join(project),
         data_dir.join(consts::OAUTH_SUBDIR).join(project),
         data_dir.join(consts::CLAUDE_MANAGED_SUBDIR),
         data_dir.join(consts::CLAUDE_MANAGED_SUBDIR).join(project),
-    ];
+    ]);
 
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut files: Vec<std::path::PathBuf> = store.files;
 
     let tokens_project_dir = data_dir.join("tokens").join(project);
     if let Ok(services) = std::fs::read_dir(&tokens_project_dir) {
@@ -140,19 +140,7 @@ pub(crate) fn collect_security_paths(
     }
 
     files.push(data_dir.join("bundle-state.json"));
-    files.push(data_dir.join(speedwave_secret_store::KEY_FILE));
     files.push(data_dir.join(consts::MCP_OS_LOCK_FILE));
-
-    let secrets_dir = data_dir.join("secrets").join(project);
-    if let Ok(entries) = std::fs::read_dir(&secrets_dir) {
-        for entry in entries.flatten() {
-            if let Ok(ft) = entry.file_type() {
-                if ft.is_file() {
-                    files.push(entry.path());
-                }
-            }
-        }
-    }
 
     let snapshots_dir = data_dir.join("snapshots").join(project);
     if let Ok(entries) = std::fs::read_dir(&snapshots_dir) {
