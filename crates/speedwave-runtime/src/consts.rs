@@ -1412,7 +1412,7 @@ pub fn derive_instance_name_from(data_dir: &std::path::Path) -> String {
     name.to_string()
 }
 
-/// Whether `name` is a valid instance name, as a predicate for callers that must reject rather than panic.
+/// Whether `name` is a valid instance name.
 pub fn is_valid_instance_name(name: &str) -> bool {
     speedwave_fs::names::is_valid_slug(name)
 }
