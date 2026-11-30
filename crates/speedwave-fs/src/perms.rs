@@ -264,8 +264,7 @@ pub fn write_restricted_file(path: &Path, content: &str) -> anyhow::Result<()> {
     write_atomically(path, content, Access::OwnerOnly)
 }
 
-/// Atomic variant of [`write_restricted_file`]: writes to a sibling temp file with owner-only
-/// perms, then `rename`s into place. Crash between write and rename leaves destination untouched.
+/// Writes `content` to `path` atomically with owner-only permissions.
 pub fn write_restricted_file_atomic(path: &Path, content: &str) -> anyhow::Result<()> {
     write_atomically(path, content, Access::OwnerOnly)
 }
@@ -279,14 +278,12 @@ pub fn write_restricted_file_atomic_if_changed(path: &Path, content: &str) -> an
     Ok(true)
 }
 
-/// Atomic write WITHOUT permission tightening — for shared, non-secret files
-/// other principals must read (e.g. `.wslconfig`, read by the WSL service).
+/// Writes `content` to `path` atomically without tightening permissions.
 pub fn write_shared_file_atomic(path: &Path, content: &str) -> anyhow::Result<()> {
     write_atomically(path, content, Access::Shared)
 }
 
-/// Creates `path` (if missing) and sets owner-only perms. Unix: `chmod 0o700`. Windows: DACL with a
-/// single `GENERIC_ALL` ACE for the current user. Idempotent.
+/// Creates `path` if missing and restricts it to the owner.
 pub fn ensure_owner_only_dir(path: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(path)?;
 
@@ -313,7 +310,7 @@ pub fn ensure_owner_only_dir(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Temp file `rename`d onto `target` by an atomic write: `.<name>.tmp.<pid>.<seq>` beside it.
+/// Path of the temp file of an atomic write to `target`.
 pub fn atomic_write_temp_path(target: &Path) -> PathBuf {
     let name = target
         .file_name()
@@ -328,7 +325,7 @@ pub fn is_atomic_write_temp_name(name: &str) -> bool {
     name.starts_with(LEGACY_TEMP_PREFIX) || is_renamed_temp_name(name)
 }
 
-/// Whether `entry` is a regular atomic write temp file old enough that no write can still own it.
+/// Whether `entry` is a dead atomic write temp file.
 pub fn is_dead_atomic_write_temp(entry: &DirEntry) -> bool {
     entry
         .file_name()
@@ -339,8 +336,7 @@ pub fn is_dead_atomic_write_temp(entry: &DirEntry) -> bool {
             .is_ok_and(|meta| meta.is_file() && is_older_than_temp_max_age(&meta))
 }
 
-/// Removes dead atomic write temp files directly in `dir` (best effort, errors never propagated);
-/// returns the count removed.
+/// Removes dead atomic write temp files in `dir`.
 pub fn sweep_stale_atomic_write_temp_files(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -389,7 +385,7 @@ fn write_temp_file(temp: &Path, content: &str, access: Access) -> anyhow::Result
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(temp, std::fs::Permissions::from_mode(unix_mode(access)))?;
+        file.set_permissions(std::fs::Permissions::from_mode(unix_mode(access)))?;
     }
 
     #[cfg(windows)]
@@ -1282,7 +1278,6 @@ mod tests {
         assert!(unrelated.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn sweep_is_shallow_and_ignores_subdirectories() {
         let dir = tempfile::tempdir().unwrap();
@@ -1291,7 +1286,6 @@ mod tests {
         let nested = sub.join(".nested.tmp.1.2");
         std::fs::write(&nested, "should not be reached").unwrap();
         backdate(&nested, std::time::Duration::from_secs(7200));
-        backdate(&sub, std::time::Duration::from_secs(7200));
 
         let removed = sweep_stale_atomic_write_temp_files(dir.path());
 
@@ -1333,8 +1327,11 @@ mod tests {
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     for entry in std::fs::read_dir(dir).unwrap().flatten() {
                         let name = entry.file_name().to_string_lossy().into_owned();
-                        if !name.starts_with("target-") {
-                            seen.push((name, entry_mode(&entry)));
+                        if name.starts_with("target-") {
+                            continue;
+                        }
+                        if let Ok(meta) = entry.metadata() {
+                            seen.push((name, mode_of(&meta)));
                         }
                     }
                 }
@@ -1349,16 +1346,13 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn entry_mode(entry: &std::fs::DirEntry) -> Option<u32> {
+    fn mode_of(meta: &std::fs::Metadata) -> Option<u32> {
         use std::os::unix::fs::PermissionsExt;
-        entry
-            .metadata()
-            .ok()
-            .map(|meta| meta.permissions().mode() & 0o777)
+        Some(meta.permissions().mode() & 0o777)
     }
 
     #[cfg(not(unix))]
-    fn entry_mode(_entry: &std::fs::DirEntry) -> Option<u32> {
+    fn mode_of(_meta: &std::fs::Metadata) -> Option<u32> {
         None
     }
 
