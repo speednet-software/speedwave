@@ -1582,7 +1582,7 @@ describe('ChatSessionStore', () => {
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
         calls.push(cmd);
-        const custom = extra(cmd, calls);
+        const custom = await extra(cmd, calls);
         if (custom !== undefined) return custom;
         switch (cmd) {
           case 'get_conversation':
