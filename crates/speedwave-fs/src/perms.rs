@@ -1,14 +1,24 @@
 //! Cross-platform owner-only file/directory permission utilities (chmod 0o600/0o700 Unix / DACL
 //! Windows). SSOT for runtime supervisors + Desktop layer.
 
+use std::fs::{DirEntry, Metadata};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
-use tempfile::NamedTempFile;
 
-/// Name prefix of the temporary files of an atomic write.
-pub const ATOMIC_WRITE_TEMP_PREFIX: &str = "write-";
+const TEMP_MAX_AGE: Duration = Duration::from_secs(3600);
+const LEGACY_TEMP_PREFIX: &str = "write-";
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy)]
+enum Access {
+    OwnerOnly,
+    Shared,
+}
 
 /// Restrict file permissions to owner-only access: Unix `chmod 0o600`; Windows DACL with a single
 /// `GENERIC_ALL` ACE for the current user.
@@ -244,14 +254,6 @@ pub fn fsync_parent_dir(_dir: &Path) {}
 /// Writes `content` to `path` via write-then-atomic-rename, owner-only perms; destination never
 /// appears world-readable. Windows DACL failure returns `Err` (ADR-009); pre-existing dirs removed.
 pub fn write_restricted_file(path: &Path, content: &str) -> anyhow::Result<()> {
-    write_restricted_file_synced(path, content, true)
-}
-
-fn write_restricted_file_synced(
-    path: &Path,
-    content: &str,
-    sync_parent_dir: bool,
-) -> anyhow::Result<()> {
     if path.is_dir() {
         log::warn!(
             "write_restricted_file: removing unexpected directory at {}",
@@ -259,86 +261,13 @@ fn write_restricted_file_synced(
         );
         std::fs::remove_dir_all(path)?;
     }
-
-    let parent = path.parent().ok_or_else(|| {
-        anyhow::anyhow!(
-            "write_restricted_file: path {} has no parent directory",
-            path.display()
-        )
-    })?;
-    let mut tmp = NamedTempFile::with_prefix_in(ATOMIC_WRITE_TEMP_PREFIX, parent)?;
-    tmp.write_all(content.as_bytes())?;
-    tmp.flush()?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o600))?;
-    }
-
-    #[cfg(windows)]
-    {
-        set_windows_acl_owner_only(tmp.path()).map_err(|e| {
-            anyhow::anyhow!(
-                "DACL tighten failed on tempfile for {}: {} — refusing to leave a world-readable secret",
-                path.display(),
-                e
-            )
-        })?;
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        compile_error!(
-            "write_restricted_file: unsupported platform — add file permission logic for this target"
-        );
-    }
-
-    fsync_file_durable(tmp.as_file()).map_err(|e| {
-        anyhow::anyhow!(
-            "fsync tempfile before persist for {}: {}",
-            path.display(),
-            e
-        )
-    })?;
-
-    tmp.persist(path)
-        .map_err(|e| anyhow::anyhow!("failed to persist tempfile to {}: {}", path.display(), e))?;
-
-    if sync_parent_dir {
-        fsync_parent_dir(parent);
-    }
-
-    Ok(())
+    write_atomically(path, content, Access::OwnerOnly)
 }
 
-/// Atomic variant of [`write_restricted_file`]: writes to a sibling `.tmp` file with owner-only
+/// Atomic variant of [`write_restricted_file`]: writes to a sibling temp file with owner-only
 /// perms, then `rename`s into place. Crash between write and rename leaves destination untouched.
 pub fn write_restricted_file_atomic(path: &Path, content: &str) -> anyhow::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("path has no parent: {}", path.display()))?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow::anyhow!("path has no file name: {}", path.display()))?;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{}.tmp.{}.{}", file_name, std::process::id(), seq));
-
-    write_restricted_file_synced(&tmp, content, false).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
-
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        anyhow::bail!("rename {} -> {}: {}", tmp.display(), path.display(), e);
-    }
-
-    fsync_parent_dir(parent);
-
-    Ok(())
+    write_atomically(path, content, Access::OwnerOnly)
 }
 
 /// Atomically writes `content` unless the file already holds it; returns whether it wrote.
@@ -353,23 +282,7 @@ pub fn write_restricted_file_atomic_if_changed(path: &Path, content: &str) -> an
 /// Atomic write WITHOUT permission tightening — for shared, non-secret files
 /// other principals must read (e.g. `.wslconfig`, read by the WSL service).
 pub fn write_shared_file_atomic(path: &Path, content: &str) -> anyhow::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("path has no parent: {}", path.display()))?;
-    let mut tmp = NamedTempFile::with_prefix_in(ATOMIC_WRITE_TEMP_PREFIX, parent)?;
-    tmp.write_all(content.as_bytes())?;
-    tmp.flush()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o644))?;
-    }
-    fsync_file_durable(tmp.as_file())
-        .map_err(|e| anyhow::anyhow!("fsync tempfile for {}: {}", path.display(), e))?;
-    tmp.persist(path)
-        .map_err(|e| anyhow::anyhow!("failed to persist tempfile to {}: {}", path.display(), e))?;
-    fsync_parent_dir(parent);
-    Ok(())
+    write_atomically(path, content, Access::Shared)
 }
 
 /// Creates `path` (if missing) and sets owner-only perms. Unix: `chmod 0o700`. Windows: DACL with a
@@ -400,36 +313,139 @@ pub fn ensure_owner_only_dir(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// never propagated); returns the count removed.
-pub fn sweep_stale_atomic_write_temp_files(dir: &Path, min_age: std::time::Duration) -> usize {
+/// Temp file `rename`d onto `target` by an atomic write: `.<name>.tmp.<pid>.<seq>` beside it.
+pub fn atomic_write_temp_path(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    target.with_file_name(format!(".{name}.tmp.{}.{sequence}", std::process::id()))
+}
+
+/// Whether `name` is the name of an atomic write temp file.
+pub fn is_atomic_write_temp_name(name: &str) -> bool {
+    name.starts_with(LEGACY_TEMP_PREFIX) || is_renamed_temp_name(name)
+}
+
+/// Whether `entry` is a regular atomic write temp file old enough that no write can still own it.
+pub fn is_dead_atomic_write_temp(entry: &DirEntry) -> bool {
+    entry
+        .file_name()
+        .to_str()
+        .is_some_and(is_atomic_write_temp_name)
+        && entry
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && is_older_than_temp_max_age(&meta))
+}
+
+/// Removes dead atomic write temp files directly in `dir` (best effort, errors never propagated);
+/// returns the count removed.
+pub fn sweep_stale_atomic_write_temp_files(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
-    let now = std::time::SystemTime::now();
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !name.starts_with(ATOMIC_WRITE_TEMP_PREFIX) {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        let Ok(age) = now.duration_since(modified) else {
-            continue;
-        };
-        if age >= min_age && std::fs::remove_file(entry.path()).is_ok() {
-            removed += 1;
-        }
+    entries
+        .flatten()
+        .filter(is_dead_atomic_write_temp)
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .count()
+}
+
+fn write_atomically(path: &Path, content: &str, access: Access) -> anyhow::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("path has no parent: {}", path.display()))?;
+    if path.file_name().is_none() {
+        anyhow::bail!("path has no file name: {}", path.display());
     }
-    removed
+    let temp = atomic_write_temp_path(path);
+
+    write_temp_file(&temp, content, access)
+        .and_then(|()| {
+            std::fs::rename(&temp, path).map_err(|e| {
+                anyhow::anyhow!("rename {} -> {}: {}", temp.display(), path.display(), e)
+            })
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })?;
+
+    fsync_parent_dir(parent);
+    Ok(())
+}
+
+fn write_temp_file(temp: &Path, content: &str, access: Access) -> anyhow::Result<()> {
+    let _ = std::fs::remove_file(temp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(unix_mode(access));
+    }
+    let mut file = options.open(temp)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(temp, std::fs::Permissions::from_mode(unix_mode(access)))?;
+    }
+
+    #[cfg(windows)]
+    if matches!(access, Access::OwnerOnly) {
+        set_windows_acl_owner_only(temp).map_err(|e| {
+            anyhow::anyhow!(
+                "DACL tighten failed on tempfile {}: {}, refusing to leave a world-readable secret",
+                temp.display(),
+                e
+            )
+        })?;
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        compile_error!(
+            "atomic write: unsupported platform, add file permission logic for this target"
+        );
+    }
+
+    file.write_all(content.as_bytes())?;
+    file.flush()?;
+    fsync_file_durable(&file)
+        .map_err(|e| anyhow::anyhow!("fsync tempfile {}: {}", temp.display(), e))
+}
+
+#[cfg(unix)]
+fn unix_mode(access: Access) -> u32 {
+    match access {
+        Access::OwnerOnly => 0o600,
+        Access::Shared => 0o644,
+    }
+}
+
+fn is_renamed_temp_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let mut parts = rest.rsplitn(3, '.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(sequence), Some(pid), Some(head)) => {
+            is_number(sequence) && is_number(pid) && head.ends_with(".tmp") && head.len() > 4
+        }
+        _ => false,
+    }
+}
+
+fn is_number(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_older_than_temp_max_age(meta: &Metadata) -> bool {
+    meta.modified()
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age >= TEMP_MAX_AGE)
 }
 
 /// Reads a file without following a final-component symlink (Unix `O_NOFOLLOW`; Windows
@@ -764,21 +780,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn tempfile_is_0o600_before_persist() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tmp = tempfile::NamedTempFile::with_prefix_in("write-", dir.path()).unwrap();
-        let mode = std::fs::metadata(tmp.path()).unwrap().permissions().mode() & 0o777;
-        assert_eq!(
-            mode, 0o600,
-            "NamedTempFile must create with 0o600 — got 0o{mode:o}. \
-             If tempfile changes its default, write_restricted_file must chmod \
-             explicitly before persist to keep the TOCTOU guarantee."
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn destination_never_observed_world_readable_under_overwrite() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1035,26 +1036,6 @@ mod tests {
     }
 
     #[test]
-    fn fsync_precedes_persist_in_source() {
-        let src = include_str!("perms.rs");
-        let body = src
-            .split("fn write_restricted_file_synced(")
-            .nth(1)
-            .and_then(|s| s.split("\n}").next())
-            .expect("write_restricted_file_synced body");
-        let fsync_at = body
-            .find("fsync_file_durable(tmp.as_file())")
-            .expect("write_restricted_file_synced must fsync the tempfile");
-        let persist_at = body
-            .find("tmp.persist(path)")
-            .expect("write_restricted_file_synced must persist the tempfile");
-        assert!(
-            fsync_at < persist_at,
-            "fsync_file_durable must run BEFORE tmp.persist — reordering reintroduces the torn-write bug"
-        );
-    }
-
-    #[test]
     fn set_owner_only_sets_600_on_regular_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("secret.txt");
@@ -1198,44 +1179,121 @@ mod tests {
     }
 
     fn backdate(path: &Path, age: std::time::Duration) {
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(path.is_dir())
+            .write(!path.is_dir())
+            .open(path)
+            .unwrap();
         let stamp = std::time::SystemTime::now() - age;
         file.set_modified(stamp).unwrap();
     }
 
-    #[test]
-    fn sweep_removes_only_stale_write_prefixed_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let stale = dir.path().join("write-abc123");
-        let fresh = dir.path().join("write-def456");
-        let unrelated = dir.path().join("other-file.txt");
-        std::fs::write(&stale, "orphan").unwrap();
-        std::fs::write(&fresh, "just written").unwrap();
-        std::fs::write(&unrelated, "keep me").unwrap();
-        backdate(&stale, std::time::Duration::from_secs(3600));
-
-        let removed =
-            sweep_stale_atomic_write_temp_files(dir.path(), std::time::Duration::from_secs(60));
-
-        assert_eq!(removed, 1);
-        assert!(!stale.exists(), "stale write-* orphan must be removed");
-        assert!(fresh.exists(), "a fresh write-* tempfile must survive");
-        assert!(
-            unrelated.exists(),
-            "non-prefixed files must never be touched"
-        );
+    fn entry_named(dir: &Path, name: &str) -> std::fs::DirEntry {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name() == name)
+            .unwrap()
     }
 
     #[test]
+    fn temp_file_names_are_recognised_strictly() {
+        for name in [
+            ".a.tmp.1.2",
+            ".a.enc.tmp.10.0",
+            ".secret-store.key.tmp.4242.17",
+            "write-x",
+        ] {
+            assert!(is_atomic_write_temp_name(name), "{name:?}");
+        }
+        for name in [
+            ".a.tmp.1",
+            ".a.tmp.x.2",
+            "a.tmp.1.2",
+            ".a.tmp.1.",
+            ".a.tmp.1.2.bak",
+            ".tmp.1.2",
+            ".",
+            "",
+        ] {
+            assert!(!is_atomic_write_temp_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_temp_file_is_dead_from_an_hour_of_age() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, age_secs, dead) in [
+            (".a.tmp.1.1", 3599, false),
+            (".a.tmp.1.2", 3600, true),
+            (".a.tmp.1.3", 7200, true),
+            ("write-old", 3600, true),
+            ("write-new", 3599, false),
+            ("plain.txt", 7200, false),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "x").unwrap();
+            backdate(&path, std::time::Duration::from_secs(age_secs));
+            assert_eq!(
+                is_dead_atomic_write_temp(&entry_named(dir.path(), name)),
+                dead,
+                "{name} aged {age_secs}s"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_with_a_temp_name_is_not_dead() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join(".a.tmp.1.2");
+        std::fs::create_dir(&sub).unwrap();
+        backdate(&sub, std::time::Duration::from_secs(7200));
+
+        assert!(!is_dead_atomic_write_temp(&entry_named(
+            dir.path(),
+            ".a.tmp.1.2"
+        )));
+    }
+
+    #[test]
+    fn sweep_removes_only_dead_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let dead = dir.path().join(".a.tmp.1.2");
+        let dead_legacy = dir.path().join("write-abc123");
+        let fresh = dir.path().join(".a.tmp.1.3");
+        let unrelated = dir.path().join("other-file.txt");
+        for path in [&dead, &dead_legacy, &fresh, &unrelated] {
+            std::fs::write(path, "x").unwrap();
+        }
+        backdate(&dead, std::time::Duration::from_secs(3600));
+        backdate(&dead_legacy, std::time::Duration::from_secs(3600));
+        backdate(&unrelated, std::time::Duration::from_secs(7200));
+
+        let removed = sweep_stale_atomic_write_temp_files(dir.path());
+
+        assert_eq!(removed, 2);
+        assert!(!dead.exists());
+        assert!(!dead_legacy.exists());
+        assert!(
+            fresh.exists(),
+            "a young temp file may belong to a live write"
+        );
+        assert!(unrelated.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn sweep_is_shallow_and_ignores_subdirectories() {
         let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("write-looks-like-a-dir");
+        let sub = dir.path().join(".looks-like-a-dir.tmp.1.2");
         std::fs::create_dir(&sub).unwrap();
-        let nested = sub.join("write-nested");
+        let nested = sub.join(".nested.tmp.1.2");
         std::fs::write(&nested, "should not be reached").unwrap();
+        backdate(&nested, std::time::Duration::from_secs(7200));
+        backdate(&sub, std::time::Duration::from_secs(7200));
 
-        let removed =
-            sweep_stale_atomic_write_temp_files(dir.path(), std::time::Duration::from_secs(0));
+        let removed = sweep_stale_atomic_write_temp_files(dir.path());
 
         assert_eq!(removed, 0, "a directory named like a tempfile is skipped");
         assert!(nested.exists(), "the sweep must not recurse");
@@ -1244,12 +1302,11 @@ mod tests {
     #[test]
     fn sweep_on_missing_directory_is_a_no_op() {
         let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("does-not-exist");
 
-        let removed =
-            sweep_stale_atomic_write_temp_files(&missing, std::time::Duration::from_secs(0));
-
-        assert_eq!(removed, 0);
+        assert_eq!(
+            sweep_stale_atomic_write_temp_files(&dir.path().join("does-not-exist")),
+            0
+        );
     }
 
     #[test]
@@ -1257,12 +1314,105 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pending-teardowns");
         write_shared_file_atomic(&path, "proj-a").unwrap();
+        backdate(&path, std::time::Duration::from_secs(7200));
 
-        let removed =
-            sweep_stale_atomic_write_temp_files(dir.path(), std::time::Duration::from_secs(0));
+        let removed = sweep_stale_atomic_write_temp_files(dir.path());
 
         assert_eq!(removed, 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "proj-a");
+    }
+
+    fn temp_files_seen_during(
+        dir: &Path,
+        write: impl Fn(&Path) + Send + Sync,
+    ) -> Vec<(String, Option<u32>)> {
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let mut seen = Vec::new();
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if !name.starts_with("target-") {
+                            seen.push((name, entry_mode(&entry)));
+                        }
+                    }
+                }
+                seen
+            });
+            for round in 0..40 {
+                write(&dir.join(format!("target-{round}")));
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            watcher.join().unwrap()
+        })
+    }
+
+    #[cfg(unix)]
+    fn entry_mode(entry: &std::fs::DirEntry) -> Option<u32> {
+        use std::os::unix::fs::PermissionsExt;
+        entry
+            .metadata()
+            .ok()
+            .map(|meta| meta.permissions().mode() & 0o777)
+    }
+
+    #[cfg(not(unix))]
+    fn entry_mode(_entry: &std::fs::DirEntry) -> Option<u32> {
+        None
+    }
+
+    const LARGE_CONTENT_LEN: usize = 2 * 1024 * 1024;
+
+    #[test]
+    fn an_atomic_write_creates_one_temp_file_with_the_shared_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = "x".repeat(LARGE_CONTENT_LEN);
+
+        let seen = temp_files_seen_during(dir.path(), |path| {
+            write_restricted_file_atomic(path, &content).unwrap();
+            write_shared_file_atomic(path, &content).unwrap();
+            write_restricted_file(path, &content).unwrap();
+        });
+
+        for (name, _) in &seen {
+            assert!(
+                name.starts_with(".target-") && is_atomic_write_temp_name(name),
+                "unexpected file during a write: {name:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restricted_temp_file_is_never_observed_with_wider_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = "x".repeat(LARGE_CONTENT_LEN);
+
+        let seen = temp_files_seen_during(dir.path(), |path| {
+            write_restricted_file_atomic(path, &content).unwrap();
+        });
+
+        for (name, mode) in seen {
+            assert_eq!(mode, Some(0o600), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn two_writes_to_one_target_use_different_temp_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("secret");
+
+        let first = atomic_write_temp_path(&target);
+        let second = atomic_write_temp_path(&target);
+
+        assert_ne!(first, second);
+        for temp in [first, second] {
+            assert_eq!(temp.parent(), Some(dir.path()));
+            assert!(is_atomic_write_temp_name(
+                temp.file_name().unwrap().to_str().unwrap()
+            ));
+        }
     }
 
     #[test]

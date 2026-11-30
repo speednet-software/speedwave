@@ -8124,7 +8124,6 @@ dependencies = [
  "log",
  "regex",
  "rustix",
- "tempfile",
  "windows-sys 0.61.2",
 ]
 
