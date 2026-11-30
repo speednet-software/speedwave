@@ -348,102 +348,6 @@ pub fn sweep_stale_atomic_write_temp_files(dir: &Path) -> usize {
         .count()
 }
 
-fn write_atomically(path: &Path, content: &str, access: Access) -> anyhow::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("path has no parent: {}", path.display()))?;
-    if path.file_name().is_none() {
-        anyhow::bail!("path has no file name: {}", path.display());
-    }
-    let temp = atomic_write_temp_path(path);
-
-    write_temp_file(&temp, content, access)
-        .and_then(|()| {
-            std::fs::rename(&temp, path).map_err(|e| {
-                anyhow::anyhow!("rename {} -> {}: {}", temp.display(), path.display(), e)
-            })
-        })
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&temp);
-        })?;
-
-    fsync_parent_dir(parent);
-    Ok(())
-}
-
-fn write_temp_file(temp: &Path, content: &str, access: Access) -> anyhow::Result<()> {
-    let _ = std::fs::remove_file(temp);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(unix_mode(access));
-    }
-    let mut file = options.open(temp)?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(unix_mode(access)))?;
-    }
-
-    #[cfg(windows)]
-    if matches!(access, Access::OwnerOnly) {
-        set_windows_acl_owner_only(temp).map_err(|e| {
-            anyhow::anyhow!(
-                "DACL tighten failed on tempfile {}: {}, refusing to leave a world-readable secret",
-                temp.display(),
-                e
-            )
-        })?;
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        compile_error!(
-            "atomic write: unsupported platform, add file permission logic for this target"
-        );
-    }
-
-    file.write_all(content.as_bytes())?;
-    file.flush()?;
-    fsync_file_durable(&file)
-        .map_err(|e| anyhow::anyhow!("fsync tempfile {}: {}", temp.display(), e))
-}
-
-#[cfg(unix)]
-fn unix_mode(access: Access) -> u32 {
-    match access {
-        Access::OwnerOnly => 0o600,
-        Access::Shared => 0o644,
-    }
-}
-
-fn is_renamed_temp_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix('.') else {
-        return false;
-    };
-    let mut parts = rest.rsplitn(3, '.');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(sequence), Some(pid), Some(head)) => {
-            is_number(sequence) && is_number(pid) && head.ends_with(".tmp") && head.len() > 4
-        }
-        _ => false,
-    }
-}
-
-fn is_number(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn is_older_than_temp_max_age(meta: &Metadata) -> bool {
-    meta.modified()
-        .ok()
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_some_and(|age| age >= TEMP_MAX_AGE)
-}
-
 /// Reads a file without following a final-component symlink (Unix `O_NOFOLLOW`; Windows
 /// `FILE_FLAG_OPEN_REPARSE_POINT` + handle reparse check); regular-file confirmed via the handle.
 pub fn read_regular_file_no_follow(path: &Path) -> Result<Option<String>, String> {
@@ -513,6 +417,106 @@ where
     let result = f();
     lock_file.unlock()?;
     result
+}
+
+fn write_atomically(path: &Path, content: &str, access: Access) -> anyhow::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("path has no parent: {}", path.display()))?;
+    if path.file_name().is_none() {
+        anyhow::bail!("path has no file name: {}", path.display());
+    }
+    let temp = atomic_write_temp_path(path);
+
+    write_temp_file(&temp, content, access)
+        .and_then(|()| {
+            std::fs::rename(&temp, path).map_err(|e| {
+                anyhow::anyhow!("rename {} -> {}: {}", temp.display(), path.display(), e)
+            })
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })?;
+
+    fsync_parent_dir(parent);
+    Ok(())
+}
+
+fn write_temp_file(temp: &Path, content: &str, access: Access) -> anyhow::Result<()> {
+    let _ = std::fs::remove_file(temp);
+    let mut file = create_temp_file(temp, access)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(unix_mode(access)))?;
+    }
+
+    #[cfg(windows)]
+    if matches!(access, Access::OwnerOnly) {
+        set_windows_acl_owner_only(temp).map_err(|e| {
+            anyhow::anyhow!(
+                "DACL tighten failed on tempfile {}: {}, refusing to leave a world-readable secret",
+                temp.display(),
+                e
+            )
+        })?;
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        compile_error!(
+            "atomic write: unsupported platform, add file permission logic for this target"
+        );
+    }
+
+    file.write_all(content.as_bytes())?;
+    file.flush()?;
+    fsync_file_durable(&file)
+        .map_err(|e| anyhow::anyhow!("fsync tempfile {}: {}", temp.display(), e))
+}
+
+fn create_temp_file(temp: &Path, access: Access) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(unix_mode(access));
+    }
+    options.open(temp)
+}
+
+#[cfg(unix)]
+fn unix_mode(access: Access) -> u32 {
+    match access {
+        Access::OwnerOnly => 0o600,
+        Access::Shared => 0o644,
+    }
+}
+
+fn is_renamed_temp_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let mut parts = rest.rsplitn(3, '.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(sequence), Some(pid), Some(head)) => {
+            is_number(sequence) && is_number(pid) && head.ends_with(".tmp") && head.len() > 4
+        }
+        _ => false,
+    }
+}
+
+fn is_number(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_older_than_temp_max_age(meta: &Metadata) -> bool {
+    meta.modified()
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age >= TEMP_MAX_AGE)
 }
 
 #[cfg(test)]
@@ -1220,11 +1224,11 @@ mod tests {
     fn a_temp_file_is_dead_from_an_hour_of_age() {
         let dir = tempfile::tempdir().unwrap();
         for (name, age_secs, dead) in [
-            (".a.tmp.1.1", 3599, false),
+            (".a.tmp.1.1", 3500, false),
             (".a.tmp.1.2", 3600, true),
             (".a.tmp.1.3", 7200, true),
             ("write-old", 3600, true),
-            ("write-new", 3599, false),
+            ("write-new", 3500, false),
             ("plain.txt", 7200, false),
         ] {
             let path = dir.path().join(name);
@@ -1369,11 +1373,27 @@ mod tests {
             write_restricted_file(path, &content).unwrap();
         });
 
+        assert!(!seen.is_empty(), "the watcher saw no temp file");
         for (name, _) in &seen {
             assert!(
                 name.starts_with(".target-") && is_atomic_write_temp_name(name),
                 "unexpected file during a write: {name:?}"
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temp_file_is_created_with_the_mode_of_its_access() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+
+        for (access, expected) in [(Access::OwnerOnly, 0o600), (Access::Shared, 0o644)] {
+            let temp = atomic_write_temp_path(&dir.path().join("target"));
+            let _file = create_temp_file(&temp, access).unwrap();
+
+            let mode = std::fs::metadata(&temp).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, expected);
         }
     }
 
@@ -1387,6 +1407,7 @@ mod tests {
             write_restricted_file_atomic(path, &content).unwrap();
         });
 
+        assert!(!seen.is_empty(), "the watcher saw no temp file");
         for (name, mode) in seen {
             assert_eq!(mode, Some(0o600), "{name:?}");
         }

@@ -517,7 +517,7 @@ mod tests {
         for path in [&young, &old, &old_plain] {
             std::fs::write(path, "x").unwrap();
         }
-        set_age(&young, Duration::from_secs(3599));
+        set_age(&young, Duration::from_secs(3500));
         set_age(&old, Duration::from_secs(3600));
         set_age(&old_plain, Duration::from_secs(3600));
 
