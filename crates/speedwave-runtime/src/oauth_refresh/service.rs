@@ -201,6 +201,7 @@ mod tests {
     use std::time::Duration;
 
     use chrono::SecondsFormat;
+    use speedwave_secret_store::{SecretName, SecretStore};
 
     use super::*;
 

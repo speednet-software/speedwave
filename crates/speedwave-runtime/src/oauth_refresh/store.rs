@@ -358,11 +358,15 @@ mod tests {
     fn an_unreadable_secret_asks_for_a_reconnect() {
         let dir = tempfile::tempdir().unwrap();
         let paths = seeded(dir.path());
-        let secret_file = dir
-            .path()
-            .join("secrets")
-            .join("proj")
-            .join("slack.refresh_token.enc");
+        let secret_file = speedwave_secret_store::permission_targets(dir.path(), "proj")
+            .files
+            .into_iter()
+            .find(|file| {
+                file.file_name()
+                    .is_some_and(|name| name.to_string_lossy().contains("refresh_token"))
+                    && !file.to_string_lossy().ends_with(".lock")
+            })
+            .unwrap();
         std::fs::write(&secret_file, "not a sealed line").unwrap();
         assert_eq!(load(&paths).err(), Some(ErrorCode::MalformedState));
     }

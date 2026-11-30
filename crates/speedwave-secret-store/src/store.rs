@@ -32,7 +32,6 @@ pub fn secret_exists_in(data_dir: &Path, name: &SecretName) -> bool {
 }
 
 /// Directories and files of the store that need owner-only permissions for one project.
-#[derive(Debug, Default)]
 pub struct PermissionTargets {
     /// The secrets directory and the project directory under it.
     pub dirs: Vec<PathBuf>,
@@ -1184,7 +1183,7 @@ mod tests {
     }
 
     #[test]
-    fn sealed_bytes_follow_the_file_and_need_no_key() {
+    fn sealed_bytes_follow_the_file_and_hide_the_value() {
         let tmp = tempfile::tempdir().unwrap();
         let secret = name("slack", "token");
         let store = SecretStore::open(tmp.path()).unwrap();
