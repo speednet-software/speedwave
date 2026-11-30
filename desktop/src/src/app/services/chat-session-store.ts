@@ -250,6 +250,27 @@ export interface ModelSelectionInput {
  */
 export const MAX_CHAT_TABS = 10;
 
+const CHUNK_ACCEPTED_OUTSIDE_TURN: Record<StreamChunk['chunk_type'], boolean> = {
+  Text: false,
+  Thinking: false,
+  ToolStart: false,
+  ToolInputDelta: false,
+  ToolInputComplete: false,
+  ToolResult: false,
+  AskUserQuestion: false,
+  Result: false,
+  Error: false,
+  SystemInit: true,
+  ControlChip: false,
+  RateLimit: true,
+  UserMessageCommit: false,
+  QueueDrained: true,
+  TurnStarted: true,
+  SubagentActivity: true,
+  TaskStatus: true,
+  WorkflowProgress: true,
+};
+
 /** Angular services and service-owned callbacks a `ChatSessionStore` needs. */
 export interface ChatStoreDeps {
   tauri: TauriService;
@@ -1642,6 +1663,16 @@ export class ChatSessionStore {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Takes a chunk routed to this tab and drops it when the store cannot use it right now.
+   * @param chunk - The stream chunk addressed to this tab.
+   */
+  receiveChunk(chunk: StreamChunk): void {
+    if (this.sessionStartInFlightFromState()) return;
+    if (!this.isStreaming && !CHUNK_ACCEPTED_OUTSIDE_TURN[chunk.chunk_type]) return;
+    this.handleStreamChunk(chunk);
   }
 
   /**
