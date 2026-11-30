@@ -325,7 +325,7 @@ export class ComposerComponent implements AfterViewInit {
   readonly streaming = input(false);
 
   readonly sendBlocked = input<() => boolean>(() => false);
-  readonly resumesOnSend = input(false);
+  readonly holdsDraftOnSend = input<(attachmentCount: number) => boolean>(() => false);
 
   readonly queuedText = input('');
 
@@ -601,7 +601,7 @@ export class ComposerComponent implements AfterViewInit {
       this.queueRequested.emit(payload);
     } else {
       this.submitted.emit({ payload, displayText: text, attachments });
-      if (this.resumesOnSend() && attachments.length > 0) return;
+      if (this.holdsDraftOnSend()(attachments.length)) return;
     }
     this.text.reset('');
     this.restoreAutoSize();

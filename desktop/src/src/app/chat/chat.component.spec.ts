@@ -2255,7 +2255,7 @@ describe('ChatComponent', () => {
         'Session ended by a restart. Your next message resumes this conversation and resends its history (more tokens).'
       );
       expect(resumeBtn()).toBeTruthy();
-      expect(newBtn()).toBeNull();
+      expect(newBtn()).toBeTruthy();
 
       const invokeCalls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {

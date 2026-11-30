@@ -297,7 +297,7 @@ describe('ComposerComponent', () => {
     it('keeps the text and attachments after a submit when the send only resumes the session', async () => {
       const emitted: string[] = [];
       component.submitted.subscribe((v) => emitted.push(v.payload));
-      fixture.componentRef.setInput('resumesOnSend', true);
+      fixture.componentRef.setInput('holdsDraftOnSend', (n: number) => n > 0);
       component.text.setValue('with a picture');
       await attachImage();
       fixture.detectChanges();
@@ -310,7 +310,7 @@ describe('ComposerComponent', () => {
     });
 
     it('clears a text-only draft after a submit that resumes the session', () => {
-      fixture.componentRef.setInput('resumesOnSend', true);
+      fixture.componentRef.setInput('holdsDraftOnSend', (n: number) => n > 0);
       component.text.setValue('only text');
       fixture.detectChanges();
 

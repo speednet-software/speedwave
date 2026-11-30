@@ -969,8 +969,16 @@ export class ChatSessionStore {
   /** Set for a background tab whose backend session ended without this store driving it (phase 3 surfaces this). */
   readonly sessionEnded: Signal<boolean> = this._sessionEnded.asReadonly();
 
-  /** Whether the next send resumes this card's remembered conversation instead of writing to a dead process. */
-  get resumesOnSend(): boolean {
+  /**
+   * Whether a send with this many attachments resumes the session and leaves the draft in the composer.
+   * @param attachmentCount - attachments in the draft.
+   * @returns true when the composer must keep the draft.
+   */
+  holdsDraftOnSend(attachmentCount: number): boolean {
+    return attachmentCount > 0 && this.resumesOnSend;
+  }
+
+  private get resumesOnSend(): boolean {
     return this._sessionEnded() && this._lastKnownSessionId !== null;
   }
 
@@ -1546,8 +1554,10 @@ export class ChatSessionStore {
       this._returnedStartSlot.set(null);
       this.notifyChange();
     }
-    await this.resumeConversation(sessionId);
-    if (carriesAttachments && !composerKeepsDraft) this.returnTextWithoutAttachments(input.text);
+    const resumed = await this.resumeConversation(sessionId);
+    if (!carriesAttachments || composerKeepsDraft) return;
+    if (resumed) this.returnTextWithoutAttachments(input.text);
+    else if (input.text) this._returnedStartSlot.set(input.text);
   }
 
   private returnTextWithoutAttachments(text: string): void {
@@ -2321,9 +2331,10 @@ export class ChatSessionStore {
   /**
    * Service-level (not component-level) so it works whether or not a ChatComponent is mounted.
    * @param sessionId - session UUID to resume.
+   * @returns whether the session was resumed and ready.
    */
-  async resumeConversation(sessionId: string): Promise<void> {
-    if (this._disposed || this._resumeInProgress) return;
+  async resumeConversation(sessionId: string): Promise<boolean> {
+    if (this._disposed || this._resumeInProgress) return false;
     this._resumeInProgress = true;
     const outlasted = !this.deps.projectState.restartInFlight || (await this.outlastRestart());
     const project = this.deps.projectState.activeProject();
@@ -2338,7 +2349,7 @@ export class ChatSessionStore {
     if (!settled) {
       this._resumeInProgress = false;
       this.returnStartSlot();
-      return;
+      return false;
     }
     const prior = this.captureConversationView();
     const wasEnded = this._sessionEnded();
@@ -2355,7 +2366,7 @@ export class ChatSessionStore {
     try {
       if (!project) {
         this.returnStartSlot();
-        return;
+        return false;
       }
 
       if (this._modelWork.size > 0) await this.modelPicksSettled();
@@ -2365,14 +2376,14 @@ export class ChatSessionStore {
         tabId: this.tabId,
         model: await this.resolveLaunchModel(),
       });
-      if (gen !== this._sessionGeneration || !sameProject()) return;
+      if (gen !== this._sessionGeneration || !sameProject()) return false;
       const transcript = await this.deps.tauri
         .invoke<ConversationTranscript>('get_conversation', { project, sessionId })
         .catch((err) => {
           this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
           return null;
         });
-      if (gen !== this._sessionGeneration || !sameProject()) return;
+      if (gen !== this._sessionGeneration || !sameProject()) return false;
       if (transcript) {
         this.loadMessages(toChatMessages(transcript));
         this._subagentRuns.update(
@@ -2401,10 +2412,10 @@ export class ChatSessionStore {
         this.deps.log.debug(
           `[chat-state] resumeConversation superseded by a reset: ${String(err)}`
         );
-        return;
+        return false;
       }
       this.deps.log.error(`[chat-state] resumeConversation failed: ${String(err)}`);
-      if (!sameProject()) return;
+      if (!sameProject()) return false;
       const msg = String(err);
       sessionKept = msg.includes(SESSION_KEPT_MARKER);
       if (sessionKept) this.returnToKeptSession(prior, droppedPick);
@@ -2437,13 +2448,14 @@ export class ChatSessionStore {
         void this.startChatSession();
       }
     }
-    if (gen !== this._sessionGeneration || this._disposed || !sameProject()) return;
+    if (gen !== this._sessionGeneration || this._disposed || !sameProject()) return false;
     if (outcome === 'started') {
       this.releaseForReadySession();
-      return;
+      return true;
     }
     if (!sessionKept) this.dropPendingPicks();
     this.returnStartSlot();
+    return false;
   }
 
   private releaseForReadySession(): void {

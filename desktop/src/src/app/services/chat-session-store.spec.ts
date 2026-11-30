@@ -1728,12 +1728,63 @@ describe('ChatSessionStore', () => {
       expect(store.messagesFromState().some((m) => m.role === 'user')).toBe(false);
     });
 
-    it('exposes that a send resumes only for an ended card with a known id', () => {
-      expect(store.resumesOnSend).toBe(false);
-      store.markSessionEnded();
-      expect(store.resumesOnSend).toBe(false);
+    const withAttachment = {
+      text: 'look at this',
+      attachments: [
+        {
+          kind: 'image' as const,
+          filename: 'a.png',
+          mediaType: 'image/png',
+          containerPath: '/workspace/.speedwave/pastes/a.png',
+        },
+      ],
+    };
+    const lastError = (): string =>
+      (store.messagesFromState().at(-1)?.blocks[0] as { content: string }).content;
+
+    it('tells the user the attachments were not sent when a failed send with attachments is resumed', async () => {
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        return undefined;
+      });
       store.seedSessionId(KNOWN);
-      expect(store.resumesOnSend).toBe(true);
+
+      await store.sendMessage(withAttachment);
+
+      expect(calls).toContain('resume_conversation');
+      expect(calls).not.toContain('start_chat');
+      expect(lastError()).toContain('The message was not sent because its attachments');
+      expect(store.returnedStartSlot()).toBe('look at this');
+    });
+
+    it('reports only the resume failure when a failed send with attachments cannot be resumed', async () => {
+      await ready(async (cmd) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        if (cmd === 'resume_conversation') throw new Error('claude exploded');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage(withAttachment);
+
+      expect(lastError()).toContain('Failed to resume session');
+      expect(
+        store
+          .messagesFromState()
+          .some((m) =>
+            m.blocks.some((b) => 'content' in b && String(b.content).includes('was resumed'))
+          )
+      ).toBe(false);
+      expect(store.returnedStartSlot()).toBe('look at this');
+    });
+
+    it('exposes that a send resumes only for an ended card with a known id', () => {
+      expect(store.holdsDraftOnSend(1)).toBe(false);
+      store.markSessionEnded();
+      expect(store.holdsDraftOnSend(1)).toBe(false);
+      store.seedSessionId(KNOWN);
+      expect(store.holdsDraftOnSend(1)).toBe(true);
+      expect(store.holdsDraftOnSend(0)).toBe(false);
     });
   });
 

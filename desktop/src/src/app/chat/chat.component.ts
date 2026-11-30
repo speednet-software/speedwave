@@ -104,6 +104,9 @@ export class ChatComponent implements OnInit, OnDestroy {
   @ViewChild(ChatMessageListComponent) private messageList?: ChatMessageListComponent;
 
   readonly chat = inject(ChatStateService);
+
+  readonly holdsDraftOnSend = (attachmentCount: number): boolean =>
+    this.chat.activeStore().holdsDraftOnSend(attachmentCount);
   readonly projectState = inject(ProjectStateService);
   private readonly planUsage = inject(PlanUsageService);
   readonly ui = inject(UiStateService);
@@ -336,7 +339,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     const store = this.chat.activeStore();
     const staged = store.stagedTranscript();
-    const draftHeld = attachments.length > 0 && store.resumesOnSend;
+    const draftHeld = store.holdsDraftOnSend(attachments.length);
     await this.chat.sendMessage(
       { text: withStagedTranscript(event.payload ?? '', staged), attachments },
       event.displayText
