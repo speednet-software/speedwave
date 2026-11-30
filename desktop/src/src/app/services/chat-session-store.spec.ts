@@ -1728,7 +1728,7 @@ describe('ChatSessionStore', () => {
   });
 
   describe('receiveChunk', () => {
-    const SAMPLES: Record<StreamChunk['chunk_type'], StreamChunk> = {
+    const SAMPLES: { [K in StreamChunk['chunk_type']]: Extract<StreamChunk, { chunk_type: K }> } = {
       Text: { chunk_type: 'Text', data: { content: 'x' } },
       Thinking: { chunk_type: 'Thinking', data: { content: 'x' } },
       ToolStart: { chunk_type: 'ToolStart', data: { tool_id: 't1', tool_name: 'Read' } },
@@ -1781,7 +1781,7 @@ describe('ChatSessionStore', () => {
     const chunkTypes = Object.keys(SAMPLES) as StreamChunk['chunk_type'][];
 
     it.each(chunkTypes)('%s outside a turn: passes only for the outside-turn types', (type) => {
-      const handle = vi.spyOn(store, 'handleStreamChunk');
+      const handle = vi.spyOn(store, 'handleStreamChunk').mockImplementation(() => undefined);
       store.isStreaming = false;
 
       store.receiveChunk(SAMPLES[type]);
@@ -1799,7 +1799,7 @@ describe('ChatSessionStore', () => {
     });
 
     it.each(chunkTypes)('%s while the session is starting: dropped', (type) => {
-      const handle = vi.spyOn(store, 'handleStreamChunk');
+      const handle = vi.spyOn(store, 'handleStreamChunk').mockImplementation(() => undefined);
       vi.spyOn(store, 'sessionStartInFlightFromState').mockReturnValue(true);
       store.isStreaming = true;
 
