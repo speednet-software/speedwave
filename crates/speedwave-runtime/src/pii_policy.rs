@@ -251,9 +251,6 @@ impl Default for ResolvedPiiPolicy {
     }
 }
 
-/// Fail-closed fallback (every library rule tokenized, no additive rules or
-/// keywords): both `Default` and the empty-effective-set resolution, kept
-/// panic-free so it can back `Default`.
 fn safe_default_policy() -> ResolvedPiiPolicy {
     let rules = rule_library()
         .map(|lib| {
@@ -861,7 +858,7 @@ pub fn resolve_pii_policy(
     }
 
     if effective.is_empty() {
-        return Ok(safe_default_policy());
+        return Ok(empty_policy());
     }
 
     let mut seen_custom_ids = HashSet::new();
@@ -1009,6 +1006,15 @@ pub fn resolve_pii_policy(
         rules,
         keywords,
     })
+}
+
+fn empty_policy() -> ResolvedPiiPolicy {
+    ResolvedPiiPolicy {
+        version: 3,
+        source: ResolvedPiiPolicySource::default(),
+        rules: Vec::new(),
+        keywords: Vec::new(),
+    }
 }
 
 /// True when MDM is implicated in a `resolve_pii_policy` failure: present AND
@@ -1214,7 +1220,6 @@ mod tests {
         let strict = templates.iter().find(|t| t.id == "strict").unwrap();
         assert_eq!(strict.categories, all_on_categories());
         let default = ResolvedPiiPolicy::default();
-        assert_eq!(resolve_pii_policy(None, None).unwrap(), default);
         let strict_resolved = resolve_pii_policy(
             Some(&PiiPolicyUserConfig {
                 policies: vec!["strict".to_string()],
@@ -1312,10 +1317,11 @@ keywords: []
     }
 
     #[test]
-    fn resolve_with_no_user_and_no_managed_is_safe_default() {
+    fn resolve_with_no_user_and_no_managed_is_the_empty_policy() {
         let resolved = resolve_pii_policy(None, None).unwrap();
-        assert_eq!(resolved.rules.len(), 7);
-        assert!(resolved.rules.iter().all(|r| r.tokenize && !r.log));
+        assert_eq!(resolved.version, 3);
+        assert!(resolved.rules.is_empty());
+        assert!(resolved.keywords.is_empty());
         assert_eq!(
             resolved.source,
             ResolvedPiiPolicySource {
@@ -1323,7 +1329,52 @@ keywords: []
                 forced: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn the_empty_policy_compiles_to_engine_noop() {
+        let resolved = resolve_pii_policy(None, None).unwrap();
+        let compiled =
+            speedwave_pii_engine::compile_policy_v3(&serde_json::to_string(&resolved).unwrap())
+                .expect("empty policy must be a valid v3 document for the engine");
+        assert!(compiled.keywords().is_empty());
+        assert!(compiled.rules().is_empty());
+    }
+
+    #[test]
+    fn user_config_without_policies_resolves_the_empty_policy() {
+        let user = PiiPolicyUserConfig {
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        };
+        let resolved =
+            resolve_pii_policy(Some(&user), Some(&ManagedPiiPolicyConfig::default())).unwrap();
+        assert!(resolved.rules.is_empty());
         assert!(resolved.keywords.is_empty());
+    }
+
+    #[test]
+    fn forced_policy_without_user_policies_enables_its_rules() {
+        let managed = ManagedPiiPolicyConfig {
+            forced_policies: vec!["gdpr-art32".to_string()],
+        };
+        let resolved = resolve_pii_policy(None, Some(&managed)).unwrap();
+        assert!(resolved.rules.iter().any(|r| r.id == "NIP" && r.tokenize));
+        assert_eq!(
+            resolved.source,
+            ResolvedPiiPolicySource {
+                policies: vec!["gdpr-art32".to_string()],
+                forced: vec!["gdpr-art32".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn default_policy_tokenizes_every_library_rule() {
+        let default = ResolvedPiiPolicy::default();
+        assert_eq!(default.rules.len(), rule_library().unwrap().len());
+        assert!(default.rules.iter().all(|r| r.tokenize && !r.log));
+        assert!(default.keywords.is_empty());
     }
 
     #[test]

@@ -6305,7 +6305,7 @@ mod tests {
     }
 
     #[test]
-    fn a_config_without_a_policy_resolves_the_default_pii_policy() {
+    fn a_config_without_a_policy_resolves_the_empty_pii_policy() {
         let tmp = tempfile::tempdir().unwrap();
         let (claude, _) = resolve_project_config_in_with_managed(
             tmp.path(),
@@ -6317,7 +6317,8 @@ mod tests {
             None,
         );
         let resolved = claude.pii_policy.unwrap();
-        assert_eq!(resolved, crate::pii_policy::ResolvedPiiPolicy::default());
+        assert!(resolved.rules.is_empty());
+        assert!(resolved.keywords.is_empty());
         assert!(!claude.pii_ner_enabled);
     }
 
@@ -6738,10 +6739,8 @@ mod tests {
             serde_json::to_string(&resolved_without).unwrap(),
             "repo .speedwave.json must never influence the resolved PII policy"
         );
-        assert_eq!(
-            resolved_with,
-            crate::pii_policy::ResolvedPiiPolicy::default()
-        );
+        assert!(resolved_with.rules.is_empty());
+        assert!(resolved_with.keywords.is_empty());
     }
 
     #[test]
