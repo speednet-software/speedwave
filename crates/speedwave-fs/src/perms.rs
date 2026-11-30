@@ -484,6 +484,9 @@ fn create_temp_file(temp: &Path, access: Access) -> std::io::Result<std::fs::Fil
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(unix_mode(access));
     }
+    // The access only picks the creation mode on unix; windows tightens the DACL after creation.
+    #[cfg(not(unix))]
+    let _ = access;
     options.open(temp)
 }
 
