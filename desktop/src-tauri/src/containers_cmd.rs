@@ -6070,15 +6070,13 @@ mod tests {
     }
 
     #[test]
-    fn build_response_defaults_to_every_library_rule_tokenized_for_unconfigured_project() {
+    fn build_response_has_no_effective_rules_for_unconfigured_project() {
         let resolved = speedwave_runtime::pii_policy::resolve_pii_policy(None, None).unwrap();
         let resp = build_security_policy_response(&resolved, None, false);
         assert!(resp.enabled_policies.is_empty());
         assert!(!resp.pii_ner_enabled);
         assert!(resp.forced_policies.is_empty());
-        let library = speedwave_runtime::pii_policy::rule_library().unwrap();
-        assert_eq!(resp.effective_rules.len(), library.len());
-        assert!(resp.effective_rules.iter().all(|r| r.tokenize && !r.log));
+        assert!(resp.effective_rules.is_empty());
         assert!(resp.custom_policies.is_empty());
     }
 
