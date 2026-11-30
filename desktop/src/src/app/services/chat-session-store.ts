@@ -974,6 +974,11 @@ export class ChatSessionStore {
   /** Set for a background tab whose backend session ended without this store driving it (phase 3 surfaces this). */
   readonly sessionEnded: Signal<boolean> = this._sessionEnded.asReadonly();
 
+  /** Whether the next send resumes this card's remembered conversation instead of writing to a dead process. */
+  get resumesOnSend(): boolean {
+    return this._sessionEnded() && this._lastKnownSessionId !== null;
+  }
+
   /**
    * Stages a transcript for this tab's next message.
    * @param transcript - The transcript to stage.
@@ -1388,6 +1393,10 @@ export class ChatSessionStore {
     if (!hasContent || this.chatBusy()) return;
     if (chatInput.attachments.length === 0 && isBlankOrSlashOnly(chatInput.text)) return;
     this.deps.log.debug(`[chat-state] sendMessage: isStreaming=${this.isStreaming}`);
+    if (this.resumesOnSend && this._lastKnownSessionId !== null) {
+      await this.resumeForSend(this._lastKnownSessionId, chatInput, true);
+      return;
+    }
 
     const displayBlocks: MessageBlock[] = [];
     const surfaceText = displayText ?? chatInput.text;
@@ -1432,6 +1441,12 @@ export class ChatSessionStore {
         }
         try {
           if (!sameConversation()) return;
+          if (this._lastKnownSessionId !== null) {
+            this.isStreaming = false;
+            this._sessionEnded.set(true);
+            await this.resumeForSend(this._lastKnownSessionId, chatInput, false);
+            return;
+          }
           const result = await this.deps.tauri.invoke<ProjectList>('list_projects');
           if (this._disposed) {
             this.isStreaming = false;
@@ -1541,6 +1556,39 @@ export class ChatSessionStore {
       ];
       this.notifyChange();
     }
+  }
+
+  private async resumeForSend(
+    sessionId: string,
+    input: ChatInput,
+    composerKeepsDraft: boolean
+  ): Promise<void> {
+    const carriesAttachments = input.attachments.length > 0;
+    if (!carriesAttachments) {
+      this._startSlot = { text: input.text, queued_at: Date.now() };
+      this._returnedStartSlot.set(null);
+      this.notifyChange();
+    }
+    await this.resumeConversation(sessionId);
+    if (carriesAttachments && !composerKeepsDraft) this.returnTextWithoutAttachments(input.text);
+  }
+
+  private returnTextWithoutAttachments(text: string): void {
+    if (text) this._returnedStartSlot.set(text);
+    this.loadMessages([
+      ...this.messagesFromState(),
+      {
+        role: 'assistant',
+        blocks: [
+          {
+            type: 'error',
+            content:
+              'The session had ended and was resumed. The message was not sent because its attachments cannot be resent automatically. Attach them again and send.',
+          },
+        ],
+        timestamp: Date.now(),
+      },
+    ]);
   }
 
   private requestAutoScroll(): void {
@@ -2316,6 +2364,7 @@ export class ChatSessionStore {
       return;
     }
     const prior = this.captureConversationView();
+    const wasEnded = this._sessionEnded();
     const droppedPick = this.detachPendingModelPick();
     this.resetForNewConversation();
     this.beginTranscriptLoad();
@@ -2387,6 +2436,7 @@ export class ChatSessionStore {
         await this.deps.projectState.retryAuth();
       } else {
         outcome = 'failed';
+        if (wasEnded && !sessionKept) this._sessionEnded.set(true);
         this.loadMessages([
           ...this.messagesFromState(),
           {

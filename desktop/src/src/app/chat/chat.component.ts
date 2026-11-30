@@ -338,11 +338,12 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     const store = this.chat.activeStore();
     const staged = store.stagedTranscript();
+    const draftHeld = attachments.length > 0 && store.resumesOnSend;
     await this.chat.sendMessage(
       { text: withStagedTranscript(event.payload ?? '', staged), attachments },
       event.displayText
     );
-    if (staged) store.unstageTranscript(staged);
+    if (staged && !draftHeld) store.unstageTranscript(staged);
   }
 
   /**

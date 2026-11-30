@@ -227,6 +227,41 @@ describe('ComposerComponent', () => {
     });
   });
 
+  describe('draft held for a resume (SPEED-1045)', () => {
+    async function attachImage(): Promise<void> {
+      await component
+        .attachmentDraft()
+        .add(new File(['x'], 'img.png', { type: 'image/png' }), 'image', async () =>
+          makeStagedImage('img.png')
+        );
+    }
+
+    it('keeps the text and attachments after a submit when the send only resumes the session', async () => {
+      const emitted: string[] = [];
+      component.submitted.subscribe((v) => emitted.push(v.payload));
+      fixture.componentRef.setInput('resumesOnSend', true);
+      component.text.setValue('with a picture');
+      await attachImage();
+      fixture.detectChanges();
+
+      component.submit();
+
+      expect(emitted).toEqual(['with a picture']);
+      expect(component.text.value).toBe('with a picture');
+      expect(component.attachmentDraft().records()).toHaveLength(1);
+    });
+
+    it('clears a text-only draft after a submit that resumes the session', () => {
+      fixture.componentRef.setInput('resumesOnSend', true);
+      component.text.setValue('only text');
+      fixture.detectChanges();
+
+      component.submit();
+
+      expect(component.text.value).toBe('');
+    });
+  });
+
   describe('disabled state', () => {
     it('prevents submission via Enter when disabled', () => {
       const emitted: string[] = [];
