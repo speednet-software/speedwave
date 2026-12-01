@@ -17,6 +17,7 @@ const GIT_LOGIN: &str = "oauth2";
 const MISSING_TOKEN: &str = "Brak tokenu: wpisz token albo zapisz integrację z tokenem.";
 const TOKEN_NOT_A_HEADER: &str = "Token zawiera znaki niedozwolone w nagłówku.";
 const ADDRESS_NOT_A_WEB_URL: &str = "Adres GitLaba musi być adresem http:// lub https://.";
+const ADDRESS_WITH_CREDENTIALS: &str = "Adres GitLaba nie może zawierać loginu ani hasła.";
 const GIT_NEEDS_HTTPS: &str =
     "Transport git wymaga adresu https://. Zmień adres GitLaba na https://.";
 const NO_REPOSITORIES: &str = "Nie udało się przetestować git: brak repozytoriów na liście.";
@@ -108,16 +109,21 @@ async fn test_connection(
 ) -> Result<GitLabTestResult, String> {
     let host_url = host_url_or_default(host_url);
     let client = build_hardened_client(concat!("Speedwave/", env!("SPEEDWAVE_VERSION")), None)?;
+    let git_host = gitlab_git_host(&host_url);
     let Some(token) = token else {
+        let git = match git_host {
+            Some(_) => Outcome::failed(MISSING_TOKEN),
+            None => Outcome::failed(GIT_NEEDS_HTTPS),
+        };
         return Ok(GitLabTestResult {
             tested_host_url: host_url,
             api: Outcome::failed(MISSING_TOKEN),
-            git: Outcome::failed(MISSING_TOKEN),
+            git,
             repos: Vec::new(),
         });
     };
     let api = api_outcome(&client, &host_url, token).await;
-    let (git, repos) = match gitlab_git_host(&host_url) {
+    let (git, repos) = match git_host {
         Some(host) => {
             let (entries, _) = enforced_entries(stored_repositories, &host);
             git_outcome(&client, &host.base_url(), token, &entries).await
@@ -140,10 +146,14 @@ fn host_url_or_default(host_url: &str) -> String {
 }
 
 async fn api_outcome(client: &reqwest::Client, host_url: &str, token: &str) -> Outcome {
-    let is_web_url =
-        url::Url::parse(host_url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
-    if !is_web_url {
+    let Some(address) = url::Url::parse(host_url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+    else {
         return Outcome::failed(ADDRESS_NOT_A_WEB_URL);
+    };
+    if !address.username().is_empty() || address.password().is_some() {
+        return Outcome::failed(ADDRESS_WITH_CREDENTIALS);
     }
     let Ok(mut header) = HeaderValue::from_str(token) else {
         return Outcome::failed(TOKEN_NOT_A_HEADER);
@@ -450,8 +460,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_a_token_nothing_is_requested_and_both_channels_say_so() {
+    async fn an_address_with_a_login_or_password_is_refused_without_a_request() {
+        for typed in [
+            "https://user:secret@127.0.0.1:9",
+            "http://user@127.0.0.1:9/gitlab",
+            "https://:secret@127.0.0.1:9",
+        ] {
+            let result = test_connection(typed, Some(TOKEN), &[]).await.unwrap();
+
+            assert_eq!(
+                result.api,
+                Outcome::failed("Adres GitLaba nie może zawierać loginu ani hasła."),
+                "{typed}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_http_address_without_a_token_reports_the_https_requirement_for_git() {
         let result = test_connection("http://127.0.0.1:9", None, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            result.api,
+            Outcome::failed("Brak tokenu: wpisz token albo zapisz integrację z tokenem.")
+        );
+        assert_eq!(
+            result.git,
+            Outcome::failed(
+                "Transport git wymaga adresu https://. Zmień adres GitLaba na https://."
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_token_nothing_is_requested_and_both_channels_say_so() {
+        let result = test_connection("https://127.0.0.1:9", None, &[])
             .await
             .unwrap();
 
