@@ -5,52 +5,52 @@ use crate::resources::{ContainerResources, STANDARD_WORKER_RESOURCES};
 /// Maximum number of rules a resolved PII policy (v3 schema) may carry.
 pub const PII_MAX_RULES: usize = 256;
 /// Maximum total number of patterns across all rules of a resolved PII policy.
-pub const PII_MAX_PATTERNS: usize = 1024;
+pub(crate) const PII_MAX_PATTERNS: usize = 1024;
 /// Maximum number of keyword substitutions a resolved PII policy may carry.
-pub const PII_MAX_KEYWORDS: usize = 256;
+pub(crate) const PII_MAX_KEYWORDS: usize = 256;
 /// Maximum byte length of a single PII rule pattern accepted at load.
-pub const PII_MAX_PATTERN_LENGTH: usize = 512;
+pub(crate) const PII_MAX_PATTERN_LENGTH: usize = 512;
 /// Minimum length, in characters, of a keyword substitution's `match` and `alias`.
-pub const PII_KEYWORD_MIN_CHARS: usize = 3;
+pub(crate) const PII_KEYWORD_MIN_CHARS: usize = 3;
 /// Maximum length, in characters, of a keyword substitution's `match` and `alias`.
-pub const PII_KEYWORD_MAX_CHARS: usize = 128;
+pub(crate) const PII_KEYWORD_MAX_CHARS: usize = 128;
 
 /// Env var overriding the data-dir location.
 pub const DATA_DIR_ENV: &str = "SPEEDWAVE_DATA_DIR";
 /// Subdirectory under the data dir holding the Lima VM state.
-pub const LIMA_SUBDIR: &str = "lima";
+pub(crate) const LIMA_SUBDIR: &str = "lima";
 /// Default data-dir basename under the user's home.
 pub const DATA_DIR: &str = ".speedwave";
 /// Per-project Claude Code home (`<data_dir>/claude-home/<project>/`) — SSOT;
 /// don't hard-code the `"claude-home"` literal at call sites.
 pub const CLAUDE_HOME_SUBDIR: &str = "claude-home";
 /// Live-CLI-session shared-lock file under the data dir (`session::cli_lock`).
-pub const CLI_SESSION_LOCK_FILE: &str = "cli-session.lock";
+pub(crate) const CLI_SESSION_LOCK_FILE: &str = "cli-session.lock";
 /// Per-project native Claude Code managed-settings dir
 /// (`<data_dir>/claude-managed/<project>/`) — SSOT; don't hard-code the literal.
-pub const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
+pub(crate) const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
 /// Native Claude Code managed-settings filename — SSOT for both the host file
 /// and the container mount-target basename (`/etc/claude-code/<this>`).
-pub const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
+pub(crate) const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 /// Vendor dir name under the OS system-config root holding the MDM-deployed
 /// `managed-config.json` — SSOT; don't hard-code "Speedwave" at call sites.
-pub const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
+pub(crate) const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
 /// MDM managed-config filename — SSOT.
-pub const MANAGED_CONFIG_FILE: &str = "managed-config.json";
+pub(crate) const MANAGED_CONFIG_FILE: &str = "managed-config.json";
 /// CLI binary name.
 pub const CLI_BINARY: &str = "speedwave";
 /// Prefix for per-project compose project names and networks.
 pub const COMPOSE_PREFIX: &str = "speedwave";
 /// Port on which `mcp-hub` listens inside the compose network. Single external
 /// contract: `claude` reaches the hub at `http://mcp-hub:4000`. See ADR-038.
-pub const PORT_BASE: u16 = 4000;
+pub(crate) const PORT_BASE: u16 = 4000;
 
 /// Port every MCP worker (built-in + plugin) listens on inside its own
 /// container; per-container namespaces make reuse safe, DNS disambiguates. ADR-038.
-pub const PORT_WORKER: u16 = 3000;
+pub(crate) const PORT_WORKER: u16 = 3000;
 /// mcp-os bind-mount token file (hub mounts `/secrets/os-auth-token:ro`).
 /// Dual-written by `mcp_os_process::spawn` so the container sees a token-only file.
-pub const MCP_OS_AUTH_TOKEN_FILE: &str = "mcp-os-auth-token";
+pub(crate) const MCP_OS_AUTH_TOKEN_FILE: &str = "mcp-os-auth-token";
 /// Single-file lock for the mcp-os singleton in `data_dir` — carries `{service,
 /// pid, port, authToken, transport}`; SSOT for compose port injection + watchdog.
 pub const MCP_OS_LOCK_FILE: &str = "mcp-os.lock.json";
@@ -69,47 +69,50 @@ pub const PII_NER_AUTH_HEADER: &str = "x-speedwave-pii-ner-auth";
 
 /// Per-project unified lock file in each per-project state dir; SSOT for compose
 /// port injection + watchdog (supersedes the split `port`/`pid`/`auth-token` files).
-pub const PER_PROJECT_LOCK_FILE: &str = "lock.json";
+pub(crate) const PER_PROJECT_LOCK_FILE: &str = "lock.json";
 
 /// Subdirectory under the data dir holding per-project OAuth state.
 /// SSOT: do not hard-code `"oauth"` at call sites.
 pub const OAUTH_SUBDIR: &str = "oauth";
 /// Per-project audit log; refresh events are appended here (no token contents).
-pub const OAUTH_LOG_FILE: &str = "audit.log";
+pub(crate) const OAUTH_LOG_FILE: &str = "audit.log";
 /// Interval between expiry checks of the session token refresher.
-pub const OAUTH_REFRESH_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const OAUTH_REFRESH_CHECK_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(10);
 /// Longest pause between two refresh attempts after a failure a later attempt can fix.
-pub const OAUTH_REFRESH_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(120);
+pub(crate) const OAUTH_REFRESH_BACKOFF_MAX: std::time::Duration =
+    std::time::Duration::from_secs(120);
 /// A token is refreshed once less than this percentage of its lifetime remains.
-pub const OAUTH_REFRESH_REMAINING_PERCENT: i64 = 25;
+pub(crate) const OAUTH_REFRESH_REMAINING_PERCENT: i64 = 25;
 /// Timeout of one token request to an identity provider.
-pub const OAUTH_REFRESH_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const OAUTH_REFRESH_HTTP_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(30);
 /// Largest identity-provider token response read, in bytes.
-pub const OAUTH_REFRESH_MAX_RESPONSE_BYTES: u64 = 256 * 1024;
+pub(crate) const OAUTH_REFRESH_MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 /// Microsoft identity platform host.
-pub const MICROSOFT_LOGIN_BASE_URL: &str = "https://login.microsoftonline.com";
+pub(crate) const MICROSOFT_LOGIN_BASE_URL: &str = "https://login.microsoftonline.com";
 /// Audit log size that triggers rotation to `<file>.1`, in bytes.
-pub const OAUTH_AUDIT_MAX_BYTES: u64 = 1024 * 1024;
+pub(crate) const OAUTH_AUDIT_MAX_BYTES: u64 = 1024 * 1024;
 /// Endpoint of the hub that answers `refresh` calls of plugins vendoring the old OAuth client.
-pub const OAUTH_COMPAT_URL: &str = "http://mcp-hub:4000/oauth-compat";
+pub(crate) const OAUTH_COMPAT_URL: &str = "http://mcp-hub:4000/oauth-compat";
 /// Content of the bearer file mounted at `/secrets/oauth-auth-token-<service>`.
-pub const OAUTH_COMPAT_BEARER: &str = "oauth-compat";
+pub(crate) const OAUTH_COMPAT_BEARER: &str = "oauth-compat";
 /// Status file next to `access_token` describing the last failed refresh.
-pub const OAUTH_REFRESH_STATUS_FILE: &str = "refresh_status";
+pub(crate) const OAUTH_REFRESH_STATUS_FILE: &str = "refresh_status";
 /// File next to `access_token` holding the service display name, read by workers for refresh messages.
-pub const OAUTH_SERVICE_NAME_FILE: &str = "service_name";
+pub(crate) const OAUTH_SERVICE_NAME_FILE: &str = "service_name";
 
 /// PII audit JSONL filenames under `audit::audit_dir_in()` — SSOT for the
 /// proxy/hub writers (F3/F4) and the diagnostics registry.
-pub const AUDIT_PROXY_FILE: &str = "audit-proxy.jsonl";
+pub(crate) const AUDIT_PROXY_FILE: &str = "audit-proxy.jsonl";
 /// PII audit JSONL filename for the mcp-hub writer. See [`AUDIT_PROXY_FILE`].
-pub const AUDIT_HUB_FILE: &str = "audit-hub.jsonl";
+pub(crate) const AUDIT_HUB_FILE: &str = "audit-hub.jsonl";
 
 /// Log filename for the Claude session output.
-pub const CLAUDE_SESSION_LOG_FILE: &str = "claude-session.log";
+pub(crate) const CLAUDE_SESSION_LOG_FILE: &str = "claude-session.log";
 pub(crate) const CLI_LOG_FILE: &str = "cli.log";
 /// Entrypoint's startup diagnostics log, written by the container into claude-home.
-pub const ENTRYPOINT_LOG_FILE: &str = ".speedwave-entrypoint.log";
+const ENTRYPOINT_LOG_FILE: &str = ".speedwave-entrypoint.log";
 /// Path to the Claude Code binary inside the container.
 pub const CLAUDE_BINARY: &str = "/usr/local/bin/claude";
 /// Path inside the container to the wrapper that loads the claude secret files into the
@@ -129,7 +132,7 @@ pub const CONTAINER_EXEC_PROBE_TIMEOUT: std::time::Duration = std::time::Duratio
 
 /// PATH set inside containers for the `speedwave` user.
 /// Claude Code installs to `~/.local/bin`, so it must be on PATH.
-pub const CONTAINER_PATH: &str = "/home/speedwave/.local/bin:/usr/local/bin:/usr/bin:/bin";
+pub(crate) const CONTAINER_PATH: &str = "/home/speedwave/.local/bin:/usr/local/bin:/usr/bin:/bin";
 
 /// Single hostname for "host gateway from inside containers", injected via
 /// `extra_hosts` (static + dynamic per-service, ADR-062). See CLAUDE.md SSOT row.
@@ -145,7 +148,7 @@ pub const MIRROR_RELAY_GATEWAY_IP: &str = "10.200.0.1";
 
 /// Container user for unprivileged mode (macOS Lima, Windows WSL2).
 /// containerd runs as root inside the VM → UID 1000 maps to UID 1000 on host.
-pub const CONTAINER_USER_UNPRIVILEGED: &str = "1000:1000";
+pub(crate) const CONTAINER_USER_UNPRIVILEGED: &str = "1000:1000";
 
 /// (uid, gid) parsed from [`CONTAINER_USER_UNPRIVILEGED`] — SSOT for the compose
 /// `user:`, WSL drvfs `chown`, and any host-side mount owner (ADR-052).
@@ -164,7 +167,7 @@ pub fn wsl_automount_options() -> String {
 }
 
 /// Subdirectory within resources for nerdctl-full binaries.
-pub const NERDCTL_FULL_SUBDIR: &str = "nerdctl-full";
+pub(crate) const NERDCTL_FULL_SUBDIR: &str = "nerdctl-full";
 
 /// Subdirectory within resources for the bundled Node.js binary.
 pub const NODEJS_SUBDIR: &str = "nodejs";
@@ -173,7 +176,7 @@ pub const NODEJS_SUBDIR: &str = "nodejs";
 pub const CLI_BIN_SUBDIR: &str = "bin";
 
 /// `$HOME/.local/bin` — Unix CLI install dir, relative to home (ADR-016).
-pub const UNIX_CLI_BIN_SUBPATH: &str = ".local/bin";
+const UNIX_CLI_BIN_SUBPATH: &str = ".local/bin";
 
 /// WSL2 distro name on Windows, derived from [`data_dir()`] basename (mirrors
 /// [`lima_vm_name`]). See [`derive_wsl_distro_name_from`] for the rules.
@@ -185,58 +188,64 @@ pub fn wsl_distro_name() -> &'static str {
 
 /// nerdctl-full bundle version (containerd + nerdctl + CNI + BuildKit) for WSL2.
 /// SSOT-alignment: must match the nerdctl Lima bundles on macOS (`.lima-version`).
-pub const NERDCTL_FULL_VERSION: &str = "2.2.2";
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const NERDCTL_FULL_VERSION: &str = "2.2.2";
 
 /// SHA256 of the amd64 nerdctl-full bundle. Source: nerdctl release SHA256SUMS;
 /// update when bumping NERDCTL_FULL_VERSION.
-pub const NERDCTL_FULL_SHA256_AMD64: &str =
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const NERDCTL_FULL_SHA256_AMD64: &str =
     "8a477f35533c6cc1120c19558d8142967c74f25a4b952b481f48104e030de914";
 /// SHA256 of the arm64 nerdctl-full bundle.
-pub const NERDCTL_FULL_SHA256_ARM64: &str =
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const NERDCTL_FULL_SHA256_ARM64: &str =
     "55d68d2613b5f065021146bac21f620cde9e7fdd4bd3eff74cd324f5462e107a";
 
 /// Tauri Windows bundle layout: resources live in `<install>\resources`.
 /// Aligned with `setup_wizard::resolve_cli_source_from` (Desktop side).
-pub const TAURI_WINDOWS_RESOURCES_SUBDIR: &str = "resources";
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const TAURI_WINDOWS_RESOURCES_SUBDIR: &str = "resources";
 
 /// Filename (under `data_dir()`) of the cross-process nerdctl install lock;
 /// serializes Desktop `ensure_ready` and CLI startup reinstalls.
-pub const NERDCTL_INSTALL_LOCK_FILE: &str = "nerdctl-install.lock";
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const NERDCTL_INSTALL_LOCK_FILE: &str = "nerdctl-install.lock";
 
 /// Filename (under `data_dir()`) of the nerdctl download-backoff marker; a failed in-distro
 /// download is recorded here so short-lived CLI processes don't restart it on every invocation.
-pub const NERDCTL_DOWNLOAD_BACKOFF_FILE: &str = "nerdctl-download-backoff.json";
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const NERDCTL_DOWNLOAD_BACKOFF_FILE: &str = "nerdctl-download-backoff.json";
 
 /// Minimum delay before retrying a failed in-distro nerdctl-full download.
-pub const NERDCTL_DOWNLOAD_RETRY_DELAY_SECS: u64 = 3600;
+pub(crate) const NERDCTL_DOWNLOAD_RETRY_DELAY_SECS: u64 = 3600;
 
 /// `curl --connect-timeout` for the in-distro nerdctl-full download.
-pub const NERDCTL_DOWNLOAD_CONNECT_TIMEOUT_SECS: u64 = 30;
+pub(crate) const NERDCTL_DOWNLOAD_CONNECT_TIMEOUT_SECS: u64 = 30;
 
 /// `curl --max-time` ceiling for the in-distro nerdctl-full download; bounds a
 /// stalled multi-hundred-MB fetch instead of hanging CLI startup indefinitely.
-pub const NERDCTL_DOWNLOAD_MAX_TIME_SECS: u64 = 900;
+pub(crate) const NERDCTL_DOWNLOAD_MAX_TIME_SECS: u64 = 900;
 
 /// Host-side ceiling for the whole in-distro nerdctl-full install (download +
 /// untar + service readiness). Must exceed the curl `--max-time` above.
-pub const NERDCTL_INSTALL_TIMEOUT_SECS: u64 = 1200;
+pub(crate) const NERDCTL_INSTALL_TIMEOUT_SECS: u64 = 1200;
 
 const _: () = assert!(NERDCTL_DOWNLOAD_CONNECT_TIMEOUT_SECS < NERDCTL_DOWNLOAD_MAX_TIME_SECS);
 const _: () = assert!(NERDCTL_DOWNLOAD_MAX_TIME_SECS < NERDCTL_INSTALL_TIMEOUT_SECS);
 const _: () = assert!(NERDCTL_DOWNLOAD_RETRY_DELAY_SECS > NERDCTL_INSTALL_TIMEOUT_SECS);
 
 /// In-VM nerdctl state root (`--data-root` default); never overridden by Speedwave.
-pub const NERDCTL_DATA_ROOT: &str = "/var/lib/nerdctl";
+pub(crate) const NERDCTL_DATA_ROOT: &str = "/var/lib/nerdctl";
 
 /// In-VM containerd socket (`--address` default); never overridden by Speedwave.
-pub const CONTAINERD_ADDRESS: &str = "/run/containerd/containerd.sock";
+pub(crate) const CONTAINERD_ADDRESS: &str = "/run/containerd/containerd.sock";
 
 /// containerd namespace nerdctl operates in (`--namespace` default).
-pub const CONTAINERD_NAMESPACE: &str = "default";
+pub(crate) const CONTAINERD_NAMESPACE: &str = "default";
 
 /// nerdctl per-address datastore dir name for `CONTAINERD_ADDRESS`:
 /// `sha256(address)[0..8]` (`<data-root>/<hash>/…`, matching nerdctl's `getAddrHash`).
-pub fn nerdctl_addr_hash() -> String {
+pub(crate) fn nerdctl_addr_hash() -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(CONTAINERD_ADDRESS.as_bytes());
@@ -247,17 +256,21 @@ pub fn nerdctl_addr_hash() -> String {
 
 /// amd64 Ubuntu WSL rootfs URL; SHA256 below pins the version. `current` is
 /// rolling — a download/verify failure on clean dev/CI means bump the SHA256 (#183).
-pub const WSL_ROOTFS_URL_AMD64: &str =
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WSL_ROOTFS_URL_AMD64: &str =
     "https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz";
 /// arm64 Ubuntu WSL rootfs download URL.
-pub const WSL_ROOTFS_URL_ARM64: &str =
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WSL_ROOTFS_URL_ARM64: &str =
     "https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-arm64-24.04lts.rootfs.tar.gz";
 
 /// SHA256 of the amd64 WSL rootfs; update when bumping the rootfs version above.
-pub const WSL_ROOTFS_SHA256_AMD64: &str =
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WSL_ROOTFS_SHA256_AMD64: &str =
     "2a790896740b14d637dbdc583cce1ba081ac53b9e9cdb46dc09a2f73abbd9934";
 /// SHA256 of the arm64 WSL rootfs.
-pub const WSL_ROOTFS_SHA256_ARM64: &str =
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WSL_ROOTFS_SHA256_ARM64: &str =
     "e113b8c49af3ab49b992b8e29550fc921e689f211abc338176f8243786173a32";
 
 /// Env var set by the Tauri app to point at bundled resources. Used by
@@ -270,19 +283,23 @@ pub const RESOURCES_MARKER: &str = "resources-dir";
 
 /// Recorded meetings + transcripts (`<data_dir>/transcripts/<uuid>/...`).
 /// Dir perms `0o700`, files `0o600` — contain microphone/system audio.
-pub const TRANSCRIPTS_SUBDIR: &str = "transcripts";
+#[cfg(feature = "audio-transcription")]
+pub(crate) const TRANSCRIPTS_SUBDIR: &str = "transcripts";
 
 /// Downloaded Whisper models (`<data_dir>/models/whisper/ggml-*.bin`).
 /// Dir perms `0o700`, files `0o600`.
-pub const MODELS_SUBDIR: &str = "models";
+#[cfg(feature = "audio-transcription")]
+pub(crate) const MODELS_SUBDIR: &str = "models";
 
 /// Global backstop on total downloaded transcription-model size (~12 GiB), above
 /// a realistic per-role set yet catching a catalogue that would fill the disk.
-pub const MAX_TOTAL_TRANSCRIPTION_MODELS_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+#[cfg(feature = "audio-transcription")]
+pub(crate) const MAX_TOTAL_TRANSCRIPTION_MODELS_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 
 /// Hosts the model downloader may redirect to (HF/GitHub signed-URL CDNs); an
 /// unrecognised host errors instead of following. ADR-056 spike 0C.
-pub const TRANSCRIPTION_MODEL_ALLOWED_REDIRECT_HOSTS: &[&str] = &[
+#[cfg(feature = "audio-transcription")]
+pub(crate) const TRANSCRIPTION_MODEL_ALLOWED_REDIRECT_HOSTS: &[&str] = &[
     "huggingface.co",
     "cdn.hf.co",
     "cas-bridge.xethub.hf.co",
@@ -292,7 +309,8 @@ pub const TRANSCRIPTION_MODEL_ALLOWED_REDIRECT_HOSTS: &[&str] = &[
 
 /// Error message with remediation steps when WSL2 is not available on Windows.
 /// Used by `os_prereqs::check_os_prereqs()`.
-pub const WSL_NOT_AVAILABLE_MSG: &str = "Enable required Windows features:\n\n\
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WSL_NOT_AVAILABLE_MSG: &str = "Enable required Windows features:\n\n\
     1. Run in elevated PowerShell (Run as Administrator):\n\
        dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart\n\
        dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart\n\n\
@@ -301,13 +319,16 @@ pub const WSL_NOT_AVAILABLE_MSG: &str = "Enable required Windows features:\n\n\
        - Check 'Virtual Machine Platform'\n\n\
     Then restart your computer and run Speedwave again.";
 
-/// Remediation for a `wsl.exe --status` that ran but did not answer (`PrereqRule::WslUnresponsive`).
-pub const WSL_UNRESPONSIVE_MSG: &str = "WSL did not respond. Run `wsl --shutdown` in a terminal, \
+/// Remediation for a `wsl.exe --status` that ran but did not answer (`PrereqRule::Unresponsive`).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WSL_UNRESPONSIVE_MSG: &str =
+    "WSL did not respond. Run `wsl --shutdown` in a terminal, \
      or restart Windows, then try again.";
 
 /// Non-blocking warning when nested virtualization is detected (e.g. WSL2 inside VMware).
 /// Used by `os_prereqs::check_os_warnings()`.
-pub const NESTED_VIRT_WARNING_MSG: &str = "\
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const NESTED_VIRT_WARNING_MSG: &str = "\
     WSL2 uses Hyper-V, which may have degraded I/O performance in nested environments.\n\
     Image builds may be slower or fail.\n\n\
     If builds fail, try:\n\
@@ -317,7 +338,7 @@ pub const NESTED_VIRT_WARNING_MSG: &str = "\
 
 /// Helpful error returned when a project is in a WSL distro other than Speedwave's own.
 /// Reused by `windows_to_wsl_path` and `project::add_project` for consistent messaging.
-pub fn wsl_other_distro_msg(other_distro: &str) -> String {
+pub(crate) fn wsl_other_distro_msg(other_distro: &str) -> String {
     format!(
         "Project is in WSL distribution '{other_distro}', but Speedwave runs in its own '{own}' \
          distribution and cannot access files in other WSL distributions natively.\n\n\
@@ -355,36 +376,39 @@ pub const HTTP_MAX_RESPONSE_BODY_BYTES: usize = 5 * 1024 * 1024;
 
 /// Delay in seconds after `compose_up_recreate` before checking container health.
 /// Allows crash-looping containers to exit before `compose_ps` reports state.
-pub const CONTAINER_STABILIZATION_DELAY_SECS: u64 = 3;
+pub(crate) const CONTAINER_STABILIZATION_DELAY_SECS: u64 = 3;
 
 /// Delay in seconds after `systemctl start` inside WSL2 before retrying
 /// a service health check. Gives systemd time to bring up containerd/buildkitd.
-pub const WSL_SERVICE_START_DELAY_SECS: u64 = 3;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WSL_SERVICE_START_DELAY_SECS: u64 = 3;
 
 /// Max health-check retries after `systemctl start` in WSL2 (each waits
 /// `WSL_SERVICE_START_DELAY_SECS`; worst case 10×3s=30s for cold-boot).
-pub const WSL_SERVICE_CHECK_MAX_RETRIES: u32 = 10;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WSL_SERVICE_CHECK_MAX_RETRIES: u32 = 10;
 
 /// Delay in seconds after restarting containerd/buildkitd before checking readiness.
 /// Gives systemd time to bring up the service after a `systemctl restart`.
-pub const CONTAINERD_RESTART_READY_DELAY_SECS: u64 = 5;
+pub(crate) const CONTAINERD_RESTART_READY_DELAY_SECS: u64 = 5;
 
 /// Max readiness retries after restarting containerd/buildkitd (each waits
 /// `CONTAINERD_RESTART_READY_DELAY_SECS`; worst case 6×5s=30s).
-pub const CONTAINERD_RESTART_READY_MAX_RETRIES: u32 = 6;
+pub(crate) const CONTAINERD_RESTART_READY_MAX_RETRIES: u32 = 6;
 
 /// Max seconds to wait for `limactl start` to boot the Lima VM (cold boot is
 /// ~15-45s; 120s covers slow machines without an indefinite UI hang).
-pub const LIMA_VM_START_TIMEOUT_SECS: u64 = 120;
+const LIMA_VM_START_TIMEOUT_SECS: u64 = 120;
 
 /// Max seconds for a `limactl start` that may provision: the first start under a newly bundled Lima
 /// downloads the guest nerdctl-full archive before boot. Matches `RECONCILE_WAIT_TIMEOUT`.
-pub const LIMA_VM_PROVISION_START_TIMEOUT_SECS: u64 = 600;
+pub(crate) const LIMA_VM_PROVISION_START_TIMEOUT_SECS: u64 = 600;
 
 const _: () = assert!(LIMA_VM_PROVISION_START_TIMEOUT_SECS > LIMA_VM_START_TIMEOUT_SECS);
 
 /// Cause + remedy appended to `limactl start` failures on a provisioning start.
-pub const LIMA_START_PROVISION_HINT: &str =
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const LIMA_START_PROVISION_HINT: &str =
     "The first start after a Speedwave update downloads updated container \
      tooling (nerdctl-full) inside the VM; on a slow or offline connection \
      this download fails or times out. Check your internet connection and \
@@ -396,15 +420,15 @@ pub const EXIT_CLEANUP_TIMEOUT_SECS: u64 = 60;
 
 /// Max seconds for `limactl stop --force` — outer safety net (Lima's `--force`
 /// SIGKILLs after its own timeout) so exit cleanup can't block termination.
-pub const LIMA_VM_STOP_TIMEOUT_SECS: u64 = 30;
+pub(crate) const LIMA_VM_STOP_TIMEOUT_SECS: u64 = 30;
 
 /// Delay in seconds between status polls while waiting for a Lima VM
 /// in `Stopping` state to finish. Used by `ensure_ready_inner`.
-pub const LIMA_VM_STOP_POLL_DELAY_SECS: u64 = 3;
+pub(crate) const LIMA_VM_STOP_POLL_DELAY_SECS: u64 = 3;
 
 /// Upper bound for one VM-list read by the runtimes (`limactl list`, `wsl.exe --list`); a read
 /// that outlives it is a failed read, which `ensure_ready` reports as `VmStatusUnreadable`.
-pub const VM_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const VM_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(crate) const PIPE_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -415,10 +439,10 @@ const _: () = assert!(
 
 /// Seconds a readiness check keeps re-running `ensure_ready` after the engine first fails to answer;
 /// twice the VM stop wait, since a Lima VM reports Running until its guest has stopped.
-pub const ENGINE_UNREACHABLE_WINDOW_SECS: u64 = 2 * LIMA_VM_STOP_TIMEOUT_SECS;
+pub(crate) const ENGINE_UNREACHABLE_WINDOW_SECS: u64 = 2 * LIMA_VM_STOP_TIMEOUT_SECS;
 
 /// Delay in seconds between those `ensure_ready` re-runs.
-pub const ENGINE_UNREACHABLE_POLL_DELAY_SECS: u64 = LIMA_VM_STOP_POLL_DELAY_SECS;
+pub(crate) const ENGINE_UNREACHABLE_POLL_DELAY_SECS: u64 = LIMA_VM_STOP_POLL_DELAY_SECS;
 
 /// Physical storage tier per auth field (ADR-060).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1037,18 +1061,9 @@ pub fn find_mcp_service(config_key: &str) -> Option<&'static McpServiceDescripto
         .find(|s| s.config_key == config_key)
 }
 
-/// Build the per-project Claude session log path using an injected home directory.
-/// Testable variant — does not depend on `dirs::home_dir()`.
-pub fn claude_session_log_path_in(home: &std::path::Path, project: &str) -> std::path::PathBuf {
-    home.join(DATA_DIR)
-        .join("logs")
-        .join(project)
-        .join(CLAUDE_SESSION_LOG_FILE)
-}
-
 /// SSOT for the Claude session log path under an explicit data dir — used by the
 /// diagnostic-source registry. `claude_session_log_path` is the `data_dir()` shim.
-pub fn claude_session_log_path_under(
+pub(crate) fn claude_session_log_path_under(
     data_dir: &std::path::Path,
     project: &str,
 ) -> std::path::PathBuf {
@@ -1070,20 +1085,18 @@ fn project_logs_dir_under(data_dir: &std::path::Path, project: &str) -> std::pat
 }
 
 /// Host-side path of the container entrypoint's startup log (claude-home is mounted `:rw`).
-pub fn entrypoint_log_path_under(data_dir: &std::path::Path, project: &str) -> std::path::PathBuf {
+pub(crate) fn entrypoint_log_path_under(
+    data_dir: &std::path::Path,
+    project: &str,
+) -> std::path::PathBuf {
     crate::claude_home::claude_home_dir(data_dir, project).join(ENTRYPOINT_LOG_FILE)
-}
-
-/// SSOT for the mcp-os drain log path — never re-join `data_dir()` by hand.
-pub fn mcp_os_log_path() -> std::path::PathBuf {
-    data_dir().join(MCP_OS_LOG_FILE)
 }
 
 pub(crate) const CLAUDE_COMPOSE_SERVICE: &str = "claude";
 
 /// Built-in services defined in containers/compose.template.yml.
 /// Used by security checks and image build lists.
-pub const BUILT_IN_SERVICES: &[&str] = &[
+pub(crate) const BUILT_IN_SERVICES: &[&str] = &[
     CLAUDE_COMPOSE_SERVICE,
     "proxy",
     "mcp-hub",
@@ -1099,7 +1112,7 @@ pub const BUILT_IN_SERVICES: &[&str] = &[
 ];
 
 /// Built-in service IDs, which plugin install rejects as slugs.
-pub const BUILT_IN_SERVICE_IDS: &[&str] = &[
+pub(crate) const BUILT_IN_SERVICE_IDS: &[&str] = &[
     "slack",
     "sharepoint",
     "redmine",
@@ -1120,7 +1133,7 @@ pub const BUILT_IN_SERVICE_IDS: &[&str] = &[
 
 /// Env names plugins can't set via `extra_env` (Speedwave-reserved or hijack
 /// vectors); compared case-insensitively. SSOT for `validate_manifest()`.
-pub const RESERVED_ENV_KEYS: &[&str] = &[
+pub(crate) const RESERVED_ENV_KEYS: &[&str] = &[
     "PORT",
     "SPW_CREDENTIALS_DIGEST",
     "SPW_PLUGIN_DIGESTS",
@@ -1146,19 +1159,19 @@ pub const RESERVED_ENV_KEYS: &[&str] = &[
 
 /// Upper bound for plugin `mem_limit` (MiB) — rejected above this at install.
 /// 16 GiB covers ML-heavy workers while blocking host-OOM values. Built-ins exempt.
-pub const PLUGIN_MEM_LIMIT_MAX_MIB: u64 = 16384;
+pub(crate) const PLUGIN_MEM_LIMIT_MAX_MIB: u64 = 16384;
 
 /// Upper bound for plugin `cpu_limit` (cores). 4 cores is enough for any
 /// MCP worker we ship; raising it requires an explicit ADR.
-pub const PLUGIN_CPU_LIMIT_MAX: f32 = 4.0;
+pub(crate) const PLUGIN_CPU_LIMIT_MAX: f32 = 4.0;
 
 /// Default plugin mem limit when the manifest omits it (a floor). Capped by
 /// `plugin_defaults_within_caps`; SSOT for `generate_plugin_service`.
-pub const PLUGIN_DEFAULT_MEM: &str = "128m";
+pub(crate) const PLUGIN_DEFAULT_MEM: &str = "128m";
 /// Default plugin CPU limit (cores) when the manifest omits it.
-pub const PLUGIN_DEFAULT_CPU: &str = "2.0";
+pub(crate) const PLUGIN_DEFAULT_CPU: &str = "2.0";
 /// Default plugin tmpfs size when the manifest omits it.
-pub const PLUGIN_DEFAULT_TMPFS: &str = "512m";
+pub(crate) const PLUGIN_DEFAULT_TMPFS: &str = "512m";
 
 /// Byte cap for a plugin's `settings_schema` and per-plugin settings payload
 /// (both inline in `user_config.json`). 64 KiB bounds the shared config file.
@@ -1169,68 +1182,68 @@ pub const PLUGIN_SETTINGS_MAX_BYTES: usize = 64 * 1024;
 pub const PLUGIN_INSTRUCTIONS_MAX_BYTES: usize = 16 * 1024;
 
 /// rendered on the plugin Changelog tab. Part of the signed tree.
-pub const PLUGIN_CHANGELOG_FILE: &str = "CHANGELOG.md";
+pub(crate) const PLUGIN_CHANGELOG_FILE: &str = "CHANGELOG.md";
 
 /// Non-secret settings JSON in the per-plugin token dir, mounted `:ro` at `/tokens/_settings.json`.
 /// Reserved `auth_fields` key; mirrored in mcp-shared (cross-read test).
-pub const PLUGIN_SETTINGS_FILE: &str = "_settings.json";
+pub(crate) const PLUGIN_SETTINGS_FILE: &str = "_settings.json";
 
 /// Byte cap for a plugin's `CHANGELOG.md` (grows with every release, so it
 /// gets more headroom than `instructions`). Bounds `PluginStatusEntry` size.
-pub const PLUGIN_CHANGELOG_MAX_BYTES: usize = 64 * 1024;
+pub(crate) const PLUGIN_CHANGELOG_MAX_BYTES: usize = 64 * 1024;
 
 /// Max length of an `auth_fields[].validation.pattern` regex. 512 chars is an
 /// engine-agnostic guard (the JS `<input pattern>` engine can backtrack).
-pub const PLUGIN_AUTH_FIELD_PATTERN_MAX_LEN: usize = 512;
+pub(crate) const PLUGIN_AUTH_FIELD_PATTERN_MAX_LEN: usize = 512;
 
 /// ZIP-bomb guards for plugin archive extraction (checked before writing to
 /// disk). Generous vs any real plugin tree; small enough to stop a bomb.
-pub const PLUGIN_ZIP_MAX_ENTRIES: usize = 100_000;
+pub(crate) const PLUGIN_ZIP_MAX_ENTRIES: usize = 100_000;
 /// Total uncompressed size cap across all entries (2 GiB).
-pub const PLUGIN_ZIP_MAX_TOTAL_UNCOMPRESSED: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const PLUGIN_ZIP_MAX_TOTAL_UNCOMPRESSED: u64 = 2 * 1024 * 1024 * 1024;
 /// Per-entry compression-ratio cap (uncompressed / compressed).
-pub const PLUGIN_ZIP_MAX_COMPRESSION_RATIO: u64 = 200;
+pub(crate) const PLUGIN_ZIP_MAX_COMPRESSION_RATIO: u64 = 200;
 
 /// Max length of `host_bridge.url_env` / `token_env` names. 128 leaves headroom
 /// over typical POSIX names without a manifest shipping a huge env name.
-pub const PLUGIN_BRIDGE_ENV_NAME_MAX_LEN: usize = 128;
+pub(crate) const PLUGIN_BRIDGE_ENV_NAME_MAX_LEN: usize = 128;
 
 /// Max length of `host_bridge.display_name` (lands in the bridge lock `ideName`
 /// + UI); 256 chars covers any reasonable name without bloating bridge state.
-pub const PLUGIN_BRIDGE_DISPLAY_NAME_MAX_LEN: usize = 256;
+pub(crate) const PLUGIN_BRIDGE_DISPLAY_NAME_MAX_LEN: usize = 256;
 
 /// Max length of a `host_bridge.roles` role key — prevents a multi-KB string
 /// in per-connection event-channel payloads.
-pub const PLUGIN_BRIDGE_ROLE_NAME_MAX_LEN: usize = 128;
+pub(crate) const PLUGIN_BRIDGE_ROLE_NAME_MAX_LEN: usize = 128;
 
 /// Max length of a per-role auth scheme name — i.e. the `name` field on
 /// `HostBridgeRoleAuth::Header { name }` / `QueryParam { name }`.
-pub const PLUGIN_BRIDGE_AUTH_NAME_MAX_LEN: usize = 128;
+pub(crate) const PLUGIN_BRIDGE_AUTH_NAME_MAX_LEN: usize = 128;
 
 /// Max role entries in `host_bridge.roles`. 16 far exceeds any plausible plugin
 /// (pairing uses two) and blocks a manifest inflating bridge state.
-pub const PLUGIN_BRIDGE_ROLES_MAX_COUNT: usize = 16;
+pub(crate) const PLUGIN_BRIDGE_ROLES_MAX_COUNT: usize = 16;
 
 /// Max length of an OAuth endpoint URL in a plugin manifest.
-pub const PLUGIN_OAUTH_URL_MAX_LEN: usize = 2048;
+pub(crate) const PLUGIN_OAUTH_URL_MAX_LEN: usize = 2048;
 
 /// Max length of an `oauth.{authorize,token}_suffix` path appended to a
 /// per-instance base URL (e.g. `/authorize`). See ADR-069.
-pub const PLUGIN_OAUTH_SUFFIX_MAX_LEN: usize = 128;
+pub(crate) const PLUGIN_OAUTH_SUFFIX_MAX_LEN: usize = 128;
 
 /// Max number of `oauth.scopes` entries.
-pub const PLUGIN_OAUTH_SCOPES_MAX_COUNT: usize = 64;
+pub(crate) const PLUGIN_OAUTH_SCOPES_MAX_COUNT: usize = 64;
 
 /// Max length of a single `oauth.scopes` entry.
-pub const PLUGIN_OAUTH_SCOPE_MAX_LEN: usize = 256;
+pub(crate) const PLUGIN_OAUTH_SCOPE_MAX_LEN: usize = 256;
 
 /// OAuth grant types the host can execute; `validate_manifest` rejects others.
 /// Widen in the PR that implements the grant, not before.
-pub const SUPPORTED_OAUTH_GRANT_TYPES: &[&str] = &["authorization_code"];
+pub(crate) const SUPPORTED_OAUTH_GRANT_TYPES: &[&str] = &["authorization_code"];
 
 /// Pure, testable data-dir resolution: env value wins (absolute, else panics), then the
 /// instance implied by an installed CLI `exe` ([`data_dir_from_cli_exe`]), then `~/.speedwave`.
-pub fn data_dir_from(
+fn data_dir_from(
     env_val: Option<&str>,
     exe: Option<&std::path::Path>,
     is_windows: bool,
@@ -1393,7 +1406,7 @@ pub fn cli_binary_filename(is_windows: bool) -> String {
 
 /// Instance name from a data-dir path: strips leading dots, panics unless the
 /// basename matches `^[a-z][a-z0-9-]{0,63}$`. Shell SSOT: `scripts/e2e-vm.sh`.
-pub fn derive_instance_name_from(data_dir: &std::path::Path) -> String {
+fn derive_instance_name_from(data_dir: &std::path::Path) -> String {
     let Some(basename) = data_dir.file_name().and_then(|n| n.to_str()) else {
         panic!(
             "SPEEDWAVE_DATA_DIR must have a non-empty basename, got: {}",
@@ -1413,13 +1426,13 @@ pub fn derive_instance_name_from(data_dir: &std::path::Path) -> String {
 }
 
 /// Whether `name` is a valid instance name.
-pub fn is_valid_instance_name(name: &str) -> bool {
-    speedwave_fs::names::is_valid_slug(name)
+fn is_valid_instance_name(name: &str) -> bool {
+    speedwave_fs::is_valid_slug(name)
 }
 
 /// WSL2 distro name from a data-dir path: `.speedwave`→`Speedwave`, else
 /// `Speedwave-<suffix>` (no double prefix on already-`speedwave-` basenames).
-pub fn derive_wsl_distro_name_from(data_dir: &std::path::Path) -> String {
+fn derive_wsl_distro_name_from(data_dir: &std::path::Path) -> String {
     let basename = derive_instance_name_from(data_dir);
     if basename == "speedwave" {
         return "Speedwave".to_string();
@@ -2302,45 +2315,11 @@ mod tests {
     }
 
     #[test]
-    fn test_claude_session_log_path_in_builds_correct_path() {
-        let home = std::path::Path::new("/fake/home");
-        let path = claude_session_log_path_in(home, "myproject");
-        assert_eq!(
-            path,
-            std::path::PathBuf::from("/fake/home/.speedwave/logs/myproject/claude-session.log")
-        );
-    }
-
-    #[test]
-    fn test_claude_session_log_path_in_different_project() {
-        let home = std::path::Path::new("/home/user");
-        let path = claude_session_log_path_in(home, "proj.v1");
-        assert_eq!(
-            path,
-            std::path::PathBuf::from("/home/user/.speedwave/logs/proj.v1/claude-session.log")
-        );
-    }
-
-    #[test]
     fn test_cli_log_path_under_builds_the_per_project_path() {
         let data = std::path::Path::new("/fake/.speedwave");
         assert_eq!(
             cli_log_path_under(data, "myproject"),
             std::path::PathBuf::from("/fake/.speedwave/logs/myproject/cli.log")
-        );
-    }
-
-    #[test]
-    fn mcp_os_log_path_ends_with_data_dir_and_log_file() {
-        let path = mcp_os_log_path();
-        assert!(
-            path.ends_with(MCP_OS_LOG_FILE),
-            "mcp_os_log_path must end with MCP_OS_LOG_FILE, got {path:?}"
-        );
-        assert_eq!(
-            path,
-            data_dir().join(MCP_OS_LOG_FILE),
-            "mcp_os_log_path is the SSOT for data_dir()/MCP_OS_LOG_FILE"
         );
     }
 
@@ -3149,6 +3128,7 @@ mod tests {
         let root = include_str!("../../../Cargo.toml");
         let desktop = include_str!("../../../desktop/src-tauri/Cargo.toml");
         let proxy = include_str!("../../../containers/proxy/Cargo.toml");
+        let cli = include_str!("../../speedwave-cli/Cargo.toml");
         let pii_engine = include_str!("../../pii-engine/Cargo.toml");
         let access_policy = include_str!("../../access-policy/Cargo.toml");
         let crypto = include_str!("../../speedwave-crypto/Cargo.toml");
@@ -3158,56 +3138,49 @@ mod tests {
             root_clippy.contains(&"unwrap_used = \"deny\"".to_string()),
             "root [workspace.lints.clippy] extraction is empty — did the header rename?"
         );
-        assert_eq!(
-            root_clippy,
-            lint_table(desktop, "[lints.clippy]"),
-            "root [workspace.lints.clippy] must equal desktop [lints.clippy]"
+        let root_rust = lint_table(root, "[workspace.lints.rust]");
+        assert!(
+            root_rust.contains(&"unreachable_pub = \"warn\"".to_string()),
+            "root [workspace.lints.rust] must enable unreachable_pub for the library crates"
         );
-        assert_eq!(
-            lint_table(root, "[workspace.lints.rust]"),
-            lint_table(desktop, "[lints.rust]"),
-            "root [workspace.lints.rust] must equal desktop [lints.rust]"
-        );
-        assert_eq!(
-            root_clippy,
-            lint_table(proxy, "[lints.clippy]"),
-            "root [workspace.lints.clippy] must equal proxy [lints.clippy]"
-        );
-        assert_eq!(
-            lint_table(root, "[workspace.lints.rust]"),
-            lint_table(proxy, "[lints.rust]"),
-            "root [workspace.lints.rust] must equal proxy [lints.rust]"
-        );
-        assert_eq!(
-            root_clippy,
-            lint_table(pii_engine, "[lints.clippy]"),
-            "root [workspace.lints.clippy] must equal pii-engine [lints.clippy]"
-        );
-        assert_eq!(
-            lint_table(root, "[workspace.lints.rust]"),
-            lint_table(pii_engine, "[lints.rust]"),
-            "root [workspace.lints.rust] must equal pii-engine [lints.rust]"
-        );
-        assert_eq!(
-            root_clippy,
-            lint_table(access_policy, "[lints.clippy]"),
-            "root [workspace.lints.clippy] must equal access-policy [lints.clippy]"
-        );
-        assert_eq!(
-            lint_table(root, "[workspace.lints.rust]"),
-            lint_table(access_policy, "[lints.rust]"),
-            "root [workspace.lints.rust] must equal access-policy [lints.rust]"
-        );
-        assert_eq!(
-            root_clippy,
-            lint_table(crypto, "[lints.clippy]"),
-            "root [workspace.lints.clippy] must equal speedwave-crypto [lints.clippy]"
-        );
-        assert_eq!(
-            lint_table(root, "[workspace.lints.rust]"),
-            lint_table(crypto, "[lints.rust]"),
-            "root [workspace.lints.rust] must equal speedwave-crypto [lints.rust]"
-        );
+        let binary_rust: Vec<String> = root_rust
+            .iter()
+            .filter(|l| !l.starts_with("unreachable_pub"))
+            .cloned()
+            .collect();
+
+        for (name, src) in [
+            ("desktop", desktop),
+            ("proxy", proxy),
+            ("cli", cli),
+            ("pii-engine", pii_engine),
+            ("access-policy", access_policy),
+            ("speedwave-crypto", crypto),
+        ] {
+            assert_eq!(
+                root_clippy,
+                lint_table(src, "[lints.clippy]"),
+                "root [workspace.lints.clippy] must equal {name} [lints.clippy]"
+            );
+        }
+        for (name, src) in [("desktop", desktop), ("proxy", proxy), ("cli", cli)] {
+            assert_eq!(
+                binary_rust,
+                lint_table(src, "[lints.rust]"),
+                "root [workspace.lints.rust] without unreachable_pub must equal {name} [lints.rust]"
+            );
+        }
+        for (name, src) in [
+            ("pii-engine", pii_engine),
+            ("access-policy", access_policy),
+            ("speedwave-crypto", crypto),
+        ] {
+            assert_eq!(
+                root_rust,
+                lint_table(src, "[lints.rust]"),
+                "root [workspace.lints.rust] must equal {name} [lints.rust]"
+            );
+        }
     }
 
     #[test]
