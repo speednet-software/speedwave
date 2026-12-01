@@ -79,7 +79,7 @@ pub fn read(path: &Path, expected: LockService) -> Option<LockFile> {
 }
 
 /// Write `lock` to `path` with owner-only permissions, atomically via
-/// `speedwave_fs::write_restricted_file`. A reader never sees a partial write.
+/// `speedwave_fs::write_restricted_file`.
 pub fn write(path: &Path, lock: &LockFile) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

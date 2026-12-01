@@ -8,8 +8,6 @@ use speedwave_secret_store::{SecretName, SecretStore};
 /// OpenRouter generation-cost endpoint — fixed host, never user input.
 const OPENROUTER_GENERATION_URL: &str = "https://openrouter.ai/api/v1/generation";
 
-/// Aggregated LLM usage for the dashboard. Single source: the proxy callback
-/// JSONL (`speedwave_runtime::api::usage`); chat-stream stats excluded (double count).
 #[tauri::command]
 pub async fn get_llm_usage(
     project: String,

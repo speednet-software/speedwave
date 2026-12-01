@@ -665,12 +665,6 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     return `${sid} · v${this.plugin.version}`;
   }
 
-  /**
-   * Shared skeleton for credentials/settings mutations; captures slug/project before the first await.
-   * @param mutate - given validated (slug, project), calls the command
-   * @param successMsg - message to show on success
-   * @returns true if the invoke succeeded, false otherwise
-   */
   private async runPluginMutation(
     mutate: (slug: string, project: string) => Promise<unknown>,
     successMsg: string

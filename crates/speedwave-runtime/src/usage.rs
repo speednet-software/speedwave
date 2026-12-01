@@ -226,8 +226,7 @@ pub fn conversation_cost_in(
     total
 }
 
-/// Summed project cost (USD) over a pre-computed window, so callers that already
-/// scanned the usage JSONL (`scan_usage_window_in`) skip a second pass.
+/// Summed project cost (USD) over a pre-computed window.
 pub fn session_cost_for_window_in(
     data_dir: &Path,
     project: &str,

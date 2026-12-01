@@ -132,8 +132,6 @@ fn is_lock_entry_alive(pid: u32, port: u16) -> bool {
     }
 }
 
-/// Check if the mcp-os process is alive AND listening on its port. Thin re-export of
-/// `speedwave_runtime::api::mcp_os_process::is_mcp_os_alive` (SSOT).
 pub(crate) fn is_mcp_os_alive() -> bool {
     speedwave_runtime::api::mcp_os_process::is_mcp_os_alive()
 }
