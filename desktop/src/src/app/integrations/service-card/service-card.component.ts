@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
 import { DeviceCodeInfo, IntegrationStatusEntry, OAuthFlowStatus } from '../../models/integration';
 import { OauthConnectComponent } from '../../shared/oauth-connect/oauth-connect.component';
 import { ToggleComponent } from '../../shared/toggle.component';
+import { GitlabConnectionTestComponent } from '../gitlab-connection-test/gitlab-connection-test.component';
 
 /** Semantic states the header status dot can reflect. */
 export type ServiceStatusDot = 'connected' | 'configuring' | 'error' | 'disabled';
@@ -16,7 +17,7 @@ export interface SaveCredentialsEvent {
 /** Reusable card for a single MCP integration service. */
 @Component({
   selector: 'app-service-card',
-  imports: [OauthConnectComponent, ToggleComponent],
+  imports: [OauthConnectComponent, ToggleComponent, GitlabConnectionTestComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div
@@ -124,6 +125,14 @@ export interface SaveCredentialsEvent {
               }
             }
 
+            @if (svc().service === 'gitlab' && project(); as gitlabProject) {
+              <app-gitlab-connection-test
+                [project]="gitlabProject"
+                [hostUrl]="getFieldValue('host_url')"
+                [token]="editedValues['token'] ?? ''"
+              />
+            }
+
             @if (hasOAuthFields()) {
               <app-oauth-connect
                 [providerLabel]="oauthProviderLabel()"
@@ -175,6 +184,7 @@ export interface SaveCredentialsEvent {
 export class ServiceCardComponent {
   readonly svc = input.required<IntegrationStatusEntry>();
   readonly expanded = input(false);
+  readonly project = input<string | null>(null);
   readonly oauthStatus = input<OAuthFlowStatus | null>(null);
   readonly deviceCodeInfo = input<DeviceCodeInfo | null>(null);
   readonly oauthStatusMessage = input('');

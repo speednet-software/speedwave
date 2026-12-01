@@ -283,6 +283,7 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
                   }
                   <app-service-card
                     [svc]="svc"
+                    [project]="activeProject"
                     [expanded]="true"
                     [oauthStatus]="oauthService === svc.service ? oauthStatus : null"
                     [deviceCodeInfo]="oauthService === svc.service ? deviceCodeInfo : null"

@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ServiceCardComponent } from './service-card.component';
 import { IntegrationStatusEntry } from '../../models/integration';
+import { TauriService } from '../../services/tauri.service';
+import { MockTauriService } from '../../testing/mock-tauri.service';
 
 function makeGitlabSvc(): IntegrationStatusEntry {
   return {
@@ -161,10 +163,13 @@ function makeSlackSvc(over: Partial<IntegrationStatusEntry> = {}): IntegrationSt
 describe('ServiceCardComponent', () => {
   let component: ServiceCardComponent;
   let fixture: ComponentFixture<ServiceCardComponent>;
+  let tauri: MockTauriService;
 
   beforeEach(async () => {
+    tauri = new MockTauriService();
     await TestBed.configureTestingModule({
       imports: [ServiceCardComponent],
+      providers: [{ provide: TauriService, useValue: tauri }],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ServiceCardComponent);
@@ -353,6 +358,88 @@ describe('ServiceCardComponent', () => {
     fixture.detectChanges();
     const card = fixture.nativeElement.querySelector('[data-testid="integrations-service-gitlab"]');
     expect(card).not.toBeNull();
+  });
+
+  describe('GitLab connection test', () => {
+    const testButton = (): HTMLButtonElement | null =>
+      fixture.nativeElement.querySelector('[data-testid="gitlab-test-button"]');
+    const type = (index: number, value: string): void => {
+      const input = fixture.nativeElement.querySelectorAll('[data-testid="auth-field-input"]')[
+        index
+      ] as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+
+    it('offers the test for GitLab when a project is known', () => {
+      fixture.componentRef.setInput('expanded', true);
+      fixture.componentRef.setInput('project', 'proj');
+      fixture.detectChanges();
+      expect(testButton()).not.toBeNull();
+    });
+
+    it('offers no test without a project or for another service', () => {
+      fixture.componentRef.setInput('expanded', true);
+      fixture.detectChanges();
+      expect(testButton()).toBeNull();
+
+      fixture.componentRef.setInput('svc', makeRedmineSvc());
+      fixture.componentRef.setInput('project', 'proj');
+      fixture.detectChanges();
+      expect(testButton()).toBeNull();
+    });
+
+    it('tests the typed address and token and saves nothing', async () => {
+      const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+      tauri.invokeHandler = async (cmd, args) => {
+        calls.push({ cmd, args });
+        return {
+          tested_host_url: 'https://typed.example.com',
+          api: { ok: true, error: null },
+          git: { ok: true, error: null },
+          repos: [],
+        };
+      };
+      const saved: unknown[] = [];
+      component.saveCredentials.subscribe((e) => saved.push(e));
+      fixture.componentRef.setInput('expanded', true);
+      fixture.componentRef.setInput('project', 'proj');
+      fixture.detectChanges();
+      type(0, 'glpat-typed');
+      type(1, 'https://typed.example.com');
+
+      testButton()?.click();
+      await fixture.whenStable();
+
+      expect(calls).toEqual([
+        {
+          cmd: 'test_gitlab_connection',
+          args: { project: 'proj', hostUrl: 'https://typed.example.com', token: 'glpat-typed' },
+        },
+      ]);
+      expect(saved).toEqual([]);
+    });
+
+    it('tests the saved address and leaves the token to the saved one when only the address is shown', async () => {
+      const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+      tauri.invokeHandler = async (cmd, args) => {
+        calls.push({ cmd, args });
+        throw new Error('stop');
+      };
+      fixture.componentRef.setInput('expanded', true);
+      fixture.componentRef.setInput('project', 'proj');
+      fixture.detectChanges();
+
+      testButton()?.click();
+      await fixture.whenStable();
+
+      expect(calls[0].args).toEqual({
+        project: 'proj',
+        hostUrl: 'https://gitlab.com',
+        token: null,
+      });
+    });
   });
 
   describe('terminal-minimal restyle', () => {
