@@ -13,6 +13,7 @@ E2E_NPM_INSTALL := desktop/e2e/node_modules/.package-lock.json
 TAURI_COMMANDS_TS := desktop/src/src/app/services/tauri-commands.generated.ts
 TAURI := $(NPX) --prefix ../src tauri
 MCP_NPM_INSTALL := mcp-servers/node_modules/.package-lock.json
+ROOT_NPM_INSTALL := node_modules/.package-lock.json
 
 DEV_INSTANCE ?= dev
 DEV_IDENTIFIER ?= pl.speedwave.desktop.$(DEV_INSTANCE)
@@ -346,6 +347,12 @@ endif
 
 %/node_modules/.package-lock.json: %/package-lock.json
 	cd $* && $(NPM) ci
+
+$(ROOT_NPM_INSTALL): package-lock.json
+	$(NPM) ci
+
+$(E2E_NPM_INSTALL): desktop/e2e/package-lock.json
+	cd desktop/e2e && $(NPM) ci --ignore-scripts
 
 build-mcp: $(MCP_NPM_INSTALL)
 	cd mcp-servers && $(NPM) run build
@@ -756,8 +763,8 @@ check-angular-lint: $(ANGULAR_NPM_INSTALL)
 	cd desktop/src && $(NPX) eslint 'src/**/*.ts'
 	@echo "✅ Angular ESLint passed"
 
-generate-tauri-commands:
-	cargo run --quiet -p speedwave-tauri-commands -- desktop/src-tauri/src $(TAURI_COMMANDS_TS)
+generate-tauri-commands: $(ROOT_NPM_INSTALL)
+	cargo run --quiet --locked -p speedwave-tauri-commands -- desktop/src-tauri/src $(TAURI_COMMANDS_TS)
 	$(NPX) prettier --write $(TAURI_COMMANDS_TS)
 
 check-tauri-commands: generate-tauri-commands
@@ -766,7 +773,7 @@ check-tauri-commands: generate-tauri-commands
 check-e2e-types: $(E2E_NPM_INSTALL)
 	cd desktop/e2e && $(NPX) tsc --noEmit
 
-check-unused: check-tauri-commands check-e2e-types $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
+check-unused: check-tauri-commands check-e2e-types $(ROOT_NPM_INSTALL) $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
 	$(NPX) knip --production
 	scripts/install-cargo-shear.sh
 	cargo shear --deny-warnings --locked
@@ -781,7 +788,8 @@ check-unused-swift:
 		echo "⬚  Skipping Swift unused-code check (not macOS)"; \
 	else \
 		swiftlint=$$(scripts/install-swiftlint.sh) || exit 1; \
-		for pkg in shared reminders calendar mail notes audio-capture; do \
+		for manifest in $(CURDIR)/native/macos/*/Package.swift; do \
+			pkg=$$(basename "$$(dirname "$$manifest")") && \
 			echo "Analyzing $$pkg..." && \
 			(cd $(CURDIR)/native/macos/$$pkg && \
 				scratch=$$(mktemp -d) && \
