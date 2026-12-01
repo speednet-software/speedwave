@@ -678,7 +678,7 @@ impl SecurityCheck {
             Self::check_no_policy_or_audit_mount_on_claude(&doc, data_dir, project),
             Self::check_claude_workspace_mount(&doc, expected_paths, data_dir, project),
             Self::check_egress_less_networks(&doc, project),
-            Self::check_file_security(data_dir, project),
+            Self::check_file_security(data_dir),
         ]
         .into_iter()
         .flatten()
@@ -2193,13 +2193,8 @@ impl SecurityCheck {
         violations
     }
 
-    /// Validates perms/ownership under `data_dir`: files 0o600, dirs 0o700,
-    /// all owned by current UID; missing paths and symlinks are skipped.
     #[cfg(unix)]
-    pub(crate) fn check_file_security(
-        data_dir: &std::path::Path,
-        project: &str,
-    ) -> Vec<SecurityViolation> {
+    pub(crate) fn check_file_security(data_dir: &std::path::Path) -> Vec<SecurityViolation> {
         use std::os::unix::fs::MetadataExt;
         let expected_uid = match std::fs::metadata(data_dir) {
             Ok(m) => m.uid(),
@@ -2212,104 +2207,69 @@ impl SecurityCheck {
                 return Vec::new();
             }
         };
-        Self::check_file_security_with_uid(data_dir, project, expected_uid)
+        Self::check_file_security_with_uid(data_dir, expected_uid)
     }
 
-    /// Testable version that accepts an explicit expected UID.
     #[cfg(unix)]
     pub(crate) fn check_file_security_with_uid(
         data_dir: &std::path::Path,
-        project: &str,
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
-        let (dirs, files) = crate::fs_security::collect_security_paths(data_dir, project);
-        let mut violations = Vec::new();
+        use speedwave_fs::{check_tree, TreePolicy};
 
-        for dir in &dirs {
-            violations.extend(Self::verify_path(dir, 0o700, true, expected_uid));
-        }
-        for file in &files {
-            violations.extend(Self::verify_path(file, 0o600, false, expected_uid));
-        }
-
-        violations
+        let policy = TreePolicy::owner_only(expected_uid);
+        let tree = crate::fs_security::protected_roots(data_dir)
+            .into_iter()
+            .flat_map(|root| check_tree(&root, &policy))
+            .map(|v| Self::violation_of(&v.path.display().to_string(), v.is_dir, &v.kind));
+        let store = speedwave_secret_store::check_store_permissions(data_dir, &policy)
+            .into_iter()
+            .map(|v| Self::violation_of(&v.location, v.is_dir, &v.kind));
+        tree.chain(store).collect()
     }
 
-    /// No-op on non-Unix platforms.
     #[cfg(not(unix))]
-    pub(crate) fn check_file_security(
-        _data_dir: &std::path::Path,
-        _project: &str,
-    ) -> Vec<SecurityViolation> {
+    pub(crate) fn check_file_security(_data_dir: &std::path::Path) -> Vec<SecurityViolation> {
         Vec::new()
     }
 
-    /// Verifies a single path's permissions and ownership.
-    /// Returns empty Vec if path is missing or is a symlink.
     #[cfg(unix)]
-    fn verify_path(
-        path: &std::path::Path,
-        expected_mode: u32,
+    fn violation_of(
+        location: &str,
         is_dir: bool,
-        expected_uid: u32,
-    ) -> Vec<SecurityViolation> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        kind: &speedwave_fs::ViolationKind,
+    ) -> SecurityViolation {
+        use speedwave_fs::ViolationKind;
 
-        let meta = match std::fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-            Err(e) => {
-                log::warn!(
-                    "verify_path: cannot read metadata for {}: {e}",
-                    path.display()
-                );
-                return Vec::new();
-            }
-        };
-        if meta.file_type().is_symlink() {
-            return Vec::new();
-        }
-
-        let mut violations = Vec::new();
-
-        if meta.uid() != expected_uid {
-            violations.push(SecurityViolation {
-                container: "host".into(),
-                rule: SecurityRule::FileSecurityViolation,
-                message: format!(
-                    "{} owned by uid {}, expected uid {}",
-                    path.display(),
-                    meta.uid(),
-                    expected_uid
-                ),
-                remediation: if is_dir {
+        let (message, remediation) = match kind {
+            ViolationKind::WrongOwner { actual, expected } => (
+                format!("{location} owned by uid {actual}, expected uid {expected}"),
+                if is_dir {
                     "Run: chown -R $(id -u) on the directory shown above"
                 } else {
                     "Run: chown $(id -u) on the file shown above"
                 },
-            });
-        }
-
-        let mode = meta.permissions().mode() & 0o777;
-        if mode != expected_mode {
-            violations.push(SecurityViolation {
-                container: "host".into(),
-                rule: SecurityRule::FileSecurityViolation,
-                message: format!(
-                    "{} has mode {:#05o}, expected {:#05o}",
-                    path.display(),
-                    mode,
-                    expected_mode
-                ),
-                remediation: if is_dir {
-                    "Run: chmod 700 on the directory shown above"
-                } else {
-                    "Run: chmod 600 on the file shown above"
+            ),
+            ViolationKind::WrongMode { actual, expected } => (
+                format!("{location} has mode {actual:#05o}, expected {expected:#05o}"),
+                match (is_dir, *expected) {
+                    (true, speedwave_fs::OWNER_ONLY_DIR_MODE) => {
+                        "Run: chmod 700 on the directory shown above"
+                    }
+                    (false, speedwave_fs::OWNER_ONLY_FILE_MODE) => {
+                        "Run: chmod 600 on the file shown above"
+                    }
+                    (true, _) => "Run: chmod to the expected mode on the directory shown above",
+                    (false, _) => "Run: chmod to the expected mode on the file shown above",
                 },
-            });
+            ),
+        };
+        SecurityViolation {
+            container: "host".into(),
+            rule: SecurityRule::FileSecurityViolation,
+            message,
+            remediation,
         }
-
-        violations
     }
 }
 

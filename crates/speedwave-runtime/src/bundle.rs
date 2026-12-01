@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// Filename of the bundled manifest describing the shipped app version.
 pub const BUNDLE_MANIFEST_FILE: &str = "bundle-manifest.json";
-const BUNDLE_STATE_FILE: &str = "bundle-state.json";
+pub(crate) const BUNDLE_STATE_FILE: &str = "bundle-state.json";
 
 const REQUIRED_CLAUDE_RESOURCES: &[&str] = &[
     "CLAUDE.md",

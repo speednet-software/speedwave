@@ -12,8 +12,7 @@ use super::layout::{self, LOCK_SUFFIX};
 use super::name::{SecretName, ENCRYPTED_SUFFIX};
 
 pub(super) const SECRETS_DIR: &str = "secrets";
-/// File name of the install key under the data directory.
-pub const KEY_FILE: &str = "secret-store.key";
+pub(super) const KEY_FILE: &str = "secret-store.key";
 
 /// Encrypted secret files of every project, sealed under one install key.
 pub struct SecretStore {
@@ -29,6 +28,17 @@ pub fn secret_exists_in(data_dir: &Path, name: &SecretName) -> bool {
         .join(name.project())
         .join(name.file_name())
         .is_file()
+}
+
+/// Removes every secret of `project`.
+pub fn remove_project_secrets(data_dir: &Path, project: &str) -> std::io::Result<()> {
+    if speedwave_fs::validate_project_name(project).is_err() {
+        return Ok(());
+    }
+    match std::fs::remove_dir_all(data_dir.join(SECRETS_DIR).join(project)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// User-facing messages of the secrets of `project` that cannot be read, one per integration.
@@ -199,9 +209,13 @@ impl SecretStore {
         self.path_of(name).is_file()
     }
 
-    /// Path of the sealed file of one secret.
-    pub fn file_path(&self, name: &SecretName) -> PathBuf {
-        self.path_of(name)
+    /// Sealed contents of one secret file.
+    pub fn sealed_bytes(&self, name: &SecretName) -> Result<Option<Vec<u8>>, SecretStoreError> {
+        match std::fs::read(self.path_of(name)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_failure("read secret", &e)),
+        }
     }
 
     /// Reads every secret of a project; a bad file lands in `unreadable` and never fails the call.
@@ -228,12 +242,15 @@ impl SecretStore {
         Ok(secrets)
     }
 
-    /// Path of the lock file that guards one secret; creates the project directory owner-only.
-    pub fn lock_path(&self, name: &SecretName) -> PathBuf {
-        let dir = self
-            .prepare_project_dir(name.project())
-            .unwrap_or_else(|_| self.secrets_dir.join(name.project()));
-        dir.join(format!("{}{LOCK_SUFFIX}", name.file_name()))
+    /// Runs `f` while holding the lock of one secret.
+    pub fn with_lock<T>(
+        &self,
+        name: &SecretName,
+        f: impl FnOnce(&SecretStore) -> T,
+    ) -> Result<T, SecretStoreError> {
+        let lock = self.lock_path(name)?;
+        speedwave_fs::with_file_lock_in(&lock, || Ok(f(self)))
+            .map_err(|_| operation_failure("lock secret"))
     }
 
     pub(super) fn clean_layout(&self) -> Result<(), SecretStoreError> {
@@ -274,6 +291,11 @@ impl SecretStore {
 
     fn path_of(&self, name: &SecretName) -> PathBuf {
         self.secrets_dir.join(name.project()).join(name.file_name())
+    }
+
+    fn lock_path(&self, name: &SecretName) -> Result<PathBuf, SecretStoreError> {
+        let dir = self.prepare_project_dir(name.project())?;
+        Ok(dir.join(format!("{}{LOCK_SUFFIX}", name.file_name())))
     }
 
     fn prepare_project_dir(&self, project: &str) -> Result<PathBuf, SecretStoreError> {
@@ -775,9 +797,9 @@ mod tests {
         for secret in [&token, &refresh, &other_service, &other_project] {
             store.write(secret, "v").unwrap();
         }
-        let lock = store.lock_path(&refresh);
+        let lock = store.lock_path(&refresh).unwrap();
         std::fs::write(&lock, "").unwrap();
-        let other_lock = store.lock_path(&other_service);
+        let other_lock = store.lock_path(&other_service).unwrap();
         std::fs::write(&other_lock, "").unwrap();
         let dir = tmp.path().join("secrets").join("demo");
         std::fs::write(dir.join("svc.note"), "keep").unwrap();
@@ -903,26 +925,67 @@ mod tests {
     }
 
     #[test]
-    fn lock_path_sits_next_to_the_enc_file_and_creates_the_project_dir() {
+    fn with_lock_runs_the_closure_with_the_store_and_keeps_the_lock_file_next_to_the_secret() {
         let tmp = tempfile::tempdir().unwrap();
         let store = SecretStore::open(tmp.path()).unwrap();
         let secret = name("slack", "token");
 
-        let lock = store.lock_path(&secret);
+        let seen = store
+            .with_lock(&secret, |locked| {
+                locked.write(&secret, "v").unwrap();
+                locked.exists(&secret)
+            })
+            .unwrap();
 
-        assert_eq!(
-            lock,
-            tmp.path()
-                .join("secrets")
-                .join("demo")
-                .join("slack.token.enc.lock")
-        );
-        assert!(lock.parent().unwrap().is_dir());
-        speedwave_fs::with_file_lock_in(&lock, || Ok(())).unwrap();
-        store.write(&secret, "v").unwrap();
+        assert!(seen);
+        let dir = tmp.path().join("secrets").join("demo");
+        assert!(dir.join("slack.token.enc.lock").is_file());
         store.clean_layout().unwrap();
-        assert!(lock.is_file());
+        assert!(dir.join("slack.token.enc.lock").is_file());
         assert!(store.exists(&secret));
+    }
+
+    #[test]
+    fn with_lock_excludes_other_holders_of_the_same_secret() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = name("slack", "token");
+        let inside = AtomicUsize::new(0);
+        let overlaps = AtomicUsize::new(0);
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let store = SecretStore::open(tmp.path()).unwrap();
+                    for _ in 0..5 {
+                        store
+                            .with_lock(&secret, |_| {
+                                if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                                    overlaps.fetch_add(1, Ordering::SeqCst);
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                                inside.fetch_sub(1, Ordering::SeqCst);
+                            })
+                            .unwrap();
+                    }
+                });
+            }
+        });
+
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn with_lock_of_different_secrets_does_not_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SecretStore::open(tmp.path()).unwrap();
+        let token = name("slack", "token");
+        let other = name("slack", "other");
+
+        let nested = store.with_lock(&token, |_| store.with_lock(&other, |_| 7).unwrap());
+
+        assert_eq!(nested.unwrap(), 7);
     }
 
     #[test]
@@ -1138,5 +1201,36 @@ mod tests {
 
         assert!(secret_exists_in(tmp.path(), &secret));
         assert!(!secret_exists_in(tmp.path(), &name("slack", "other")));
+    }
+
+    #[test]
+    fn sealed_bytes_follow_the_file_and_hide_the_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = name("slack", "token");
+        let store = SecretStore::open(tmp.path()).unwrap();
+        assert_eq!(store.sealed_bytes(&secret).unwrap(), None);
+
+        store.write(&secret, "one").unwrap();
+        let first = store.sealed_bytes(&secret).unwrap().unwrap();
+        assert_eq!(first, std::fs::read(enc_path(tmp.path(), &secret)).unwrap());
+        assert!(!String::from_utf8_lossy(&first).contains("one"));
+
+        store.write(&secret, "two").unwrap();
+        assert_ne!(store.sealed_bytes(&secret).unwrap().unwrap(), first);
+    }
+
+    #[test]
+    fn remove_project_secrets_leaves_other_projects_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SecretStore::open(tmp.path()).unwrap();
+        let other = SecretName::integration("other", "slack", "token").unwrap();
+        store.write(&name("slack", "token"), "v").unwrap();
+        store.write(&other, "v").unwrap();
+
+        remove_project_secrets(tmp.path(), "demo").unwrap();
+        remove_project_secrets(tmp.path(), "demo").unwrap();
+
+        assert!(!tmp.path().join("secrets/demo").exists());
+        assert!(store.exists(&other));
     }
 }

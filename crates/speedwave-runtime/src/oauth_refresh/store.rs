@@ -57,12 +57,16 @@ impl Secrets {
         })
     }
 
-    pub(super) fn lock_path(&self) -> PathBuf {
-        self.store.lock_path(&self.refresh)
+    pub(super) fn with_lock<T>(&self, f: impl FnOnce() -> T) -> Result<T, ErrorCode> {
+        self.store
+            .with_lock(&self.refresh, |_| f())
+            .map_err(|_| ErrorCode::MalformedState)
     }
 
-    pub(super) fn refresh_file(&self) -> PathBuf {
-        self.store.file_path(&self.refresh)
+    pub(super) fn refresh_token_bytes(&self) -> std::io::Result<Option<Vec<u8>>> {
+        self.store
+            .sealed_bytes(&self.refresh)
+            .map_err(|_| std::io::Error::other("the sealed refresh token cannot be read"))
     }
 
     fn read(&self, name: &SecretName) -> Result<Option<Zeroizing<String>>, ErrorCode> {
@@ -356,7 +360,14 @@ mod tests {
     fn an_unreadable_secret_asks_for_a_reconnect() {
         let dir = tempfile::tempdir().unwrap();
         let paths = seeded(dir.path());
-        let secret_file = Secrets::open(&paths).unwrap().refresh_file();
+        let secret_file = std::fs::read_dir(dir.path().join("secrets/proj"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.extension().is_some_and(|ext| ext == "enc")
+                    && path.to_string_lossy().contains("refresh_token")
+            })
+            .unwrap();
         std::fs::write(&secret_file, "not a sealed line").unwrap();
         assert_eq!(load(&paths).err(), Some(ErrorCode::MalformedState));
     }
@@ -422,20 +433,6 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("slack.json"), "{not json").unwrap();
         assert_eq!(services(dir.path(), "proj"), vec!["slack"]);
-    }
-
-    #[test]
-    fn the_lock_lives_next_to_the_refresh_token_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = seeded(dir.path());
-        let lock = Secrets::open(&paths).unwrap().lock_path();
-        assert_eq!(
-            lock,
-            dir.path()
-                .join("secrets")
-                .join("proj")
-                .join("slack.refresh_token.enc.lock")
-        );
     }
 
     #[test]

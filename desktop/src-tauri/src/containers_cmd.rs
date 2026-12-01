@@ -352,7 +352,7 @@ pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
         ));
     }
 
-    speedwave_runtime::api::fs_security::ensure_data_dir_permissions(project)
+    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()
         .map_err(|e| e.to_string())?;
     let violations = speedwave_runtime::api::compose::SecurityCheck::run(
         &yaml,
