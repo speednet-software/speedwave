@@ -115,12 +115,7 @@ mod tests {
         // SSOT-allow: test fixture spawn
         let mut cmd = Command::new("true");
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "uuid-token",
             data_dir: tmp.path(),
         };
@@ -147,12 +142,8 @@ mod tests {
     fn pre_spawn_writes_token_mount_before_lock_json() {
         let tmp = tempfile::tempdir().unwrap();
         let lock_path = tmp.path().join(consts::MCP_OS_LOCK_FILE);
-        let log_path = tmp.path().join("log");
         let token_path = tmp.path().join(consts::MCP_OS_AUTH_TOKEN_FILE);
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "fresh-token-uuid",
             data_dir: tmp.path(),
         };
@@ -174,13 +165,8 @@ mod tests {
     fn pre_spawn_token_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join(consts::MCP_OS_LOCK_FILE);
-        let log_path = tmp.path().join("log");
         let token_path = tmp.path().join(consts::MCP_OS_AUTH_TOKEN_FILE);
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };

@@ -936,7 +936,7 @@ mod tests {
                 .find(func)
                 .unwrap_or_else(|| panic!("{func} must exist"));
             let body = &source[start..];
-            let end = ["\npub fn ", "\nfn "]
+            let end = ["\npub fn ", "\npub(crate) fn ", "\nfn "]
                 .iter()
                 .filter_map(|marker| body[1..].find(marker).map(|i| i + 1))
                 .min()
@@ -1056,9 +1056,10 @@ mod tests {
                 .find(fn_name)
                 .unwrap_or_else(|| panic!("{fn_name} must exist in build.rs"));
             let fn_body = &source[fn_start..];
-            let fn_end = fn_body[1..]
-                .find("\npub fn ")
-                .or_else(|| fn_body[1..].find("\nfn "))
+            let fn_end = ["\npub fn ", "\npub(crate) fn ", "\nfn "]
+                .iter()
+                .filter_map(|marker| fn_body[1..].find(marker).map(|i| i + 1))
+                .min()
                 .unwrap_or(fn_body.len());
             let fn_body = &fn_body[..fn_end];
 

@@ -67,9 +67,6 @@ impl LivenessProbe {
 }
 
 pub struct SpawnContext<'a> {
-    pub(crate) state_dir: &'a Path,
-    pub(crate) lock_path: &'a Path,
-    pub(crate) log_path: &'a Path,
     pub(crate) auth_token: &'a str,
     pub(crate) data_dir: &'a Path,
 }
@@ -114,9 +111,6 @@ impl<S: WorkerSpec> HostMcpProcess<S> {
 
         let auth_token = uuid::Uuid::new_v4().to_string();
         let ctx = SpawnContext {
-            state_dir: &state_dir,
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: &auth_token,
             data_dir,
         };
@@ -200,9 +194,6 @@ impl<S: WorkerSpec> HostMcpProcess<S> {
     pub fn cleanup_files(&self) {
         let _ = std::fs::remove_file(&self.lock_path);
         let ctx = SpawnContext {
-            state_dir: &self.state_dir,
-            lock_path: &self.lock_path,
-            log_path: &self.log_path,
             auth_token: &self.auth_token,
             data_dir: &self.data_dir,
         };
@@ -312,7 +303,6 @@ pub(crate) mod test_support {
         fn apply_env(&self, cmd: &mut Command, ctx: &SpawnContext) {
             self.calls.lock().unwrap().push("apply_env");
             cmd.env("FAKE_TOKEN", ctx.auth_token);
-            cmd.env("FAKE_STATE_DIR", ctx.state_dir);
         }
         fn pre_spawn(&self, _ctx: &SpawnContext) -> anyhow::Result<()> {
             self.calls.lock().unwrap().push("pre_spawn");
@@ -359,12 +349,7 @@ mod tests {
     #[test]
     fn worker_spec_default_extra_cleanup_files_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock.json");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };
@@ -375,12 +360,7 @@ mod tests {
     #[test]
     fn worker_spec_default_pre_spawn_is_ok() {
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock.json");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };
@@ -392,12 +372,7 @@ mod tests {
     fn fake_spec_records_hook_order() {
         let spec = FakeSpec::new(LockService::PiiNer, "fake");
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock.json");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };
@@ -428,12 +403,7 @@ mod tests {
         let mut cmd = Command::new("true");
         apply_child_env(&mut cmd, &env);
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock.json");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "abc",
             data_dir: tmp.path(),
         };

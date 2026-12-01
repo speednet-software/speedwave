@@ -174,7 +174,7 @@ teardown() {
     local DEST="$SHARED_DEST"
     local build_rs="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/src/build.rs"
     local inputs
-    inputs="$(awk '/^pub const IMAGES/,/^\];/' "$build_rs" \
+    inputs="$(awk '/^(pub(\(crate\))? )?const IMAGES/,/^\];/' "$build_rs" \
         | awk '/hash_inputs: &\[/,/\]/' | grep -oE '"[^"]+"' | tr -d '"' | sort -u)"
     [ -n "$inputs" ]
     local missing=""

@@ -12989,7 +12989,7 @@ services:
     fn render_compose_in_lists_verified_plugins_exactly_once() {
         let source = include_str!("mod.rs");
         let fn_start = source
-            .find("pub fn render_compose_in(")
+            .find("\nfn render_compose_in(")
             .expect("render_compose_in must exist");
         let after_start = &source[fn_start..];
         let fn_end = after_start
