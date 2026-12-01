@@ -24,10 +24,10 @@ We implement approach 2 (auto-fix) combined with creation-time fixes:
 
 A new `fs_security` module in `speedwave-runtime` provides `ensure_data_dir_permissions()` which is called before `SecurityCheck::run()` on all container start paths (CLI, Desktop, update, rollback). It:
 
-- Walks the `data_dir` tree recursively with `walk_data_dir()`, the one enumeration `SecurityCheck::check_file_security()` also uses (single source of truth); no directory list or knowledge of what lives where is hard-coded
-- For each directory and regular file: a directory must be `0o700`; a file loses its group and other bits (`mode & 0o077` must be 0) and keeps its owner bits, so executables under `bin/` or `nodejs/` keep their exec bit. A differing mode is fixed with `fchmod` on the opened descriptor
-- Logs each fix at `warn!` level (degraded condition that was auto-remediated)
-- Skips symlinks and does not descend into them (same safety logic as SecurityCheck); an unreadable directory is logged and skipped
+- Applies one policy (directories `0o700`, regular files `0o600`, owner = the uid of the data dir) with `speedwave_fs::tree::ensure_tree` to each of Speedwave's own roots: `snapshots`, `tokens`, `oauth`, `ide-bridge`, `claude-managed`, `bundle-state.json` and `mcp-os.lock.json`, and to the secrets tree and the key file through `speedwave_secret_store::ensure_store_permissions`. `fs_security::protected_roots` is the one list of roots; `SecurityCheck::check_file_security()` reads it and calls `check_tree` and `check_store_permissions` over the same roots with the same policy
+- Does not walk any other directory. `claude-home`, `claude-resources`, `lima`, `logs`, `audit` and `usage` are written by containers or by Lima, at any time, with their own modes; a walk over them fixed files between the autofix and the check and made the check fail on the next write (e2e probe, 32 violations under `claude-home/.../plugins/marketplaces`)
+- A differing mode is fixed with `fchmod` on the opened descriptor and logged at `warn!` level (degraded condition that was auto-remediated)
+- Skips symlinks and does not descend into them (same safety logic as SecurityCheck); an unreadable directory is logged and listed as not repairable
 - Does not repair a path owned by another UID, which SecurityCheck reports
 - Propagates errors: if `fchmod` fails, startup fails with a clear error
 
@@ -41,12 +41,12 @@ Auto-fix corrects only mode bits (chmod). Ownership mismatches (UID) are not aut
 
 ### Security risk analysis
 
-Auto-applying `chmod` (`0o700` on directories, removal of group and other bits on files) without explicit user consent is safe because:
+Auto-applying `chmod` (`0o700` on directories, `0o600` on files) without explicit user consent is safe because:
 
 - It only **tightens** permissions (never loosens) — the target modes are strictly more restrictive than umask defaults
 - The affected paths are exclusively within `~/.speedwave/`, a directory owned by the current user
 - The operation is idempotent — re-running on already-correct paths is a no-op
-- The walk is fd-relative (`crates/speedwave-runtime/src/fs_security.rs`, `walk_data_dir`): each directory is opened from its parent's descriptor with `O_NOFOLLOW | O_DIRECTORY`, children are stat'ed with `fstatat(AT_SYMLINK_NOFOLLOW)`, and a mode is changed with `fchmod` on a descriptor opened the same way, never by absolute path. A directory replaced by a symlink while the walk runs is therefore not followed[^3]. A directory that cannot be opened (permission denied, symlink, vanished) is skipped, so one that is not readable by its owner is reported by SecurityCheck but not repaired; a file its owner cannot open for reading is skipped the same way and still reported by the check
+- The walk is fd-relative (`crates/speedwave-fs/src/tree.rs`): each directory is opened from its parent's descriptor with `O_NOFOLLOW | O_DIRECTORY`, children are stat'ed with `fstatat(AT_SYMLINK_NOFOLLOW)`, and a mode is changed with `fchmod` on a descriptor opened the same way, never by absolute path. A directory replaced by a symlink while the walk runs is therefore not followed[^3]. A directory that cannot be opened (permission denied, symlink, vanished) is skipped, so one that is not readable by its owner is reported by SecurityCheck but not repaired; a file its owner cannot open for reading is skipped the same way and still reported by the check
 - Errors are propagated, not swallowed — a failed `chmod` blocks startup with an actionable message
 
 ## Consequences
@@ -55,13 +55,14 @@ Auto-applying `chmod` (`0o700` on directories, removal of group and other bits o
 
 - Existing users upgrade seamlessly — no manual permission fixes required
 - SecurityCheck remains as defense-in-depth (catches issues autofix cannot handle, e.g., UID mismatches)
-- `walk_data_dir()` eliminates path enumeration duplication between autofix and SecurityCheck
+- `protected_roots()` and the shared tree policy remove the duplication between autofix and SecurityCheck
 - Creation-time fixes prevent the problem from recurring on new installations
 
 ### Negative
 
 - Auto-modifying filesystem state without user consent may surprise security-conscious users (mitigated by `warn!` logging)
-- The autofix reads every entry under `~/.speedwave/`, so its cost is proportional to the number of entries there; it has not been measured
+- The autofix reads every entry under the protected roots, so its cost is proportional to the number of entries there; it has not been measured
+- A new Speedwave-owned directory with secrets needs an entry in `protected_roots`; one that is written by a container must not get one
 
 [^1]: https://man7.org/linux/man-pages/man2/mkdir.2.html - `create_dir_all` calls the Unix `mkdir` syscall on each path component (https://doc.rust-lang.org/std/fs/fn.create_dir_all.html), whose resulting directory mode is `(mode & ~umask & 0777)`
 
