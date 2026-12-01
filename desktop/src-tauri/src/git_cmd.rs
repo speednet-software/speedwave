@@ -2,8 +2,6 @@ use std::path::Path;
 
 use speedwave_runtime::api::config;
 
-/// Returns the current git branch for `project`, or `None` if not a git repo
-/// or git can't be executed. Detached HEAD returns `Some("HEAD")`.
 #[tauri::command]
 pub(crate) fn get_git_branch(project: String) -> Result<Option<String>, String> {
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
@@ -13,8 +11,6 @@ pub(crate) fn get_git_branch(project: String) -> Result<Option<String>, String> 
     Ok(read_branch(Path::new(&entry.dir)))
 }
 
-/// Runs `git rev-parse --abbrev-ref HEAD` in `dir` and returns the trimmed branch name. Any
-/// non-zero exit (not a git repo, git missing, etc.) maps to `None`, hiding the UI branch chip.
 fn read_branch(dir: &Path) -> Option<String> {
     let output = speedwave_runtime::api::binary::system_command("git")
         .arg("-C")

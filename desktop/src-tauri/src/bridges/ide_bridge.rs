@@ -1,6 +1,3 @@
-//! IDE Bridge — pairs Claude Code with a local IDE. Endpoint mode of
-//! [`HostBridge`]; see ADR-063 and the original IDE Bridge design.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -15,9 +12,7 @@ use super::host_bridge::{
 
 pub(crate) use super::host_bridge::AuthState;
 
-/// Header name Claude Code uses to authenticate with the IDE Bridge.
 pub(crate) const IDE_BRIDGE_AUTH_HEADER: &str = "x-claude-code-ide-authorization";
-/// Display name written into the IDE Bridge lock file.
 pub(crate) const IDE_BRIDGE_DISPLAY_NAME: &str = "Speedwave";
 
 #[derive(Serialize, Deserialize)]
@@ -36,7 +31,6 @@ pub struct IdeLockFile {
 
 #[derive(Deserialize, Debug)]
 pub struct JsonRpcRequest {
-    /// Protocol version — required by JSON-RPC 2.0 but unused after parsing.
     #[serde(rename = "jsonrpc")]
     _jsonrpc: String,
     pub method: String,
@@ -327,19 +321,13 @@ impl std::fmt::Debug for UpstreamIde {
     }
 }
 
-/// Callback invoked on IDE Bridge events (e.g. "connected", "stub_call").
-/// Parameters: `(event_kind, detail_message)`.
 pub type EventCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 pub struct IdeBridge {
-    /// `Some` in production (created via `new()`); `None` in test-only `new_with_paths()`,
-    /// which exercises lock-file helpers without a real listener.
     inner: Option<HostBridge>,
 
     _tcp_port: u16,
     lock_file_path: PathBuf,
-    /// `_`-prefix: only read inside `#[cfg(test)] fn write_lock_file`.
-    /// Mirrors the `_path`/`_query` pattern in `host_bridge::ConnectionContext`.
     _auth: Arc<Mutex<AuthState>>,
 
     upstream: Arc<Mutex<Option<UpstreamIde>>>,
@@ -387,8 +375,6 @@ impl IdeBridge {
         self.event_cb = Some(cb);
     }
 
-    /// Read the auth token from `~/.claude/ide/<port>.lock` and store the proxy target.
-    /// Existing WebSocket connections are signalled to reconnect and pick up the new upstream.
     pub fn set_upstream(&self, ide_name: String, port: u16) -> anyhow::Result<()> {
         let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("no home dir"))?;
         let lock_path = home
@@ -431,8 +417,6 @@ impl IdeBridge {
         let _ = self.upstream_changed_tx.send(());
     }
 
-    /// Start the bridge: bind, write lock file, accept connections,
-    /// proxy to the configured upstream IDE (or use stubs).
     pub fn start(&mut self) -> anyhow::Result<()> {
         let inner = self.inner.as_mut().ok_or_else(|| {
             anyhow::anyhow!(
@@ -505,7 +489,6 @@ async fn handle_authenticated_connection(
     emit_event(&event_cb, "disconnected", "Claude WebSocket closed");
 }
 
-/// Pump timing for the upstream proxy; tests inject short values.
 #[derive(Clone, Copy)]
 struct ProxyTiming {
     heartbeat_interval: std::time::Duration,
@@ -521,8 +504,6 @@ impl Default for ProxyTiming {
     }
 }
 
-/// Transparent bidirectional proxy: forwards every message between
-/// Claude and the real IDE.
 async fn proxy_to_upstream<S>(
     claude_ws: tokio_tungstenite::WebSocketStream<S>,
     up: UpstreamIde,
@@ -667,7 +648,6 @@ async fn proxy_to_upstream_with_timing<S>(
     log::info!(target: "ide_bridge", "proxy connection closed ({reason})");
 }
 
-/// Stub handler used when no upstream IDE is selected.
 async fn handle_with_stubs<S>(
     mut ws: tokio_tungstenite::WebSocketStream<S>,
     mut upstream_changed_rx: tokio::sync::broadcast::Receiver<()>,
@@ -1505,8 +1485,6 @@ mod tests {
         }
     }
 
-    /// WebSocket-accept a mock-IDE connection, echoing the `mcp`
-    /// subprotocol the proxy requests (as a real IDE endpoint does).
     async fn accept_mock_ide(
         stream: tokio::net::TcpStream,
     ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
@@ -1525,7 +1503,6 @@ mod tests {
         .unwrap()
     }
 
-    /// Mock IDE that echoes every Text frame back to the proxy.
     async fn spawn_echo_ide() -> (u16, tokio::task::JoinHandle<()>) {
         use futures_util::{SinkExt, StreamExt};
 
@@ -1543,8 +1520,6 @@ mod tests {
         (port, handle)
     }
 
-    /// Mock IDE that answers the first Text frame, then holds the socket
-    /// open without ever reading again (half-open peer).
     async fn spawn_silent_after_first_reply_ide() -> (u16, tokio::task::JoinHandle<()>) {
         use futures_util::{SinkExt, StreamExt};
 
@@ -1592,7 +1567,6 @@ mod tests {
         (client_ws, upstream_changed_tx)
     }
 
-    /// Next Text frame from the proxy, skipping forwarded Ping/Pong frames.
     async fn next_text(
         ws: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
     ) -> Option<String> {
@@ -1607,7 +1581,6 @@ mod tests {
         None
     }
 
-    /// Wait until the claude side observes the connection closing.
     async fn wait_for_close(ws: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>) {
         use futures_util::StreamExt;
         use tokio_tungstenite::tungstenite::Message;

@@ -61,7 +61,6 @@ pub(crate) struct ExitCleanupContext {
     pub(crate) ide_bridge: SharedIdeBridge,
     pub(crate) plugin_bridges: SharedPluginBridges,
     pub(crate) mcp_os: SharedMcpOs,
-    /// In-process PII NER detector service (ADR-096) — stopped + lock removed on exit.
     pub(crate) pii_ner: crate::pii_ner_service::SharedPiiNer,
     pub(crate) auto_check_handle: SharedAutoCheckHandle,
 }
@@ -781,7 +780,6 @@ pub(crate) fn reconcile_bundle_update(app_handle: &tauri::AppHandle) -> bool {
 static COMPOSE_PORT_RECONCILES: std::sync::LazyLock<(Mutex<u32>, Condvar)> =
     std::sync::LazyLock::new(|| (Mutex::new(0), Condvar::new()));
 
-/// Whether every compose host URL reconcile begun so far has finished within `timeout`.
 pub(crate) fn wait_for_compose_port_reconcile(timeout: Duration) -> bool {
     let (lock, cvar) = &*COMPOSE_PORT_RECONCILES;
     let pending = lock.lock().unwrap_or_else(|e| e.into_inner());

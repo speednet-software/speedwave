@@ -102,8 +102,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Checks that every required bundled asset has a matching entry in the
-/// platform-specific Tauri resource configuration.
 fn validate_bundle_resource_declarations(
     manifest_dir: &Path,
     target_os: &str,
@@ -140,8 +138,6 @@ fn validate_bundle_resource_declarations(
     Ok(())
 }
 
-/// Returns true if any Tauri resource key covers the given asset path
-/// (exact match or prefix match for directory-style keys ending with `/`).
 fn resource_covers_asset(resources: &Map<String, Value>, asset_path: &str) -> bool {
     resources.keys().any(|key| {
         let normalized = key.trim_end_matches('/');

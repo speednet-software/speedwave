@@ -1,12 +1,7 @@
-//! Tauri commands for the one-slot queued-message service (ADR-045). Drain is server-side
-//! (stream-reader thread on `Result`) — frontend clears its slot on `QueueDrained`.
-
 use serde::{Deserialize, Serialize};
 use speedwave_runtime::api::session::QueuedMessageService;
 use speedwave_runtime::api::stream::QueuedMessage;
 
-/// Frontend-facing payload for a queued message — mirrors `stream::QueuedMessage`
-/// exactly so chat_stream events and these RPC return types share one JSON shape.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct QueuedMessagePayload {
     pub text: String,
@@ -40,8 +35,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Place a message in the one-slot queue for `session_id`. Returns the displaced
-/// message (if any) so the composer can surface "replaced previous queued: …".
 #[tauri::command]
 pub async fn queue_message(
     session_id: String,
@@ -64,8 +57,6 @@ pub async fn queue_message(
     Ok(prior)
 }
 
-/// Drop the queued message for `session_id`. Returns whether a slot was occupied
-/// beforehand, so the composer stays honest if a background drain raced it.
 #[tauri::command]
 pub async fn cancel_queued_message(
     session_id: String,

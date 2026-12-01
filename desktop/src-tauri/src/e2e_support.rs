@@ -151,7 +151,6 @@ pub fn with_claude_debug(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
-/// @internal 11-local-provider-resume.spec.ts, 13-chat-controls.spec.ts, 20-slash-and-model-selector.spec.ts, 21-usage-popover.spec.ts, 22-parallel-chat-tabs.spec.ts
 #[cfg(feature = "e2e")]
 #[tauri::command]
 pub fn e2e_chat_spawn(
@@ -190,14 +189,12 @@ pub fn last_applied_effort() -> Option<AppliedEffort> {
         .unwrap_or_default()
 }
 
-/// @internal 11-local-provider-resume.spec.ts, 20-slash-and-model-selector.spec.ts
 #[cfg(feature = "e2e")]
 #[tauri::command]
 pub fn e2e_last_applied_effort() -> Option<AppliedEffort> {
     last_applied_effort()
 }
 
-/// @internal 20-slash-and-model-selector.spec.ts, 22-parallel-chat-tabs.spec.ts
 #[cfg(feature = "e2e")]
 #[tauri::command]
 pub fn e2e_restart_app(app: tauri::AppHandle) {

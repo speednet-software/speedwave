@@ -1,11 +1,7 @@
-//! LLM usage/cost aggregation (ADR-073): proxy usage JSONL + host cost sidecar
-//! for dashboard/footer/totals, enriching pending OpenRouter costs host-side.
-
 use crate::http_util::read_body_limited;
 use crate::llm_cmd::{build_llm_probe_client_with_auth, strip_bearer_prefix};
 use speedwave_secret_store::{SecretName, SecretStore};
 
-/// OpenRouter generation-cost endpoint — fixed host, never user input.
 const OPENROUTER_GENERATION_URL: &str = "https://openrouter.ai/api/v1/generation";
 
 #[tauri::command]
@@ -21,8 +17,6 @@ pub async fn get_llm_usage(
     ))
 }
 
-/// Final usage (tokens + cost) for one response id (chat-footer reconcile);
-/// bounded retry for the lagging proxy append. `None` keeps CC's live values.
 #[tauri::command]
 pub async fn get_usage_for_response(
     project: String,
@@ -58,8 +52,6 @@ pub async fn get_usage_for_response(
     )
 }
 
-/// Writes terminal sidecar entries (local→Free/null) for all non-OpenRouter
-/// unpriced rows. No HTTP; unfetched OpenRouter rows stay `deferred` that pass.
 fn enrich_all_unpriced(data_dir: &std::path::Path, project: &str) {
     if let Err(e) =
         speedwave_runtime::api::usage_cost::enrich_cost_with_in(data_dir, project, &|_gen_id| None)
@@ -68,8 +60,6 @@ fn enrich_all_unpriced(data_dir: &std::path::Path, project: &str) {
     }
 }
 
-/// Summed cost (USD) for the current conversation's `response_id`s — the chat
-/// footer total. `None` when none are priced (subscription/unknown), never 0.0.
 #[tauri::command]
 pub async fn get_conversation_cost(project: String, response_ids: Vec<String>) -> Option<f64> {
     let data_dir = speedwave_runtime::api::consts::data_dir();
@@ -78,15 +68,11 @@ pub async fn get_conversation_cost(project: String, response_ids: Vec<String>) -
     speedwave_runtime::api::usage::conversation_cost_in(data_dir.as_path(), &project, &response_ids)
 }
 
-/// Fetches pending OpenRouter `/generation` costs and writes them into the cost
-/// sidecar. No-op (no HTTP) when nothing is pending — the common case.
 async fn enrich_with_openrouter(data_dir: &std::path::Path, project: &str) {
     let gen_ids = speedwave_runtime::api::usage_cost::pending_deferred_gen_ids(data_dir, project);
     enrich_openrouter_gen_ids(data_dir, project, gen_ids).await;
 }
 
-/// `enrich_with_openrouter` with a pre-scanned gen-id list, so callers that
-/// already walked the usage JSONL avoid a second scan.
 async fn enrich_openrouter_gen_ids(
     data_dir: &std::path::Path,
     project: &str,
@@ -105,8 +91,6 @@ async fn enrich_openrouter_gen_ids(
     }
 }
 
-/// Resolves real OpenRouter cost for the given `gen_id`s into a `gen_id` → USD
-/// map (host-side `/generation`); fetches run concurrently (independent).
 async fn openrouter_costs_for(
     data_dir: &std::path::Path,
     project: &str,
@@ -130,8 +114,6 @@ fn read_openrouter_key(data_dir: &std::path::Path, project: &str) -> Option<Stri
     strip_bearer_prefix(&value)
 }
 
-/// Real cost (`data.total_cost`, USD) for an OpenRouter generation id, fetched
-/// host-side (ADR-041). `None` on a non-`gen-` id, missing key, or any error.
 async fn fetch_openrouter_gen_cost(
     data_dir: &std::path::Path,
     project: &str,

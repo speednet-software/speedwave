@@ -1,6 +1,3 @@
-//! Chat-history Tauri commands: read-only views of persisted conversations and CLAUDE.md.
-//! Validates the project, then delegates to the `history` module.
-
 use crate::history;
 use crate::types::check_project;
 

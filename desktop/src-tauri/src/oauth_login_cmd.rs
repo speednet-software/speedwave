@@ -1,20 +1,13 @@
-//! Tauri command: open the host's terminal running `speedwave login` for the chosen
-//! project. OAuth happens in the container; Speedwave never sees or stores the token.
-
 use crate::auth_commands::{
     build_auth_command_for_platform, ensure_cli_installed, resolve_login_dirs,
 };
 use crate::types::check_project;
 
-/// Returns true when `s` contains any control character (`< 0x20` or DEL) — AppleScript
-/// `do script` interprets these, so we reject them to avoid command-injection surprises.
 #[cfg(target_os = "macos")]
 fn contains_control_chars(s: &str) -> bool {
     s.bytes().any(|b| b < 0x20 || b == 0x7f)
 }
 
-/// Escapes a string for an AppleScript double-quoted literal. Order matters: backslashes
-/// must be doubled before quotes are escaped, or a pre-existing `\` consumes the `\"` lead.
 #[cfg(target_os = "macos")]
 pub(crate) fn escape_for_applescript(s: &str) -> anyhow::Result<String> {
     if contains_control_chars(s) {
@@ -26,8 +19,6 @@ pub(crate) fn escape_for_applescript(s: &str) -> anyhow::Result<String> {
 #[cfg(target_os = "macos")]
 const DEFAULT_LOGIN_SHELL: &str = "/bin/zsh";
 
-/// Whether `s` is a plain absolute path safe to use as argv[0] in iTerm2's
-/// word-split `command "<str>"` — i.e. no whitespace, no shell metacharacters.
 #[cfg(target_os = "macos")]
 fn is_safe_shell_path(s: &str) -> bool {
     s.starts_with('/')
@@ -35,8 +26,6 @@ fn is_safe_shell_path(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b'-'))
 }
 
-/// Validates a candidate shell path (typically `$SHELL`), falling back to `DEFAULT_LOGIN_SHELL`
-/// when missing or not a plain absolute path. Pure — testable without mutating the env.
 #[cfg(target_os = "macos")]
 fn sanitize_login_shell(candidate: Option<&str>) -> String {
     match candidate {
@@ -51,21 +40,16 @@ fn sanitize_login_shell(candidate: Option<&str>) -> String {
     }
 }
 
-/// Returns a login shell to wrap the command in for iTerm2 — `$SHELL` if it is
-/// a plain absolute path, otherwise `/bin/zsh` (macOS default).
 #[cfg(target_os = "macos")]
 fn safe_login_shell() -> String {
     sanitize_login_shell(std::env::var("SHELL").ok().as_deref())
 }
 
-/// True iff `iTerm.app` exists in any of `roots`. Pure path check — testable
-/// against a tempdir without consulting the real `/Applications/`.
 #[cfg(target_os = "macos")]
 fn iterm2_installed_in(roots: &[&std::path::Path]) -> bool {
     roots.iter().any(|r| r.join("iTerm.app").exists())
 }
 
-/// True iff iTerm2 is installed in `/Applications/` or `~/Applications/`.
 #[cfg(target_os = "macos")]
 fn iterm2_installed() -> bool {
     let system = std::path::PathBuf::from("/Applications");
@@ -114,8 +98,6 @@ fn spawn_apple_terminal(cmd: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Spawns the OS-native terminal running `cmd` (macOS: iTerm2 if installed, else Apple
-/// Terminal, both via `osascript`). Returns once **launched**; does not wait for `cmd`.
 #[cfg(target_os = "macos")]
 fn open_terminal_with_command(cmd: &str) -> anyhow::Result<()> {
     if iterm2_installed() {
@@ -134,15 +116,12 @@ fn open_terminal_with_command(cmd: &str) -> anyhow::Result<()> {
     spawn_apple_terminal(cmd)
 }
 
-/// Encodes a PowerShell command for `-EncodedCommand`: UTF-16LE then base64.
 #[cfg(any(target_os = "windows", test))]
 fn encode_powershell_command(cmd: &str) -> String {
     let utf16le: Vec<u8> = cmd.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     base64_standard(&utf16le)
 }
 
-/// Minimal RFC 4648 base64 (standard alphabet, `=` padding). Inlined to avoid
-/// pulling a crate for the single `-EncodedCommand` call site.
 #[cfg(any(target_os = "windows", test))]
 fn base64_standard(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -168,8 +147,6 @@ fn base64_standard(input: &[u8]) -> String {
     out
 }
 
-/// Argv for launching the login terminal via Windows Terminal:
-/// `wt.exe new-tab <ps> -NoExit -EncodedCommand <b64>` (ADR-052).
 #[cfg(any(target_os = "windows", test))]
 fn build_wt_terminal_argv(ps_exe: &str, cmd: &str) -> [String; 5] {
     [
@@ -181,8 +158,6 @@ fn build_wt_terminal_argv(ps_exe: &str, cmd: &str) -> [String; 5] {
     ]
 }
 
-/// Argv for launching PowerShell directly:
-/// `<ps> -NoExit -EncodedCommand <b64>`. Fallback when wt.exe is unavailable.
 #[cfg(any(target_os = "windows", test))]
 fn build_powershell_argv(cmd: &str) -> [String; 3] {
     [
@@ -192,8 +167,6 @@ fn build_powershell_argv(cmd: &str) -> [String; 3] {
     ]
 }
 
-/// Spawns a new terminal window running `cmd` (PowerShell syntax). Prefers `pwsh.exe` then
-/// `powershell.exe`, Windows Terminal then direct spawn. `-NoExit` keeps the window open.
 #[cfg(target_os = "windows")]
 fn open_terminal_with_command(cmd: &str) -> anyhow::Result<()> {
     let ps = if crate::path_util::which_in_path("pwsh.exe").is_some() {
@@ -219,8 +192,6 @@ fn open_terminal_with_command(cmd: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Tauri command: opens a system terminal that runs `speedwave login` for the requested
-/// project. OAuth happens inside Claude Code in the container; this only launches the terminal.
 #[tauri::command]
 pub async fn start_oauth_login(project: String) -> Result<(), String> {
     check_project(&project)?;

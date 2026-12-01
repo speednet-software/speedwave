@@ -78,7 +78,6 @@ fn validate_tenant_id(tenant_id: &str) -> Result<(), String> {
     Err(format!("invalid tenant_id: {tenant_id}"))
 }
 
-/// Inputs for the SharePoint off-mount OAuth state write (ADR-060 split).
 struct SpOAuthState<'a> {
     client_id: &'a str,
     tenant_id: &'a str,
@@ -88,7 +87,6 @@ struct SpOAuthState<'a> {
     expires_in: u64,
 }
 
-/// `data_dir`-parameterised variant; production reaches this via `save_tokens_in`.
 fn save_oauth_state_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -124,7 +122,6 @@ fn save_oauth_state_in(
     )
 }
 
-/// Keeps the AADSTS trace code; drops free text (ADR-060 live-compromise).
 fn redact_ms_error_description(raw: &str) -> String {
     if raw.is_empty() {
         return "no description".to_string();
@@ -142,8 +139,6 @@ fn redact_ms_error_description(raw: &str) -> String {
     "redacted".to_string()
 }
 
-/// Classifies a Microsoft token-poll body into a [`PollAction`], or `Ok(())`
-/// when it carries tokens. Pure — the shared poll loop drives the effects.
 fn classify_sharepoint_response(status: u16, bytes: &[u8]) -> Result<(), oauth_flow::PollAction> {
     use oauth_flow::PollAction;
     if serde_json::from_slice::<MsTokenResponse>(bytes).is_ok() {
@@ -175,7 +170,6 @@ fn classify_sharepoint_response(status: u16, bytes: &[u8]) -> Result<(), oauth_f
     )))
 }
 
-/// `data_dir`-parameterised variant (see `save_oauth_state_in`).
 fn save_tokens_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -198,8 +192,6 @@ fn save_tokens_in(
     )
 }
 
-/// SharePoint/Microsoft device-code polling behaviour. Drives the shared
-/// `run_device_code_poll` loop in `oauth_flow`.
 struct SharepointProvider {
     project: String,
     client_id: String,

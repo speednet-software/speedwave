@@ -7,14 +7,10 @@ use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::secret_store::{builtin_secret_fields, is_builtin_secret_field};
 use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
-/// Re-auth banner trigger (SharePoint, Slack). ScopeMismatch, Stale, and an
-/// expired Slack refresh token all collapse to one UI code.
 fn detect_oauth_action_required(project: &str, service: &str) -> Option<String> {
     detect_oauth_action_required_in(speedwave_runtime::api::consts::data_dir(), project, service)
 }
 
-/// Required scopes per OAuth-refresh service (lowercase). `None` = service has
-/// no banner logic yet — better no banner than a permanently wrong one.
 fn required_scopes_for(service: &str) -> Option<Vec<String>> {
     match service {
         "sharepoint" => Some(sharepoint_required_scopes()),
@@ -28,12 +24,8 @@ fn required_scopes_for(service: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Slack PKCE refresh tokens expire after 30 days (ADR-071) — past that, the
-/// stored state cannot refresh and only a new sign-in helps.
 const SLACK_REFRESH_TOKEN_MAX_AGE_DAYS: i64 = 30;
 
-/// True when `lastRefreshAt` is older than the Slack refresh-token lifetime.
-/// Malformed JSON / missing field return false — the Stale path covers those.
 fn slack_refresh_token_expired(oauth_json_raw: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
     let json: serde_json::Value = match serde_json::from_str(oauth_json_raw) {
         Ok(v) => v,
@@ -48,8 +40,6 @@ fn slack_refresh_token_expired(oauth_json_raw: &str, now: chrono::DateTime<chron
     now.signed_duration_since(last) > chrono::Duration::days(SLACK_REFRESH_TOKEN_MAX_AGE_DAYS)
 }
 
-/// Parameterised by `data_dir` so unit tests avoid the `consts::data_dir()`
-/// `OnceLock` cache. Production callers go through `detect_oauth_action_required`.
 fn detect_oauth_action_required_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -83,20 +73,13 @@ fn detect_oauth_action_required_in(
     }
 }
 
-/// Outcome of inspecting `oauth.json` for re-consent triggers.
 #[derive(Debug, PartialEq, Eq)]
 enum ReauthorizeReason {
-    /// State is well-formed and covers the required scopes.
     Ok,
-    /// State is well-formed but granted scopes ⊊ required scopes.
     ScopeMismatch,
-    /// State cannot be interpreted — corrupted JSON, wrong root type, missing
-    /// `providerData` (pre-refactor file), or no `grantedScopes` array.
     Stale,
 }
 
-/// Pure helper for `detect_oauth_action_required`. Extracted so unit tests do not round-trip
-/// through the filesystem and the `consts::data_dir()` `OnceLock` cache.
 fn detect_scope_mismatch_or_stale(oauth_json_raw: &str, required: &[String]) -> ReauthorizeReason {
     let json: serde_json::Value = match serde_json::from_str(oauth_json_raw) {
         Ok(v) => v,
@@ -128,8 +111,6 @@ fn detect_scope_mismatch_or_stale(oauth_json_raw: &str, required: &[String]) -> 
     }
 }
 
-/// OIDC control scope (lowercase) excluded from the response-scope coverage
-/// check — Microsoft does not return it in the token-response `scope` field.
 const OFFLINE_ACCESS_SCOPE: &str = "offline_access";
 
 fn sharepoint_required_scopes() -> Vec<String> {
@@ -139,13 +120,10 @@ fn sharepoint_required_scopes() -> Vec<String> {
         .collect()
 }
 
-/// "Connected to <team> · <user>" for services persisting workspace identity
-/// in providerData (Slack). Best-effort: any read/parse failure yields `None`.
 fn oauth_identity_for(project: &str, service: &str) -> Option<String> {
     oauth_identity_for_in(speedwave_runtime::api::consts::data_dir(), project, service)
 }
 
-/// `data_dir`-parameterised variant for tests (cf. `detect_oauth_action_required_in`).
 fn oauth_identity_for_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -170,7 +148,6 @@ fn oauth_identity_for_in(
     }
 }
 
-/// Returns the field keys that Redmine stores in config.json (derived from SSOT in consts).
 fn redmine_config_json_fields() -> Vec<&'static str> {
     speedwave_runtime::api::consts::find_mcp_service("redmine")
         .map(|svc| {
@@ -213,8 +190,6 @@ fn read_service_config(svc_token_dir: &std::path::Path) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
-/// Reads current values for Redmine-specific fields from config.json and
-/// extracts mappings. Called by `get_integrations` for the redmine service.
 fn read_redmine_current_values(
     svc_token_dir: &std::path::Path,
     auth_fields: &[crate::types::AuthField],
@@ -346,7 +321,6 @@ fn write_plain_token_files(
     Ok(())
 }
 
-/// Validates a credential field name and value.
 fn validate_credential_field(key: &str, value: &str) -> Result<(), String> {
     if key.contains('/') || key.contains('\\') || key.contains("..") || key.contains('\0') {
         return Err(format!("invalid field name: {}", key));
@@ -499,7 +473,6 @@ pub(crate) fn is_service_configured(project: &str, service: &str) -> bool {
     is_service_configured_in(speedwave_runtime::api::consts::data_dir(), project, service)
 }
 
-/// `data_dir`-parameterised variant (see `plugin_oauth_expires_at_in` in `plugin_cmd.rs`).
 pub(crate) fn is_service_configured_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -562,8 +535,6 @@ pub(crate) fn is_service_configured_in(
         })
 }
 
-/// snake_case descriptor key → camelCase property name used in oauth.json.
-/// Delegates to the runtime SSOT so the mapping lives in one place.
 fn snake_to_oauth_json_key(key: &str) -> &str {
     speedwave_runtime::api::oauth_persist::oauth_json_key_for(key)
 }
@@ -622,8 +593,6 @@ pub fn set_integration_enabled(
     .map_err(|e| e.to_string())
 }
 
-/// Resolves the absolute path to a native macOS CLI binary. `resources_dir` `Some` selects the
-/// bundle dir; `None` selects the dev fallback under `native/macos/<pkg>/.build/release/<binary>`.
 fn resolve_native_cli_binary_in(
     service: &str,
     resources_dir: Option<&std::path::Path>,
@@ -665,8 +634,6 @@ impl From<String> for PermissionRefusal {
     }
 }
 
-/// Parses `check_permission` JSON `{"granted": bool, "status": str, "error": str}`. `Ok(())` if
-/// `granted` is boolean `true`; otherwise the refusal, with the CLI's status when it gave one.
 fn parse_permission_output(stdout: &str) -> Result<(), PermissionRefusal> {
     let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
         .map_err(|e| format!("Failed to parse permission check output: {e}"))?;
@@ -694,8 +661,6 @@ fn parse_permission_output(stdout: &str) -> Result<(), PermissionRefusal> {
     })
 }
 
-/// Checks macOS TCC/Automation permission for the given OS service.
-/// Spawns the native CLI with `check_permission` and parses the JSON output.
 fn check_os_permission(service: &str, launch_if_needed: bool) -> Result<(), PermissionRefusal> {
     check_os_permission_with_timeout(
         service,
@@ -704,8 +669,6 @@ fn check_os_permission(service: &str, launch_if_needed: bool) -> Result<(), Perm
     )
 }
 
-/// Inner implementation with configurable timeout for testability. `launch_if_needed=true`
-/// auto-launches the target app; `false` keeps the check passive.
 fn check_os_permission_with_timeout(
     service: &str,
     launch_if_needed: bool,
@@ -722,8 +685,6 @@ fn check_os_permission_with_timeout(
     )
 }
 
-/// Parameterised by `resources_dir` so unit tests pass a tempdir directly
-/// instead of mutating the global `BUNDLE_RESOURCES_ENV`.
 fn check_os_permission_with_timeout_in(
     service: &str,
     launch_if_needed: bool,
@@ -856,8 +817,6 @@ pub fn set_os_integration_enabled(
     result
 }
 
-/// Result of validating one OS integration against the actual macOS TCC state. Returned per-service
-/// to the frontend so the UI can render a toast for each integration that was auto-disabled.
 #[derive(serde::Serialize, Debug, Clone, PartialEq)]
 pub struct OsIntegrationValidation {
     pub service: String,
@@ -866,8 +825,6 @@ pub struct OsIntegrationValidation {
     pub reason: String,
 }
 
-/// Reconcile enabled OS integrations with live macOS TCC state — auto-disable any whose
-/// permission no longer holds. No-op on non-macOS. Embedded-Info.plist ID migration: ADR-049.
 #[tauri::command]
 pub fn validate_os_integrations_on_startup(
     project: String,
@@ -1129,7 +1086,6 @@ fn merge_oauth_state_json_in(
     speedwave_fs::write_restricted_file(&path, &body).map_err(|e| e.to_string())
 }
 
-/// Corrupt JSON: warn + fresh skeleton (silent loss would orphan the user).
 fn read_existing_oauth_state(
     path: &std::path::Path,
     provider: &str,
@@ -1334,7 +1290,6 @@ fn restage_secrets(
     })
 }
 
-/// Builds missing worker images for `project`. Returns sanitized error on failure.
 pub fn ensure_project_images_built(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     project: &str,
@@ -1363,8 +1318,6 @@ pub fn ensure_project_images_built(
     Ok(())
 }
 
-/// Removes worker images that `project` no longer enables. Per-project scope (ADR-057): switching
-/// to a project that needs a pruned image triggers a lazy build. Warn-only — never blocks restart.
 fn prune_unused_worker_images(rt: &speedwave_runtime::api::runtime::LockedRuntime, project: &str) {
     let user_config = match speedwave_runtime::api::config::load_user_config() {
         Ok(c) => c,
@@ -1400,7 +1353,6 @@ fn prune_unused_worker_images(rt: &speedwave_runtime::api::runtime::LockedRuntim
     }
 }
 
-/// Rolls a service back to `enabled: false`; called when on-demand build fails.
 fn rollback_integration_to_disabled(project: &str, service: &str) {
     let result = config::with_config_lock(|| {
         let mut user_config = config::load_user_config()?;
@@ -1586,8 +1538,6 @@ mod tests {
         assert!(leaks.is_empty(), "a secret is stored as plaintext");
     }
 
-    /// Drift guard: the camelCase keys derived from `OAuthStateProviderData` descriptors must
-    /// equal the runtime `IDENTITY_KEYS` nested under `providerData`.
     #[test]
     fn provider_data_descriptor_keys_match_runtime_identity_keys() {
         let mut got: Vec<&str> = speedwave_runtime::api::consts::TOGGLEABLE_MCP_SERVICES
@@ -1838,7 +1788,6 @@ mod tests {
         assert!(detect_oauth_action_required_in(tmp.path(), "any-project", "github").is_none());
     }
 
-    /// Writes a slack oauth.json for detect tests; scopes/lastRefreshAt knobs.
     fn write_slack_state_for_detect(
         data_dir: &std::path::Path,
         granted: &[&str],
@@ -1859,13 +1808,10 @@ mod tests {
         .unwrap();
     }
 
-    /// Every currently-required slack scope, as Slack echoes them (SSOT-derived).
     fn all_slack_scopes() -> Vec<&'static str> {
         speedwave_runtime::api::consts::SLACK_OAUTH_BASE_SCOPES.to_vec()
     }
 
-    /// The pre-DM grant (8 scopes, shipped before im/mpim support). Deliberately
-    /// hardcoded — NOT SSOT-derived — so the upgrade-path test below can fail.
     const LEGACY_PRE_DM_SLACK_SCOPES: &[&str] = &[
         "chat:write",
         "channels:read",
@@ -2697,7 +2643,6 @@ mod tests {
         );
     }
 
-    /// Helper: creates the token directory for a service under a fake home.
     fn make_svc_token_dir(
         home: &std::path::Path,
         project: &str,

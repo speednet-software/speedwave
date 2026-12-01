@@ -19,14 +19,10 @@ impl CallbackListeners {
     }
 }
 
-/// Why the callback wait ended without an authorization code. Cancellation is distinct so the UI
-/// shows a quiet `cancelled` terminal, not a red `error` (mirrors device-code's `Cancelled`).
 #[derive(Debug)]
 pub(crate) enum CallbackFailure {
     Cancelled,
     TimedOut,
-    /// The provider redirected back with an `error` (or without a code); `provider_error` is the
-    /// provider's `error` code when it sent one.
     Denied {
         provider_error: Option<String>,
         message: String,
@@ -35,7 +31,6 @@ pub(crate) enum CallbackFailure {
 }
 
 impl CallbackFailure {
-    /// Display text of a failure that ends the flow.
     pub(crate) fn message(&self) -> &str {
         match self {
             CallbackFailure::Cancelled => "OAuth flow cancelled",
@@ -100,8 +95,6 @@ pub(crate) async fn bind_callback_listeners(
     }
 }
 
-/// Builds the authorize redirect URL with PKCE + state. `scope_param` is the scopes query key:
-/// `"scope"` (RFC 6749) for plugins, `"user_scope"` for Slack (`scope` grants forbidden scopes).
 pub(crate) fn build_authorize_url(
     authorize_url: &str,
     client_id: &str,
@@ -126,8 +119,6 @@ pub(crate) fn build_authorize_url(
     Ok(url.to_string())
 }
 
-/// Accepts one loopback connection, parses the callback, verifies `state`, returns the `code`.
-/// Honors cancellation and a timeout; `secondary` covers dual-stack (`localhost` may resolve ::1).
 pub(crate) async fn wait_for_callback(
     listener: &tokio::net::TcpListener,
     secondary: Option<&tokio::net::TcpListener>,
@@ -188,7 +179,6 @@ pub(crate) async fn wait_for_callback(
     }
 }
 
-/// Accept from whichever listener gets a connection first.
 async fn accept_any(
     primary: &tokio::net::TcpListener,
     secondary: Option<&tokio::net::TcpListener>,
@@ -202,12 +192,8 @@ async fn accept_any(
     }
 }
 
-/// Max bytes read while looking for the request line — a long `code`/`state`
-/// plus headers can exceed one TCP segment, so read until CRLF, not once.
 pub(crate) const MAX_REQUEST_LINE_BYTES: usize = 16 * 1024;
 
-/// Reads the HTTP request line; returns the `/callback?…` query string, or `None` for non-callback
-/// paths. Reads until the first CRLF (bounded), so an oversized line is never silently truncated.
 pub(crate) async fn read_callback_request(
     stream: &mut tokio::net::TcpStream,
 ) -> Result<Option<String>, String> {
@@ -234,17 +220,13 @@ pub(crate) async fn read_callback_request(
     }
 }
 
-/// Outcome of parsing a `/callback` query against the expected CSRF state.
 #[derive(Debug, PartialEq)]
 pub(crate) enum CallbackOutcome {
-    /// State matched and an authorization code was present.
     Code(String),
-    /// State matched but the provider denied or omitted the code — terminal.
     Denied {
         provider_error: Option<String>,
         message: String,
     },
-    /// State absent or mismatched — a forged/stray request; keep waiting.
     StateMismatch,
 }
 
@@ -278,7 +260,6 @@ pub(crate) fn parse_callback_query(query: &str, expected_state: &str) -> Callbac
     }
 }
 
-/// Writes a minimal HTML response to the browser tab.
 pub(crate) async fn write_http_response(
     stream: &mut tokio::net::TcpStream,
     body: &str,
@@ -426,8 +407,6 @@ mod tests {
         }
     }
 
-    /// A forged mismatched-state request arriving BEFORE the legitimate redirect must not fail the
-    /// flow: `wait_for_callback` keeps listening and returns the real code.
     #[tokio::test]
     async fn wait_for_callback_ignores_forged_state_then_accepts_real_code() {
         use tokio::io::AsyncWriteExt;

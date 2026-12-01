@@ -1,21 +1,12 @@
-//! Windows firewall rules (ADR-067) — Desktop runtime fallback. Ensures both firewall layers
-//! exist before any host listener binds the WSL adapter IP. Runs once per process; fail-open.
-
-/// Outcome of one `firewall.ps1 -Mode ensure` invocation.
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EnsureOutcome {
-    /// Rule present or just created (exit 0).
     Ready,
-    /// Rule missing; elevation required (exit 3).
     NeedsElevation,
-    /// Caught failure or unexpected exit — fail-open, retry next launch.
     Failed,
-    /// Script not found or could not run — fail-open, retry next launch.
     Skipped,
 }
 
-/// Maps a `-Mode ensure` exit code to an outcome. Pure; testable everywhere.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
     match code {
@@ -29,7 +20,6 @@ pub(crate) fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
 #[cfg(target_os = "windows")]
 pub(crate) use windows_impl::ensure_firewall_rule;
 
-/// No-op on non-Windows so call sites need no extra `#[cfg]`.
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn ensure_firewall_rule() {}
 
@@ -41,8 +31,6 @@ mod windows_impl {
 
     static FIREWALL_RULE_ONCE: Once = Once::new();
 
-    /// Ensures the Hyper-V firewall rule exists. Runs at most once per process; called as the
-    /// first statement of every host-listener starter so the rule precedes any bind (ADR-067).
     pub(crate) fn ensure_firewall_rule() {
         FIREWALL_RULE_ONCE.call_once(ensure_firewall_rule_inner);
     }
@@ -74,8 +62,6 @@ mod windows_impl {
         }
     }
 
-    /// Full paths of the host listeners pre-authorized at the WDF layer: the
-    /// bundled node.exe and this exe, resolved relative to the running exe.
     fn host_listener_programs() -> Vec<String> {
         let mut progs = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
@@ -97,8 +83,6 @@ mod windows_impl {
         progs
     }
 
-    /// Self-elevates `firewall.ps1 -Mode install-elevated` via UAC. Launcher
-    /// exit codes: 0 = elevated child ran, 10 = UAC cancelled / refused.
     fn attempt_elevated_install(script: &std::path::Path, programs: &[String]) {
         let powershell = system_powershell_path();
         let mut args = vec![
@@ -147,8 +131,6 @@ mod windows_impl {
         }
     }
 
-    /// Runs `firewall.ps1 -Mode <mode>` (non-elevated) with the program list and classifies the
-    /// exit. `Command::args` passes paths as OS argv, so spaces need no quoting here.
     fn run_firewall_mode(
         script: &std::path::Path,
         mode: &str,
@@ -177,14 +159,10 @@ mod windows_impl {
         }
     }
 
-    /// Single-quotes a string for embedding in a PowerShell command (doubles
-    /// any embedded single quote). Used only for the self-elevation inner cmd.
     fn ps_quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', "''"))
     }
 
-    /// True when the process can render a UAC consent dialog, detected via the
-    /// `SESSIONNAME` env var (set for interactive sessions, absent for services).
     fn is_interactive_session() -> bool {
         std::env::var_os("SESSIONNAME").is_some()
     }

@@ -1,6 +1,3 @@
-//! LLM command surface: discovery probes and usage/cost aggregation.
-//! Holds shared helpers and re-exports the submodules' Tauri commands.
-
 pub(crate) mod discovery;
 pub(crate) mod usage;
 
@@ -16,12 +13,8 @@ pub(crate) use usage::{
     get_usage_for_response,
 };
 
-/// Production timeout for the HTTP probe. A model still loading times out and
-/// the UI falls back to free-text input.
 pub(crate) const DISCOVERY_TIMEOUT_SECS: u64 = 5;
 
-/// Builds an HTTP client with optional Bearer auth and custom default headers.
-/// Rejects `Authorization` in `custom_headers`.
 pub(crate) fn build_llm_probe_client_with_auth(
     bearer: Option<&str>,
     custom_headers: Option<&str>,
@@ -62,8 +55,6 @@ pub(crate) fn build_llm_probe_client_with_auth(
     crate::http_util::build_hardened_client(Some(headers))
 }
 
-/// Strips a leading `Bearer ` (case-insensitive) and trims whitespace.
-/// Returns `None` when the result is empty.
 pub(crate) fn strip_bearer_prefix(s: &str) -> Option<String> {
     let trimmed = s.trim();
     let stripped = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("Bearer ") {

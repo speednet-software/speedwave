@@ -12,8 +12,6 @@ const PROGRESS_EVENT: &str = "slack_oauth_progress";
 
 static FLOW_STATE: FlowRegistry = FlowRegistry::new(PROGRESS_EVENT);
 
-/// `authed_user` block of an `oauth.v2.access` user-scope exchange — the ONLY
-/// place the user token lives (a top-level `access_token` would be a bot token).
 #[derive(Deserialize)]
 struct SlackAuthedUser {
     #[serde(default)]
@@ -30,7 +28,6 @@ struct SlackAuthedUser {
     token_type: Option<String>,
 }
 
-/// Workspace identity, persisted into providerData for the UI.
 #[derive(Deserialize)]
 struct SlackTeam {
     #[serde(default)]
@@ -39,8 +36,6 @@ struct SlackTeam {
     name: Option<String>,
 }
 
-/// Slack token-endpoint envelope. Slack signals failure as HTTP 200 +
-/// `{ok:false, error}` — never trust the HTTP status alone.
 #[derive(Deserialize)]
 struct SlackTokenResponse {
     ok: bool,
@@ -52,7 +47,6 @@ struct SlackTokenResponse {
     team: Option<SlackTeam>,
 }
 
-/// Validated outcome of the exchange — everything persist needs.
 struct SlackUserToken {
     access_token: String,
     refresh_token: String,
@@ -64,11 +58,9 @@ struct SlackUserToken {
     authed_user_name: Option<String>,
 }
 
-/// Returned immediately when the flow starts; the outcome arrives via
-/// `slack_oauth_progress` events keyed on `request_id`.
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct SlackOAuthResult {
-    pub request_id: String,
+    request_id: String,
 }
 
 #[tauri::command]
@@ -201,7 +193,6 @@ pub fn cancel_slack_oauth() {
 
 const FEATURE_REFUSAL_CODES: &[&str] = &["invalid_scope", "unapproved_scope", "access_denied"];
 
-/// How a sign-in attempt ended; only `Done` has written anything.
 #[derive(Debug, PartialEq)]
 enum FlowEnd {
     Cancelled,
@@ -216,8 +207,6 @@ struct ExchangeRequest<'a> {
     verifier: &'a str,
 }
 
-/// Runs everything after the browser callback: exchange the code, then persist. Nothing is written
-/// unless both succeed, so a refused, cancelled or timed-out sign-in keeps the previous grant.
 async fn complete_flow(
     data_dir: &Path,
     project: &str,
@@ -257,8 +246,6 @@ async fn complete_flow(
     }
 }
 
-/// Wording for a callback failure. When the sign-in requested features, a refusal or timeout names
-/// them; otherwise the consent-screen dead end is explained.
 fn callback_failure_message(failure: &CallbackFailure, features: &[&SlackFeature]) -> String {
     let refused = match failure {
         CallbackFailure::TimedOut => true,
@@ -282,8 +269,6 @@ fn callback_failure_message(failure: &CallbackFailure, features: &[&SlackFeature
 const ACCESS_DENIED_MESSAGE: &str = "Slack authorization was declined. If your workspace requires \
      app approval, ask a workspace admin to approve Speedwave and try again.";
 
-/// Wording for a token-exchange failure, which reaches us as text only: the Slack error code is
-/// looked up in it when the sign-in requested features.
 fn exchange_failure_message(raw: &str, features: &[&SlackFeature]) -> String {
     let refused = FEATURE_REFUSAL_CODES.iter().any(|code| raw.contains(code));
     if refused && !features.is_empty() {
@@ -292,7 +277,6 @@ fn exchange_failure_message(raw: &str, features: &[&SlackFeature]) -> String {
     raw.to_string()
 }
 
-/// `users.info` profile — only the display fields we persist for the UI.
 #[derive(Deserialize)]
 struct SlackUserInfoProfile {
     #[serde(default)]
@@ -316,7 +300,6 @@ struct SlackUserInfoResponse {
     user: Option<SlackUserInfoUser>,
 }
 
-/// Best human-readable name from a users.info payload (display > real).
 fn pick_display_name(user: SlackUserInfoUser) -> Option<String> {
     let from_profile = user.profile.and_then(|p| {
         p.display_name
@@ -326,8 +309,6 @@ fn pick_display_name(user: SlackUserInfoUser) -> Option<String> {
     from_profile.or(user.real_name.filter(|s| !s.is_empty()))
 }
 
-/// Best-effort display-name lookup via `users.info`; returns None on any
-/// failure. `users_info_url` is derived from the token URL.
 async fn fetch_slack_display_name(
     users_info_url: &str,
     access_token: &str,
@@ -352,8 +333,6 @@ async fn fetch_slack_display_name(
     body.user.and_then(pick_display_name)
 }
 
-/// `users.info` endpoint derived from the token URL (`…/oauth.v2.access` →
-/// `…/users.info`) — keeps a single SSOT for the Slack API base.
 fn users_info_url_from(token_url: &str) -> String {
     match token_url.rsplit_once('/') {
         Some((base, _)) => format!("{base}/users.info"),
@@ -361,8 +340,6 @@ fn users_info_url_from(token_url: &str) -> String {
     }
 }
 
-/// Exchanges the authorization code for a user token at `oauth.v2.access`.
-/// PKCE public client: `code_verifier` + `client_id`, never a client_secret.
 async fn exchange_slack_code(
     token_url: &str,
     code: &str,
@@ -501,8 +478,6 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// One-shot stub token endpoint: replies `status` + JSON `body`, returns the raw request.
-    /// Second occurrence of this helper (first: plugin_oauth_cmd) — extract on the third.
     async fn stub_token_endpoint(
         status: u16,
         body: &'static str,

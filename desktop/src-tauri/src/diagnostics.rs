@@ -1,26 +1,15 @@
-/// Inputs for building a diagnostics ZIP — extracted for testability.
 pub(crate) struct DiagnosticsInput {
-    /// Directory containing `.log` files (app logs).
-    pub log_dir: Option<std::path::PathBuf>,
-    /// Path to the Lima VM serial log (macOS only).
-    pub serial_log: Option<std::path::PathBuf>,
-    /// Container logs as a raw string (already fetched from runtime).
-    pub container_logs: Option<String>,
-    /// Path to the mcp-os dedicated log file.
-    pub mcp_os_log: Option<std::path::PathBuf>,
-    /// Path to the project's `compose.yml`.
-    pub compose_path: Option<std::path::PathBuf>,
-    /// Path to the Claude session log file.
-    pub claude_session_log: Option<std::path::PathBuf>,
-    pub cli_log: Option<std::path::PathBuf>,
-    /// Path to the container entrypoint's startup diagnostics log.
-    pub entrypoint_log: Option<std::path::PathBuf>,
-    /// Path to the proxy's usage JSONL (ZIP-only; not shown in `/logs`).
-    pub proxy_usage_log: Option<std::path::PathBuf>,
+    log_dir: Option<std::path::PathBuf>,
+    serial_log: Option<std::path::PathBuf>,
+    container_logs: Option<String>,
+    mcp_os_log: Option<std::path::PathBuf>,
+    compose_path: Option<std::path::PathBuf>,
+    claude_session_log: Option<std::path::PathBuf>,
+    cli_log: Option<std::path::PathBuf>,
+    entrypoint_log: Option<std::path::PathBuf>,
+    proxy_usage_log: Option<std::path::PathBuf>,
 }
 
-/// Writes one ZIP entry; content always passes through `log_sanitizer::sanitize()` first
-/// (`system-info.txt` is written separately, unsanitized — see its own call site).
 fn write_sanitized_entry(
     zip: &mut zip::ZipWriter<std::fs::File>,
     options: zip::write::SimpleFileOptions,
@@ -165,8 +154,6 @@ pub(crate) fn build_diagnostics_zip(
     Ok(())
 }
 
-/// Collects app logs, container logs, compose config, and system info of `window` into a
-/// sanitized ZIP archive for support diagnostics.
 #[tauri::command]
 pub(crate) async fn export_diagnostics(project: String, window: String) -> Result<String, String> {
     super::check_project(&project)?;
@@ -229,8 +216,6 @@ mod tests {
         assert!(result.is_err(), "path traversal should be rejected");
     }
 
-    /// Regression: paths must come from the DIAGNOSTIC_SOURCES registry, never
-    /// a hand-rolled `projects/<project>/` path that silently bundled nothing.
     #[test]
     fn export_diagnostics_resolves_paths_via_registry() {
         let src = include_str!("diagnostics.rs");
@@ -265,7 +250,6 @@ mod tests {
         build_diagnostics_zip(zip_path, input, "7d", now())
     }
 
-    /// Helper: read a ZIP entry as a UTF-8 string.
     fn read_zip_entry(zip_path: &std::path::Path, entry_name: &str) -> Option<String> {
         let file = std::fs::File::open(zip_path).ok()?;
         let mut archive = zip::ZipArchive::new(file).ok()?;
@@ -275,7 +259,6 @@ mod tests {
         Some(buf)
     }
 
-    /// Helper: list all entry names in a ZIP.
     fn zip_entry_names(zip_path: &std::path::Path) -> Vec<String> {
         let file = std::fs::File::open(zip_path).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
@@ -1025,8 +1008,6 @@ mod tests {
         );
     }
 
-    /// Matrix guard: a secret planted in EVERY textual source must be redacted
-    /// in EVERY ZIP entry — not just the few cases the per-source tests check.
     #[test]
     fn diagnostics_zip_all_sources_redact_secrets() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1087,8 +1068,6 @@ mod tests {
         }
     }
 
-    /// An unreadable source must leave a visible `.unavailable.txt` placeholder
-    /// instead of silently vanishing; readable sources next to it are unaffected.
     #[test]
     fn diagnostics_zip_records_placeholder_for_unreadable_source() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1144,8 +1123,6 @@ mod tests {
         );
     }
 
-    /// Placeholder contract for the proxy usage-log source, mirroring the other
-    /// single-file sources.
     #[test]
     fn diagnostics_zip_proxy_usage_records_placeholder_when_unreadable() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1183,7 +1160,6 @@ mod tests {
         );
     }
 
-    /// A missing source stays absent: no entry AND no placeholder.
     #[test]
     fn diagnostics_zip_missing_source_leaves_no_placeholder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1208,8 +1184,6 @@ mod tests {
         );
     }
 
-    /// The failure reason embeds the source path; it must pass the sanitizer
-    /// before landing in the placeholder entry.
     #[test]
     fn diagnostics_zip_placeholder_reason_is_sanitized() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1236,8 +1210,6 @@ mod tests {
         );
     }
 
-    /// Parity: every ZIP entry must trace to a registry `zip_entry`. A stray
-    /// hand-rolled `zip.start_file(...)` outside the registry would fail here.
     #[test]
     fn every_zip_entry_traces_to_source() {
         use speedwave_runtime::api::diagnostic_sources::DIAGNOSTIC_SOURCES;

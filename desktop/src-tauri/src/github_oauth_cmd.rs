@@ -38,8 +38,6 @@ struct GhTokenErrorResponse {
 
 static FLOW_STATE: FlowRegistry = FlowRegistry::new(PROGRESS_EVENT);
 
-/// Classifies a GitHub token-poll body into a [`PollAction`], or `Ok(())` on an access token.
-/// `None` = keep polling (`authorization_pending`/`slow_down`). Pure — caller drives effects.
 fn classify_github_response(status: u16, bytes: &[u8]) -> Result<(), oauth_flow::PollAction> {
     use oauth_flow::PollAction;
     if serde_json::from_slice::<GhTokenResponse>(bytes).is_ok() {
@@ -86,8 +84,6 @@ fn map_github_error(code: &str) -> Option<&'static str> {
     }
 }
 
-/// GitHub-specific device-code polling behaviour. Drives the shared
-/// `run_device_code_poll` loop in `oauth_flow`.
 struct GithubProvider {
     project: String,
     device_code: String,

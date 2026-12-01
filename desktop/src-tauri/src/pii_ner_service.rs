@@ -1,6 +1,3 @@
-//! In-process HTTP service exposing the PII NER detector to the proxy (ADR-096): binds the
-//! host address, writes the `pii-ner` lock the compose renderer reads, answers `POST /v1/detect`.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
@@ -27,13 +24,11 @@ const MAX_QUEUED_REQUESTS: usize = 32;
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
 const RETRY_AFTER_SECS: &str = "5";
 
-/// Seam over the model so the handler and lifecycle are testable without weights.
 trait SpanDetector: Send + Sync {
     fn detect_batch(&self, texts: &[&str]) -> Result<Vec<Vec<Span>>, String>;
     fn description(&self) -> String;
 }
 
-/// Where the model is in its lifetime; the endpoint answers 503 until `Ready`.
 enum DetectorState {
     Loading,
     Ready(Arc<dyn SpanDetector>),
@@ -87,10 +82,8 @@ struct DetectResponse {
     spans: Vec<Vec<Span>>,
 }
 
-/// Loader used in production: bundled artifact, GPU when the transcription probe saw one.
 type Loader = Box<dyn FnOnce() -> Result<Arc<dyn SpanDetector>, String> + Send>;
 
-/// Running service: listener thread, lock watchdog and the model loading in the background.
 pub(crate) struct PiiNerService {
     port: u16,
     lock_path: PathBuf,
@@ -117,8 +110,6 @@ pub(crate) fn set_global_pii_ner(handle: SharedPiiNer) {
     let _ = GLOBAL_PII_NER.set(handle);
 }
 
-/// Starts the detector when the active project wants it; never stops it. Call before
-/// rendering a compose so the proxy picks the live port up.
 pub(crate) fn start_if_active_wants() {
     apply_for_active_project(Transition::StartIfWanted);
 }
@@ -127,12 +118,10 @@ pub(crate) fn stop_unless_active_wants() {
     apply_for_active_project(Transition::StopUnlessWanted);
 }
 
-/// Starts or stops the detector to match the active project, outside a project switch.
 pub(crate) fn sync_with_active_project() {
     apply_for_active_project(Transition::Sync);
 }
 
-/// Stops the detector regardless of the active project.
 pub(crate) fn stop_service() {
     apply_to_global(false, Transition::StopUnlessWanted);
 }
@@ -201,7 +190,6 @@ fn apply_state(
 }
 
 impl PiiNerService {
-    /// Binds, writes the lock, starts serving 503 and loads the model on a helper thread.
     fn start(data_dir: &Path, loader: Loader) -> anyhow::Result<Self> {
         crate::firewall::ensure_firewall_rule();
         let lock_path = data_dir.join(consts::PII_NER_LOCK_FILE);
@@ -328,7 +316,6 @@ impl PiiNerService {
         self.port
     }
 
-    /// Stops serving, tears the relay down and removes the lock; idempotent.
     pub(crate) fn stop(&mut self) -> anyhow::Result<()> {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());

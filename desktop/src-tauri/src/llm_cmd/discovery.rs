@@ -142,16 +142,16 @@ pub(crate) trait ProbeTransport: Send + Sync {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProbeResponse {
-    pub status: u16,
-    pub content_type: Option<String>,
-    pub body: Vec<u8>,
+    status: u16,
+    content_type: Option<String>,
+    body: Vec<u8>,
 }
 
 impl ProbeResponse {
-    pub fn is_success(&self) -> bool {
+    fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
-    pub fn is_redirect(&self) -> bool {
+    fn is_redirect(&self) -> bool {
         (300..400).contains(&self.status)
     }
 }
@@ -162,7 +162,7 @@ pub(crate) struct HostProbe {
 }
 
 impl HostProbe {
-    pub fn new(client: reqwest::Client, timeout: Duration) -> Self {
+    pub(crate) fn new(client: reqwest::Client, timeout: Duration) -> Self {
         Self { client, timeout }
     }
 }
@@ -235,7 +235,11 @@ pub(crate) struct VmProbe {
 }
 
 impl VmProbe {
-    pub fn new(bearer: Option<String>, custom_headers: Option<String>, timeout: Duration) -> Self {
+    pub(crate) fn new(
+        bearer: Option<String>,
+        custom_headers: Option<String>,
+        timeout: Duration,
+    ) -> Self {
         Self {
             bearer,
             custom_headers,
@@ -739,8 +743,6 @@ fn credential_project(args: &DiscoverLlmModelsArgs, active: Option<String>) -> O
     args.project.clone().or(active)
 }
 
-/// Discovers over the VM transport; when that fails, logs the VM error with its cause at info
-/// (expected for a server on the host's loopback) and retries over the host transport.
 async fn discover_via_vm_then_host<H: ProbeTransport>(
     provider: &str,
     base_url: &str,

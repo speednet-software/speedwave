@@ -1,5 +1,3 @@
-//! Generic host-side WebSocket bridge. See ADR-063.
-
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream as StdTcpStream};
@@ -24,58 +22,39 @@ use speedwave_fs::{
 };
 use speedwave_runtime::api::consts;
 
-/// How clients authenticate the WebSocket upgrade request.
 #[derive(Clone, Debug)]
 pub enum AuthScheme {
-    /// Token in a request header. Used by Node.js/Rust workers that can set
-    /// arbitrary headers on the WebSocket upgrade.
     Header(&'static str),
-    /// Token in the URL query string (`?<name>=<token>`). For browser clients; risk in ADR-063.
     QueryParam(&'static str),
 }
 
-/// Which auth scheme matched. See ADR-063.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthMatch {
     Header(&'static str),
     QueryParam(&'static str),
 }
 
-/// CSRF / Origin policy. See ADR-063.
 #[derive(Clone, Debug)]
 pub enum OriginPolicy {
-    /// Reject any request carrying `Origin`. Used by IDE Bridge.
     RejectIfPresent,
-    /// Accept `Origin` iff auth was `QueryParam`. Used by browser-based plugin UIs that
-    /// always set `Origin` and cannot set custom headers on the WebSocket upgrade.
     AcceptIfAuthIsQueryParam,
 }
 
-/// Sec-WebSocket-Protocol echo policy. Empty list = ignore.
 #[derive(Clone, Debug)]
 pub struct SubprotocolPolicy {
     pub accepted: &'static [&'static str],
 }
 
-/// Pairing-mode config. See ADR-063.
 #[derive(Clone, Debug)]
 pub struct PairingConfig {
-    /// Role → auth scheme. Bridge pairs different roles only.
     pub roles: HashMap<&'static str, AuthScheme>,
-    /// What to do when a second pending connection arrives for the same role.
     pub on_role_collision: RoleCollisionPolicy,
-    /// Pending-slot timeout; `None` = no timeout.
     pub pending_slot_timeout: Option<Duration>,
 }
 
-/// What to do when a connection arrives for a role that already has a
-/// pending slot. See ADR-063.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoleCollisionPolicy {
-    /// Pre-handshake HTTP 409 — reject the new connection. Selected when a plugin manifest
-    /// sets `host_bridge.collision: reject` (`plugin_host_bridge::translate_collision_policy`).
     Reject,
-    /// Drop the older pending stream, accept the new one.
     EvictOlder,
 }
 
@@ -88,8 +67,6 @@ pub enum ConnectionMode {
 pub type LockBodyBuilder =
     Arc<dyn Fn(LockBodyContext<'_>) -> serde_json::Value + Send + Sync + 'static>;
 
-/// Context passed to the lock-body builder when writing the lock file — embeds the assigned
-/// port and token into the JSON payload without capturing them via closure state.
 pub struct LockBodyContext<'a> {
     pub port: u16,
     pub auth_token: &'a str,
@@ -98,8 +75,6 @@ pub struct LockBodyContext<'a> {
 pub struct HostBridgeConfig {
     pub name: String,
     pub mode: ConnectionMode,
-    /// `Some` for `Endpoint` mode; `None` for `Pairing` (roles carry
-    /// the schemes). Validated in `build()`.
     pub auth: Option<AuthScheme>,
     pub origin_policy: OriginPolicy,
     pub subprotocol: SubprotocolPolicy,
@@ -107,8 +82,6 @@ pub struct HostBridgeConfig {
     pub lock_body: LockBodyBuilder,
     pub watchdog_interval: Duration,
     pub stale_probe_timeout: Duration,
-    /// Name the lock file with the container-facing (relay) port instead of the raw bind
-    /// port — only for locks READ BY THE CONTAINER (the IDE bridge). ADR-080.
     pub container_facing_lock: bool,
 }
 
@@ -170,7 +143,6 @@ impl HostBridgeConfigBuilder {
         self
     }
 
-    /// See [`HostBridgeConfig::container_facing_lock`]. Set only for the IDE bridge.
     pub fn container_facing_lock(mut self, v: bool) -> Self {
         self.container_facing_lock = v;
         self
@@ -258,11 +230,9 @@ pub type ConnectionHandler = Arc<
         + 'static,
 >;
 
-/// Handler-side request context. The IDE Bridge handler reads `bridge_name` and `peer_addr`.
 pub struct ConnectionContext {
     pub bridge_name: String,
     pub peer_addr: SocketAddr,
-    /// `_`-prefixed: public API for handlers, no in-tree consumer reads them yet.
     pub _path: String,
     pub _query: Option<String>,
     pub _selected_subprotocol: Option<String>,
@@ -272,7 +242,6 @@ pub struct ConnectionContext {
 
 pub type PairingEventCallback = Arc<dyn Fn(PairingEvent) + Send + Sync + 'static>;
 
-/// Event surface for Pairing-mode bridges. `_`-prefixed fields have no in-tree consumer yet.
 #[derive(Clone, Debug)]
 pub enum PairingEvent {
     SlotOccupied {
@@ -311,15 +280,11 @@ impl AuthState {
         constant_time_eq(provided, &self.token)
     }
 
-    /// Token accessor. Production reads it indirectly via `HostBridge::auth_token()`, the single
-    /// source for both the lock-file body and the watchdog rewrite path.
     pub(crate) fn token(&self) -> &str {
         &self.token
     }
 }
 
-/// Constant-time string comparison; resistant to timing side channels on
-/// the token-validation path.
 pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     let a = a.as_bytes();
     let b = b.as_bytes();
@@ -333,8 +298,6 @@ pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Ascii-only validation: `^[a-z][a-z0-9-]{0,32}$`. Hand-rolled to avoid
-/// pulling `regex` into the desktop crate just for one slug check.
 pub(crate) fn validate_bridge_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 33 {
         return false;
@@ -348,7 +311,6 @@ pub(crate) fn validate_bridge_name(name: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-/// Extract `?<name>=<value>` (RFC 3986: `+` is literal, no decoding).
 pub(crate) fn extract_query_param(query: &str, name: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some(eq) = pair.find('=') {
@@ -375,8 +337,6 @@ pub struct HostBridge {
     watchdog_thread: Option<JoinHandle<()>>,
 }
 
-/// Optional knobs for [`HostBridge::new_with_options`]: stable port and
-/// persistent auth token. Both `None`/`false` reproduce legacy behavior.
 #[derive(Default, Debug)]
 pub struct HostBridgeNewOptions {
     pub preferred_port: Option<u16>,
@@ -384,8 +344,6 @@ pub struct HostBridgeNewOptions {
 }
 
 impl HostBridge {
-    /// Bind a fresh 127.0.0.1 port, mint a UUID v4 token, and stash both for later. The lock
-    /// file is **not** written yet — callers can drop the bridge without leaving a stale lock.
     pub fn new(config: HostBridgeConfig) -> anyhow::Result<Self> {
         Self::new_with_options(config, HostBridgeNewOptions::default())
     }
@@ -432,8 +390,6 @@ impl HostBridge {
             .unwrap_or_default()
     }
 
-    /// Start the bridge in Endpoint mode. Bails if the config was built
-    /// for Pairing.
     pub fn start_endpoint(&mut self, handler: ConnectionHandler) -> anyhow::Result<()> {
         if !matches!(self.config.mode, ConnectionMode::Endpoint) {
             anyhow::bail!("start_endpoint() requires ConnectionMode::Endpoint");
@@ -441,8 +397,6 @@ impl HostBridge {
         self.start_inner(StartHandler::Endpoint(handler))
     }
 
-    /// Start the bridge in Pairing mode. Bails if the config was built
-    /// for Endpoint.
     pub fn start_pairing(&mut self, event_cb: Option<PairingEventCallback>) -> anyhow::Result<()> {
         if !matches!(self.config.mode, ConnectionMode::Pairing(_)) {
             anyhow::bail!("start_pairing() requires ConnectionMode::Pairing");
@@ -621,8 +575,6 @@ impl HostBridge {
     }
 }
 
-/// Builds the lock body via `body_cb` and writes it atomically — the one place the three
-/// lock writers (start, watchdog recreate, relocate) share, so the shape can't drift.
 fn write_lock_body(
     path: &Path,
     body_cb: &LockBodyBuilder,
@@ -636,14 +588,10 @@ fn write_lock_body(
     write_lock_file_atomic(path, &body)
 }
 
-/// Lock filename stem for a listener whose reader dials `name_port`. The one place the
-/// `<port>.lock` scheme lives — `cleanup_stale_lock_files` parses the inverse.
 fn lock_file_stem_name(name_port: u16) -> String {
     format!("{name_port}.lock")
 }
 
-/// Lock filename for a listener on `port`: container-facing locks carry the
-/// container-facing (relay) port, host-facing locks the raw bind port. ADR-080.
 fn lock_file_name(port: u16, container_facing: bool) -> String {
     let name_port = if container_facing {
         speedwave_runtime::api::compose::container_facing_port(port)
@@ -653,8 +601,6 @@ fn lock_file_name(port: u16, container_facing: bool) -> String {
     lock_file_stem_name(name_port)
 }
 
-/// Moves a container-facing lock when the addressing mode changed since it was written —
-/// Claude Code dials the FILENAME port; a stale name strands the IDE bridge. ADR-080.
 fn relocate_lock_on_addressing_change(
     lock_path: &Arc<Mutex<PathBuf>>,
     port: u16,
@@ -703,8 +649,6 @@ fn relocate_lock_on_addressing_change(
     );
 }
 
-/// Binds the listener on `compose::host_bind_address()`. Retries once on `EADDRNOTAVAIL`
-/// (typical after `wsl --shutdown` invalidated the cached adapter IP) after re-detecting.
 pub(crate) fn bind_with_retry(
     name: &str,
     preferred_port: Option<u16>,
@@ -783,8 +727,6 @@ impl std::fmt::Debug for HostBridge {
     }
 }
 
-/// `Clone` for the bridge config without callbacks — the accept loop only needs the static
-/// fields; the lock-body callback stays in `HostBridge` for the watchdog to re-use.
 impl HostBridgeConfig {
     fn clone_without_callbacks(&self) -> HostBridgeConfig {
         HostBridgeConfig {
@@ -1616,8 +1558,6 @@ mod tests {
         assert!(dbg.contains("REDACTED"));
     }
 
-    /// Reserve a free port. Caller drops the guard listener immediately
-    /// before binding the bridge to minimize the TOCTOU window.
     fn reserve_free_port() -> (std::net::TcpListener, u16) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
@@ -1954,7 +1894,6 @@ mod tests {
         (bridge, tmp)
     }
 
-    /// Build a tungstenite client request with optional header and query.
     fn make_client_request(
         port: u16,
         query: Option<&str>,
@@ -3079,8 +3018,6 @@ mod tests {
         );
     }
 
-    /// The relay lifecycle must ride the bridge lifecycle: ensure at start, periodic
-    /// watchdog re-ensure (a WSL distro restart wipes the relay), remove at stop (ADR-080).
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn relay_lifecycle_rides_bridge_start_watchdog_and_stop() {
@@ -3262,7 +3199,6 @@ mod tests {
         assert!(!raw.exists(), "stale raw-named lock removed");
     }
 
-    /// Verifies lock-file recreation logic; the timing path is covered by the smoke test.
     #[test]
     fn watchdog_recreates_lock_file_when_missing() {
         let dir = tempfile::tempdir().unwrap();

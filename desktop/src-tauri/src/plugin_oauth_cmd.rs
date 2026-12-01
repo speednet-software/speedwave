@@ -13,12 +13,10 @@ const PROGRESS_EVENT: &str = "plugin_oauth_progress";
 
 static FLOW_STATE: FlowRegistry = FlowRegistry::new(PROGRESS_EVENT);
 
-/// RFC 6749 §5.1 makes `expires_in` OPTIONAL; default to 1h when omitted.
 fn default_expires_in() -> u64 {
     3600
 }
 
-/// Token endpoint success payload (RFC 6749 §5.1).
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
@@ -30,18 +28,14 @@ struct TokenResponse {
     scope: Option<String>,
 }
 
-/// Token endpoint error payload (RFC 6749 §5.2). `error` only — description is
-/// not surfaced (may carry tenant/request detail).
 #[derive(Deserialize)]
 struct TokenErrorResponse {
     error: String,
 }
 
-/// Returned immediately when the flow starts; the outcome arrives via
-/// `plugin_oauth_progress` events keyed on `request_id`.
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct PluginOAuthResult {
-    pub request_id: String,
+    request_id: String,
 }
 
 #[tauri::command]
@@ -219,8 +213,6 @@ pub fn cancel_plugin_oauth() {
     FLOW_STATE.cancel();
 }
 
-/// Returns `(authorize_url, token_url)`: static manifest URLs, or per-instance ones resolved
-/// + SSRF-validated from the seed's base (ADR-069).
 fn resolve_endpoints(
     oauth: &PluginOAuthSpec,
     seed: &HashMap<String, String>,
@@ -236,8 +228,6 @@ fn resolve_endpoints(
     Ok((oauth.authorize_url.clone(), token_url))
 }
 
-/// Copies the per-instance base URL from the seed into the worker's `/tokens`
-/// mount so the worker can read its API base. The seed remains the SSOT.
 fn project_base_url_to_mount(
     data_dir: &std::path::Path,
     project: &str,
@@ -451,8 +441,6 @@ mod tests {
         assert_eq!(spec().grant_type, OAuthGrantType::AuthorizationCode);
     }
 
-    /// One-shot stub token endpoint: replies `status` + JSON `body`, returns
-    /// the raw request (headers + body) for assertions.
     async fn stub_token_endpoint(
         status: u16,
         body: &'static str,

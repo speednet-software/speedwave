@@ -1,8 +1,6 @@
 use crate::logging_cmd::desktop_log_dir;
 use crate::types::check_project;
 
-/// Read a log file, take the last `tail` lines, and sanitize secrets.
-/// Returns an empty string if the file does not exist.
 fn read_tail_sanitized(path: &std::path::Path, tail: usize) -> Result<String, String> {
     let content = match speedwave_fs::read_regular_file_no_follow(path)? {
         Some(c) => c,
@@ -50,8 +48,6 @@ fn read_tail_desktop_logs(dir: &std::path::Path, tail: usize) -> String {
     speedwave_runtime::api::log_sanitizer::sanitize(&combined[start..].join("\n"))
 }
 
-/// Returns true when the line already carries a `<source-token> | …` prefix
-/// that the frontend parser will recognise.
 fn has_source_prefix(line: &str) -> bool {
     let bytes = line.as_bytes();
     if bytes.is_empty() {
@@ -75,8 +71,6 @@ fn has_source_prefix(line: &str) -> bool {
     i < bytes.len() && bytes[i] == b'|'
 }
 
-/// Rewrites tauri-plugin-log's bracketed level (`[INFO]`) into the unbracketed form Angular's
-/// `LEVEL_RE` expects. Returns the line unchanged when it doesn't match the expected layout.
 fn rewrite_desktop_bracketed_level(line: &str) -> String {
     let Some(space_idx) = line.find(' ') else {
         return line.to_string();
@@ -100,8 +94,6 @@ fn rewrite_desktop_bracketed_level(line: &str) -> String {
     format!("{before} {level} {after}")
 }
 
-/// Reformats one log source to the frontend's `<source> | <rest>` contract: drops empty lines,
-/// strips compose lines' project prefix (if given), prefixes others, rewrites desktop-log level
 pub(crate) fn prefix_lines(source: &str, raw: &str, project: Option<&str>) -> String {
     let mut out = String::with_capacity(raw.len() + raw.lines().count() * (source.len() + 4));
     for line in raw.split('\n') {
@@ -138,25 +130,18 @@ pub(crate) fn prefix_lines(source: &str, raw: &str, project: Option<&str>) -> St
     out
 }
 
-/// Inputs to `merge_log_sources`. Held as owned strings so the merge function
-/// is pure (no IO) and testable without filesystem fixtures.
 pub(crate) struct LogSources {
-    pub compose: String,
-    pub desktop: String,
-    pub mcp_os: String,
-    pub claude: String,
-    pub cli: String,
-    /// Lima VM serial log (macOS only; empty elsewhere).
-    pub lima: String,
-    pub entrypoint: String,
-    /// PII audit JSONL written by the proxy's scanner (F4).
-    pub audit_proxy: String,
-    /// PII audit JSONL written by the hub's scanner (F3).
-    pub audit_hub: String,
+    compose: String,
+    desktop: String,
+    mcp_os: String,
+    claude: String,
+    cli: String,
+    lima: String,
+    entrypoint: String,
+    audit_proxy: String,
+    audit_hub: String,
 }
 
-/// Concatenates the per-source log buffers into one newline-separated string in deterministic
-/// source order. Chronological interleaving is the frontend's job (`sortLogLinesByTime`).
 pub(crate) fn merge_log_sources(sources: LogSources, project: &str) -> String {
     let compose = prefix_lines("compose", &sources.compose, Some(project));
     let desktop = prefix_lines("desktop", &sources.desktop, None);
@@ -173,16 +158,11 @@ pub(crate) fn merge_log_sources(sources: LogSources, project: &str) -> String {
     ))
 }
 
-/// Compose-logs fetch timeout; a busy container engine must not blank the
-/// file-based sources.
 const COMPOSE_LOGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Single-flight marker: a compose-logs fetch survives its timeout as a
-/// detached task; polls must not stack more nerdctl processes behind it.
 static COMPOSE_LOGS_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Synthetic `compose | …` WARN line shown while container logs are unreachable.
 fn compose_busy_marker() -> String {
     format!(
         "compose | {} WARN  container logs unavailable while the container engine is busy — retrying on the next refresh\n",
@@ -190,8 +170,6 @@ fn compose_busy_marker() -> String {
     )
 }
 
-/// Fetches compose logs with a timeout and single-flight guard; falls back to
-/// `compose_busy_marker()` instead of blocking the merged view.
 async fn fetch_compose_logs_bounded(project: String, tail: u32) -> String {
     use std::sync::atomic::Ordering;
     if COMPOSE_LOGS_IN_FLIGHT
@@ -816,8 +794,6 @@ mod tests {
         assert!(out.contains("***REDACTED"), "got: {out}");
     }
 
-    /// The marker must match the `<source> | <ISO> LEVEL msg` shape the
-    /// frontend's `parseLogLine` recognises.
     #[test]
     fn compose_busy_marker_has_parseable_shape() {
         let marker = compose_busy_marker();

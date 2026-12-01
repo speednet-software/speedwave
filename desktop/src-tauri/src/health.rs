@@ -64,8 +64,6 @@ pub struct IdeBridgeHealth {
     pub port: Option<u16>,
     pub ws_url: Option<String>,
     pub detected_ides: Vec<DetectedIde>,
-    /// SSOT for "is an IDE actively connected"; `None` when no IDE is selected, it's no longer
-    /// detected, or config load failed. Prefer `selected_ide.{port, ws_url}` over top-level.
     pub selected_ide: Option<DetectedIde>,
 }
 
@@ -90,10 +88,8 @@ impl HealthReport {
     }
 }
 
-/// Timeout for IDE TCP port probe during polling cycles.
 pub(crate) const IDE_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Check if an IDE lock file represents a live IDE by verifying PID liveness and TCP port reachability.
 pub(crate) fn is_ide_lock_alive(lock_path: &std::path::Path) -> bool {
     let contents = match std::fs::read_to_string(lock_path) {
         Ok(c) => c,
@@ -124,7 +120,6 @@ pub(crate) fn is_ide_lock_alive(lock_path: &std::path::Path) -> bool {
     is_lock_entry_alive(pid, port)
 }
 
-/// Core liveness check: PID alive + TCP port reachable. No file I/O.
 fn is_lock_entry_alive(pid: u32, port: u16) -> bool {
     speedwave_runtime::api::host_mcp_process::is_pid_alive(pid) && {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -146,8 +141,6 @@ impl HealthMonitor {
     }
 }
 
-/// Parses compose ps JSON entries into `ContainerHealth` structs; handles field name differences
-/// across nerdctl versions: `Name`/`name`, `State`/`Status`/`state`/`status`.
 fn parse_container_entries(entries: &[serde_json::Value], project: &str) -> Vec<ContainerHealth> {
     entries
         .iter()
@@ -225,8 +218,6 @@ impl HealthMonitor {
     }
 }
 
-/// Pairs the detected-IDE list with the selected IDE, assembling the `IdeBridgeHealth` payload;
-/// `selected_ide` is `Some` only when the selected entry is also currently detected.
 pub(crate) fn build_ide_bridge_health(
     detected_ides: Vec<DetectedIde>,
     selected: Option<&speedwave_runtime::api::config::SelectedIde>,
@@ -250,15 +241,11 @@ pub(crate) fn build_ide_bridge_health(
     }
 }
 
-/// Scans ~/.claude/ide/*.lock, filters live processes, skips our own PID.
-/// Returns all external IDEs visible to Speedwave.
 pub fn list_available_ides() -> Vec<DetectedIde> {
     let lock_dir = dirs::home_dir().map(|h| h.join(".claude").join("ide"));
     lock_dir.map(|d| list_ides_in_dir(&d)).unwrap_or_default()
 }
 
-/// True if `~/.claude/ide/<port>.lock` exists and points at a live (PID + TCP) IDE instance.
-/// Probes the single lock file for `port` rather than scanning the whole directory.
 pub fn is_ide_port_alive(port: u16) -> bool {
     let Some(home) = dirs::home_dir() else {
         return false;
@@ -270,8 +257,6 @@ pub fn is_ide_port_alive(port: u16) -> bool {
     is_ide_lock_alive(&lock_path)
 }
 
-/// Scans `lock_dir/*.lock` for IDE lock files with live PIDs and listening ports. Deduplicates
-/// by `(pid, ide_name)` keeping the most recent mtime, so multiple windows collapse to one.
 fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
     let Ok(entries) = std::fs::read_dir(lock_dir) else {
         return Vec::new();
@@ -449,8 +434,6 @@ mod tests {
         port
     }
 
-    /// Returns a PID that is alive and different from `std::process::id()`.
-    /// Unix: parent PID. Windows: spawns a long-running ping.
     #[cfg_attr(
         windows,
         expect(
