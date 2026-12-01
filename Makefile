@@ -776,6 +776,7 @@ check-e2e-types: $(E2E_NPM_INSTALL)
 
 check-unused: check-tauri-commands check-e2e-types $(ROOT_NPM_INSTALL) $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
 	$(NPX) knip --production
+	$(NPX) knip --dependencies --no-config-hints
 	scripts/install-cargo-shear.sh
 	cargo shear --deny-warnings --locked
 	cargo shear --deny-warnings --locked desktop/src-tauri

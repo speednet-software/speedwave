@@ -1,6 +1,9 @@
 {
   "workspaces": {
-    ".": {},
+    ".": {
+      // fałszywy alarm: the Makefile runs prettier through npx, which Knip does not read
+      "ignoreDependencies": ["prettier"],
+    },
     "mcp-servers": {
       // fałszywy alarm: ESLint loads eslint.config.js, no code imports it
       "ignore": ["eslint.config.js"],
@@ -9,12 +12,26 @@
       "project": ["**/*.ts!", "!src/app/testing/**", "!**/test-helpers.ts", "!**/test-setup.ts"],
       // fałszywy alarm: production mode drops devDependencies, where @angular/cli provides ng
       "ignoreBinaries": ["ng"],
+      // fałszywy alarm: the Makefile runs tauri through npx --prefix, which Knip does not read
+      "ignoreDependencies": ["@tauri-apps/cli"],
     },
     "desktop/e2e": {
       "entry": ["specs/**/*.spec.ts!", "wdio.conf.ts!"],
     },
     "mcp-servers/*": {
       "project": ["**/*.ts!", "!**/test-helpers.ts", "!**/*-test-helpers.ts", "!**/test-setup.ts"],
+      // fałszywy alarm: mcp-servers/eslint.config.js imports the ESLint stack, but the file sits outside the package workspaces
+      "ignoreDependencies": [
+        "@eslint/js",
+        "eslint-config-prettier",
+        "eslint-plugin-jsdoc",
+        "eslint-plugin-prettier",
+        "globals",
+        "prettier",
+        "typescript-eslint",
+      ],
+      // fałszywy alarm: the dev and lint scripts run ts-node and eslint, which npm workspaces hoist from the hub and the other packages
+      "ignoreBinaries": ["eslint", "ts-node"],
     },
     "mcp-servers/playwright": {
       // fałszywy alarm: Containerfile runs the @playwright/mcp binary, no TypeScript imports it
