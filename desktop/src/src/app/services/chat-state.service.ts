@@ -792,22 +792,7 @@ export class ChatStateService {
     try {
       this.unlisten = await this.tauri.listen<TabStreamChunk>('chat_stream', (event) => {
         const chunk = event.payload;
-        const store = this._tabs().get(chunk.tab_id);
-        if (!store || store.sessionStartInFlightFromState()) return;
-        if (
-          chunk.chunk_type === 'SystemInit' ||
-          chunk.chunk_type === 'RateLimit' ||
-          chunk.chunk_type === 'QueueDrained' ||
-          chunk.chunk_type === 'TurnStarted' ||
-          chunk.chunk_type === 'SubagentActivity' ||
-          chunk.chunk_type === 'TaskStatus' ||
-          chunk.chunk_type === 'WorkflowProgress'
-        ) {
-          store.handleStreamChunk(chunk);
-          return;
-        }
-        if (!store.isStreaming) return;
-        store.handleStreamChunk(chunk);
+        this._tabs().get(chunk.tab_id)?.receiveChunk(chunk);
       });
     } catch (err) {
       if (this.tauri.isRunningInTauri()) {
