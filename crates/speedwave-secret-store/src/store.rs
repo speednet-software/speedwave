@@ -12,7 +12,6 @@ use super::layout::{self, LOCK_SUFFIX};
 use super::name::{SecretName, ENCRYPTED_SUFFIX};
 
 pub(super) const SECRETS_DIR: &str = "secrets";
-/// File name of the install key under the data directory.
 pub(super) const KEY_FILE: &str = "secret-store.key";
 
 /// Encrypted secret files of every project, sealed under one install key.
@@ -210,7 +209,7 @@ impl SecretStore {
         self.path_of(name).is_file()
     }
 
-    /// Sealed contents of one secret file for change detection.
+    /// Sealed contents of one secret file.
     pub fn sealed_bytes(&self, name: &SecretName) -> Result<Option<Vec<u8>>, SecretStoreError> {
         match std::fs::read(self.path_of(name)) {
             Ok(bytes) => Ok(Some(bytes)),

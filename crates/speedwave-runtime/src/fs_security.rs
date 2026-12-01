@@ -1,4 +1,4 @@
-//! Fixes data dir permissions before `SecurityCheck::run()`.
+//! Fixes data dir permissions.
 
 use crate::consts;
 
