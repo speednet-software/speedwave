@@ -190,11 +190,6 @@ impl NerClient {
         Self::build(cfg)
     }
 
-    #[cfg(test)]
-    pub fn for_test(cfg: NerConfig) -> Self {
-        Self::build(cfg).unwrap_or_else(|e| panic!("test client: {e}"))
-    }
-
     fn build(cfg: NerConfig) -> Result<Self, String> {
         let client = build_client(Duration::from_millis(cfg.timeout_ms.max(1)))?;
         Ok(Self {
@@ -407,6 +402,17 @@ fn error_chain(error: &reqwest::Error) -> String {
         source = cause.source();
     }
     parts.join(": ")
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    impl NerClient {
+        pub(crate) fn for_test(cfg: NerConfig) -> Self {
+            Self::build(cfg).unwrap_or_else(|e| panic!("test client: {e}"))
+        }
+    }
 }
 
 #[cfg(test)]
