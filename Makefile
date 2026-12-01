@@ -754,7 +754,8 @@ check-angular-lint: $(ANGULAR_NPM_INSTALL)
 	cd desktop/src && $(NPX) eslint 'src/**/*.ts'
 	@echo "✅ Angular ESLint passed"
 
-check-unused:
+check-unused: $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
+	$(NPX) knip --production
 
 check-unused-swift:
 
