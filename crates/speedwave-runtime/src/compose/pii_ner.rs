@@ -171,7 +171,7 @@ pub fn ner_url_state(compose_yaml: &str, live_port: Option<u16>) -> RenderedUrlS
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
+pub(super) mod test_support {
     use super::*;
 
     impl LiveNerService {

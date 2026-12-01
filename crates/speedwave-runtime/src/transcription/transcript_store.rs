@@ -1075,7 +1075,7 @@ fn restrict_dir_perms(dir: &Path) {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
+pub(super) mod test_support {
     use super::*;
 
     impl TranscriptStore {

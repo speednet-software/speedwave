@@ -449,7 +449,7 @@ fn speaker_turn(t0: i64, t1: i64, speaker: c_int) -> Result<SpeakerTurn, Diarize
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
+pub(super) mod test_support {
     use super::*;
 
     pub(in crate::transcription) struct MockDiarizer {

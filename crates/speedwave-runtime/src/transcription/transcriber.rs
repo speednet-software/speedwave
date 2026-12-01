@@ -560,7 +560,7 @@ pub(crate) unsafe extern "C" fn abort_when_cancelled(data: *mut std::ffi::c_void
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
+pub(super) mod test_support {
     use super::*;
 
     pub(in crate::transcription) struct MockTranscriber {

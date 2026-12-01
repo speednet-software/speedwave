@@ -442,7 +442,7 @@ pub(super) fn service_env_value(
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
+pub(super) mod test_support {
     use super::*;
 
     pub(crate) fn read_lock_port(

@@ -363,6 +363,11 @@ fn check_nested_virt() -> Vec<String> {
 pub(crate) mod test_support {
     use super::*;
 
+    thread_local! {
+        static PINNED_PREREQS: std::cell::RefCell<Vec<PrereqViolation>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     pub(crate) struct PinnedPrereqs;
 
     impl PinnedPrereqs {
@@ -380,11 +385,6 @@ pub(crate) mod test_support {
 
     pub(super) fn pinned_prereqs() -> Vec<PrereqViolation> {
         PINNED_PREREQS.with(|p| p.borrow().clone())
-    }
-
-    thread_local! {
-        static PINNED_PREREQS: std::cell::RefCell<Vec<PrereqViolation>> =
-            const { std::cell::RefCell::new(Vec::new()) };
     }
 }
 

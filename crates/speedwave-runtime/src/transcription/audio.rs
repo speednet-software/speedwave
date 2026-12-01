@@ -617,7 +617,7 @@ fn resample_linear(src: &[f32], from: u32, to: u32) -> Vec<f32> {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
+pub(super) mod test_support {
     use super::*;
 
     impl FileAudioCapture {
