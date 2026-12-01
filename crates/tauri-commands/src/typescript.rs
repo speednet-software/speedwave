@@ -9,6 +9,8 @@ interface CommandOptions {
   headers: Headers | Record<string, string>;
 }
 
+type CommandRest = [args?: CommandArgs, options?: CommandOptions];
+
 interface TauriInvoker {
   invoke<T = unknown>(cmd: string, args?: CommandArgs, options?: CommandOptions): Promise<T>;
 }
@@ -41,7 +43,7 @@ pub(crate) fn render(commands: &[Command]) -> Result<String, String> {
             out.push_str("/** @internal */\n");
         }
         out.push_str(&format!(
-            "export function {function}<T = unknown>(\n  tauri: TauriInvoker,\n  args?: CommandArgs,\n  options?: CommandOptions\n): Promise<T> {{\n  return tauri.invoke<T>('{}', args, options);\n}}\n",
+            "export function {function}<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {{\n  return tauri.invoke<T>('{}', ...rest);\n}}\n",
             command.name
         ));
     }
@@ -77,7 +79,7 @@ mod tests {
         let out = render(&[command("get_health", false), command("e2e_probe", true)])?;
         assert!(out.contains("export type CommandName =\n  | 'get_health'\n  | 'e2e_probe'\n;"));
         assert!(out.contains("export function getHealth<T = unknown>("));
-        assert!(out.contains("return tauri.invoke<T>('get_health', args, options);"));
+        assert!(out.contains("return tauri.invoke<T>('get_health', ...rest);"));
         Ok(())
     }
 
