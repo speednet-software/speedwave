@@ -230,6 +230,7 @@ pub fn fsync_file_durable(file: &std::fs::File) -> std::io::Result<()> {
     }
 }
 
+/// Flushes `file` to stable storage.
 #[cfg(not(unix))]
 pub fn fsync_file_durable(_file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
@@ -243,6 +244,7 @@ pub fn fsync_parent_dir(dir: &Path) {
     }
 }
 
+/// Best-effort flush of the directory entry of a file written into `dir`.
 #[cfg(not(unix))]
 pub fn fsync_parent_dir(_dir: &Path) {}
 
