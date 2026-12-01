@@ -1,15 +1,15 @@
-//! Fixes data dir permissions.
+//! Fixes the permissions of Speedwave's own data dir roots.
 
 use crate::consts;
 
-/// Fixes the permissions of the data directory.
+/// Fixes the permissions of Speedwave's own data dir roots.
 pub fn ensure_data_dir_permissions() -> anyhow::Result<()> {
     ensure_data_dir_permissions_in(consts::data_dir())
 }
 
 #[cfg(unix)]
 pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyhow::Result<()> {
-    use speedwave_fs::tree::{ensure_tree, TreeReport};
+    use speedwave_fs::tree::{ensure_tree, TreePolicy};
     use std::os::unix::fs::MetadataExt;
 
     let owner_uid = match std::fs::metadata(data_dir) {
@@ -23,22 +23,23 @@ pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyh
             return Ok(());
         }
     };
-    let policy = owner_only_policy(owner_uid);
+    let policy = TreePolicy::owner_only(owner_uid);
 
-    let mut report = TreeReport::default();
+    let mut fixed = 0;
+    let mut unfixable: Vec<String> = Vec::new();
     for root in protected_roots(data_dir) {
         let part = ensure_tree(&root, &policy)?;
-        report.fixed.extend(part.fixed);
-        report.unfixable.extend(part.unfixable);
+        fixed += part.fixed.len();
+        unfixable.extend(part.unfixable.iter().map(|p| p.display().to_string()));
     }
     let store = speedwave_secret_store::ensure_store_permissions(data_dir, &policy)?;
-    report.fixed.extend(store.fixed);
-    report.unfixable.extend(store.unfixable);
+    fixed += store.fixed.len();
+    unfixable.extend(store.unfixable);
 
-    for path in &report.unfixable {
-        log::warn!("cannot fix permissions on {}", path.display());
+    for location in &unfixable {
+        log::warn!("cannot fix permissions on {location}");
     }
-    if report.fixed.is_empty() {
+    if fixed == 0 {
         log::info!("data dir permissions verified");
     }
 
@@ -49,15 +50,6 @@ pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyh
 pub(crate) fn ensure_data_dir_permissions_in(_data_dir: &std::path::Path) -> anyhow::Result<()> {
     log::debug!("file permission autofix skipped (non-Unix)");
     Ok(())
-}
-
-#[cfg(unix)]
-pub(crate) fn owner_only_policy(owner_uid: u32) -> speedwave_fs::tree::TreePolicy {
-    speedwave_fs::tree::TreePolicy {
-        dir_mode: 0o700,
-        file_mode: 0o600,
-        owner_uid,
-    }
 }
 
 #[cfg(unix)]
@@ -253,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ensure_does_not_fix_uid_mismatch() {
+    fn test_check_reports_uid_mismatch() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
         create_test_tree(data_dir, true);

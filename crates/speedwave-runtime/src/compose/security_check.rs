@@ -2215,17 +2215,17 @@ impl SecurityCheck {
         data_dir: &std::path::Path,
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
-        use speedwave_fs::tree::check_tree;
+        use speedwave_fs::tree::{check_tree, TreePolicy};
 
-        let policy = crate::fs_security::owner_only_policy(expected_uid);
-        let mut found: Vec<_> = crate::fs_security::protected_roots(data_dir)
-            .iter()
-            .flat_map(|root| check_tree(root, &policy))
-            .collect();
-        found.extend(speedwave_secret_store::check_store_permissions(
-            data_dir, &policy,
-        ));
-        found.iter().map(Self::violation_of).collect()
+        let policy = TreePolicy::owner_only(expected_uid);
+        let tree = crate::fs_security::protected_roots(data_dir)
+            .into_iter()
+            .flat_map(|root| check_tree(&root, &policy))
+            .map(|v| Self::violation_of(&v.path.display().to_string(), v.is_dir, &v.kind));
+        let store = speedwave_secret_store::check_store_permissions(data_dir, &policy)
+            .into_iter()
+            .map(|v| Self::violation_of(&v.location, v.is_dir, &v.kind));
+        tree.chain(store).collect()
     }
 
     #[cfg(not(unix))]
@@ -2234,25 +2234,28 @@ impl SecurityCheck {
     }
 
     #[cfg(unix)]
-    fn violation_of(violation: &speedwave_fs::tree::TreeViolation) -> SecurityViolation {
+    fn violation_of(
+        location: &str,
+        is_dir: bool,
+        kind: &speedwave_fs::tree::ViolationKind,
+    ) -> SecurityViolation {
         use speedwave_fs::tree::ViolationKind;
 
-        let path = violation.path.display();
-        let (message, remediation) = match (&violation.kind, violation.is_dir) {
-            (ViolationKind::WrongOwner { actual, expected }, is_dir) => (
-                format!("{path} owned by uid {actual}, expected uid {expected}"),
+        let (message, remediation) = match kind {
+            ViolationKind::WrongOwner { actual, expected } => (
+                format!("{location} owned by uid {actual}, expected uid {expected}"),
                 if is_dir {
                     "Run: chown -R $(id -u) on the directory shown above"
                 } else {
                     "Run: chown $(id -u) on the file shown above"
                 },
             ),
-            (ViolationKind::WrongMode { actual, expected }, is_dir) => (
-                format!("{path} has mode {actual:#05o}, expected {expected:#05o}"),
+            ViolationKind::WrongMode { actual, expected } => (
+                format!("{location} has mode {actual:#05o}, expected {expected:#05o}"),
                 if is_dir {
-                    "Run: chmod 700 on the directory shown above"
+                    "Run: chmod to the expected mode on the directory shown above"
                 } else {
-                    "Run: chmod 600 on the file shown above"
+                    "Run: chmod to the expected mode on the file shown above"
                 },
             ),
         };
