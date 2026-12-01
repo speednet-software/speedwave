@@ -1,5 +1,6 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { TauriService } from '../../services/tauri.service';
+import { invalidateSlashCache, listSlashCommands } from '../../services/tauri-commands.generated';
 import { LoggerService } from '../../services/logger.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import type { SlashCommand } from '../../models/slash';
@@ -149,7 +150,7 @@ export class SlashService {
     this.discovering.set(true);
     this.error.set(null);
     try {
-      const result = await this.tauri.invoke<SlashDiscovery>('list_slash_commands', {
+      const result = await listSlashCommands<SlashDiscovery>(this.tauri, {
         projectId,
       });
       if (this.inFlightProjectId !== projectId) return;
@@ -175,7 +176,7 @@ export class SlashService {
   async invalidate(projectId: string): Promise<void> {
     if (!projectId) return;
     try {
-      await this.tauri.invoke('invalidate_slash_cache', { projectId });
+      await invalidateSlashCache(this.tauri, { projectId });
     } catch (err) {
       this.log.warn(`[SlashService] invalidate_slash_cache failed: ${String(err)}`);
     }

@@ -16,6 +16,13 @@ import {
 import { CommonModule } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
+import {
+  deleteConversation,
+  getGitBranch,
+  getProjectMemory,
+  listConversations,
+  openUrl,
+} from '../services/tauri-commands.generated';
 import { ChatStateService } from '../services/chat-state.service';
 import { PlanUsageService } from '../services/plan-usage.service';
 import { ProjectStateService } from '../services/project-state.service';
@@ -282,7 +289,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     }
     this.gitBranchLastReadAt = now;
     try {
-      const branch = await this.tauri.invoke<string | null>('get_git_branch', { project });
+      const branch = await getGitBranch<string | null>(this.tauri, { project });
       this.gitBranch.set(branch);
     } catch {
       this.gitBranch.set(null);
@@ -407,7 +414,7 @@ export class ChatComponent implements OnInit, OnDestroy {
         this.conversations = [];
         return;
       }
-      this.conversations = await this.tauri.invoke<ConversationSummary[]>('list_conversations', {
+      this.conversations = await listConversations<ConversationSummary[]>(this.tauri, {
         project,
       });
     } catch (err) {
@@ -440,7 +447,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     const wasActive = this.currentViewSessionId === sessionId;
     this.historyError = '';
     try {
-      await this.tauri.invoke('delete_conversation', { project, sessionId });
+      await deleteConversation(this.tauri, { project, sessionId });
       this.conversations = this.conversations.filter((c) => c.session_id !== sessionId);
       if (sessionId === this.chat.lastKnownSessionId) this.chat.clearSessionTracking();
       if (wasActive) {
@@ -510,7 +517,7 @@ export class ChatComponent implements OnInit, OnDestroy {
         this.projectMemory = '';
         return;
       }
-      this.projectMemory = await this.tauri.invoke<string>('get_project_memory', { project });
+      this.projectMemory = await getProjectMemory<string>(this.tauri, { project });
     } catch (err) {
       this.log.error(`[chat] loadProjectMemory failed: ${String(err)}`);
       this.projectMemory = '';
@@ -536,7 +543,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     event.preventDefault();
     const scheme = schemeMatch[1].toLowerCase();
     if (scheme === 'http' || scheme === 'https') {
-      this.tauri.invoke('open_url', { url: href });
+      openUrl(this.tauri, { url: href });
     }
   }
 
