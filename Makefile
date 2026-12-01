@@ -760,6 +760,8 @@ check-unused: $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
 	cargo shear --deny-warnings --locked
 	cargo shear --deny-warnings --locked desktop/src-tauri
 	cargo shear --deny-warnings --locked containers/proxy
+	scripts/python-tool.sh vulture $$(git ls-files '*.py' | grep -v '/test_')
+	cd mcp-servers/office && ../../scripts/python-tool.sh deptry .
 
 check-unused-swift:
 

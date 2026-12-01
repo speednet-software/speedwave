@@ -1,0 +1,12 @@
+[tool.deptry]
+requirements_files = ["requirements.in"]
+extend_exclude = ["scripts/test_.*\\.py"]
+known_first_party = ["markdown_utils", "script_runner"]
+
+[tool.deptry.package_module_name_map]
+python-docx = "docx"
+python-pptx = "pptx"
+
+[tool.deptry.per_rule_ignores]
+# falszywy alarm: markitdown is run as a command by the TypeScript worker, never imported
+DEP002 = ["markitdown"]
