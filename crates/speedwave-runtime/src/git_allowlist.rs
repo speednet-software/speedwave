@@ -108,13 +108,11 @@ pub struct GitRepositorySuggestion {
 pub struct GitHost {
     /// Host name, with the port when the URL names one.
     pub authority: String,
-    /// Path the forge is served under without slashes at its ends, empty at the host root.
-    pub sub_path: String,
+    sub_path: String,
 }
 
 impl GitHost {
-    /// Https URL of the forge, without a trailing slash.
-    pub fn base_url(&self) -> String {
+    pub(crate) fn base_url(&self) -> String {
         match self.sub_path.as_str() {
             "" => format!("https://{}", self.authority),
             sub_path => format!("https://{}/{sub_path}", self.authority),
@@ -218,8 +216,7 @@ fn gitlab_host_in(data_dir: &Path, project: &str) -> Option<GitHost> {
     host
 }
 
-/// Git host a GitLab `host_url` names, or `None` when git cannot reach it through the transport.
-pub fn gitlab_git_host(host_url: &str) -> Option<GitHost> {
+pub(crate) fn gitlab_git_host(host_url: &str) -> Option<GitHost> {
     let url = url::Url::parse(host_url.trim()).ok()?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return None;
@@ -252,34 +249,51 @@ fn path_on_host<'a>(raw: &'a str, host: &GitHost) -> Result<&'a str, GitEntryErr
         }
     }
     match split_host(raw, &host.authority) {
-        Some((authority, path)) => on_host(authority, &host.authority)
-            .then(|| without_sub_path(path, &host.sub_path))
+        Some(on) => on_host(on.authority, &host.authority)
+            .then(|| {
+                if on.over_https {
+                    without_sub_path(on.path, &host.sub_path)
+                } else {
+                    on.path
+                }
+            })
             .ok_or(GitEntryError::OtherHost),
         None => Ok(raw),
     }
 }
 
-fn without_sub_path<'a>(path: &'a str, sub_path: &str) -> &'a str {
-    let trimmed = path.trim_start_matches('/');
-    trimmed
-        .split_at_checked(sub_path.len())
-        .filter(|(head, _)| !sub_path.is_empty() && head.eq_ignore_ascii_case(sub_path))
-        .and_then(|(_, rest)| rest.strip_prefix('/'))
-        .unwrap_or(path)
+struct SplitUrl<'a> {
+    authority: &'a str,
+    path: &'a str,
+    over_https: bool,
 }
 
-fn split_host<'a>(raw: &'a str, host: &str) -> Option<(&'a str, &'a str)> {
-    if let Some((_, rest)) = raw.split_once("://") {
-        return Some(rest.split_once('/').unwrap_or((rest, "")));
+fn split_host<'a>(raw: &'a str, host: &str) -> Option<SplitUrl<'a>> {
+    if let Some((scheme, rest)) = raw.split_once("://") {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        return Some(SplitUrl {
+            authority,
+            path,
+            over_https: scheme.eq_ignore_ascii_case("https"),
+        });
     }
-    if let Some(scp_like) = raw
+    if let Some((authority, path)) = raw
         .split_once(':')
         .filter(|(before, after)| !before.contains('/') && !starts_with_port(after))
     {
-        return Some(scp_like);
+        return Some(SplitUrl {
+            authority,
+            path,
+            over_https: false,
+        });
     }
     raw.split_once('/')
         .filter(|(first, _)| names_a_host(first, host))
+        .map(|(authority, path)| SplitUrl {
+            authority,
+            path,
+            over_https: true,
+        })
 }
 
 fn starts_with_port(after_colon: &str) -> bool {
@@ -315,6 +329,15 @@ fn host_without_port(authority: &str) -> &str {
         return authority.split_inclusive(']').next().unwrap_or(authority);
     }
     authority.split(':').next().unwrap_or_default()
+}
+
+fn without_sub_path<'a>(path: &'a str, sub_path: &str) -> &'a str {
+    let trimmed = path.trim_start_matches('/');
+    trimmed
+        .split_at_checked(sub_path.len())
+        .filter(|(head, _)| !sub_path.is_empty() && head.eq_ignore_ascii_case(sub_path))
+        .and_then(|(_, rest)| rest.strip_prefix('/'))
+        .unwrap_or(path)
 }
 
 fn normalise_path(path: &str) -> Result<String, GitEntryError> {
@@ -692,6 +715,33 @@ mod tests {
             normalise_entry("https://gitlab.example.com/gitlab/group/*", &under).as_deref(),
             Ok("group/*")
         );
+    }
+
+    #[test]
+    fn normalise_entry_keeps_a_group_named_like_the_sub_path_in_ssh_forms() {
+        let under = gitlab_under("gitlab");
+        for raw in [
+            "git@gitlab.example.com:gitlab/repo.git",
+            "ssh://git@gitlab.example.com/gitlab/repo.git",
+            "ssh://git@gitlab.example.com:2222/GitLab/repo",
+        ] {
+            assert_eq!(
+                normalise_entry(raw, &under).as_deref(),
+                Ok("gitlab/repo"),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn suggestions_keep_a_group_named_like_the_sub_path_in_an_ssh_remote() {
+        let project = tempfile::tempdir().unwrap();
+        write_repo(project.path(), &["git@gitlab.example.com:gitlab/repo.git"]);
+        let entries: Vec<String> = suggestions_in(project.path(), &gitlab_under("gitlab"), &[])
+            .into_iter()
+            .map(|s| s.entry)
+            .collect();
+        assert_eq!(entries, vec!["gitlab/repo".to_string()]);
     }
 
     #[test]
