@@ -31,7 +31,7 @@ const CHANNEL_CAPACITY: usize = 4096;
 const CHANGES_CAPACITY: usize = 256;
 
 /// Failure reason of a session the app closed while it was recording or transcribing.
-pub const INTERRUPTED_REASON: &str =
+const INTERRUPTED_REASON: &str =
     "interrupted: Speedwave closed before this recording was transcribed";
 
 /// Live events on a transcript stream. Every event carries a `seq` (1-indexed, monotonic per

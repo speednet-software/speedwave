@@ -2,12 +2,15 @@
 //! Buffers by absolute index, pops aligned channel pairs once both catch up or on `finish()`;
 //! each source is boost-only levelled and clamped, never summed (Amendment 9).
 
+#[cfg(any(target_os = "windows", test))]
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[cfg(any(target_os = "windows", test))]
+use super::audio::AudioChunk;
 use super::audio::{
-    rms, AudioChunk, CaptureError, CaptureHealth, CaptureWarning, ZeroStreakDetector,
-    CHUNK_DURATION, SAMPLE_RATE_HZ,
+    rms, CaptureError, CaptureHealth, CaptureWarning, ZeroStreakDetector, CHUNK_DURATION,
+    SAMPLE_RATE_HZ,
 };
 
 /// Target per-source loudness of active audio (−20 dBFS RMS) —
@@ -62,45 +65,40 @@ const MAX_BUFFERED_SAMPLES: usize = SAMPLE_RATE_HZ as usize * 60;
 
 /// How long since the last landed delivery (either side) before the mixed paths treat the
 /// capture as dead — never per call: one side still delivering means waiting, not stalled.
-pub const STALL_GIVE_UP: Duration = Duration::from_secs(2);
+pub(crate) const STALL_GIVE_UP: Duration = Duration::from_secs(2);
 
 /// How long a microphone-only capture goes without a delivery before giving up — longer than
 /// [`STALL_GIVE_UP`] (no second stream carries it). System-only capture keeps no deadline.
-pub const SINGLE_STREAM_GIVE_UP: Duration = Duration::from_secs(5);
+pub(crate) const SINGLE_STREAM_GIVE_UP: Duration = Duration::from_secs(5);
 
 /// Liveness deadline for a capture with only one stream to lose. Owns the threshold and the
 /// message so both platform backends give up on the same terms.
 #[derive(Debug)]
-pub struct SingleStreamWatchdog {
+pub(crate) struct SingleStreamWatchdog {
     last_delivery: std::time::Instant,
 }
 
 impl SingleStreamWatchdog {
     /// Starts the deadline now — capture is about to begin.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             last_delivery: std::time::Instant::now(),
         }
     }
 
     /// Restarts the deadline: audio landed, so the device is alive.
-    pub fn delivered(&mut self) {
+    pub(crate) fn delivered(&mut self) {
         self.last_delivery = std::time::Instant::now();
     }
 
     /// `Err` once nothing has landed for [`SINGLE_STREAM_GIVE_UP`].
-    pub fn check(&self) -> Result<(), CaptureError> {
+    pub(crate) fn check(&self) -> Result<(), CaptureError> {
         if self.last_delivery.elapsed() >= SINGLE_STREAM_GIVE_UP {
             return Err(CaptureError::Failed(
                 "microphone delivered no audio — the device appears to be gone".to_string(),
             ));
         }
         Ok(())
-    }
-
-    /// Time since the last delivery — for tests asserting the deadline restarted.
-    pub fn since_delivery(&self) -> Duration {
-        self.last_delivery.elapsed()
     }
 }
 
@@ -112,17 +110,18 @@ impl Default for SingleStreamWatchdog {
 
 /// How long one bounded `next_chunk` blocks without a chunk before yielding an empty keepalive
 /// so the ingest loop re-checks `stop`. SSOT for every platform's recv/poll bound.
-pub const KEEPALIVE_AFTER: Duration = Duration::from_millis(100);
+pub(crate) const KEEPALIVE_AFTER: Duration = Duration::from_millis(100);
 
 /// One side lagging this far behind the other (5 s of samples) is treated as
 /// dead: the mix keeps flowing from the healthy side instead of stalling.
 const DEAD_GAP_SAMPLES: u64 = SAMPLE_RATE_HZ as u64 * 5;
 
 /// Poll cadence for `poll_paired_chunk` (well under the ~200 ms chunk interval).
+#[cfg(any(target_os = "windows", test))]
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Roughly one `CHUNK_DURATION` of samples — the target size of an emitted chunk.
-pub const CHUNK_SAMPLES: usize = {
+pub(crate) const CHUNK_SAMPLES: usize = {
     let v = SAMPLE_RATE_HZ as u128 * CHUNK_DURATION.as_millis() / 1000;
     if v < 1 {
         1
@@ -133,7 +132,7 @@ pub const CHUNK_SAMPLES: usize = {
 
 /// Which of the two streams a pushed buffer belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MixSource {
+pub(crate) enum MixSource {
     /// System loopback ("the other side").
     System,
     /// Microphone ("your side").
@@ -143,7 +142,7 @@ pub enum MixSource {
 /// One aligned pair of popped channels — named fields so a call site can never
 /// swap system and mic without the compiler noticing.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PairedPcm {
+pub(crate) struct PairedPcm {
     /// System-loopback samples.
     pub system: Vec<f32>,
     /// Microphone samples, index-aligned with `system`.
@@ -152,7 +151,7 @@ pub struct PairedPcm {
 
 /// A bounded buffer that mixes two 16 kHz mono streams keyed by absolute sample
 /// index. One per mixed capture; capped at `MAX_BUFFERED_SAMPLES` per side.
-pub struct MixBuffer {
+pub(crate) struct MixBuffer {
     /// System samples not yet popped, starting at sample index `base`.
     sys: Vec<f32>,
     /// Mic samples not yet popped, starting at sample index `base`.
@@ -199,7 +198,7 @@ fn stall_warning(side: MixSource) -> CaptureWarning {
 
 impl MixBuffer {
     /// New empty buffer.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             sys: Vec::new(),
             mic: Vec::new(),
@@ -224,7 +223,7 @@ impl MixBuffer {
 
     /// Pushes `samples` for `source`, starting at `offset_ns` from the recording start.
     /// Placed by index; before `base` or past `MAX_BUFFERED_SAMPLES` is dropped (watermark bumped).
-    pub fn push(&mut self, source: MixSource, offset_ns: u64, samples: &[f32]) {
+    pub(crate) fn push(&mut self, source: MixSource, offset_ns: u64, samples: &[f32]) {
         if samples.is_empty() {
             return;
         }
@@ -311,13 +310,13 @@ impl MixBuffer {
     }
 
     /// Drains health transitions queued since the last call.
-    pub fn take_health(&mut self) -> Vec<CaptureHealth> {
+    pub(crate) fn take_health(&mut self) -> Vec<CaptureHealth> {
         std::mem::take(&mut self.pending_health)
     }
 
     /// Marks the input finished — subsequent `pop`s drain remaining samples
     /// without waiting for the other side, and `pop` returns `None` when empty.
-    pub fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         self.finished = true;
     }
 
@@ -337,7 +336,7 @@ impl MixBuffer {
 
     /// Pops the next aligned pair of up to `max_samples`, or `None` under `min_samples` (unless
     /// finished — then the remainder); both sides equal-length (zero-padded), clamped to ±1.
-    pub fn pop_pair(&mut self, min_samples: usize, max_samples: usize) -> Option<PairedPcm> {
+    pub(crate) fn pop_pair(&mut self, min_samples: usize, max_samples: usize) -> Option<PairedPcm> {
         debug_assert!(
             min_samples <= max_samples,
             "min_samples must be ≤ max_samples"
@@ -365,19 +364,22 @@ impl MixBuffer {
     }
 
     /// The current running offset in nanoseconds (start of the next chunk).
-    pub fn offset_ns(&self) -> u64 {
+    pub(crate) fn offset_ns(&self) -> u64 {
         self.base.saturating_mul(1_000_000_000) / SAMPLE_RATE_HZ as u64
     }
 
     /// Time since audio last landed on either side — the mixed streams' stall give-up clock.
-    pub fn stalled_for(&self) -> Duration {
+    pub(crate) fn stalled_for(&self) -> Duration {
         self.last_delivery.elapsed()
     }
 }
 
 /// The shared `AudioStream::next_chunk` body for a mixed capture fed from background threads:
 /// a full chunk, a keepalive while alive-but-gated, `Ok(None)` on EOF, an error on stall.
-pub fn poll_paired_chunk(buf: &Mutex<MixBuffer>) -> Result<Option<AudioChunk>, CaptureError> {
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn poll_paired_chunk(
+    buf: &Mutex<MixBuffer>,
+) -> Result<Option<AudioChunk>, CaptureError> {
     let want = CHUNK_SAMPLES;
     let mut blocked = Duration::ZERO;
     loop {
@@ -424,6 +426,7 @@ pub fn poll_paired_chunk(buf: &Mutex<MixBuffer>) -> Result<Option<AudioChunk>, C
 impl MixBuffer {
     /// `true` when `finish()` was called and no buffered samples remain — i.e.
     /// the stream has cleanly ended.
+    #[cfg(any(target_os = "windows", test))]
     fn is_finished_and_empty(&self) -> bool {
         self.finished && self.sys.is_empty() && self.mic.is_empty()
     }
@@ -436,6 +439,10 @@ pub(super) mod test_support {
     impl SingleStreamWatchdog {
         pub(in crate::transcription) fn rewind(&mut self, by: Duration) {
             self.last_delivery -= by;
+        }
+
+        pub(in crate::transcription) fn since_delivery(&self) -> Duration {
+            self.last_delivery.elapsed()
         }
     }
 }

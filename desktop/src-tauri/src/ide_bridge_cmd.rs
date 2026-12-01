@@ -1,6 +1,6 @@
 use crate::health;
 use crate::reconcile::SharedIdeBridge;
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 
 #[tauri::command]
 pub(crate) fn list_available_ides() -> Result<Vec<health::DetectedIde>, String> {
@@ -28,7 +28,7 @@ pub(crate) fn select_ide(
 
     config::with_config_lock(|| {
         let mut user_config = config::load_user_config()?;
-        user_config.selected_ide = Some(speedwave_runtime::config::SelectedIde {
+        user_config.selected_ide = Some(speedwave_runtime::api::config::SelectedIde {
             ide_name: ide_name.clone(),
             port,
         });
@@ -50,7 +50,8 @@ pub(crate) fn select_ide(
 }
 
 #[tauri::command]
-pub(crate) fn get_selected_ide() -> Result<Option<speedwave_runtime::config::SelectedIde>, String> {
+pub(crate) fn get_selected_ide(
+) -> Result<Option<speedwave_runtime::api::config::SelectedIde>, String> {
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
     Ok(user_config.selected_ide)
 }

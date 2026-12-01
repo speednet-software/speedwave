@@ -17,7 +17,7 @@ mod imp {
 
     /// Owns a Job Object HANDLE. Dropping closes the job, terminating
     /// every process in it (KILL_ON_JOB_CLOSE).
-    pub struct JobHandle(HANDLE);
+    pub(crate) struct JobHandle(HANDLE);
 
     // SAFETY: HANDLE is owned by this struct (created once, closed in Drop),
     unsafe impl Send for JobHandle {}
@@ -38,7 +38,7 @@ mod imp {
     const _: () =
         assert!(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() <= u32::MAX as usize);
 
-    pub fn attach_to_kill_on_close_job(child: &std::process::Child) -> Option<JobHandle> {
+    pub(crate) fn attach_to_kill_on_close_job(child: &std::process::Child) -> Option<JobHandle> {
         // SAFETY: documented FFI call; null return is the error signal.
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if job.is_null() {
@@ -100,14 +100,14 @@ mod imp {
     use std::cell::Cell;
     use std::marker::PhantomData;
 
-    pub struct JobHandle(PhantomData<Cell<()>>);
+    pub(crate) struct JobHandle(PhantomData<Cell<()>>);
 
-    pub fn attach_to_kill_on_close_job(_child: &std::process::Child) -> Option<JobHandle> {
+    pub(crate) fn attach_to_kill_on_close_job(_child: &std::process::Child) -> Option<JobHandle> {
         None
     }
 }
 
-pub use imp::{attach_to_kill_on_close_job, JobHandle};
+pub(crate) use imp::{attach_to_kill_on_close_job, JobHandle};
 
 #[cfg(test)]
 mod tests {

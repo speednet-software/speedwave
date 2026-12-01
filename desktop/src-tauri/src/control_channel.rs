@@ -635,7 +635,7 @@ mod tests {
     fn fixture_is_the_capture_of_the_pinned_claude_code() {
         assert_eq!(
             fixture()["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
+            speedwave_runtime::api::defaults::CLAUDE_VERSION,
             "re-capture the control-response fixture for the new Claude Code pin"
         );
     }
@@ -861,7 +861,7 @@ mod tests {
     fn the_apply_effort_capture_is_of_the_pinned_claude_code() {
         assert_eq!(
             apply_effort_capture()["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
+            speedwave_runtime::api::defaults::CLAUDE_VERSION,
             "re-capture the apply_flag_settings contract for the new Claude Code pin"
         );
     }
@@ -1444,7 +1444,7 @@ mod tests {
 
     #[test]
     fn pinned_binary_gives_native_models_1m_on_the_bare_id_and_the_rest_only_with_the_suffix() {
-        use speedwave_runtime::defaults::{
+        use speedwave_runtime::api::defaults::{
             canonical_anthropic_model_id, OneMillionContext, ANTHROPIC_MODELS,
         };
         let fx = fixture();

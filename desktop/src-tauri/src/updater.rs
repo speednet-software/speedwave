@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::consts;
-use speedwave_runtime::update_channel::{self, deserialize_channel, UpdateChannel};
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::update_channel::{self, deserialize_channel, UpdateChannel};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

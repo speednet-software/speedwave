@@ -13,8 +13,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use speedwave_pii_ner::{Detect, DetectOptions, DevicePreference, Span};
-use speedwave_runtime::consts;
-use speedwave_runtime::host_mcp_process::lock::{self, LockFile, LockService};
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::host_mcp_process::lock::{self, LockFile, LockService};
 use tokio::sync::broadcast;
 
 use crate::bridges::host_bridge::{
@@ -138,13 +138,16 @@ pub(crate) fn stop_service() {
 }
 
 fn apply_for_active_project(transition: Transition) {
-    let wanted = speedwave_runtime::config::load_user_config()
+    let wanted = speedwave_runtime::api::config::load_user_config()
         .ok()
         .and_then(|cfg| {
             let project = cfg.active_project.clone()?;
             let has_llm =
                 crate::containers_cmd::project_llm_is_unconfigured_in(&cfg, &project) == Ok(false);
-            Some(has_llm && speedwave_runtime::pii_policy::pii_ner_enabled_for_project(&project))
+            Some(
+                has_llm
+                    && speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project(&project),
+            )
         })
         .unwrap_or(false);
     apply_to_global(wanted, transition);
@@ -358,10 +361,10 @@ impl Drop for PiiNerService {
 
 fn production_loader() -> Loader {
     Box::new(|| {
-        let dir = speedwave_runtime::build::resolve_pii_ner_artifact_dir()
+        let dir = speedwave_runtime::api::build::resolve_pii_ner_artifact_dir()
             .ok_or_else(|| "PII NER artifact directory not found".to_string())?;
-        let preference = match speedwave_runtime::transcription::accel::gpu_class() {
-            speedwave_runtime::transcription::accel::GpuClass::None => DevicePreference::Cpu,
+        let preference = match speedwave_runtime::api::transcription::accel::gpu_class() {
+            speedwave_runtime::api::transcription::accel::GpuClass::None => DevicePreference::Cpu,
             _ => DevicePreference::Auto,
         };
         let detector = speedwave_pii_ner::load_auto(&dir, preference).map_err(|e| e.to_string())?;
@@ -614,7 +617,7 @@ mod tests {
             std::fs::read_to_string(tmp.path().join(consts::PII_NER_AUTH_TOKEN_FILE)).unwrap();
         assert_eq!(lock.auth_token, token.trim());
         assert!(uuid::Uuid::parse_str(token.trim()).is_ok());
-        assert!(speedwave_runtime::compose::live_pii_ner_service_in(tmp.path()).is_some());
+        assert!(speedwave_runtime::api::compose::live_pii_ner_service_in(tmp.path()).is_some());
         let port = service.port();
         assert_eq!(
             calls_for_port(port).last(),
@@ -894,7 +897,7 @@ mod tests {
 
     #[test]
     fn default_ner_labels_are_model_labels() {
-        for label in speedwave_runtime::compose::DEFAULT_NER_LABELS {
+        for label in speedwave_runtime::api::compose::DEFAULT_NER_LABELS {
             assert!(label.parse::<Label>().is_ok(), "{label}");
         }
     }

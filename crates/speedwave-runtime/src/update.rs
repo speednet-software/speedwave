@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 /// Pre-update snapshot used to roll back a project on failure.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct UpdateSnapshot {
+struct UpdateSnapshot {
     /// Project the snapshot belongs to.
     pub project: String,
     /// The compose file at snapshot time.
@@ -46,7 +46,7 @@ pub struct ContainerUpdateResult {
     pub error: Option<String>,
 }
 
-pub use crate::validation::validate_project_name;
+pub(crate) use crate::validation::validate_project_name;
 
 /// Returns `true` when the error carries [`ContainersTornDown`], i.e. the
 /// update failed after `compose_down` and a rollback is warranted.

@@ -22,24 +22,18 @@ mod tokens;
 mod workers;
 
 pub(crate) use proxy::enabled_git_forge_kinds_in;
-pub use proxy::{
-    remove_llm_provider_key_in, render_proxy_config, spw_key_env_name, write_llm_provider_key_in,
-    PROXY_BASE_URL, PROXY_CALLER_AUTH_HEADER, PROXY_PORT,
-};
+pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
 
-pub use pii_ner::{
-    live_service_in as live_pii_ner_service_in, ner_url_state, LiveNerService, DEFAULT_NER_LABELS,
-};
+pub use pii_ner::{live_service_in as live_pii_ner_service_in, ner_url_state, DEFAULT_NER_LABELS};
 
+pub(crate) use addressing::host_gateway_ip;
 pub use addressing::{
     container_facing_port, container_facing_port_for, host_addressing, host_bind_address,
-    host_bind_port_for_container_facing, host_gateway_ip, invalidate_host_addressing_cache,
-    mirror_relay_port, AddressingMode, HostAddressing, HostAddressingComputer,
+    host_bind_port_for_container_facing, invalidate_host_addressing_cache, mirror_relay_port,
+    HostAddressing, HostAddressingComputer,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use addressing::{
-    pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing, AddressingGuard,
-};
+pub use addressing::{pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing};
 
 pub(crate) use quoting::harden_env_scalar_quoting;
 
@@ -59,13 +53,13 @@ use plugins::apply_plugins_from_verified;
 pub(crate) use plugins::ApplyPluginsCtx;
 
 pub(crate) use tokens::resolve_tokens_dir_in;
-pub use tokens::LLM_TOKEN_SERVICE;
+pub(crate) use tokens::LLM_TOKEN_SERVICE;
 
 pub(crate) use workers::{
     apply_credentials_digests_in, apply_integrations_filter, apply_worker_auth_tokens_in,
     apply_worker_config,
 };
-pub use workers::{enabled_hub_service_ids, worker_os_url_state, RenderedUrlState};
+pub use workers::{worker_os_url_state, RenderedUrlState};
 
 const COMPOSE_TEMPLATE: &str = include_str!("../../../../containers/compose.template.yml");
 
@@ -205,7 +199,7 @@ pub fn render_compose(
 }
 
 /// Host-resolved inputs of one render, gathered by the [`render_compose`] shim.
-pub struct RenderInputs<'a> {
+struct RenderInputs<'a> {
     /// Host bridge lock state.
     pub bridges: &'a HostBridgesInfo,
     /// Manifest whose per-image hashes become the image tags.
@@ -214,7 +208,7 @@ pub struct RenderInputs<'a> {
 
 /// Env-free core of [`render_compose`]: paths derive from the explicit `data_dir`;
 /// the public shim resolves `data_dir()` and loads the bundle manifest.
-pub fn render_compose_in(
+fn render_compose_in(
     data_dir: &Path,
     project_name: &str,
     project_dir: &str,
@@ -487,7 +481,7 @@ fn apply_container_resources(yaml: &str, claude: &crate::resources::ContainerRes
 }
 
 /// Returns the path where the rendered compose file should be saved.
-pub fn compose_output_path(project: &str) -> anyhow::Result<PathBuf> {
+pub(crate) fn compose_output_path(project: &str) -> anyhow::Result<PathBuf> {
     compose_output_path_in(consts::data_dir(), project)
 }
 
@@ -852,7 +846,7 @@ fn apply_oauth_compat_in(
 
 /// Returns the unprivileged `user:` (UID:GID) for compose services. Both platforms
 /// run containerd as root in a VM, so UID 1000 maps 1:1 — no user-namespace remapping.
-pub fn container_user() -> &'static str {
+pub(crate) fn container_user() -> &'static str {
     consts::CONTAINER_USER_UNPRIVILEGED
 }
 
@@ -1057,8 +1051,8 @@ mod tests {
     use super::llm::provider_display_label;
     use super::quoting::env_entry_needs_quoting;
     use super::security_check::{extract_volume_for_target, get_services};
-    use super::workers::remove_env_from;
     use super::workers::test_support::{mcp_os_gateway_url, read_lock_port};
+    use super::workers::{enabled_hub_service_ids, remove_env_from};
     use super::*;
     use crate::config::LlmConfig;
     use strum::IntoEnumIterator;

@@ -2,8 +2,8 @@
 //! (stream-reader thread on `Result`) — frontend clears its slot on `QueueDrained`.
 
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::session::QueuedMessageService;
-use speedwave_runtime::stream::QueuedMessage;
+use speedwave_runtime::api::session::QueuedMessageService;
+use speedwave_runtime::api::stream::QueuedMessage;
 
 /// Frontend-facing payload for a queued message — mirrors `stream::QueuedMessage`
 /// exactly so chat_stream events and these RPC return types share one JSON shape.
@@ -81,7 +81,7 @@ pub async fn cancel_queued_message(
 #[expect(clippy::unwrap_used, reason = "unwrap is fine in test assertions")]
 mod tests {
     use super::*;
-    use speedwave_runtime::session::QueuedMessageService;
+    use speedwave_runtime::api::session::QueuedMessageService;
 
     #[test]
     fn queued_message_payload_roundtrips_runtime_type() {

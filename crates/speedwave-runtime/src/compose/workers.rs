@@ -202,7 +202,7 @@ pub(super) fn derived_worker_bearer(
 
 /// SSOT for `apply_integrations_filter`'s `ENABLED_SERVICES`: enabled built-in MCP keys, `os` when
 /// any OS sub-integration is on, and plugin service IDs backed by an MCP manifest (never a slug).
-pub fn enabled_hub_service_ids(
+pub(crate) fn enabled_hub_service_ids(
     integrations: &ResolvedIntegrationsConfig,
     plugin_manifests: &[plugin::PluginManifest],
 ) -> Vec<String> {

@@ -9,15 +9,15 @@ use speedwave_secret_store::{SecretName, SecretStore};
 const OPENROUTER_GENERATION_URL: &str = "https://openrouter.ai/api/v1/generation";
 
 /// Aggregated LLM usage for the dashboard. Single source: the proxy callback
-/// JSONL (`speedwave_runtime::usage`); chat-stream stats excluded (double count).
+/// JSONL (`speedwave_runtime::api::usage`); chat-stream stats excluded (double count).
 #[tauri::command]
 pub async fn get_llm_usage(
     project: String,
-) -> Result<speedwave_runtime::usage::UsageSummary, String> {
-    let data_dir = speedwave_runtime::consts::data_dir();
-    speedwave_runtime::usage::rotate_usage_if_large_in(data_dir.as_path(), &project);
+) -> Result<speedwave_runtime::api::usage::UsageSummary, String> {
+    let data_dir = speedwave_runtime::api::consts::data_dir();
+    speedwave_runtime::api::usage::rotate_usage_if_large_in(data_dir.as_path(), &project);
     enrich_with_openrouter(data_dir.as_path(), &project).await;
-    Ok(speedwave_runtime::usage::read_usage_summary_in(
+    Ok(speedwave_runtime::api::usage::read_usage_summary_in(
         data_dir.as_path(),
         &project,
     ))
@@ -29,8 +29,8 @@ pub async fn get_llm_usage(
 pub async fn get_usage_for_response(
     project: String,
     response_id: String,
-) -> Option<speedwave_runtime::usage::ResponseUsage> {
-    let data_dir = speedwave_runtime::consts::data_dir();
+) -> Option<speedwave_runtime::api::usage::ResponseUsage> {
+    let data_dir = speedwave_runtime::api::consts::data_dir();
     let mut found = None;
     let mut delay = std::time::Duration::from_millis(100);
     for attempt in 0..6 {
@@ -38,7 +38,7 @@ pub async fn get_usage_for_response(
             tokio::time::sleep(delay).await;
             delay *= 2;
         }
-        found = speedwave_runtime::usage::get_usage_for_response_in(
+        found = speedwave_runtime::api::usage::get_usage_for_response_in(
             data_dir.as_path(),
             &project,
             &response_id,
@@ -53,14 +53,18 @@ pub async fn get_usage_for_response(
     }
     enrich_with_openrouter(data_dir.as_path(), &project).await;
     enrich_all_unpriced(data_dir.as_path(), &project);
-    speedwave_runtime::usage::get_usage_for_response_in(data_dir.as_path(), &project, &response_id)
+    speedwave_runtime::api::usage::get_usage_for_response_in(
+        data_dir.as_path(),
+        &project,
+        &response_id,
+    )
 }
 
 /// Writes terminal sidecar entries (local→Free/null) for all non-OpenRouter
 /// unpriced rows. No HTTP; unfetched OpenRouter rows stay `deferred` that pass.
 fn enrich_all_unpriced(data_dir: &std::path::Path, project: &str) {
     if let Err(e) =
-        speedwave_runtime::usage_cost::enrich_cost_with_in(data_dir, project, &|_gen_id| None)
+        speedwave_runtime::api::usage_cost::enrich_cost_with_in(data_dir, project, &|_gen_id| None)
     {
         log::warn!("cost sidecar write failed for project '{project}': {e}");
     }
@@ -70,29 +74,29 @@ fn enrich_all_unpriced(data_dir: &std::path::Path, project: &str) {
 /// invariant 6). `None` when nothing priced, never 0.0; enriches pending first.
 #[tauri::command]
 pub async fn get_session_cost(project: String) -> Option<f64> {
-    let data_dir = speedwave_runtime::consts::data_dir();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
     let dir = data_dir.as_path();
-    speedwave_runtime::usage::rotate_usage_if_large_in(dir, &project);
-    let priced = speedwave_runtime::usage_cost::read_cost_cache_in(dir, &project);
-    let window = speedwave_runtime::usage::scan_usage_window_in(dir, &project, &priced);
+    speedwave_runtime::api::usage::rotate_usage_if_large_in(dir, &project);
+    let priced = speedwave_runtime::api::usage_cost::read_cost_cache_in(dir, &project);
+    let window = speedwave_runtime::api::usage::scan_usage_window_in(dir, &project, &priced);
     enrich_openrouter_gen_ids(dir, &project, window.pending_gen_ids).await;
-    speedwave_runtime::usage::session_cost_for_window_in(dir, &project, &window.ids)
+    speedwave_runtime::api::usage::session_cost_for_window_in(dir, &project, &window.ids)
 }
 
 /// Summed cost (USD) for the current conversation's `response_id`s — the chat
 /// footer total. `None` when none are priced (subscription/unknown), never 0.0.
 #[tauri::command]
 pub async fn get_conversation_cost(project: String, response_ids: Vec<String>) -> Option<f64> {
-    let data_dir = speedwave_runtime::consts::data_dir();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
     enrich_with_openrouter(data_dir.as_path(), &project).await;
     enrich_all_unpriced(data_dir.as_path(), &project);
-    speedwave_runtime::usage::conversation_cost_in(data_dir.as_path(), &project, &response_ids)
+    speedwave_runtime::api::usage::conversation_cost_in(data_dir.as_path(), &project, &response_ids)
 }
 
 /// Fetches pending OpenRouter `/generation` costs and writes them into the cost
 /// sidecar. No-op (no HTTP) when nothing is pending — the common case.
 async fn enrich_with_openrouter(data_dir: &std::path::Path, project: &str) {
-    let gen_ids = speedwave_runtime::usage_cost::pending_deferred_gen_ids(data_dir, project);
+    let gen_ids = speedwave_runtime::api::usage_cost::pending_deferred_gen_ids(data_dir, project);
     enrich_openrouter_gen_ids(data_dir, project, gen_ids).await;
 }
 
@@ -108,7 +112,7 @@ async fn enrich_openrouter_gen_ids(
     }
     let gen_costs = openrouter_costs_for(data_dir, project, gen_ids).await;
     if let Err(e) =
-        speedwave_runtime::usage_cost::enrich_cost_with_in(data_dir, project, &|gen_id| {
+        speedwave_runtime::api::usage_cost::enrich_cost_with_in(data_dir, project, &|gen_id| {
             gen_costs.get(gen_id).copied()
         })
     {
@@ -225,14 +229,15 @@ mod tests {
     #[tokio::test]
     async fn openrouter_costs_empty_when_no_openrouter_lines() {
         let dir = tempfile::tempdir().unwrap();
-        let path = speedwave_runtime::usage::usage_file_in(dir.path(), "proj");
+        let path = speedwave_runtime::api::usage::usage_file_in(dir.path(), "proj");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
             r#"{"ts":"2026-06-26T10:00:00+0200","status":"success","model":"local/qwen3","response_id":"m1","provider_kind":"local"}"#,
         )
         .unwrap();
-        let gen_ids = speedwave_runtime::usage_cost::pending_deferred_gen_ids(dir.path(), "proj");
+        let gen_ids =
+            speedwave_runtime::api::usage_cost::pending_deferred_gen_ids(dir.path(), "proj");
         let map = openrouter_costs_for(dir.path(), "proj", gen_ids).await;
         assert!(map.is_empty());
     }
@@ -241,7 +246,7 @@ mod tests {
     async fn enrich_empty_gen_ids_is_noop() {
         let dir = tempfile::tempdir().unwrap();
         enrich_openrouter_gen_ids(dir.path(), "proj", Vec::new()).await;
-        let costs = speedwave_runtime::usage_cost::read_cost_cache_in(dir.path(), "proj");
+        let costs = speedwave_runtime::api::usage_cost::read_cost_cache_in(dir.path(), "proj");
         assert!(costs.is_empty());
     }
 }

@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 fn open_privacy_subpane(anchor: &str) -> Result<(), String> {
     let url = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
-    speedwave_runtime::binary::system_command("open")
+    speedwave_runtime::api::binary::system_command("open")
         .arg(&url)
         .spawn()
         .map_err(|e| format!("Failed to open System Settings: {e}"))?;

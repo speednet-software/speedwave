@@ -21,7 +21,7 @@ mod tests;
 
 use std::path::Path;
 
-use speedwave_runtime::plugin::{self, PluginManifest};
+use speedwave_runtime::api::plugin::{self, PluginManifest};
 use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
 use crate::Migration;

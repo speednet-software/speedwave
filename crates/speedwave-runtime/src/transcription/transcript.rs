@@ -11,13 +11,13 @@ use crate::transcription::audio::{AudioSourceInfo, CaptureWarning};
 use crate::transcription::transcriber::{Language, Segment, TranscriptSource};
 
 /// On-disk filename for the persisted session.
-pub const TRANSCRIPT_JSON: &str = "transcript.json";
+pub(crate) const TRANSCRIPT_JSON: &str = "transcript.json";
 
 /// On-disk filename for the recorded audio.
-pub const AUDIO_WAV: &str = "audio.wav";
+pub(crate) const AUDIO_WAV: &str = "audio.wav";
 
 /// Longest title a user can give a recording, in characters.
-pub const TITLE_MAX_CHARS: usize = 120;
+const TITLE_MAX_CHARS: usize = 120;
 
 const SPEAKER_NAME_MAX_CHARS: usize = 40;
 
@@ -418,7 +418,7 @@ impl TranscriptSession {
 
 /// Normalises a user-typed title: control characters dropped, whitespace runs collapsed, cut to
 /// [`TITLE_MAX_CHARS`]; `None` when nothing is left (the session goes back to its default name).
-pub fn normalize_title(raw: &str) -> Option<String> {
+pub(crate) fn normalize_title(raw: &str) -> Option<String> {
     normalize_text(raw, TITLE_MAX_CHARS)
 }
 

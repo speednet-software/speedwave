@@ -9,9 +9,9 @@ use std::sync::Mutex;
 pub(crate) mod compose_locks;
 #[cfg(target_os = "macos")]
 pub(crate) mod lima;
-pub mod locked;
+pub(crate) mod locked;
 #[cfg(any(test, feature = "test-support"))]
-pub mod mock_runtime;
+pub(crate) mod mock_runtime;
 pub(crate) mod networks;
 pub(crate) mod wsl;
 
@@ -232,7 +232,7 @@ pub(crate) fn vm_exec_run(
 }
 
 /// Runs external commands; abstracted so tests can inject a fake.
-pub trait CommandRunner: Send + Sync {
+pub(crate) trait CommandRunner: Send + Sync {
     /// Runs `cmd args`, returning trimmed stdout on success.
     fn run(&self, cmd: &str, args: &[&str]) -> anyhow::Result<String>;
 
@@ -283,6 +283,7 @@ pub trait CommandRunner: Send + Sync {
 
     /// Like `run_with_timeout`, but kills the command once `stop()` turns true: `Ok(false)` then,
     /// `Ok(true)` when it succeeded. The default ignores `stop` and calls `run_with_timeout`.
+    #[cfg(any(target_os = "macos", test))]
     fn run_with_timeout_until(
         &self,
         cmd: &str,
@@ -354,7 +355,7 @@ fn run_until(
 }
 
 /// Production [`CommandRunner`] that spawns real processes.
-pub struct RealRunner;
+pub(crate) struct RealRunner;
 
 /// Combines two output streams, returning whichever is non-empty (or both joined by newline).
 pub(crate) fn combine_outputs(primary: &str, secondary: &str) -> String {
@@ -459,6 +460,7 @@ impl CommandRunner for RealRunner {
             .map(|stdout| String::from_utf8_lossy(&stdout).to_string())
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn run_with_timeout_until(
         &self,
         cmd: &str,
@@ -487,7 +489,7 @@ impl CommandRunner for RealRunner {
 
 /// Parses `compose ps --format json`, handling both JSON array and NDJSON
 /// (nerdctl emits either depending on version).
-pub fn parse_compose_ps_json(output: &str) -> Vec<Value> {
+pub(crate) fn parse_compose_ps_json(output: &str) -> Vec<Value> {
     let trimmed = output.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -505,7 +507,8 @@ pub fn parse_compose_ps_json(output: &str) -> Vec<Value> {
 
 /// Parses a semver triple from `"nerdctl version 2.0.3"`, `"limactl version 1.2.3"`,
 /// or bare `"2.0.3"`. Returns `(major, minor, patch)` or `None`.
-pub fn parse_version(version_output: &str) -> Option<(u32, u32, u32)> {
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_version(version_output: &str) -> Option<(u32, u32, u32)> {
     let version_str = version_output
         .split_whitespace()
         .find(|s| s.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
@@ -525,13 +528,16 @@ pub fn parse_version(version_output: &str) -> Option<(u32, u32, u32)> {
 
 /// Path to a project's compose file: `~/.speedwave/compose/<project>/compose.yml`.
 /// Delegates to the validating compose-path SSOT — invalid names are an error.
-pub fn compose_file_path(project: &str) -> anyhow::Result<String> {
+pub(crate) fn compose_file_path(project: &str) -> anyhow::Result<String> {
     compose_file_path_in(consts::data_dir(), project)
 }
 
 /// `compose_file_path` resolved under an explicit data directory — the env-free
 /// core used by tests to avoid resolving the production `consts::data_dir()`.
-pub fn compose_file_path_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<String> {
+pub(crate) fn compose_file_path_in(
+    data_dir: &std::path::Path,
+    project: &str,
+) -> anyhow::Result<String> {
     let path = crate::compose::compose_output_path_in(data_dir, project)?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -1240,32 +1246,6 @@ pub(crate) fn wrap_base64_sh(script: &str) -> String {
     format!("echo {b64} | base64 -d | sh")
 }
 
-/// Reverses [`wrap_base64_sh`]: decodes an `echo <b64> | base64 -d | sh`
-/// payload back to the script it wraps. Test-support only.
-#[cfg(any(test, feature = "test-support"))]
-#[expect(
-    clippy::expect_used,
-    reason = "test-support decoder: panics point straight at the malformed payload"
-)]
-pub fn decode_payload(cmd: &str) -> String {
-    use base64::Engine;
-    let b64 = cmd
-        .strip_prefix("echo ")
-        .and_then(|r| r.strip_suffix(" | base64 -d | sh"))
-        .expect("payload must be `echo <b64> | base64 -d | sh`");
-    assert!(
-        b64.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='),
-        "payload must be pure base64 (quote-free through the WSL reparse)"
-    );
-    String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .expect("valid base64"),
-    )
-    .expect("utf8 script")
-}
-
 /// Heal payload for an `up` name-store conflict: exact-name targets only —
 /// the project's rendered container names plus the names parsed from `err`.
 pub(crate) fn name_store_heal_command_in(
@@ -1692,6 +1672,29 @@ pub(crate) fn resolved_term_env() -> String {
 pub(crate) mod test_support {
     use super::CommandRunner;
 
+    #[expect(
+        clippy::expect_used,
+        reason = "test-support decoder: panics point straight at the malformed payload"
+    )]
+    pub(crate) fn decode_payload(cmd: &str) -> String {
+        use base64::Engine;
+        let b64 = cmd
+            .strip_prefix("echo ")
+            .and_then(|r| r.strip_suffix(" | base64 -d | sh"))
+            .expect("payload must be `echo <b64> | base64 -d | sh`");
+        assert!(
+            b64.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='),
+            "payload must be pure base64 (quote-free through the WSL reparse)"
+        );
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .expect("valid base64"),
+        )
+        .expect("utf8 script")
+    }
+
     /// Asserts `remote_cmd` round-trips through `shlex::split` to `expected_argv`.
     /// No `bash -n` — Git Bash on Windows mangles UTF-8 (claude-code#31295).
     pub(crate) fn assert_quoting_roundtrips(
@@ -1709,37 +1712,37 @@ pub(crate) mod test_support {
         );
     }
 
-    pub struct MockRunner {
+    pub(crate) struct MockRunner {
         pub responses: std::collections::HashMap<String, anyhow::Result<String>>,
         pub raw_responses: std::collections::HashMap<String, anyhow::Result<Vec<u8>>>,
     }
 
     impl MockRunner {
-        pub fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self {
                 responses: std::collections::HashMap::new(),
                 raw_responses: std::collections::HashMap::new(),
             }
         }
 
-        pub fn with_response(mut self, key: &str, response: &str) -> Self {
+        pub(crate) fn with_response(mut self, key: &str, response: &str) -> Self {
             self.responses
                 .insert(key.to_string(), Ok(response.to_string()));
             self
         }
 
-        pub fn with_error(mut self, key: &str, msg: &str) -> Self {
+        pub(crate) fn with_error(mut self, key: &str, msg: &str) -> Self {
             self.responses
                 .insert(key.to_string(), Err(anyhow::anyhow!(msg.to_string())));
             self
         }
 
-        pub fn with_raw_response(mut self, key: &str, bytes: Vec<u8>) -> Self {
+        pub(crate) fn with_raw_response(mut self, key: &str, bytes: Vec<u8>) -> Self {
             self.raw_responses.insert(key.to_string(), Ok(bytes));
             self
         }
 
-        pub fn make_key(cmd: &str, args: &[&str]) -> String {
+        fn make_key(cmd: &str, args: &[&str]) -> String {
             format!("{} {}", cmd, args.join(" "))
         }
     }
@@ -1778,13 +1781,13 @@ pub(crate) mod test_support {
 
     type RecordedCall = (String, Vec<String>, Option<std::time::Duration>);
 
-    pub struct SequentialMockRunner {
+    pub(crate) struct SequentialMockRunner {
         pub responses: std::sync::Mutex<std::collections::VecDeque<anyhow::Result<String>>>,
         pub calls: std::sync::Mutex<Vec<RecordedCall>>,
     }
 
     impl SequentialMockRunner {
-        pub fn new(responses: Vec<anyhow::Result<String>>) -> Self {
+        pub(crate) fn new(responses: Vec<anyhow::Result<String>>) -> Self {
             Self {
                 responses: std::sync::Mutex::new(responses.into_iter().collect()),
                 calls: std::sync::Mutex::new(Vec::new()),
@@ -1852,8 +1855,7 @@ pub(crate) mod test_support {
     reason = "test code asserts via unwrap/expect"
 )]
 mod tests {
-    use super::decode_payload;
-    use super::test_support::TermGuard;
+    use super::test_support::{decode_payload, TermGuard};
     use super::*;
     use crate::runtime::mock_runtime::MockRuntimeBuilder;
     use std::collections::HashMap;

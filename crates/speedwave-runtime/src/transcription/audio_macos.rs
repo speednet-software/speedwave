@@ -21,11 +21,11 @@ use super::mix::{
 const CLI_NAME: &str = "audio-capture-cli";
 
 /// macOS capture backend. Stateless — each `start()` spawns a fresh CLI child.
-pub struct MacOsAudioCapture;
+pub(crate) struct MacOsAudioCapture;
 
 impl MacOsAudioCapture {
     /// Constructs the backend. Cheap; does not touch CoreAudio.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 }

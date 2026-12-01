@@ -331,7 +331,7 @@ mod tests {
     fn legacy_path_reasons_survive_the_log_sanitizer() {
         for legacy in LEGACY_PATHS {
             assert_eq!(
-                speedwave_runtime::log_sanitizer::sanitize(legacy.reason),
+                speedwave_runtime::api::log_sanitizer::sanitize(legacy.reason),
                 legacy.reason,
                 "the log sanitizer rewrites the reason of {}",
                 legacy.pattern

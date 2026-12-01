@@ -1,12 +1,12 @@
 use crate::bridges::ide_bridge;
 use crate::bridges::plugin_host_bridge::PluginHostBridge;
 use crate::types::BundleReconcileStatus;
-use speedwave_runtime::compose::{
+use speedwave_runtime::api::compose::{
     live_pii_ner_service_in, ner_url_state, worker_os_url_state, HostBridgeRegistration,
     HostBridgesInfo, RenderedUrlState,
 };
-use speedwave_runtime::mcp_os_process;
-use speedwave_runtime::{build, bundle, config, plugin};
+use speedwave_runtime::api::mcp_os_process;
+use speedwave_runtime::api::{build, bundle, config, plugin};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -215,16 +215,16 @@ fn emit_bundle_status(app_handle: &tauri::AppHandle) {
 }
 
 pub(crate) fn list_running_projects(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     user_config: &config::SpeedwaveUserConfig,
 ) -> Result<Vec<String>, String> {
     list_running_projects_with(rt, user_config, |p| {
-        speedwave_runtime::runtime::project_has_compose_file(p)
+        speedwave_runtime::api::runtime::project_has_compose_file(p)
     })
 }
 
 fn list_running_projects_with(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     user_config: &config::SpeedwaveUserConfig,
     has_compose_file: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
@@ -249,7 +249,7 @@ fn list_running_projects_with(
 
 fn restore_one_project(
     project: &str,
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<(), String> {
     crate::containers_cmd::wait_for_pending_teardown(project);
     crate::integrations_cmd::ensure_project_images_built(rt, project)?;
@@ -258,7 +258,7 @@ fn restore_one_project(
     rt.transaction(project, |rt| -> anyhow::Result<()> {
         let _ = rt.compose_down(project);
         crate::containers_cmd::render_and_save_compose(project).into_anyhow()?;
-        speedwave_runtime::runtime::compose_validate_with_retry(rt, project)?;
+        speedwave_runtime::api::runtime::compose_validate_with_retry(rt, project)?;
         rt.compose_up_recreate(project)
             .map_err(|e| anyhow::anyhow!("compose_up_recreate failed for '{project}': {e}"))?;
         Ok(())
@@ -323,10 +323,10 @@ fn restore_batch(
             None => {}
         }
         if let Err(e) = restore_one(project) {
-            if e.starts_with(speedwave_runtime::consts::CLOUDSTORAGE_TCC_PREFIX) {
+            if e.starts_with(speedwave_runtime::api::consts::CLOUDSTORAGE_TCC_PREFIX) {
                 log::warn!("CloudStorage TCC permission required (raw prefix): {e}");
                 return Err(
-                    speedwave_runtime::cloudstorage::TCC_USER_REMEDIATION_MESSAGE.to_string(),
+                    speedwave_runtime::api::cloudstorage::TCC_USER_REMEDIATION_MESSAGE.to_string(),
                 );
             }
             return Err(e);
@@ -337,9 +337,9 @@ fn restore_batch(
 
 pub(crate) fn restore_projects(
     projects: &[String],
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<Vec<String>, String> {
-    let data_dir = speedwave_runtime::consts::data_dir();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
     let cfg = config::load_user_config().unwrap_or_default();
     restore_batch(
         projects,
@@ -350,7 +350,7 @@ pub(crate) fn restore_projects(
 
 pub(crate) fn stop_projects(
     projects: &[String],
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<(), String> {
     for project in projects {
         rt.compose_down(project)
@@ -361,7 +361,7 @@ pub(crate) fn stop_projects(
 
 fn set_bundle_error(state: &mut bundle::BundleState, message: String) -> String {
     state.last_error = Some(message.clone());
-    if speedwave_runtime::runtime::engine_teardown_started() {
+    if speedwave_runtime::api::runtime::engine_teardown_started() {
         return message;
     }
     if let Err(e) = bundle::save_bundle_state(state) {
@@ -452,7 +452,7 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         None => config::ResolvedIntegrationsConfig::default(),
     };
 
-    let rt = speedwave_runtime::runtime::detect_runtime();
+    let rt = speedwave_runtime::api::runtime::detect_runtime();
 
     if reconcile_id_changed(&state, &manifest) {
         prepare_rebuild(&mut state, app_handle)?;
@@ -477,7 +477,7 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         })?;
     } else {
         let images_present = match build::images_exist(&rt, &active_integrations, &manifest, || {
-            !speedwave_runtime::runtime::engine_teardown_started()
+            !speedwave_runtime::api::runtime::engine_teardown_started()
         }) {
             Ok(present) => present,
             Err(e) if e.downcast_ref::<build::ImageCheckCancelled>().is_some() => {
@@ -757,7 +757,7 @@ pub(crate) fn reconcile_bundle_update(app_handle: &tauri::AppHandle) -> bool {
                 log::info!("bundle reconcile thread finished successfully");
             }
             Ok(Err(e)) => {
-                if speedwave_runtime::runtime::engine_teardown_started() {
+                if speedwave_runtime::api::runtime::engine_teardown_started() {
                     log::info!("bundle reconcile stopped while the engine shuts down: {e}");
                 } else {
                     log::error!("bundle reconcile failed: {e}");
@@ -765,7 +765,8 @@ pub(crate) fn reconcile_bundle_update(app_handle: &tauri::AppHandle) -> bool {
                 set_image_readiness(ImageReadiness::Failed(e));
             }
             Err(panic_info) => {
-                let msg = speedwave_runtime::log_sanitizer::panic_payload_to_string(&*panic_info);
+                let msg =
+                    speedwave_runtime::api::log_sanitizer::panic_payload_to_string(&*panic_info);
                 log::error!("bundle reconcile panicked: {msg}");
                 set_image_readiness(ImageReadiness::Failed(format!("reconcile panicked: {msg}")));
             }
@@ -825,7 +826,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             }
         };
 
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         if !rt.is_available() {
             log::debug!("runtime not available, skipping compose port reconcile");
             return;
@@ -845,14 +846,14 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
 
         crate::pii_ner_service::start_if_active_wants();
 
-        let data_dir = speedwave_runtime::consts::data_dir();
-        let lock_path = data_dir.join(speedwave_runtime::consts::MCP_OS_LOCK_FILE);
-        let mcp_os_port = speedwave_runtime::host_mcp_process::lock::read(
+        let data_dir = speedwave_runtime::api::consts::data_dir();
+        let lock_path = data_dir.join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
+        let mcp_os_port = speedwave_runtime::api::host_mcp_process::lock::read(
             &lock_path,
-            speedwave_runtime::host_mcp_process::lock::LockService::McpOs,
+            speedwave_runtime::api::host_mcp_process::lock::LockService::McpOs,
         )
         .map(|lock| lock.port);
-        let ner_port = speedwave_runtime::pii_policy::pii_ner_enabled_for_project(&project)
+        let ner_port = speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project(&project)
             .then(|| live_pii_ner_service_in(data_dir).map(|live| live.port))
             .flatten();
 
@@ -895,7 +896,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
         use crate::types::IntoAnyhow;
         let result = rt.transaction(&project, |rt| -> anyhow::Result<()> {
             crate::containers_cmd::render_and_save_compose(&project).into_anyhow()?;
-            speedwave_runtime::runtime::compose_validate_with_retry(rt, &project)?;
+            speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)?;
             rt.compose_up_recreate(&project)?;
             Ok(())
         });
@@ -915,12 +916,12 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
 
 #[cfg(target_os = "windows")]
 fn stop_all_containers(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     projects: &[config::ProjectUserEntry],
     data_dir: &std::path::Path,
 ) -> bool {
     for project in projects {
-        if speedwave_runtime::session::any_cli_session_active(data_dir) {
+        if speedwave_runtime::api::session::any_cli_session_active(data_dir) {
             log::info!(
                 "live speedwave CLI session appeared mid-cleanup — \
                  aborting remaining teardown, leaving the VM running"
@@ -939,11 +940,11 @@ fn stop_all_containers(
 }
 
 pub(crate) fn run_container_cleanup(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     projects: &[config::ProjectUserEntry],
     data_dir: &std::path::Path,
 ) {
-    if speedwave_runtime::session::any_cli_session_active(data_dir) {
+    if speedwave_runtime::api::session::any_cli_session_active(data_dir) {
         log::info!("live speedwave CLI session — leaving containers and VM running on exit");
         return;
     }
@@ -957,7 +958,7 @@ pub(crate) fn run_container_cleanup(
          — VM shutdown below will kill all containers",
         projects.len()
     );
-    if speedwave_runtime::session::any_cli_session_active(data_dir) {
+    if speedwave_runtime::api::session::any_cli_session_active(data_dir) {
         log::info!("live speedwave CLI session appeared mid-cleanup — leaving the VM running");
         return;
     }
@@ -972,7 +973,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
     if CLEANUP_ONCE.swap(true, Ordering::SeqCst) {
         return None;
     }
-    speedwave_runtime::runtime::begin_engine_teardown();
+    speedwave_runtime::api::runtime::begin_engine_teardown();
     crate::keep_awake::release_on_exit();
 
     crate::WATCHDOG_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -986,7 +987,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
     let auto_check = ctx.auto_check_handle.clone();
 
     let handle = std::thread::spawn(move || {
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         let projects = match config::load_user_config() {
             Ok(user_config) => user_config.projects,
             Err(e) => {
@@ -994,7 +995,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
                 Vec::new()
             }
         };
-        run_container_cleanup(&rt, &projects, speedwave_runtime::consts::data_dir());
+        run_container_cleanup(&rt, &projects, speedwave_runtime::api::consts::data_dir());
 
         match ide_bridge.lock() {
             Ok(mut guard) => {
@@ -1070,7 +1071,7 @@ pub(crate) fn resolve_resources_dir(exe_parent: &std::path::Path) -> Option<std:
     candidates.into_iter().find(|p| {
         let has_cli = if cfg!(target_os = "windows") {
             p.join("cli")
-                .join(speedwave_runtime::consts::cli_binary_filename(true))
+                .join(speedwave_runtime::api::consts::cli_binary_filename(true))
                 .exists()
         } else {
             p.join("cli").exists()
@@ -1087,7 +1088,7 @@ pub(crate) fn resolve_resources_dir(exe_parent: &std::path::Path) -> Option<std:
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::build::{char_boundary_at_or_after, char_boundary_at_or_before};
+    use speedwave_runtime::api::build::{char_boundary_at_or_after, char_boundary_at_or_before};
 
     #[test]
     fn container_cleanup_skips_teardown_while_cli_session_live() {
@@ -1408,8 +1409,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     mod stop_all_containers_tests {
         use super::stop_all_containers;
-        use speedwave_runtime::config::ProjectUserEntry;
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::config::ProjectUserEntry;
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
         fn project(name: &str) -> ProjectUserEntry {
             ProjectUserEntry {
@@ -1467,7 +1468,8 @@ mod tests {
             let (rt, handles) = MockRuntimeBuilder::new().build();
             let projects = vec![project("alpha"), project("beta"), project("gamma")];
             let tmp = tempfile::tempdir().unwrap();
-            let _cli = speedwave_runtime::session::CliSessionGuard::acquire(tmp.path()).unwrap();
+            let _cli =
+                speedwave_runtime::api::session::CliSessionGuard::acquire(tmp.path()).unwrap();
 
             let completed = stop_all_containers(&rt, &projects, tmp.path());
 
@@ -1484,8 +1486,8 @@ mod tests {
 
     mod run_container_cleanup_tests {
         use super::run_container_cleanup;
-        use speedwave_runtime::config::ProjectUserEntry;
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::config::ProjectUserEntry;
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
         fn project(name: &str) -> ProjectUserEntry {
             ProjectUserEntry {
@@ -1577,7 +1579,8 @@ mod tests {
         fn live_cli_session_skips_all_teardown() {
             let (rt, handles) = MockRuntimeBuilder::new().build();
             let tmp = tempfile::tempdir().unwrap();
-            let _cli = speedwave_runtime::session::CliSessionGuard::acquire(tmp.path()).unwrap();
+            let _cli =
+                speedwave_runtime::api::session::CliSessionGuard::acquire(tmp.path()).unwrap();
             run_container_cleanup(&rt, &[project("alpha")], tmp.path());
             assert!(
                 handles.down_projects().is_empty(),
@@ -1596,7 +1599,7 @@ mod tests {
         fn released_cli_session_allows_teardown() {
             let (rt, handles) = MockRuntimeBuilder::new().build();
             let tmp = tempfile::tempdir().unwrap();
-            drop(speedwave_runtime::session::CliSessionGuard::acquire(tmp.path()).unwrap());
+            drop(speedwave_runtime::api::session::CliSessionGuard::acquire(tmp.path()).unwrap());
             run_container_cleanup(&rt, &[], tmp.path());
             assert_eq!(
                 handles
@@ -1612,7 +1615,8 @@ mod tests {
         fn cli_session_appearing_during_compose_down_loop_skips_stop_vm() {
             let (rt, handles) = MockRuntimeBuilder::new().build();
             let tmp = tempfile::tempdir().unwrap();
-            let _cli = speedwave_runtime::session::CliSessionGuard::acquire(tmp.path()).unwrap();
+            let _cli =
+                speedwave_runtime::api::session::CliSessionGuard::acquire(tmp.path()).unwrap();
             run_container_cleanup(&rt, &[project("alpha"), project("beta")], tmp.path());
             assert!(
                 handles.down_projects().is_empty(),
@@ -1655,8 +1659,8 @@ mod tests {
 
     mod list_running_projects_tests {
         use super::list_running_projects_with;
-        use speedwave_runtime::config::{ProjectUserEntry, SpeedwaveUserConfig};
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::config::{ProjectUserEntry, SpeedwaveUserConfig};
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
         fn config_with(names: &[&str]) -> SpeedwaveUserConfig {
             SpeedwaveUserConfig {
@@ -1746,11 +1750,11 @@ mod tests {
                 .expect("list_running_projects_with must exist");
             let wrapper = &source[fn_start..core_start];
             assert!(
-                wrapper.contains("speedwave_runtime::runtime::project_has_compose_file"),
+                wrapper.contains("speedwave_runtime::api::runtime::project_has_compose_file"),
                 "wrapper must pass the runtime project_has_compose_file probe"
             );
             assert!(
-                !wrapper.contains("!speedwave_runtime::runtime::project_has_compose_file"),
+                !wrapper.contains("!speedwave_runtime::api::runtime::project_has_compose_file"),
                 "the probe must keep positive polarity — a negation resurrects the fatal-update bug"
             );
         }
@@ -1758,7 +1762,7 @@ mod tests {
 
     mod restore_skip_reason_tests {
         use super::restore_skip_reason;
-        use speedwave_runtime::config::{
+        use speedwave_runtime::api::config::{
             ClaudeOverrides, LlmConfig, ProjectUserEntry, SpeedwaveUserConfig,
         };
 
@@ -1995,14 +1999,14 @@ mod tests {
                 |_| {
                     Err(format!(
                         "{}Odmowa dostępu",
-                        speedwave_runtime::consts::CLOUDSTORAGE_TCC_PREFIX
+                        speedwave_runtime::api::consts::CLOUDSTORAGE_TCC_PREFIX
                     ))
                 },
             )
             .expect_err("TCC failure must propagate");
             assert_eq!(
                 err,
-                speedwave_runtime::cloudstorage::TCC_USER_REMEDIATION_MESSAGE
+                speedwave_runtime::api::cloudstorage::TCC_USER_REMEDIATION_MESSAGE
             );
         }
     }
@@ -2762,7 +2766,7 @@ mod tests {
         struct UndoEngineTeardownOnDrop;
         impl Drop for UndoEngineTeardownOnDrop {
             fn drop(&mut self) {
-                speedwave_runtime::runtime::undo_engine_teardown();
+                speedwave_runtime::api::runtime::undo_engine_teardown();
             }
         }
         let _undo_teardown = UndoEngineTeardownOnDrop;
@@ -2780,7 +2784,7 @@ mod tests {
             "first call to run_exit_cleanup must return Some(JoinHandle)"
         );
         assert!(
-            speedwave_runtime::runtime::engine_teardown_started(),
+            speedwave_runtime::api::runtime::engine_teardown_started(),
             "exit cleanup must keep the runtime from starting the VM it stops"
         );
         first.unwrap().join().ok();
@@ -3010,7 +3014,7 @@ mod tests {
             .expect("set_bundle_error must exist");
         let body = &body[..body.find("\n}\n").expect("set_bundle_error must end")];
         let gate = body
-            .split("if speedwave_runtime::runtime::engine_teardown_started() {")
+            .split("if speedwave_runtime::api::runtime::engine_teardown_started() {")
             .nth(1)
             .expect("set_bundle_error must skip the save during a teardown");
         let skip = &gate[..gate.find('}').expect("the teardown branch must end")];
@@ -3032,7 +3036,7 @@ mod tests {
             .find("set_image_readiness(ImageReadiness::Failed(e))")
             .expect("a failed reconcile fails the image waiters")];
         let gate = arm
-            .find("speedwave_runtime::runtime::engine_teardown_started()")
+            .find("speedwave_runtime::api::runtime::engine_teardown_started()")
             .expect("the thread must tell a teardown apart from a failure");
         let error_log = arm
             .find("log::error!")
@@ -3050,7 +3054,7 @@ mod tests {
             .find("Ok(present) => present")
             .expect("the image check must hand over its verdict")];
         assert!(
-            call.contains("!speedwave_runtime::runtime::engine_teardown_started()"),
+            call.contains("!speedwave_runtime::api::runtime::engine_teardown_started()"),
             "the retry must stop once exit or factory reset tears the engine down"
         );
     }
@@ -3062,7 +3066,7 @@ mod tests {
             .nth(1)
             .expect("run_exit_cleanup must exist");
         let teardown = body
-            .find("speedwave_runtime::runtime::begin_engine_teardown()")
+            .find("speedwave_runtime::api::runtime::begin_engine_teardown()")
             .expect("exit cleanup must keep the runtime from starting the VM again");
         let cleanup = body
             .find("std::thread::spawn")

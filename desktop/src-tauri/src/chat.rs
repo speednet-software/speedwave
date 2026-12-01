@@ -5,11 +5,11 @@ use crate::history;
 use crate::notifications::{notify_session_event, SessionEvent};
 use crate::pii_display::DisplayPolicy;
 use crate::workflow_progress::{self, WorkflowAgent, WorkflowPhase, WorkflowTracker};
-use speedwave_runtime::stream::{
+use speedwave_runtime::api::stream::{
     classify_turn_error, AskUserOption, AskUserQuestionItem, TurnErrorKind, MAX_ASK_USER_QUESTIONS,
     MAX_ASK_USER_WIRE_BYTES,
 };
-use speedwave_runtime::{claude_settings, config, consts, runtime};
+use speedwave_runtime::api::{claude_settings, config, consts, runtime};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Stdio};
@@ -84,7 +84,7 @@ pub enum StreamChunk {
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        slash_commands: Option<Vec<speedwave_runtime::slash::SlashCommand>>,
+        slash_commands: Option<Vec<speedwave_runtime::api::slash::SlashCommand>>,
     },
     RateLimit {
         status: String,
@@ -158,7 +158,7 @@ pub enum TurnOrigin {
 }
 
 pub(crate) fn sanitize_chunk(chunk: StreamChunk) -> StreamChunk {
-    use speedwave_runtime::log_sanitizer::sanitize;
+    use speedwave_runtime::api::log_sanitizer::sanitize;
     match chunk {
         StreamChunk::Text { content } => StreamChunk::Text {
             content: sanitize(&content),
@@ -614,7 +614,7 @@ pub struct StreamParser {
     seen_unknown_types: std::collections::HashSet<String>,
     next_turn_origin: Option<TurnOrigin>,
     tracked_tasks: HashMap<String, TrackedTask>,
-    slash_session: Option<speedwave_runtime::slash::SessionSlash>,
+    slash_session: Option<speedwave_runtime::api::slash::SessionSlash>,
 }
 
 const MAX_TRACKED_UNKNOWN_TYPES: usize = 32;
@@ -640,11 +640,11 @@ impl StreamParser {
 
     fn set_slash_project(
         &mut self,
-        project: Option<speedwave_runtime::slash::ProjectHandle>,
+        project: Option<speedwave_runtime::api::slash::ProjectHandle>,
         data_dir: &std::path::Path,
     ) {
-        self.slash_session =
-            project.map(|project| speedwave_runtime::slash::SessionSlash::new(project, data_dir));
+        self.slash_session = project
+            .map(|project| speedwave_runtime::api::slash::SessionSlash::new(project, data_dir));
     }
 
     pub fn restore_session_snapshot(
@@ -1582,7 +1582,7 @@ pub fn is_blank_or_slash_only(blocks: &[WireContentBlock]) -> bool {
         .iter()
         .map(|WireContentBlock::Text { text }| text.as_str())
         .collect();
-    joined.trim().is_empty() || speedwave_runtime::slash::is_bare_slash(&joined)
+    joined.trim().is_empty() || speedwave_runtime::api::slash::is_bare_slash(&joined)
 }
 
 pub fn build_user_message(blocks: &[WireContentBlock]) -> serde_json::Value {
@@ -1596,7 +1596,7 @@ pub fn build_user_message(blocks: &[WireContentBlock]) -> serde_json::Value {
 }
 
 fn soft_impose_target(
-    kind: speedwave_runtime::config::LlmProviderKind,
+    kind: speedwave_runtime::api::config::LlmProviderKind,
     entry_id: &str,
     entry_model: Option<&str>,
     observed_model: &str,
@@ -1605,16 +1605,16 @@ fn soft_impose_target(
         return None;
     }
     let model = entry_model?;
-    let expected = speedwave_runtime::model_id::wire_model_id(kind, entry_id, model);
-    let observed = speedwave_runtime::model_id::normalize_observed(observed_model, entry_id);
-    if observed == speedwave_runtime::model_id::normalize_observed(&expected, entry_id) {
+    let expected = speedwave_runtime::api::model_id::wire_model_id(kind, entry_id, model);
+    let observed = speedwave_runtime::api::model_id::normalize_observed(observed_model, entry_id);
+    if observed == speedwave_runtime::api::model_id::normalize_observed(&expected, entry_id) {
         return None;
     }
     Some(expected)
 }
 
 struct SoftImposeConfig {
-    kind: speedwave_runtime::config::LlmProviderKind,
+    kind: speedwave_runtime::api::config::LlmProviderKind,
     entry_id: String,
     entry_model: Option<String>,
 }
@@ -1709,7 +1709,7 @@ impl FirstTurnGate {
 
 fn settles_model(text: &str) -> bool {
     matches!(
-        speedwave_runtime::slash::parse_control_command(text),
+        speedwave_runtime::api::slash::parse_control_command(text),
         Some(("model", _))
     )
 }
@@ -1966,7 +1966,7 @@ fn launch_effort_level(
     user_config
         .find_project(project_name)
         .and_then(|p| p.effort_pin.clone())
-        .filter(|l| speedwave_runtime::defaults::EFFORT_LEVELS.contains(&l.as_str()))
+        .filter(|l| speedwave_runtime::api::defaults::EFFORT_LEVELS.contains(&l.as_str()))
 }
 
 pub(crate) const MAX_MODEL_ID_LEN: usize = 128;
@@ -1979,9 +1979,9 @@ pub(crate) fn validate_launch_model(model: &str) -> Result<(), String> {
         return Err(format!("model id too long (max {MAX_MODEL_ID_LEN} chars)"));
     }
     let base = model
-        .strip_suffix(speedwave_runtime::defaults::ONE_MILLION_SUFFIX)
+        .strip_suffix(speedwave_runtime::api::defaults::ONE_MILLION_SUFFIX)
         .unwrap_or(model);
-    let alias = speedwave_runtime::defaults::CLAUDE_CODE_MODEL_ALIASES.contains(&base);
+    let alias = speedwave_runtime::api::defaults::CLAUDE_CODE_MODEL_ALIASES.contains(&base);
     let claude_shaped = base.starts_with("claude-")
         && base
             .bytes()
@@ -2000,7 +2000,7 @@ fn launch_model_id(pin: Option<&str>, model_override: Option<&str>) -> anyhow::R
     Ok(pin
         .filter(|m| validate_launch_model(m).is_ok())
         .map(str::to_string)
-        .unwrap_or_else(|| speedwave_runtime::defaults::DEFAULT_MODEL_ALIAS.to_string()))
+        .unwrap_or_else(|| speedwave_runtime::api::defaults::DEFAULT_MODEL_ALIAS.to_string()))
 }
 
 pub fn build_claude_args(
@@ -2009,7 +2009,7 @@ pub fn build_claude_args(
     resume_at_uuid: Option<&str>,
     flags: &[String],
 ) -> Vec<String> {
-    let mut args = speedwave_runtime::session::instance_env_argv(instance_id);
+    let mut args = speedwave_runtime::api::session::instance_env_argv(instance_id);
     args.extend([
         consts::CLAUDE_BINARY.to_string(),
         "-p".to_string(),
@@ -2397,21 +2397,23 @@ impl ChatSession {
     ) -> anyhow::Result<()> {
         let rt = runtime::detect_runtime();
         crate::pin_cmd::ensure_effort_pin_migrated_in(
-            speedwave_runtime::consts::data_dir(),
+            speedwave_runtime::api::consts::data_dir(),
             &self.project_name,
         )
         .map_err(|e| anyhow::anyhow!(e))?;
         let user_config = config::load_user_config()?;
 
         self.reap_instance_with(&rt);
-        speedwave_runtime::session::reap_unconfirmed(
+        speedwave_runtime::api::session::reap_unconfirmed(
             &rt,
             &claude_container_name(&self.project_name),
         )?;
 
-        let instance_id = speedwave_runtime::session::new_instance_id();
-        let launch_settings =
-            LaunchSettings::read(speedwave_runtime::consts::data_dir(), &self.project_name);
+        let instance_id = speedwave_runtime::api::session::new_instance_id();
+        let launch_settings = LaunchSettings::read(
+            speedwave_runtime::api::consts::data_dir(),
+            &self.project_name,
+        );
         let PreparedSpawn { args, container } = Self::prepare_args(
             &self.project_name,
             &user_config,
@@ -2451,7 +2453,7 @@ impl ChatSession {
         let rendered_model = if asks_claude_code_for_session_info {
             None
         } else {
-            speedwave_runtime::compose::rendered_service_env_in(
+            speedwave_runtime::api::compose::rendered_service_env_in(
                 consts::data_dir(),
                 &self.project_name,
                 "claude",
@@ -2521,10 +2523,10 @@ impl ChatSession {
                 let _ = std::fs::create_dir_all(parent);
             }
             if allow_log_truncate {
-                speedwave_runtime::log_file::truncate_if_oversized(&path, 2 * 1024 * 1024);
+                speedwave_runtime::api::log_file::truncate_if_oversized(&path, 2 * 1024 * 1024);
             }
-            let mut f = speedwave_runtime::log_file::open_log_file(&path);
-            speedwave_runtime::log_file::write_log_line(
+            let mut f = speedwave_runtime::api::log_file::open_log_file(&path);
+            speedwave_runtime::api::log_file::write_log_line(
                 &mut f,
                 &log_tag(&self.tab_id, "SESSION"),
                 "started",
@@ -2539,13 +2541,13 @@ impl ChatSession {
             let h = std::thread::spawn(move || {
                 let mut log_file = stderr_log_path
                     .as_deref()
-                    .and_then(speedwave_runtime::log_file::open_log_file);
+                    .and_then(speedwave_runtime::api::log_file::open_log_file);
                 let reader = BufReader::new(stderr);
                 for line in reader.lines() {
                     match line {
                         Ok(l) => {
                             log::debug!("{l}");
-                            speedwave_runtime::log_file::write_log_line(
+                            speedwave_runtime::api::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_stderr, "STDERR"),
                                 &l,
@@ -2602,9 +2604,9 @@ impl ChatSession {
             }
             let mut log_file = stdout_log_path
                 .as_deref()
-                .and_then(speedwave_runtime::log_file::open_log_file);
+                .and_then(speedwave_runtime::api::log_file::open_log_file);
             let reader = BufReader::new(stdout);
-            let mut http_collator = speedwave_runtime::http_debug_collator::Collator::new();
+            let mut http_collator = speedwave_runtime::api::http_debug_collator::Collator::new();
             for line in lines_until_stopped(reader, stopping_for_reader.clone()) {
                 let line = match line {
                     Ok(l) => l,
@@ -2618,7 +2620,7 @@ impl ChatSession {
                     Ok(v) => v,
                     Err(_) => {
                         for entry in http_collator.push(line) {
-                            speedwave_runtime::log_file::write_log_line(
+                            speedwave_runtime::api::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_reader, "STDOUT"),
                                 &entry,
@@ -2635,7 +2637,7 @@ impl ChatSession {
                 }
 
                 if let Some(ctrl) = StreamParser::try_parse_control_request(&parsed) {
-                    speedwave_runtime::log_file::write_log_line(
+                    speedwave_runtime::api::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, "CONTROL"),
                         &format!("request: {} ({})", ctrl.tool_name, ctrl.tool_use_id),
@@ -2765,7 +2767,7 @@ impl ChatSession {
                     log::warn!(
                         "unrecognized control_request shape; not auto-responding (turn may stall)"
                     );
-                    speedwave_runtime::log_file::write_log_line(
+                    speedwave_runtime::api::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, "CONTROL"),
                         "unrecognized control_request shape (missing request_id/tool_name/tool_use_id); not auto-responding",
@@ -2775,14 +2777,14 @@ impl ChatSession {
 
                 let (chunks, log_entry) = parser.parse_line(&parsed);
                 if let Some(entry) = log_entry {
-                    speedwave_runtime::log_file::write_log_line(
+                    speedwave_runtime::api::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, entry.prefix),
                         &entry.message,
                     );
                     if matches!(entry.prefix, "RESULT" | "SYSTEM" | "SESSION" | "RATE_LIMIT") {
                         for merged in http_collator.flush_all_pending_responses() {
-                            speedwave_runtime::log_file::write_log_line(
+                            speedwave_runtime::api::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_reader, "STDOUT"),
                                 &merged,
@@ -2870,7 +2872,7 @@ impl ChatSession {
             }
 
             if let Some(entry) = http_collator.flush() {
-                speedwave_runtime::log_file::write_log_line(
+                speedwave_runtime::api::log_file::write_log_line(
                     &mut log_file,
                     &log_tag(&tab_id_for_reader, "STDOUT"),
                     &entry,
@@ -2985,8 +2987,8 @@ impl ChatSession {
 
         if let Some(status) = child.try_wait()? {
             self.child = None;
-            if speedwave_runtime::resources::is_oom_exit(&status) {
-                anyhow::bail!("{}", speedwave_runtime::resources::OOM_MESSAGE);
+            if speedwave_runtime::api::resources::is_oom_exit(&status) {
+                anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
             }
             anyhow::bail!("session exited ({})", status);
         }
@@ -3025,7 +3027,8 @@ impl ChatSession {
         self.awaited_result.message_written();
 
         if let [WireContentBlock::Text { text }] = blocks {
-            if let Some((command, argument)) = speedwave_runtime::slash::parse_control_command(text)
+            if let Some((command, argument)) =
+                speedwave_runtime::api::slash::parse_control_command(text)
             {
                 emit(StreamChunk::ControlChip {
                     command: command.to_string(),
@@ -3054,8 +3057,8 @@ impl ChatSession {
 
         if let Some(status) = child.try_wait()? {
             self.child = None;
-            if speedwave_runtime::resources::is_oom_exit(&status) {
-                anyhow::bail!("{}", speedwave_runtime::resources::OOM_MESSAGE);
+            if speedwave_runtime::api::resources::is_oom_exit(&status) {
+                anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
             }
             anyhow::bail!("session exited ({})", status);
         }
@@ -3160,8 +3163,8 @@ impl ChatSession {
         if let Some(child) = self.child.as_mut() {
             if let Some(status) = child.try_wait()? {
                 self.child = None;
-                if speedwave_runtime::resources::is_oom_exit(&status) {
-                    anyhow::bail!("{}", speedwave_runtime::resources::OOM_MESSAGE);
+                if speedwave_runtime::api::resources::is_oom_exit(&status) {
+                    anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
                 }
                 anyhow::bail!("session exited ({status})");
             }
@@ -3194,7 +3197,7 @@ impl ChatSession {
             return;
         };
         let container = claude_container_name(&self.project_name);
-        if let Err(e) = speedwave_runtime::session::reap_instance(rt, &container, &id) {
+        if let Err(e) = speedwave_runtime::api::session::reap_instance(rt, &container, &id) {
             log::warn!("kill exec for orphaned instance failed: {e}");
         }
     }
@@ -3248,8 +3251,8 @@ impl ChatSession {
             }
         }
         if let Some(ref log_path) = self.session_log_path {
-            let mut f = speedwave_runtime::log_file::open_log_file(log_path);
-            speedwave_runtime::log_file::write_log_line(
+            let mut f = speedwave_runtime::api::log_file::open_log_file(log_path);
+            speedwave_runtime::api::log_file::write_log_line(
                 &mut f,
                 &log_tag(&self.tab_id, "SESSION"),
                 "stopped",
@@ -3286,7 +3289,7 @@ fn drain_queued_message(
     settled: &ModelSettled,
     policy: &DisplayPolicy,
 ) -> bool {
-    let queue = app_handle.state::<speedwave_runtime::session::QueuedMessageService>();
+    let queue = app_handle.state::<speedwave_runtime::api::session::QueuedMessageService>();
     let drained = match queue.take(session_id) {
         Some(m) => m,
         None => return false,
@@ -3323,7 +3326,7 @@ fn write_and_emit_drained_message(
             return false;
         }
     }
-    if let Some((command, argument)) = speedwave_runtime::slash::parse_control_command(text) {
+    if let Some((command, argument)) = speedwave_runtime::api::slash::parse_control_command(text) {
         emit(StreamChunk::ControlChip {
             command: command.to_string(),
             argument: argument.to_string(),
@@ -3493,7 +3496,7 @@ pub(crate) mod test_support {
         };
         #[cfg(windows)]
         let mut command = {
-            let mut c = speedwave_runtime::binary::system_command("cmd");
+            let mut c = speedwave_runtime::api::binary::system_command("cmd");
             c.arg("/C").arg("set /p line=");
             c
         };
@@ -3709,7 +3712,7 @@ mod tests {
 
     #[test]
     fn sanitize_chunk_redacts_ask_user_question() {
-        use speedwave_runtime::stream::{AskUserOption, AskUserQuestionItem};
+        use speedwave_runtime::api::stream::{AskUserOption, AskUserQuestionItem};
         let chunk = StreamChunk::AskUserQuestion {
             tool_id: "t1".into(),
             questions: vec![AskUserQuestionItem {
@@ -3907,7 +3910,7 @@ mod tests {
     }
 
     fn detok_test_key(tmp: &std::path::Path, project: &str) -> speedwave_pii_engine::EngineKey {
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp, project)
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp, project)
             .expect("ensure_project_key_in");
         crate::pii_display::load_display_key(tmp, project).expect("key must load")
     }
@@ -4082,7 +4085,7 @@ mod tests {
 
     #[test]
     fn detokenize_chunk_resolves_ask_user_question_fields() {
-        use speedwave_runtime::stream::{AskUserOption, AskUserQuestionItem};
+        use speedwave_runtime::api::stream::{AskUserOption, AskUserQuestionItem};
         let tmp = tempfile::tempdir().unwrap();
         let key = detok_test_key(tmp.path(), "proj");
         let tokenized = tokenize_for_test(&key, "jan@example.com");
@@ -5318,7 +5321,7 @@ mod tests {
     #[test]
     fn a_session_is_reaped_in_its_projects_claude_container() {
         let (rt, handles) =
-            speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder::new().build();
+            speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut session = ChatSession::new(
             "acme",
             "550e8400-e29b-41d4-a716-446655440000",
@@ -5333,7 +5336,7 @@ mod tests {
         assert_eq!(calls[0].container, claude_container_name("acme"));
         assert_eq!(
             calls[0].argv,
-            speedwave_runtime::session::kill_by_instance_command("inst-123")
+            speedwave_runtime::api::session::kill_by_instance_command("inst-123")
         );
         assert!(session.instance_id.is_none());
     }
@@ -5347,7 +5350,7 @@ mod tests {
         let body: String = source[from..].split_whitespace().collect();
         let gate = body
             .find(concat!(
-                "speedwave_runtime::session::reap_unconfirmed(&rt,",
+                "speedwave_runtime::api::session::reap_unconfirmed(&rt,",
                 "&claude_container_name(&self.project_name)"
             ))
             .expect("the start refuses while an earlier instance survives");
@@ -5757,7 +5760,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_the_configured_wire_id_on_a_mismatch() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
             "local",
             Some("llama-3.1-70b"),
             "wrong-observed-model",
@@ -5768,7 +5771,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_on_a_match() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
             "local",
             Some("llama-3.1-70b"),
             "local/llama-3.1-70b",
@@ -5779,7 +5782,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_for_an_anthropic_kind() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::AnthropicOauth,
+            speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth,
             "anthropic",
             Some("claude-sonnet-5"),
             "some-other-observed",
@@ -5790,7 +5793,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_without_an_entry_model() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::OpenRouter,
+            speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
             "openrouter",
             None,
             "anthropic/claude-sonnet-5",
@@ -5801,7 +5804,7 @@ mod tests {
     #[test]
     fn soft_impose_target_matches_an_already_prefixed_catalog_id() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
             "llama",
             Some("llama/whatever"),
             "llama/whatever",
@@ -5815,8 +5818,8 @@ mod tests {
     #[test]
     fn soft_impose_target_fires_for_openrouter_and_local_kinds_on_a_mismatch() {
         for kind in [
-            speedwave_runtime::config::LlmProviderKind::OpenRouter,
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
         ] {
             let mismatch = soft_impose_target(kind, "entry", Some("model-a"), "model-b");
             assert!(mismatch.is_some(), "{kind:?} must fire on mismatch");
@@ -5828,7 +5831,7 @@ mod tests {
 
     fn local_llama() -> SoftImposeConfig {
         SoftImposeConfig {
-            kind: speedwave_runtime::config::LlmProviderKind::Local,
+            kind: speedwave_runtime::api::config::LlmProviderKind::Local,
             entry_id: "local".to_string(),
             entry_model: Some("llama-3.1-70b".to_string()),
         }
@@ -5933,7 +5936,7 @@ mod tests {
         let stdin = Mutex::new(Vec::<u8>::new());
         let settled = ModelSettled::default();
         let cfg = SoftImposeConfig {
-            kind: speedwave_runtime::config::LlmProviderKind::AnthropicOauth,
+            kind: speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth,
             entry_id: "anthropic".to_string(),
             entry_model: Some("claude-sonnet-5".to_string()),
         };
@@ -6446,7 +6449,7 @@ mod tests {
 
     fn openrouter_mini() -> SoftImposeConfig {
         SoftImposeConfig {
-            kind: speedwave_runtime::config::LlmProviderKind::OpenRouter,
+            kind: speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
             entry_id: "openrouter".to_string(),
             entry_model: Some("openai/gpt-4o-mini".to_string()),
         }
@@ -6515,7 +6518,7 @@ mod tests {
     fn the_set_model_check_capture_is_of_the_pinned_claude_code() {
         assert_eq!(
             set_model_check()["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
+            speedwave_runtime::api::defaults::CLAUDE_VERSION,
             "re-capture the set_model check with the new Claude Code pin"
         );
     }
@@ -6695,7 +6698,7 @@ mod tests {
             .find("letrendered_model=ifasks_claude_code_for_session_info{None}else{")
             .expect("the rendered model is read only for a routed provider");
         let read = start
-            .find("speedwave_runtime::compose::rendered_service_env_in(")
+            .find("speedwave_runtime::api::compose::rendered_service_env_in(")
             .expect("the rendered model read");
 
         assert!(gated < read);
@@ -6893,7 +6896,7 @@ mod tests {
         let capture: serde_json::Value = serde_json::from_str(MODEL_PICKS_REQUESTS).unwrap();
         assert_eq!(
             capture["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
+            speedwave_runtime::api::defaults::CLAUDE_VERSION,
             "re-capture the model-picks requests with the new Claude Code pin"
         );
         let requests = capture["requests"].as_array().unwrap();
@@ -6946,9 +6949,9 @@ mod tests {
             assert!(
                 versions
                     .iter()
-                    .all(|v| v == speedwave_runtime::defaults::CLAUDE_VERSION),
+                    .all(|v| v == speedwave_runtime::api::defaults::CLAUDE_VERSION),
                 "re-capture the soft-impose streams from Claude Code {} (got {versions:?})",
-                speedwave_runtime::defaults::CLAUDE_VERSION
+                speedwave_runtime::api::defaults::CLAUDE_VERSION
             );
         }
     }
@@ -7520,9 +7523,9 @@ mod tests {
         assert!(
             versions
                 .iter()
-                .all(|v| v == speedwave_runtime::defaults::CLAUDE_VERSION),
+                .all(|v| v == speedwave_runtime::api::defaults::CLAUDE_VERSION),
             "re-capture the subagent streams from Claude Code {} (got {versions:?})",
-            speedwave_runtime::defaults::CLAUDE_VERSION
+            speedwave_runtime::api::defaults::CLAUDE_VERSION
         );
     }
 
@@ -7540,9 +7543,9 @@ mod tests {
         assert!(
             versions
                 .iter()
-                .all(|v| v == speedwave_runtime::defaults::CLAUDE_VERSION),
+                .all(|v| v == speedwave_runtime::api::defaults::CLAUDE_VERSION),
             "re-capture the workflow stream from Claude Code {} (got {versions:?})",
-            speedwave_runtime::defaults::CLAUDE_VERSION
+            speedwave_runtime::api::defaults::CLAUDE_VERSION
         );
     }
 
@@ -9220,9 +9223,9 @@ mod tests {
         assert!(
             versions
                 .iter()
-                .all(|v| v == speedwave_runtime::defaults::CLAUDE_VERSION),
+                .all(|v| v == speedwave_runtime::api::defaults::CLAUDE_VERSION),
             "re-capture the self-started turns from Claude Code {} (got {versions:?})",
-            speedwave_runtime::defaults::CLAUDE_VERSION
+            speedwave_runtime::api::defaults::CLAUDE_VERSION
         );
     }
 
@@ -9445,7 +9448,7 @@ mod tests {
 
     fn system_init_commands(
         chunk: StreamChunk,
-    ) -> Option<Vec<speedwave_runtime::slash::SlashCommand>> {
+    ) -> Option<Vec<speedwave_runtime::api::slash::SlashCommand>> {
         match chunk {
             StreamChunk::SystemInit { slash_commands, .. } => slash_commands,
             other => panic!("expected SystemInit, got {other:?}"),
@@ -9458,7 +9461,7 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let mut parser = StreamParser::new();
         parser.set_slash_project(
-            Some(speedwave_runtime::slash::ProjectHandle::new(
+            Some(speedwave_runtime::api::slash::ProjectHandle::new(
                 "acme",
                 project_dir.path(),
             )),
@@ -9484,7 +9487,7 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let mut parser = StreamParser::new();
         parser.set_slash_project(
-            Some(speedwave_runtime::slash::ProjectHandle::new(
+            Some(speedwave_runtime::api::slash::ProjectHandle::new(
                 "acme",
                 project_dir.path(),
             )),
@@ -9505,7 +9508,7 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let mut parser = StreamParser::new();
         parser.set_slash_project(
-            Some(speedwave_runtime::slash::ProjectHandle::new(
+            Some(speedwave_runtime::api::slash::ProjectHandle::new(
                 "acme",
                 project_dir.path(),
             )),
@@ -9526,11 +9529,11 @@ mod tests {
         let chunk = StreamChunk::SystemInit {
             model: "test".to_string(),
             session_id: None,
-            slash_commands: Some(vec![speedwave_runtime::slash::SlashCommand {
+            slash_commands: Some(vec![speedwave_runtime::api::slash::SlashCommand {
                 name: "simplify".to_string(),
                 description: None,
                 argument_hint: None,
-                kind: speedwave_runtime::slash::SlashKind::Command,
+                kind: speedwave_runtime::api::slash::SlashKind::Command,
                 plugin: None,
             }]),
         };
@@ -9577,11 +9580,11 @@ mod tests {
             .map(|field| field.trim_start_matches("readonly "))
             .collect();
         ts_fields.sort_unstable();
-        let sample = speedwave_runtime::slash::SlashCommand {
+        let sample = speedwave_runtime::api::slash::SlashCommand {
             name: "x".to_string(),
             description: None,
             argument_hint: None,
-            kind: speedwave_runtime::slash::SlashKind::Command,
+            kind: speedwave_runtime::api::slash::SlashKind::Command,
             plugin: None,
         };
         assert_eq!(crate::ts_mirror::rust_fields(&sample), ts_fields);
@@ -10255,7 +10258,7 @@ mod tests {
     fn the_safety_check_capture_is_of_the_pinned_claude_code() {
         assert_eq!(
             safety_check_capture()["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
+            speedwave_runtime::api::defaults::CLAUDE_VERSION,
             "re-capture the safety-check request with the new Claude Code pin"
         );
     }
@@ -11126,7 +11129,7 @@ mod tests {
         let args = result.unwrap().args;
         assert!(args.contains(&format!(
             "{}=my-inst",
-            speedwave_runtime::session::SESSION_INSTANCE_ENV
+            speedwave_runtime::api::session::SESSION_INSTANCE_ENV
         )));
         assert!(args.contains(&"--resume".to_string()));
         assert!(args.contains(&session_id.to_string()));

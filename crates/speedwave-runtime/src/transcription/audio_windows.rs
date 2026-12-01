@@ -76,11 +76,11 @@ impl DropCounter {
 }
 
 /// Windows capture backend. Stateless; `start()` opens a fresh cpal stream.
-pub struct WasapiAudioCapture;
+pub(super) struct WasapiAudioCapture;
 
 impl WasapiAudioCapture {
     /// Constructs the backend.
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self
     }
 }

@@ -42,7 +42,7 @@ fn manifest_root() -> PathBuf {
 /// Beyond the literal calls, this lists every bare production wrapper that
 /// resolves `data_dir()` transitively — tests must use its `_in` twin.
 const PATTERNS: &[&str] = &[
-    "speedwave_runtime::consts::data_dir()",
+    "speedwave_runtime::api::consts::data_dir()",
     "crate::consts::data_dir()",
     "consts::data_dir()",
     "force_remove_project_containers_with_run_fn(",

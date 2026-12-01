@@ -1,7 +1,7 @@
 use crate::chat_registry::SharedChatSessions;
 use crate::types::{check_project, ProjectEntry, ProjectList};
 use crate::{containers_cmd, integrations_cmd};
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 
 #[tauri::command]
 pub(crate) fn list_projects() -> Result<ProjectList, String> {
@@ -70,7 +70,7 @@ pub(crate) async fn switch_project(
         if let Err(e) = containers_cmd::ensure_images_ready() {
             return SwitchResult::failed(e, None);
         }
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         switch_project_core(&prev_clone, &new_clone, &rt, &|proj, rt| {
             check_project(proj)?;
             if containers_cmd::project_llm_is_unconfigured(proj)? {
@@ -85,7 +85,7 @@ pub(crate) async fn switch_project(
             use crate::types::IntoAnyhow;
             rt.transaction(proj, |rt| -> anyhow::Result<()> {
                 containers_cmd::render_and_save_compose(proj).into_anyhow()?;
-                speedwave_runtime::runtime::compose_validate_with_retry(rt, proj)?;
+                speedwave_runtime::api::runtime::compose_validate_with_retry(rt, proj)?;
                 rt.compose_up(proj)?;
                 Ok(())
             })
@@ -152,7 +152,7 @@ pub(crate) fn clear_chat_sessions(registry: &SharedChatSessions) {
 }
 
 fn parse_cloudstorage_tcc_error(error: &str) -> Option<(&str, &str)> {
-    let body = error.strip_prefix(speedwave_runtime::cloudstorage::CLOUDSTORAGE_TCC_PREFIX)?;
+    let body = error.strip_prefix(speedwave_runtime::api::cloudstorage::CLOUDSTORAGE_TCC_PREFIX)?;
     let pipe_idx = body.find('|')?;
     let (stable_id, rest) = body.split_at(pipe_idx);
     let dir = rest[1..]
@@ -166,7 +166,7 @@ pub(crate) fn compute_project_switch_failure_payload(
     previous: Option<&str>,
     full_error: &str,
 ) -> serde_json::Value {
-    use speedwave_runtime::cloudstorage::CloudStorageProvider;
+    use speedwave_runtime::api::cloudstorage::CloudStorageProvider;
 
     if let Some((stable_id, dir)) = parse_cloudstorage_tcc_error(full_error) {
         let provider = CloudStorageProvider::from_stable_id(stable_id);

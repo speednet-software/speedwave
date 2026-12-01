@@ -4,7 +4,7 @@
 /// Check whether a PID belongs to a `node` process. Used as a safety gate before killing — if
 /// the OS recycled the PID into something else, we won't touch it.
 #[cfg(unix)]
-pub fn is_node_process(pid: u32) -> bool {
+pub(crate) fn is_node_process(pid: u32) -> bool {
     let output = crate::binary::system_command("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output();
@@ -19,7 +19,7 @@ pub fn is_node_process(pid: u32) -> bool {
 
 /// `true` if `pid` is a `node` process (Windows; matches the image name).
 #[cfg(windows)]
-pub fn is_node_process(pid: u32) -> bool {
+pub(crate) fn is_node_process(pid: u32) -> bool {
     let output = crate::binary::system_command("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
         .output();
@@ -35,7 +35,7 @@ pub fn is_node_process(pid: u32) -> bool {
 /// Terminate a process by PID. SIGTERM then SIGKILL on Unix (500 ms grace), `taskkill /F` on
 /// Windows. Errors are ignored — the process may already be gone.
 #[cfg(unix)]
-pub fn kill_process(pid: u32) {
+pub(crate) fn kill_process(pid: u32) {
     let _ = crate::binary::system_command("kill")
         .args(["-TERM", &pid.to_string()])
         .status();
@@ -48,7 +48,7 @@ pub fn kill_process(pid: u32) {
 /// Terminate a process by PID (`taskkill /F` on Windows). Errors are ignored —
 /// the process may already be gone.
 #[cfg(windows)]
-pub fn kill_process(pid: u32) {
+pub(crate) fn kill_process(pid: u32) {
     let _ = crate::binary::system_command("taskkill")
         .args(["/F", "/PID", &pid.to_string()])
         .status();

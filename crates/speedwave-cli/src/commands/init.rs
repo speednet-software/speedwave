@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use speedwave_runtime::engine_path;
-use speedwave_runtime::validation;
+use speedwave_runtime::api::engine_path;
+use speedwave_runtime::api::validation;
 
 pub(super) fn run(custom_name: Option<&str>) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
@@ -17,7 +17,7 @@ pub(super) fn run(custom_name: Option<&str>) -> anyhow::Result<()> {
     };
     validation::validate_project_name(&name)?;
 
-    match speedwave_runtime::project::add_project(&name, &canonical_str) {
+    match speedwave_runtime::api::project::add_project(&name, &canonical_str) {
         Ok(()) => {
             out!("Project '{}' registered at {}", name, canonical_str);
         }

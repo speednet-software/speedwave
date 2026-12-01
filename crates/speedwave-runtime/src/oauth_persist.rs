@@ -11,7 +11,7 @@ use speedwave_secret_store::{SecretName, SecretStore, SecretStoreError};
 pub const IDENTITY_KEYS: &[&str] = &["clientId", "tenantId"];
 
 /// RFC 3339 UTC timestamp (millis) from unix epoch millis.
-pub fn iso8601_from_unix_ms(unix_ms: u64) -> String {
+fn iso8601_from_unix_ms(unix_ms: u64) -> String {
     let secs = (unix_ms / 1000) as i64;
     let ms = (unix_ms % 1000) as u32;
     chrono::DateTime::<chrono::Utc>::from_timestamp(secs, ms * 1_000_000)

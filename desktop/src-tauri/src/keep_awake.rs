@@ -4,7 +4,7 @@
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 
 #[cfg(target_os = "macos")]
 mod macos;

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// One line of the proxy usage JSONL. Unknown fields are ignored so the
 /// container image and the host can evolve independently.
 #[derive(Deserialize, Debug, Clone)]
-pub struct UsageRecord {
+pub(crate) struct UsageRecord {
     /// RFC3339-ish local timestamp written by the proxy.
     #[serde(default)]
     pub ts: String,
@@ -24,9 +24,6 @@ pub struct UsageRecord {
     /// Active route kind (`anthropic_apikey`/`anthropic_oauth`/`openrouter`/`local`).
     #[serde(default)]
     pub provider_kind: String,
-    /// Active provider id (route prefix); empty on pre-enrichment lines.
-    #[serde(default)]
-    pub provider_id: String,
     /// OpenRouter generation id (`gen-…`), used to fetch real cost.
     #[serde(default)]
     pub gen_id: Option<String>,
@@ -229,14 +226,7 @@ pub fn conversation_cost_in(
     total
 }
 
-/// Summed project cost (USD), restricted to the current usage window so it
-/// equals the dashboard total. `None` when nothing in-window is priced.
-pub fn session_cost_in(data_dir: &Path, project: &str) -> Option<f64> {
-    let in_window = response_ids_in_window(data_dir, project);
-    session_cost_for_window_in(data_dir, project, &in_window)
-}
-
-/// `session_cost_in` with a pre-computed window, so callers that already
+/// Summed project cost (USD) over a pre-computed window, so callers that already
 /// scanned the usage JSONL (`scan_usage_window_in`) skip a second pass.
 pub fn session_cost_for_window_in(
     data_dir: &Path,
@@ -258,7 +248,7 @@ pub fn session_cost_for_window_in(
 
 /// Rotation threshold: past this size the live file is renamed to `.1`
 /// (replacing any previous `.1`); the proxy's `open(append)` reopens fresh.
-pub const USAGE_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+const USAGE_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Rotates `usage.jsonl` → `usage.jsonl.1` when it exceeds the threshold.
 /// Call before reading; failures are non-fatal (rotation retries next time).
@@ -280,7 +270,7 @@ pub fn rotate_usage_if_large_in(data_dir: &Path, project: &str) {
 
 /// Rewrites the sidecar to one line per `response_id` (last-write-wins),
 /// keeping only ids still in the usage window. Bounds growth; non-fatal on IO.
-pub fn prune_cost_cache_in(data_dir: &Path, project: &str) {
+fn prune_cost_cache_in(data_dir: &Path, project: &str) {
     if crate::validation::validate_project_name(project).is_err() {
         return;
     }
@@ -307,7 +297,7 @@ pub fn prune_cost_cache_in(data_dir: &Path, project: &str) {
 
 /// Walks the project's usage JSONL (rotated first, then live), invoking `f` per
 /// record and returning the unparseable-line count. Sole owner of the layout.
-pub fn for_each_usage_record(
+pub(crate) fn for_each_usage_record(
     data_dir: &Path,
     project: &str,
     mut f: impl FnMut(UsageRecord),
@@ -422,6 +412,11 @@ fn apply_record(bucket: &mut UsageBucket, r: &UsageRecord, cost: Option<f64>) {
 )]
 mod tests {
     use super::*;
+
+    fn session_cost_in(data_dir: &Path, project: &str) -> Option<f64> {
+        let in_window = response_ids_in_window(data_dir, project);
+        session_cost_for_window_in(data_dir, project, &in_window)
+    }
 
     fn write_usage(dir: &Path, project: &str, lines: &[&str]) {
         let path = usage_file_in(dir, project);

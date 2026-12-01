@@ -135,7 +135,7 @@ impl WhisperModelInfo {
 
 /// Curated Whisper catalogue (PL+EN multilingual; `.en` English-only models omitted).
 /// **Order matters** — the frontend renders this list as-is. Sizes/SHA256 from ADR-056 spike 0C.
-pub const WHISPER_MODELS: &[WhisperModelInfo] = &[
+pub(crate) const WHISPER_MODELS: &[WhisperModelInfo] = &[
     WhisperModelInfo {
         key: "small",
         file: "ggml-small.bin",
@@ -255,7 +255,7 @@ pub fn whisper_model(key: &str) -> Option<&'static WhisperModelInfo> {
 
 /// The Silero VAD model gating decode windows against hallucinations (ADR-056 Amendment 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VadModelInfo {
+pub(crate) struct VadModelInfo {
     /// Key the download is logged and capped under.
     pub key: &'static str,
     /// The GGML filename on Hugging Face (whisper.cpp's official conversion).
@@ -282,7 +282,7 @@ impl VadModelInfo {
 
 /// The one VAD model this build uses. v5.1.2 is the version whisper.cpp ships
 /// its VAD support against; bump = edit this const.
-pub const VAD_MODEL: VadModelInfo = VadModelInfo {
+pub(crate) const VAD_MODEL: VadModelInfo = VadModelInfo {
     key: "silero-vad",
     file: "ggml-silero-v5.1.2.bin",
     approx_bytes: 885_098,

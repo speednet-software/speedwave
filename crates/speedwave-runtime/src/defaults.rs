@@ -9,11 +9,11 @@ pub const CLAUDE_VERSION: &str = "2.1.322";
 pub const MCP_CONFIG_PATH: &str = "/home/speedwave/.claude/mcp-config.json";
 
 /// Official Anthropic marketplace the bundled plugins install from.
-pub const BUNDLED_PLUGIN_MARKETPLACE: &str = "claude-plugins-official";
+pub(crate) const BUNDLED_PLUGIN_MARKETPLACE: &str = "claude-plugins-official";
 
 /// Official Anthropic plugins installed and enabled by default at container start (`claude plugin
 /// install <name>@<marketplace>`, idempotent, unpinned); disable via `/plugin`. ADR-087 retired `superpowers`.
-pub const BUNDLED_PLUGINS: &[&str] = &[
+pub(crate) const BUNDLED_PLUGINS: &[&str] = &[
     "frontend-design",
     "feature-dev",
     "claude-md-management",
@@ -150,7 +150,7 @@ pub const ONE_MILLION_SUFFIX: &str = "[1m]";
 
 /// A catalog id, or its `[1m]` form where the model has a 1M window: every id
 /// `anthropic_wire_model_id` can produce. Validation SSOT for the model pin.
-pub fn is_selectable_anthropic_model_id(id: &str) -> bool {
+pub(crate) fn is_selectable_anthropic_model_id(id: &str) -> bool {
     let base = id.strip_suffix(ONE_MILLION_SUFFIX);
     ANTHROPIC_MODELS.iter().any(|m| match base {
         Some(b) => m.id == b && m.one_million_context != OneMillionContext::Never,
@@ -212,7 +212,7 @@ pub const CLAUDE_CODE_MODEL_ALIASES: &[&str] = &[
 
 /// A settings.json `model` value `containers/entrypoint.sh`'s foreign-model guard keeps: a
 /// `claude-*` id, or a Claude Code alias with an optional `[1m]`.
-pub fn is_claude_code_model_setting(value: &str) -> bool {
+pub(crate) fn is_claude_code_model_setting(value: &str) -> bool {
     let claude_id = value.strip_prefix("claude-").is_some_and(|rest| {
         !rest.is_empty() && !rest.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
     });
@@ -505,7 +505,7 @@ pub const DEFAULT_FLAGS: &[&str] = &[
 ];
 
 /// Base environment variables injected into every Claude container.
-pub fn base_env() -> HashMap<String, String> {
+pub(crate) fn base_env() -> HashMap<String, String> {
     let mut env = HashMap::new();
     env.insert("CLAUDE_CODE_ENABLE_TELEMETRY".into(), "0".into());
     env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
@@ -525,7 +525,7 @@ pub fn base_env() -> HashMap<String, String> {
 
 /// Idle ceiling (ms) for Claude Code's remote-MCP tool abort. Must stay ≥ the longest
 /// worker timeout `STALE_CHUNK_TIMEOUT_MS` in `mcp-servers/shared/src/timeouts.ts`.
-pub const MCP_TOOL_IDLE_TIMEOUT_MS: u64 = 1_800_000;
+const MCP_TOOL_IDLE_TIMEOUT_MS: u64 = 1_800_000;
 
 pub(crate) const MCP_DESCRIPTION_LENGTH_ENV: &str = "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH";
 
@@ -534,7 +534,7 @@ pub(crate) const MCP_DESCRIPTION_MAX_LENGTH: usize = 8192;
 /// Alias pins `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` from `ANTHROPIC_MODELS` (Fable resolves
 /// natively), always the bare id: a native model runs its 1M window on the bare id already, and a
 /// plan-dependent one is not pinned at all (pinning it would force a window off the account's plan).
-pub fn anthropic_default_models_env() -> HashMap<String, String> {
+pub(crate) fn anthropic_default_models_env() -> HashMap<String, String> {
     default_models_env_from(ANTHROPIC_MODELS)
 }
 

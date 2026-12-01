@@ -4,7 +4,7 @@ use crate::oauth_flow::{
 };
 use crate::types::check_project;
 use serde::Deserialize;
-use speedwave_runtime::consts::{GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES};
+use speedwave_runtime::api::consts::{GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -206,7 +206,7 @@ pub async fn start_github_oauth(
     let provider = GithubProvider {
         project: project.clone(),
         device_code: dc_resp.device_code.clone(),
-        data_dir: speedwave_runtime::consts::data_dir().to_path_buf(),
+        data_dir: speedwave_runtime::api::consts::data_dir().to_path_buf(),
     };
     tokio::spawn(oauth_flow::run_device_code_poll(
         oauth_flow::DeviceCodePoll {
@@ -432,7 +432,7 @@ mod tests {
             Some("SENTINEL-997-github")
         );
         assert!(
-            !speedwave_runtime::plugin::token_dir_in(tmp.path(), "p", "github")
+            !speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "p", "github")
                 .join("token")
                 .exists()
         );

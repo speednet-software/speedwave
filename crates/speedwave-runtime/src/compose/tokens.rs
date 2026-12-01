@@ -7,7 +7,7 @@ pub(crate) fn resolve_tokens_dir_in(data_dir: &Path, project_name: &str) -> Path
 
 /// Proxy per-provider key namespace (ADR-073), reserved against plugin
 /// slugs in `consts::BUILT_IN_SERVICE_IDS`.
-pub const LLM_TOKEN_SERVICE: &str = "llm";
+pub(crate) const LLM_TOKEN_SERVICE: &str = "llm";
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]

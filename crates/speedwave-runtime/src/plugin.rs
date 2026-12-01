@@ -69,7 +69,7 @@ pub struct AuthFieldValidation {
 
 /// Single gate for `auth_fields[].validation.pattern`: rejects empty/oversized, compiles anchored
 /// full-match (`^(?:pattern)$`); mirrors Desktop's `validationErrorFor` (JS/RE2 differ, ADR-015).
-pub fn compile_anchored_pattern(pattern: &str) -> Result<regex::Regex, String> {
+fn compile_anchored_pattern(pattern: &str) -> Result<regex::Regex, String> {
     if pattern.is_empty() {
         return Err("has an empty validation.pattern (omit `validation` instead)".to_string());
     }
@@ -376,11 +376,11 @@ pub enum HostBridgeCollisionPolicy {
 }
 
 /// Streaming progress event emitted while `install_plugin` runs. Phase strings are the public IPC
-/// contract (`plugin_install_status`, [`ALL_PLUGIN_INSTALL_PHASES`]); `error` is always sanitized.
+/// contract (`plugin_install_status`); `error` is always sanitized.
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "snake_case")]
 pub struct PluginInstallProgress {
-    /// Current install phase (see [`ALL_PLUGIN_INSTALL_PHASES`]).
+    /// Current install phase.
     pub phase: String,
     /// Human-readable progress message.
     pub message: String,
@@ -398,17 +398,6 @@ pub enum InstallOutcome {
     InstalledPendingBuild(PluginManifest),
 }
 
-/// SSOT for the phase strings emitted by [`install_plugin`]; mirrored as `PLUGIN_INSTALL_PHASES`
-/// in `models/plugin.ts` (no codegen — update both sides by hand on any change).
-pub const ALL_PLUGIN_INSTALL_PHASES: &[&str] = &[
-    "verifying",
-    "extracting",
-    "building",
-    "done",
-    "failed",
-    "done_with_pending_build",
-];
-
 /// Lightweight summary of a plugin manifest for the install-overlay pre-fetch path. Read by
 /// `peek_plugin_manifest` from the ZIP without signature verification, extraction, or side-effects.
 #[derive(Serialize, Debug, Clone)]
@@ -422,7 +411,7 @@ pub struct PluginManifestSummary {
 }
 
 /// Returns `~/.speedwave/plugins/`
-pub fn plugins_base_dir() -> anyhow::Result<PathBuf> {
+pub(crate) fn plugins_base_dir() -> anyhow::Result<PathBuf> {
     Ok(plugins_base_dir_in(consts::data_dir()))
 }
 
@@ -432,7 +421,7 @@ pub(crate) fn plugins_base_dir_in(data_dir: &Path) -> PathBuf {
 
 /// The claude-resources dir a plugin's `/speedwave/plugins/<slug>` mount must come from —
 /// shared by the renderer (`compose/plugins.rs`) and `SecurityCheck::check_claude_workspace_mount`.
-pub fn plugin_claude_resources_dir(plugin_dir: &Path) -> PathBuf {
+pub(crate) fn plugin_claude_resources_dir(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join("claude-resources")
 }
 
@@ -576,21 +565,9 @@ fn clear_image_rebuild_pending_for(plugins_dir: &Path, slug: &str) {
     let _ = std::fs::remove_file(image_rebuild_pending_marker_for(plugins_dir, slug));
 }
 
-/// Returns `~/.speedwave/tokens/<project>/<service_id>/`
-pub fn token_dir(project: &str, service_id: &str) -> anyhow::Result<PathBuf> {
-    Ok(token_dir_in(consts::data_dir(), project, service_id))
-}
-
-/// `data_dir`-parameterised variant (cf. `oauth_state_file_in`) so test code
-/// can bypass the `consts::data_dir()` OnceLock.
+/// `~/.speedwave/tokens/<project>/<service_id>/` under `data_dir`.
 pub fn token_dir_in(data_dir: &Path, project: &str, service_id: &str) -> PathBuf {
     data_dir.join("tokens").join(project).join(service_id)
-}
-
-/// Path to a plugin's non-secret settings file in its token dir, mounted `:ro` at
-/// `/tokens/_settings.json`; `data_dir`-parameterised for tests. Secrets stay in `auth_fields`.
-pub fn settings_file_in(data_dir: &Path, project: &str, service_id: &str) -> PathBuf {
-    token_dir_in(data_dir, project, service_id).join(consts::PLUGIN_SETTINGS_FILE)
 }
 
 /// Writes the (caller-validated) settings JSON into the per-plugin token dir, owner-only and
@@ -604,7 +581,7 @@ pub fn write_settings_file(
 }
 
 /// `data_dir`-parameterised variant of [`write_settings_file`] for tests.
-pub fn write_settings_file_in(
+fn write_settings_file_in(
     data_dir: &Path,
     project: &str,
     service_id: &str,
@@ -632,12 +609,7 @@ pub fn oauth_state_file_in(data_dir: &Path, project: &str, service_id: &str) -> 
         .join(format!("{service_id}.json"))
 }
 
-/// Path of the pre-auth seed file of a plugin.
-pub fn oauth_seed_file(project: &str, slug: &str) -> PathBuf {
-    oauth_seed_file_in(consts::data_dir(), project, slug)
-}
-
-/// `data_dir`-parameterised variant of [`oauth_seed_file`] for tests.
+/// Path of the pre-auth seed file of a plugin under `data_dir`.
 pub fn oauth_seed_file_in(data_dir: &Path, project: &str, slug: &str) -> PathBuf {
     data_dir
         .join(consts::OAUTH_SUBDIR)
@@ -846,12 +818,12 @@ fn write_oauth_seed_in(
 }
 
 /// Derives WORKER_{SID}_URL from a service_id. E.g. "example-plugin" → "WORKER_EXAMPLE_PLUGIN_URL"
-pub fn derive_worker_env(service_id: &str) -> String {
+pub(crate) fn derive_worker_env(service_id: &str) -> String {
     format!("WORKER_{}_URL", service_id.to_uppercase().replace('-', "_"))
 }
 
 /// Derives compose service name from service_id. E.g. "example-plugin" → "mcp-example-plugin"
-pub fn derive_compose_name(service_id: &str) -> String {
+pub(crate) fn derive_compose_name(service_id: &str) -> String {
     format!("mcp-{}", service_id)
 }
 
@@ -2542,7 +2514,7 @@ fn effective_plugin_image_tag(
 
 /// Generates a fully-resolved compose service definition for a plugin.
 /// Follows the `apply_llm_config()` pattern (format! + serde_yaml insert).
-pub fn generate_plugin_service(
+pub(crate) fn generate_plugin_service(
     manifest: &PluginManifest,
     digest_hex: &str,
     plugin_dir: &Path,
@@ -2812,6 +2784,10 @@ fn warn_legacy_addons() {
 mod tests {
     use super::*;
     use crate::signing::test_support::{unsigned_env_lock, UnsignedBypassGuard};
+
+    fn settings_file_in(data_dir: &Path, project: &str, service_id: &str) -> PathBuf {
+        token_dir_in(data_dir, project, service_id).join(consts::PLUGIN_SETTINGS_FILE)
+    }
 
     #[derive(Debug, PartialEq)]
     enum TokenStatus {
@@ -4201,21 +4177,6 @@ mod tests {
             TokenStatus::NotConfigured {
                 missing: vec!["api_key".to_string()]
             }
-        );
-    }
-
-    #[test]
-    fn test_all_plugin_install_phases_lists_expected_strings() {
-        assert_eq!(
-            ALL_PLUGIN_INSTALL_PHASES,
-            &[
-                "verifying",
-                "extracting",
-                "building",
-                "done",
-                "failed",
-                "done_with_pending_build",
-            ]
         );
     }
 

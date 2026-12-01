@@ -1,8 +1,8 @@
 use serde::Serialize;
-use speedwave_runtime::config;
-use speedwave_runtime::consts::DATA_DIR;
-use speedwave_runtime::pastes::{open_pastes_dir, PASTES_DIR};
-use speedwave_runtime::pinned_dir::PinnedDir;
+use speedwave_runtime::api::config;
+use speedwave_runtime::api::consts::DATA_DIR;
+use speedwave_runtime::api::pastes::{open_pastes_dir, PASTES_DIR};
+use speedwave_runtime::api::pinned_dir::PinnedDir;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Write;

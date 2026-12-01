@@ -36,9 +36,6 @@ struct RenderConfig<'a> {
     git_forges: &'a [GitForge],
 }
 
-/// Port the proxy container listens on (fixed in the forwarder binary).
-pub const PROXY_PORT: u16 = 4000;
-
 /// In-network proxy URL every session points `ANTHROPIC_BASE_URL` at; routing
 /// is by the request body's model prefix, not the URL path.
 pub const PROXY_BASE_URL: &str = "http://proxy:4000";
@@ -175,7 +172,7 @@ pub(super) fn git_forges_in(
 
 /// `SPW_KEY_<ID>` env name (hyphens → underscores, uppercased — like
 /// `plugin::derive_worker_env`). SSOT inverse: `containers/proxy/src/keys.rs::provider_id_from_env_name`.
-pub fn spw_key_env_name(provider_id: &str) -> String {
+fn spw_key_env_name(provider_id: &str) -> String {
     format!(
         "SPW_KEY_{}",
         provider_id.to_ascii_uppercase().replace('-', "_")
@@ -184,16 +181,10 @@ pub fn spw_key_env_name(provider_id: &str) -> String {
 
 /// Header carrying the per-project caller secret; mirror of the proxy's
 /// `CALLER_AUTH_HEADER` in `containers/proxy/src/main.rs`.
-pub const PROXY_CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
+const PROXY_CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
 
 pub(super) fn caller_header_value(caller_token: &str) -> String {
     format!("{PROXY_CALLER_AUTH_HEADER}: {caller_token}")
-}
-
-/// Renders the proxy routing config (a `routes` array consumed by the forwarder
-/// `containers/proxy/src/router.rs`). Pure.
-pub fn render_proxy_config(llm: &LlmConfig) -> String {
-    render_proxy_config_full(llm, None, &[])
 }
 
 pub(crate) fn render_proxy_config_full(
@@ -354,6 +345,20 @@ pub fn remove_llm_provider_key_in(
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
+
+    fn render_proxy_config(llm: &LlmConfig) -> String {
+        render_proxy_config_full(llm, None, &[])
+    }
+
+    #[test]
+    fn proxy_auth_rule_matches_proxy_header_ssot() {
+        let probe = format!("{PROXY_CALLER_AUTH_HEADER}: secret-token-value");
+        let out = crate::log_sanitizer::sanitize(&probe);
+        assert!(
+            !out.contains("secret-token-value"),
+            "rule literal drifted from PROXY_CALLER_AUTH_HEADER: {out}"
+        );
+    }
     use crate::config::{LlmActive, LlmProviderEntry};
 
     fn entry(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {

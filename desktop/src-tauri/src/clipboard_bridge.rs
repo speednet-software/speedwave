@@ -23,8 +23,8 @@ pub type SharedClipboardBridge = std::sync::Arc<std::sync::Mutex<Option<Clipboar
 /// Starts the watcher thread. `None` means the watcher could not start and
 /// clipboard integration is disabled for this session (already logged).
 pub fn spawn(app: AppHandle) -> Option<ClipboardBridge> {
-    let root =
-        speedwave_runtime::consts::data_dir().join(speedwave_runtime::consts::CLAUDE_HOME_SUBDIR);
+    let root = speedwave_runtime::api::consts::data_dir()
+        .join(speedwave_runtime::api::consts::CLAUDE_HOME_SUBDIR);
     let (watcher, rx) = match start_watcher(&root) {
         Ok(pair) => pair,
         Err(e) => {

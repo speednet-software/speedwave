@@ -1,8 +1,8 @@
 pub(crate) const MAX_RESPONSE_BODY_BYTES: usize =
-    speedwave_runtime::consts::HTTP_MAX_RESPONSE_BODY_BYTES;
+    speedwave_runtime::api::consts::HTTP_MAX_RESPONSE_BODY_BYTES;
 
 pub(crate) const DEFAULT_REQUEST_TIMEOUT: std::time::Duration =
-    speedwave_runtime::consts::HTTP_REQUEST_TIMEOUT;
+    speedwave_runtime::api::consts::HTTP_REQUEST_TIMEOUT;
 
 /// Reads a body chunk-by-chunk, aborting past `MAX_RESPONSE_BODY_BYTES`.
 /// `label` identifies the failed HTTP operation in error messages.
@@ -75,7 +75,7 @@ pub(crate) fn error_chain(err: &dyn std::error::Error) -> String {
 /// Translates the container host alias to `127.0.0.1` (host-side only).
 /// Returns `None` for any host other than `HOST_GATEWAY_ALIAS`.
 pub(crate) fn rewrite_container_alias_to_loopback(host: &str) -> Option<&'static str> {
-    if host == speedwave_runtime::consts::HOST_GATEWAY_ALIAS {
+    if host == speedwave_runtime::api::consts::HOST_GATEWAY_ALIAS {
         Some("127.0.0.1")
     } else {
         None

@@ -1590,7 +1590,7 @@ mod tests {
         let reap_argv = &calls[1].argv;
         assert_eq!(reap_argv[0], "sh");
         assert_eq!(reap_argv[1], "-c");
-        let reap_script = crate::runtime::decode_payload(&reap_argv[2]);
+        let reap_script = crate::runtime::test_support::decode_payload(&reap_argv[2]);
         assert!(
             reap_script.contains("SPW_SESSION_INSTANCE_ID"),
             "reap must target the marker: {reap_script}"

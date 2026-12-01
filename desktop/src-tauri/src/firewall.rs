@@ -82,7 +82,7 @@ mod windows_impl {
             progs.push(exe.to_string_lossy().into_owned());
             if let Some(dir) = exe.parent() {
                 let node = dir
-                    .join(speedwave_runtime::consts::NODEJS_SUBDIR)
+                    .join(speedwave_runtime::api::consts::NODEJS_SUBDIR)
                     .join("node.exe");
                 if node.is_file() {
                     progs.push(node.to_string_lossy().into_owned());
@@ -120,7 +120,7 @@ mod windows_impl {
             ps = ps_quote(&powershell.to_string_lossy()),
             argv = args.join(","),
         );
-        let result = speedwave_runtime::binary::system_command(&powershell.to_string_lossy())
+        let result = speedwave_runtime::api::binary::system_command(&powershell.to_string_lossy())
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
             .arg(&inner)
             .status();
@@ -155,7 +155,7 @@ mod windows_impl {
         programs: &[String],
     ) -> EnsureOutcome {
         let powershell = system_powershell_path();
-        let mut cmd = speedwave_runtime::binary::system_command(&powershell.to_string_lossy());
+        let mut cmd = speedwave_runtime::api::binary::system_command(&powershell.to_string_lossy());
         cmd.args([
             "-NoProfile",
             "-NonInteractive",

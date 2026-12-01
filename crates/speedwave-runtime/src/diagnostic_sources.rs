@@ -195,10 +195,6 @@ pub const DIAGNOSTIC_SOURCES: &[DiagnosticSource] = &[
     },
 ];
 
-/// Explicit allow-list of ZIP-only keys. A new non-`displayable` source must be
-/// added here too, or `nondisplayable_sources_match_zip_only_allowlist` fails.
-pub const ZIP_ONLY_KEYS: &[&str] = &["compose-yml", "proxy-usage"];
-
 /// Resolves a `SourceKind::File` source's path by key, gated to the current platform. `None` for
 /// unknown keys, unavailable platforms, or non-File kinds.
 pub fn resolve_file_path(key: &str, data_dir: &Path, project: &str) -> Option<PathBuf> {
@@ -218,6 +214,8 @@ pub fn resolve_file_path(key: &str, data_dir: &Path, project: &str) -> Option<Pa
 )]
 mod tests {
     use super::*;
+
+    const ZIP_ONLY_KEYS: &[&str] = &["compose-yml", "proxy-usage"];
 
     #[test]
     fn nondisplayable_sources_match_zip_only_allowlist() {

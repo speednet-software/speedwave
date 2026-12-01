@@ -80,7 +80,7 @@ mod workflow_progress;
 use types::check_project;
 
 use chat_registry::SharedChatSessions;
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,11 +97,11 @@ pub(crate) use project_cmd::{clear_chat_sessions, rollback_and_emit_failed};
 pub(crate) fn join_with_exit_watchdog(handle: std::thread::JoinHandle<()>) {
     let watchdog = std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(
-            speedwave_runtime::consts::EXIT_CLEANUP_TIMEOUT_SECS,
+            speedwave_runtime::api::consts::EXIT_CLEANUP_TIMEOUT_SECS,
         ));
         log::error!(
             "exit cleanup timed out after {}s — force-exiting",
-            speedwave_runtime::consts::EXIT_CLEANUP_TIMEOUT_SECS
+            speedwave_runtime::api::consts::EXIT_CLEANUP_TIMEOUT_SECS
         );
         std::process::exit(1);
     });
@@ -391,10 +391,10 @@ fn ensure_mcp_os_running(mcp_os: &SharedMcpOs, app_handle: &tauri::AppHandle) {
     if guard.is_some() {
         return;
     }
-    let script = speedwave_runtime::build::resolve_mcp_os_script();
+    let script = speedwave_runtime::api::build::resolve_mcp_os_script();
     if let Some(script_path) = script {
         let script_str = script_path.to_string_lossy().to_string();
-        match speedwave_runtime::mcp_os_process::McpOsProcess::spawn(&script_str) {
+        match speedwave_runtime::api::mcp_os_process::McpOsProcess::spawn(&script_str) {
             Ok(proc) => {
                 let worker = crate::mirror_relay::RelayedWorker::new(proc);
                 log::info!("mcp-os started (port {})", worker.port());
@@ -460,7 +460,7 @@ where
 fn main() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(&format!("{info}"));
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(&format!("{info}"));
         log::error!("PANIC: {sanitized}");
         #[cfg(debug_assertions)]
         default_hook(info);
@@ -471,7 +471,7 @@ fn main() {
         }
     }));
 
-    let migrations = speedwave_migrations::run_all(speedwave_runtime::consts::data_dir());
+    let migrations = speedwave_migrations::run_all(speedwave_runtime::api::consts::data_dir());
     let migration_notices =
         secret_store_cmd::MigrationNotices::from_report(migrations.as_ref().ok());
 
@@ -480,9 +480,9 @@ fn main() {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             if let Some(res) = reconcile::resolve_resources_dir(parent) {
-                std::env::set_var(speedwave_runtime::consts::BUNDLE_RESOURCES_ENV, &res);
+                std::env::set_var(speedwave_runtime::api::consts::BUNDLE_RESOURCES_ENV, &res);
                 if setup_started {
-                    if let Err(e) = speedwave_runtime::build::write_resources_marker(&res) {
+                    if let Err(e) = speedwave_runtime::api::build::write_resources_marker(&res) {
                         log::warn!("could not write resources-dir marker: {e}");
                     }
                 }
@@ -491,11 +491,11 @@ fn main() {
     }
 
     let chat_sessions: SharedChatSessions = Arc::new(chat_registry::ChatSessions::default());
-    let queue_service = speedwave_runtime::session::QueuedMessageService::new();
+    let queue_service = speedwave_runtime::api::session::QueuedMessageService::new();
     let transcript_store: transcription_cmd::TranscriptStoreHandle =
-        Arc::new(speedwave_runtime::transcription::TranscriptStore::new());
+        Arc::new(speedwave_runtime::api::transcription::TranscriptStore::new());
     let model_store: transcription_cmd::ModelStoreHandle =
-        Arc::new(speedwave_runtime::transcription::ModelStore::new());
+        Arc::new(speedwave_runtime::api::transcription::ModelStore::new());
     let transcript_drivers: transcription_cmd::DriversHandle =
         Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let transcript_forwarders: transcription_cmd::ForwardersHandle =
@@ -611,8 +611,8 @@ fn main() {
                 .rotation_strategy(RotationStrategy::KeepSome(10))
                 .format(move |callback, message, record| {
                     let sanitized =
-                        speedwave_runtime::log_sanitizer::sanitize(&format!("{message}"));
-                    let ts = speedwave_runtime::log_ts::log_timestamp();
+                        speedwave_runtime::api::log_sanitizer::sanitize(&format!("{message}"));
+                    let ts = speedwave_runtime::api::log_ts::log_timestamp();
                     callback.finish(format_args!(
                         "{ts} [{level}][{target}] {sanitized}",
                         level = record.level(),
@@ -677,7 +677,7 @@ fn main() {
                     );
                 }
             }
-            secret_store_cmd::log_startup_state(speedwave_runtime::consts::data_dir());
+            secret_store_cmd::log_startup_state(speedwave_runtime::api::consts::data_dir());
 
             notifications::install(app.handle());
             keep_awake::install();
@@ -692,13 +692,13 @@ fn main() {
             }
             transcription_cmd::spawn_change_forwarder(app.handle().clone(), transcript_store);
 
-            if let Err(failures) = speedwave_runtime::plugin::audit_all() {
+            if let Err(failures) = speedwave_runtime::api::plugin::audit_all() {
                 let body = format_audit_failure_message(&failures);
                 log::error!("plugin audit failed:\n{}", body);
                 show_audit_failure_dialog_and_exit(app.handle(), "Plugin verification failed", body);
             }
 
-            if let Err(e) = speedwave_runtime::config::check_telemetry_policy_at_boot() {
+            if let Err(e) = speedwave_runtime::api::config::check_telemetry_policy_at_boot() {
                 let body = format!(
                     "Speedwave could not apply the organization telemetry policy.\n\n{e}\n\n\
                      Contact your administrator to correct the managed configuration."
@@ -707,7 +707,7 @@ fn main() {
                 show_audit_failure_dialog_and_exit(app.handle(), "Organization policy error", body);
             }
 
-            if let Err(e) = speedwave_runtime::pii_policy::check_pii_policy_at_boot() {
+            if let Err(e) = speedwave_runtime::api::pii_policy::check_pii_policy_at_boot() {
                 let body = format!(
                     "Speedwave could not apply the organization PII policy.\n\n{e}\n\n\
                      Contact your administrator to correct the managed configuration."
@@ -724,10 +724,10 @@ fn main() {
                     app.handle(),
                 );
 
-                let script = speedwave_runtime::build::resolve_mcp_os_script();
+                let script = speedwave_runtime::api::build::resolve_mcp_os_script();
                 if let Some(script_path) = script {
                     let script_str = script_path.to_string_lossy().to_string();
-                    match speedwave_runtime::mcp_os_process::McpOsProcess::spawn(&script_str) {
+                    match speedwave_runtime::api::mcp_os_process::McpOsProcess::spawn(&script_str) {
                         Ok(proc) => {
                             let worker = crate::mirror_relay::RelayedWorker::new(proc);
                             log::info!("mcp-os process started (port {})", worker.port());

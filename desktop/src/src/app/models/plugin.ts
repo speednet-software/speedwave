@@ -130,7 +130,7 @@ export interface PluginsResponse {
 
 /**
  * Phase strings emitted by the `plugin_install_status` event.
- * Mirror of `ALL_PLUGIN_INSTALL_PHASES` in `crates/speedwave-runtime/src/plugin.rs`.
+ * Mirror of the phase strings `install_plugin` emits in `crates/speedwave-runtime/src/plugin.rs`.
  */
 export const PLUGIN_INSTALL_PHASES = [
   'verifying',

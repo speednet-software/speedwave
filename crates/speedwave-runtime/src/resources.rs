@@ -7,13 +7,13 @@ use std::process::ExitStatus;
 pub const MAX_CHAT_TABS: u32 = 10;
 
 /// Claude container memory base in GiB, the one-tab ceiling. See ADR-091.
-pub const CLAUDE_BASE_MEMORY_GIB: u32 = 6;
+const CLAUDE_BASE_MEMORY_GIB: u32 = 6;
 
 /// GiB added to the Claude ceiling per chat tab beyond the first. See ADR-091.
-pub const CLAUDE_PER_EXTRA_TAB_GIB: u32 = 3;
+const CLAUDE_PER_EXTRA_TAB_GIB: u32 = 3;
 
 /// VM GiB held out of the Claude ceiling for the hub and tmpfs. See ADR-091.
-pub const CLAUDE_VM_HEADROOM_GIB: u32 = 2;
+const CLAUDE_VM_HEADROOM_GIB: u32 = 2;
 
 /// Resource limits for one container. Sizes in MiB, except `cpus` (fractional
 /// cores); `shm_mib` is `None` unless above the 64 MiB default.
@@ -31,7 +31,7 @@ pub struct ContainerResources {
 
 /// Claude container memory ceiling in GiB for a VM of `vm_gib`: tab capacity
 /// clamped to the VM budget, never below the base. See ADR-091.
-pub fn claude_memory_gib(vm_gib: u32) -> u32 {
+fn claude_memory_gib(vm_gib: u32) -> u32 {
     let tab_capacity = CLAUDE_BASE_MEMORY_GIB + CLAUDE_PER_EXTRA_TAB_GIB * (MAX_CHAT_TABS - 1);
     let vm_budget = vm_gib
         .saturating_sub(CLAUDE_VM_HEADROOM_GIB)
@@ -41,7 +41,7 @@ pub fn claude_memory_gib(vm_gib: u32) -> u32 {
 
 /// Claude container limits for a VM of `vm_gib`: memory per [`claude_memory_gib`],
 /// 2 cores, 512 MiB /tmp.
-pub fn claude_resources(vm_gib: u32) -> ContainerResources {
+pub(crate) fn claude_resources(vm_gib: u32) -> ContainerResources {
     ContainerResources {
         mem_mib: claude_memory_gib(vm_gib) * 1024,
         cpus: 2.0,
@@ -52,13 +52,13 @@ pub fn claude_resources(vm_gib: u32) -> ContainerResources {
 
 /// VM memory in GiB the render path and Lima provisioning assume:
 /// [`desired_vm_memory_gib`] over detected host RAM (Windows falls back to 16).
-pub fn resolved_vm_memory_gib() -> u32 {
+pub(crate) fn resolved_vm_memory_gib() -> u32 {
     desired_vm_memory_gib(host_total_memory_gib())
 }
 
 /// MCP hub: on every MCP request's path, does real CPU work (sandboxed exec, PII regex,
 /// aggregation) → 1 full core; limits are ceilings, so overcommit on a 4-vCPU VM is fine.
-pub const HUB_RESOURCES: ContainerResources = ContainerResources {
+pub(crate) const HUB_RESOURCES: ContainerResources = ContainerResources {
     mem_mib: 512,
     cpus: 1.0,
     tmpfs_mib: 64,
@@ -67,7 +67,7 @@ pub const HUB_RESOURCES: ContainerResources = ContainerResources {
 
 /// Speedwave proxy (rust forwarder, ADR-073): 128 MiB, 0.5 core, 32 MiB /tmp; measured ~3-4 MiB
 /// idle / ~37 MiB peak under concurrent 64k streams.
-pub const PROXY_RESOURCES: ContainerResources = ContainerResources {
+pub(crate) const PROXY_RESOURCES: ContainerResources = ContainerResources {
     mem_mib: 128,
     cpus: 0.5,
     tmpfs_mib: 32,
@@ -76,7 +76,7 @@ pub const PROXY_RESOURCES: ContainerResources = ContainerResources {
 
 /// Default envelope for a lightweight API worker (slack, sharepoint, redmine, gitlab, atlassian,
 /// context7); workers needing more override inline (github 256m, office, playwright).
-pub const STANDARD_WORKER_RESOURCES: ContainerResources = ContainerResources {
+pub(crate) const STANDARD_WORKER_RESOURCES: ContainerResources = ContainerResources {
     mem_mib: 128,
     cpus: 0.5,
     tmpfs_mib: 64,
@@ -90,7 +90,7 @@ fn bytes_to_gib(bytes: u64) -> u32 {
 }
 
 /// Returns total physical RAM in GiB (floor); falls back to 16 on detection failure.
-pub fn host_total_memory_gib() -> u32 {
+pub(crate) fn host_total_memory_gib() -> u32 {
     host_total_memory_gib_impl().unwrap_or(16)
 }
 
@@ -119,17 +119,18 @@ fn host_total_memory_gib_impl() -> Option<u32> {
 
 /// Minimum supported host RAM; SSOT for the `check_low_memory` warn threshold
 /// and the always-on fit test. See ADR-068.
-pub const MIN_SUPPORTED_HOST_GIB: u32 = 16;
+pub(crate) const MIN_SUPPORTED_HOST_GIB: u32 = 16;
 
 /// Desired Lima VM memory in GiB: half of host RAM, clamped 4-32. Supported (≥16 GiB) hosts land
 /// on the ADR-068 8 GiB floor via `host/2`; smaller hosts never get a VM above half their RAM.
-pub fn desired_vm_memory_gib(host_ram_gib: u32) -> u32 {
+pub(crate) fn desired_vm_memory_gib(host_ram_gib: u32) -> u32 {
     (host_ram_gib / 2).clamp(4, 32)
 }
 
 /// Host logical CPU count, or 8 on detection failure (→ 4 vCPU via `host/2`); uses
 /// `available_parallelism` (cross-platform, no `unsafe`) — same primitive the build pool uses.
-pub fn host_logical_cpus() -> u32 {
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn host_logical_cpus() -> u32 {
     std::thread::available_parallelism()
         .map(|n| n.get() as u32)
         .unwrap_or(8)
@@ -137,7 +138,8 @@ pub fn host_logical_cpus() -> u32 {
 
 /// Desired VM vCPU count: half of host cores, clamped 4–8. Floor 4 keeps small
 /// hosts at today's value. macOS/Lima only; WSL2 is user-owned — see ADR-068.
-pub fn desired_vm_cpus(host_cores: u32) -> u32 {
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn desired_vm_cpus(host_cores: u32) -> u32 {
     (host_cores / 2).clamp(4, 8)
 }
 

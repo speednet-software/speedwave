@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub struct LimaRuntime {
+pub(crate) struct LimaRuntime {
     runner: Box<dyn CommandRunner>,
     restart_ready_delay: std::time::Duration,
     vm_stop_poll_delay: std::time::Duration,
@@ -33,7 +33,7 @@ impl Default for LimaRuntime {
 }
 
 impl LimaRuntime {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             runner: Box::new(RealRunner),
             restart_ready_delay: std::time::Duration::from_secs(
@@ -1656,7 +1656,7 @@ mod tests {
                 }
                 if joined.contains("base64 -d | sh") {
                     let sudo = if args.contains(&"sudo") { "sudo " } else { "" };
-                    let script = crate::runtime::decode_payload(args.last().unwrap());
+                    let script = crate::runtime::test_support::decode_payload(args.last().unwrap());
                     self.events
                         .lock()
                         .unwrap()

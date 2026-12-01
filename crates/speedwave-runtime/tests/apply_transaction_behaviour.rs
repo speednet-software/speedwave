@@ -9,7 +9,7 @@
 
 use std::sync::OnceLock;
 
-use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 use speedwave_runtime::update_test_support::{
     apply_rollback_transaction, apply_update_transaction, maybe_prune_previous_bundle,
 };
@@ -132,7 +132,7 @@ fn apply_update_transaction_fails_after_down_when_recreate_fails() {
         "recreate failure must propagate"
     );
     assert!(
-        err.downcast_ref::<speedwave_runtime::update::ContainersTornDown>()
+        err.downcast_ref::<speedwave_runtime::api::update::ContainersTornDown>()
             .is_some(),
         "a post-compose_down failure must carry the ContainersTornDown marker"
     );
@@ -177,7 +177,7 @@ fn apply_update_transaction_down_failure_carries_torn_down_marker() {
         .build();
     let err = apply_update_transaction(&rt, project, VALID_YAML).unwrap_err();
     assert!(
-        err.downcast_ref::<speedwave_runtime::update::ContainersTornDown>()
+        err.downcast_ref::<speedwave_runtime::api::update::ContainersTornDown>()
             .is_some(),
         "a compose_down failure must carry the ContainersTornDown marker"
     );
@@ -201,7 +201,7 @@ fn apply_update_transaction_validate_failure_carries_torn_down_marker() {
         .build();
     let err = apply_update_transaction(&rt, project, VALID_YAML).unwrap_err();
     assert!(
-        err.downcast_ref::<speedwave_runtime::update::ContainersTornDown>()
+        err.downcast_ref::<speedwave_runtime::api::update::ContainersTornDown>()
             .is_some(),
         "a post-compose_down validate failure must carry ContainersTornDown"
     );
@@ -217,8 +217,8 @@ fn apply_update_transaction_validate_failure_carries_torn_down_marker() {
 }
 
 /// Pre-ADR-072 state: legacy single-id applied, no per-image map.
-fn legacy_state(applied: Option<&str>) -> speedwave_runtime::bundle::BundleState {
-    speedwave_runtime::bundle::BundleState {
+fn legacy_state(applied: Option<&str>) -> speedwave_runtime::api::bundle::BundleState {
+    speedwave_runtime::api::bundle::BundleState {
         applied_bundle_id: applied.map(str::to_string),
         ..Default::default()
     }
@@ -229,7 +229,7 @@ fn legacy_state(applied: Option<&str>) -> speedwave_runtime::bundle::BundleState
 fn maybe_prune_previous_bundle_prunes_legacy_tags_on_migration() {
     let _ = shared_data_dir();
     let (rt, handles) = MockRuntimeBuilder::new().build();
-    let manifest = speedwave_runtime::bundle::BundleManifest::for_tests("new-bundle");
+    let manifest = speedwave_runtime::api::bundle::BundleManifest::for_tests("new-bundle");
     maybe_prune_previous_bundle(&rt, &legacy_state(Some("old-bundle")), &manifest);
 
     let removed = handles.remove_images_calls.lock().unwrap().clone();
@@ -249,7 +249,7 @@ fn maybe_prune_previous_bundle_prunes_legacy_tags_on_migration() {
 fn maybe_prune_previous_bundle_skips_when_bundle_id_unchanged() {
     let _ = shared_data_dir();
     let (rt, handles) = MockRuntimeBuilder::new().build();
-    let manifest = speedwave_runtime::bundle::BundleManifest::for_tests("same-bundle");
+    let manifest = speedwave_runtime::api::bundle::BundleManifest::for_tests("same-bundle");
     maybe_prune_previous_bundle(&rt, &legacy_state(Some("same-bundle")), &manifest);
 
     assert!(
@@ -263,7 +263,7 @@ fn maybe_prune_previous_bundle_skips_when_bundle_id_unchanged() {
 fn maybe_prune_previous_bundle_skips_when_no_previous_bundle() {
     let _ = shared_data_dir();
     let (rt, handles) = MockRuntimeBuilder::new().build();
-    let manifest = speedwave_runtime::bundle::BundleManifest::for_tests("new-bundle");
+    let manifest = speedwave_runtime::api::bundle::BundleManifest::for_tests("new-bundle");
     maybe_prune_previous_bundle(&rt, &legacy_state(None), &manifest);
 
     assert!(
@@ -276,7 +276,7 @@ fn maybe_prune_previous_bundle_skips_when_no_previous_bundle() {
 #[serial_test::serial]
 fn maybe_prune_previous_bundle_prunes_replaced_per_image_tags() {
     let _ = shared_data_dir();
-    let manifest = speedwave_runtime::bundle::BundleManifest::for_tests("newhash");
+    let manifest = speedwave_runtime::api::bundle::BundleManifest::for_tests("newhash");
     let mut state = legacy_state(Some("aggregate-id"));
     state.applied_image_hashes = manifest.image_hashes.clone();
     state
@@ -317,7 +317,7 @@ fn prune_does_not_run_when_apply_update_transaction_fails() {
     assert!(result.is_err(), "apply_update_transaction must fail");
 
     if result.is_ok() {
-        let manifest = speedwave_runtime::bundle::BundleManifest::for_tests("new");
+        let manifest = speedwave_runtime::api::bundle::BundleManifest::for_tests("new");
         maybe_prune_previous_bundle(&rt, &legacy_state(Some("old")), &manifest);
     }
     assert!(

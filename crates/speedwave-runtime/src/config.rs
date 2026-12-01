@@ -761,7 +761,7 @@ impl ResolvedIntegrationsConfig {
 
 /// Repo-side `.speedwave.json` — restricted subset a cloned repo may set.
 #[derive(Serialize, Deserialize, Default, Debug)]
-pub struct ProjectRepoConfig {
+struct ProjectRepoConfig {
     /// Claude overrides (repo may set `model` only; rest stripped on merge).
     pub claude: Option<ClaudeOverrides>,
     /// Integration toggles requested by the repo.
@@ -1774,7 +1774,7 @@ pub fn resolve_project_config(
 }
 
 /// [`resolve_project_config`] under an explicit data dir.
-pub fn resolve_project_config_in(
+fn resolve_project_config_in(
     data_dir: &Path,
     project_dir: &Path,
     user_config: &SpeedwaveUserConfig,
@@ -2104,7 +2104,7 @@ fn apply_integrations_layer(result: &mut ResolvedIntegrationsConfig, layer: &Int
 }
 
 /// Loads the repo `.speedwave.json` for a project directory.
-pub fn load_repo_config(project_dir: &Path) -> anyhow::Result<ProjectRepoConfig> {
+fn load_repo_config(project_dir: &Path) -> anyhow::Result<ProjectRepoConfig> {
     let config_path = project_dir.join(".speedwave.json");
     let content = std::fs::read_to_string(&config_path)?;
     let config: ProjectRepoConfig = serde_json::from_str(&content)?;

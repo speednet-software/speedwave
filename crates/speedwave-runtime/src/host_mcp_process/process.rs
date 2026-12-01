@@ -289,7 +289,7 @@ pub(crate) const KILL_STALE_LOG_MARKER: &str = "killing a LIVE worker";
 
 /// Kill a stale node process recorded by a previous spawn. SSOT — replaces three identical
 /// `kill_stale_node` shims that used to live in each worker module.
-pub fn kill_stale_node(pid: u32, service_tag: &str) {
+fn kill_stale_node(pid: u32, service_tag: &str) {
     if !is_node_process(pid) {
         log::debug!("{service_tag}: stale PID {pid} is not a node process — skipping kill");
         return;
@@ -312,14 +312,14 @@ pub(crate) mod test_support {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    pub struct FakeSpec {
+    pub(super) struct FakeSpec {
         pub service: LockService,
         pub tag: &'static str,
         pub calls: Arc<Mutex<Vec<&'static str>>>,
     }
 
     impl FakeSpec {
-        pub fn new(service: LockService, tag: &'static str) -> Self {
+        pub(crate) fn new(service: LockService, tag: &'static str) -> Self {
             Self {
                 service,
                 tag,
@@ -327,7 +327,7 @@ pub(crate) mod test_support {
             }
         }
 
-        pub fn calls(&self) -> Vec<&'static str> {
+        pub(crate) fn calls(&self) -> Vec<&'static str> {
             self.calls.lock().unwrap().clone()
         }
     }

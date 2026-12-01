@@ -1,7 +1,7 @@
 use crate::oauth_flow;
 use crate::types::check_project;
 use serde::Serialize;
-use speedwave_runtime::consts::{self, SlackFeature};
+use speedwave_runtime::api::consts::{self, SlackFeature};
 use std::path::Path;
 
 /// One row of the Slack card's feature list; mirrored by `SlackFeatureStatus` in `models/integration.ts`.
@@ -36,7 +36,7 @@ pub(crate) fn requested_scopes(granted: &[String], enabling: Option<&SlackFeatur
 
 /// Scopes of the stored Slack grant, lowercased; `None` without a readable state file.
 pub(crate) fn granted_scopes_in(data_dir: &Path, project: &str) -> Option<Vec<String>> {
-    let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, "slack");
+    let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, "slack");
     let raw = std::fs::read_to_string(path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let granted = json.get("grantedScopes")?.as_array()?;
@@ -115,7 +115,7 @@ mod tests {
     }
 
     fn write_state(data_dir: &Path, project: &str, body: &str) {
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, "slack");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, "slack");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
     }

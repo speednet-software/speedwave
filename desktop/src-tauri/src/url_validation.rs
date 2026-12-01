@@ -1,4 +1,4 @@
-pub(crate) use speedwave_runtime::url_validation::{
+pub(crate) use speedwave_runtime::api::url_validation::{
     is_private_on_premise, validate_collector_url, validate_url, PrivatePolicy,
 };
 

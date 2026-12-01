@@ -92,7 +92,7 @@ pub fn apply(text: &str, retention: Retention, since: DateTime<Utc>) -> Cow<'_, 
 }
 
 /// Keeps stamped lines at or after `since`, and unstamped lines that follow a kept line.
-pub fn filter_lines(text: &str, shape: TimestampShape, since: DateTime<Utc>) -> String {
+fn filter_lines(text: &str, shape: TimestampShape, since: DateTime<Utc>) -> String {
     let mut out = String::new();
     let mut keeping = false;
     for line in text.split_inclusive('\n') {
@@ -107,7 +107,7 @@ pub fn filter_lines(text: &str, shape: TimestampShape, since: DateTime<Utc>) -> 
 }
 
 /// The last `max` bytes of `text`, cut at a line start.
-pub fn last_bytes(text: &str, max: usize) -> &str {
+fn last_bytes(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }

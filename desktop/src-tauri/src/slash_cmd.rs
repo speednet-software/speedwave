@@ -1,7 +1,7 @@
 use crate::types::check_project;
-use speedwave_runtime::config;
-use speedwave_runtime::runtime;
-use speedwave_runtime::slash;
+use speedwave_runtime::api::config;
+use speedwave_runtime::api::runtime;
+use speedwave_runtime::api::slash;
 use std::path::PathBuf;
 
 #[tauri::command]

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
-use speedwave_runtime::config::{self, NotificationPrefs};
+use speedwave_runtime::api::config::{self, NotificationPrefs};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(target_os = "macos")]
@@ -349,7 +349,7 @@ fn content(event: SessionEvent, project: &str) -> (String, String) {
 }
 
 fn reconnect_content(project: &str, service: &str) -> (String, String) {
-    let name = speedwave_runtime::oauth_refresh::service_display_name(service);
+    let name = speedwave_runtime::api::oauth_refresh::service_display_name(service);
     (
         project.to_string(),
         format!("{name} sign-in expired. Reconnect it in Settings, Integrations, {name}."),

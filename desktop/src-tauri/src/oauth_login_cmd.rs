@@ -89,7 +89,7 @@ fn spawn_iterm2(cmd: &str) -> anyhow::Result<()> {
          \tcreate window with default profile command \"{escaped}\"\n\
          end tell"
     );
-    let status = speedwave_runtime::binary::system_command("osascript")
+    let status = speedwave_runtime::api::binary::system_command("osascript")
         .args(["-e", &script])
         .status()?;
     if !status.success() {
@@ -105,7 +105,7 @@ fn spawn_apple_terminal(cmd: &str) -> anyhow::Result<()> {
         "tell application \"Terminal\" to do script \"{escaped}\"\n\
          tell application \"Terminal\" to activate"
     );
-    let status = speedwave_runtime::binary::system_command("osascript")
+    let status = speedwave_runtime::api::binary::system_command("osascript")
         .args(["-e", &script])
         .status()?;
     if !status.success() {
@@ -203,7 +203,7 @@ fn open_terminal_with_command(cmd: &str) -> anyhow::Result<()> {
     };
 
     let argv = build_wt_terminal_argv(ps, cmd);
-    match speedwave_runtime::binary::interactive_command("wt.exe")
+    match speedwave_runtime::api::binary::interactive_command("wt.exe")
         .args(argv)
         .status()
     {
@@ -213,7 +213,7 @@ fn open_terminal_with_command(cmd: &str) -> anyhow::Result<()> {
     }
 
     let argv = build_powershell_argv(cmd);
-    speedwave_runtime::binary::interactive_command(ps)
+    speedwave_runtime::api::binary::interactive_command(ps)
         .args(argv)
         .spawn()?;
     Ok(())

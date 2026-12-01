@@ -14,7 +14,7 @@ pub struct CloudStorageDetectionResult {
 #[tauri::command]
 pub fn detect_cloudstorage_path(dir: String) -> Result<CloudStorageDetectionResult, String> {
     let path = std::path::Path::new(&dir);
-    match speedwave_runtime::cloudstorage::detect_cloudstorage_provider(path) {
+    match speedwave_runtime::api::cloudstorage::detect_cloudstorage_provider(path) {
         Some(provider) => Ok(CloudStorageDetectionResult {
             is_cloudstorage: true,
             provider: Some(provider.display_name().to_string()),

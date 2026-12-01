@@ -55,7 +55,7 @@ fn lists_no_distributions(err: &anyhow::Error) -> bool {
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub struct WslRuntime {
+pub(crate) struct WslRuntime {
     runner: Box<dyn CommandRunner>,
     retry_delay: std::time::Duration,
     restart_ready_delay: std::time::Duration,
@@ -71,7 +71,7 @@ impl Default for WslRuntime {
 
 #[cfg(any(target_os = "windows", test))]
 impl WslRuntime {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             runner: Box::new(RealRunner),
             retry_delay: std::time::Duration::from_secs(consts::WSL_SERVICE_START_DELAY_SECS),
@@ -281,7 +281,7 @@ impl WslRuntime {
 /// Parsed WSL UNC path: `\\wsl.localhost\<distro>\<rest>` and equivalent forms. Server and
 /// distro names are matched case-insensitively (Windows UNC and WSL distro names both are).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WslUncInfo {
+pub(crate) struct WslUncInfo {
     /// Distro name as written by the user (preserves original casing for messages).
     pub distro: String,
     /// Path inside the distro, leading slash stripped, backslashes normalized to `/`.
@@ -292,14 +292,14 @@ pub struct WslUncInfo {
 impl WslUncInfo {
     /// Returns `true` if `distro` matches Speedwave's own runtime distro
     /// (case-insensitive).
-    pub fn is_runtime_distro(&self) -> bool {
+    pub(crate) fn is_runtime_distro(&self) -> bool {
         self.distro.eq_ignore_ascii_case(consts::wsl_distro_name())
     }
 }
 
 /// Returns `true` if the path is the WSL distro root (`/` after translation).
 /// Normalises trailing separators, `.` and `..` segments before comparing.
-pub fn is_root_path(p: &Path) -> bool {
+pub(crate) fn is_root_path(p: &Path) -> bool {
     use std::path::Component;
     let mut depth: i32 = 0;
     for c in p.components() {
@@ -338,7 +338,7 @@ fn is_wsl_server(server: &str) -> bool {
 
 /// Recognizes WSL UNC paths in all four forms Windows emits (`\\wsl.localhost\<distro>\<rest>`,
 /// `\\wsl$\<distro>\<rest>`, and `\\?\UNC\...` variants). `None` for network UNC/drive/Unix paths.
-pub fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
+pub(crate) fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
     let after_double_backslash = strip_unc_prefix(s)?;
 
     let mut parts = after_double_backslash.splitn(3, '\\');
@@ -365,7 +365,7 @@ pub fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
 /// Returns `true` if a path looks like a WSL UNC server prefix (`\\wsl.localhost\...`,
 /// `\\wsl$\...`, or canonicalized `\\?\UNC\...`), even when malformed (e.g. missing distro).
 #[cfg(any(target_os = "windows", test))]
-pub fn looks_like_wsl_unc_prefix(s: &str) -> bool {
+fn looks_like_wsl_unc_prefix(s: &str) -> bool {
     match strip_unc_prefix(s) {
         Some(rest) => {
             let server = rest.split('\\').next().unwrap_or("");
@@ -863,7 +863,7 @@ impl WslRuntime {
     fn ensure_ready_inner(&self) -> anyhow::Result<()> {
         let violations = crate::os_prereqs::check_os_prereqs();
         if let Some(v) = violations.first() {
-            if v.rule == crate::os_prereqs::PrereqRule::WslUnresponsive {
+            if v.rule == crate::os_prereqs::PrereqRule::Unresponsive {
                 return Err(super::VmStatusUnreadable::error(v.to_string()));
             }
             anyhow::bail!("{v}");
@@ -1157,7 +1157,7 @@ mod tests {
     fn ensure_ready_bails_on_an_os_prereq_violation_before_touching_the_distro() {
         let _pin = crate::os_prereqs::test_support::PinnedPrereqs::pin(vec![
             crate::os_prereqs::PrereqViolation {
-                rule: crate::os_prereqs::PrereqRule::WslNotAvailable,
+                rule: crate::os_prereqs::PrereqRule::NotAvailable,
                 message: "wsl.exe --status reports that WSL2 cannot start on this machine"
                     .to_string(),
                 remediation: consts::WSL_NOT_AVAILABLE_MSG,
@@ -1177,7 +1177,7 @@ mod tests {
     fn ensure_ready_reads_an_unresponsive_wsl_as_an_unreadable_state() {
         let _pin = crate::os_prereqs::test_support::PinnedPrereqs::pin(vec![
             crate::os_prereqs::PrereqViolation {
-                rule: crate::os_prereqs::PrereqRule::WslUnresponsive,
+                rule: crate::os_prereqs::PrereqRule::Unresponsive,
                 message: "wsl.exe --status did not answer: child process timed out after 10s"
                     .to_string(),
                 remediation: consts::WSL_UNRESPONSIVE_MSG,
@@ -3173,7 +3173,7 @@ mod tests {
                     calls[i].1
                 );
                 let argv = shlex::split(&last(i)).unwrap();
-                let script = crate::runtime::decode_payload(&argv[2]);
+                let script = crate::runtime::test_support::decode_payload(&argv[2]);
                 assert!(
                     script.contains(&format!("iptables -t nat -X {own}")),
                     "cleanup {i} flushes the chain its own failure named: {script}"

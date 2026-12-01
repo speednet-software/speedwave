@@ -19,7 +19,7 @@ pub struct ManagedConfig {
 
 /// System-level managed-config path (macOS/Windows); `Ok(None)` on other platforms,
 /// `Err` when the Windows ProgramData cannot be resolved (fail-closed).
-pub fn managed_config_path() -> anyhow::Result<Option<PathBuf>> {
+fn managed_config_path() -> anyhow::Result<Option<PathBuf>> {
     let vendor = crate::consts::MANAGED_CONFIG_VENDOR_DIR;
     let file = crate::consts::MANAGED_CONFIG_FILE;
     #[cfg(target_os = "macos")]

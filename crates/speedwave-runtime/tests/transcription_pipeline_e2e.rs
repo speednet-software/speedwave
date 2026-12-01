@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use speedwave_runtime::transcription::{
+use speedwave_runtime::api::transcription::{
     run_finalize, AudioCapture, AudioSource, AudioSourceInfo, DriverConfig, FileAudioCapture,
     FinalizeConfig, Language, ModelStore, StopSignal, TranscribeOptions, TranscriptDriver,
     TranscriptSession, TranscriptStore, WhisperCppTranscriber,
@@ -85,7 +85,7 @@ fn full_pipeline_capture_transcribe_finalize_markdown() {
     let transcriber = WhisperCppTranscriber::load(
         &model_path,
         model_key.clone(),
-        speedwave_runtime::transcription::gpu_class(),
+        speedwave_runtime::api::transcription::gpu_class(),
     )
     .expect("load whisper");
     let driver = TranscriptDriver::new(DriverConfig {
@@ -103,7 +103,7 @@ fn full_pipeline_capture_transcribe_finalize_markdown() {
     let finalize_transcriber = WhisperCppTranscriber::load(
         &model_path,
         model_key.clone(),
-        speedwave_runtime::transcription::gpu_class(),
+        speedwave_runtime::api::transcription::gpu_class(),
     )
     .expect("reload whisper");
     run_finalize(FinalizeConfig {

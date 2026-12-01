@@ -294,7 +294,7 @@ pub fn pii_ner_enabled_for_project(project: &str) -> bool {
 /// at load: length in [`PII_PATTERN_MIN_LEN`]..=`consts::PII_MAX_PATTERN_LENGTH` bytes, compiles under `regex`,
 /// does not match the empty string, no group-applied counted quantifier over
 /// [`PII_PATTERN_MAX_QUANTIFIER`], free of `(a+)+`-nesting.
-pub fn validate_value_pattern(pattern: &str) -> Result<(), String> {
+fn validate_value_pattern(pattern: &str) -> Result<(), String> {
     if pattern.len() < PII_PATTERN_MIN_LEN || pattern.len() > crate::consts::PII_MAX_PATTERN_LENGTH
     {
         return Err(format!(
@@ -1049,7 +1049,7 @@ pub fn check_pii_policy_at_boot() -> Result<(), String> {
 }
 
 /// `<data_dir>/policies/<project>/`. Caller validates `project` as a safe component.
-pub fn policy_config_dir_in(data_dir: &Path, project: &str) -> PathBuf {
+pub(crate) fn policy_config_dir_in(data_dir: &Path, project: &str) -> PathBuf {
     data_dir.join("policies").join(project)
 }
 
@@ -1059,7 +1059,7 @@ pub fn policy_config_path_in(data_dir: &Path, project: &str) -> PathBuf {
 }
 
 /// Writes the resolved PII policy as `policy.json`.
-pub fn write_policy_config_in(
+pub(crate) fn write_policy_config_in(
     data_dir: &Path,
     project: &str,
     policy: &ResolvedPiiPolicy,

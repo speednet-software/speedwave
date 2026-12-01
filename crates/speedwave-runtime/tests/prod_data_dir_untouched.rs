@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use speedwave_runtime::{compose, consts};
+use speedwave_runtime::api::{compose, consts};
 
 /// Minimal compose YAML with a resolvable network ref (`save_compose_in`
 /// validates refs in-memory and on read-back).

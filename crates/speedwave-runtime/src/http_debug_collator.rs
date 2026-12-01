@@ -296,7 +296,7 @@ fn parse_response_fragment(line: &str) -> Option<ResponseFields> {
 }
 
 /// Summarise a joined block; an unrecognised braced block is reduced to its size.
-pub fn format_block(block: &str) -> String {
+fn format_block(block: &str) -> String {
     let log_id = extract_log_id(block);
 
     if block.contains("sending request") {

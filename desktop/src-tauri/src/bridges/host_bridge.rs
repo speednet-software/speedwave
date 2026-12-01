@@ -22,7 +22,7 @@ use tokio_tungstenite::WebSocketStream;
 use speedwave_fs::{
     ensure_owner_only_dir, set_owner_only, set_owner_only_dir, write_restricted_file,
 };
-use speedwave_runtime::consts;
+use speedwave_runtime::api::consts;
 
 /// How clients authenticate the WebSocket upgrade request.
 #[derive(Clone, Debug)]
@@ -646,7 +646,7 @@ fn lock_file_stem_name(name_port: u16) -> String {
 /// container-facing (relay) port, host-facing locks the raw bind port. ADR-080.
 fn lock_file_name(port: u16, container_facing: bool) -> String {
     let name_port = if container_facing {
-        speedwave_runtime::compose::container_facing_port(port)
+        speedwave_runtime::api::compose::container_facing_port(port)
     } else {
         port
     };
@@ -661,7 +661,7 @@ fn relocate_lock_on_addressing_change(
     body_cb: &LockBodyBuilder,
     token: &str,
 ) {
-    let Ok(addressing) = speedwave_runtime::compose::host_addressing() else {
+    let Ok(addressing) = speedwave_runtime::api::compose::host_addressing() else {
         return;
     };
     let current = lock_path
@@ -671,7 +671,7 @@ fn relocate_lock_on_addressing_change(
     let Some(dir) = current.parent() else {
         return;
     };
-    let facing = speedwave_runtime::compose::container_facing_port_for(port, &addressing);
+    let facing = speedwave_runtime::api::compose::container_facing_port_for(port, &addressing);
     let expected = dir.join(lock_file_stem_name(facing));
     if expected == current {
         return;
@@ -715,7 +715,7 @@ pub(crate) fn bind_with_retry(
             None => std::net::TcpListener::bind((addr, 0)),
         }
     };
-    let first = speedwave_runtime::compose::host_bind_address()
+    let first = speedwave_runtime::api::compose::host_bind_address()
         .with_context(|| format!("HostBridge '{name}': resolving bind address"))?;
     match attempt(&first) {
         Ok(l) => Ok(l),
@@ -724,8 +724,8 @@ pub(crate) fn bind_with_retry(
                 "HostBridge '{name}': bind on {first} returned EADDRNOTAVAIL; \
                  invalidating host_addressing cache and retrying"
             );
-            speedwave_runtime::compose::invalidate_host_addressing_cache();
-            let second = speedwave_runtime::compose::host_bind_address()
+            speedwave_runtime::api::compose::invalidate_host_addressing_cache();
+            let second = speedwave_runtime::api::compose::host_bind_address()
                 .with_context(|| format!("HostBridge '{name}': re-resolving bind address"))?;
             attempt(&second).with_context(|| match preferred_port {
                 Some(p) => format!("HostBridge '{name}': preferred_port {p} unavailable"),
@@ -1373,7 +1373,7 @@ fn cleanup_stale_lock_files(dir: &Path, probe_timeout: Duration, container_facin
         Ok(e) => e,
         Err(_) => return,
     };
-    let bind: std::net::IpAddr = match speedwave_runtime::compose::host_bind_address() {
+    let bind: std::net::IpAddr = match speedwave_runtime::api::compose::host_bind_address() {
         Ok(addr) => match addr.parse() {
             Ok(ip) => ip,
             Err(e) => {
@@ -1405,7 +1405,7 @@ fn cleanup_stale_lock_files(dir: &Path, probe_timeout: Duration, container_facin
             }
         };
         let probe_port = if container_facing {
-            speedwave_runtime::compose::host_bind_port_for_container_facing(name_port)
+            speedwave_runtime::api::compose::host_bind_port_for_container_facing(name_port)
         } else {
             name_port
         };
@@ -1834,12 +1834,12 @@ mod tests {
     #[test]
     #[serial_test::serial(host_addressing)]
     fn stale_lock_cleanup_reverse_translates_container_facing_port() {
-        let _mirrored = speedwave_runtime::compose::pin_mirrored_addressing();
+        let _mirrored = speedwave_runtime::api::compose::pin_mirrored_addressing();
         for _ in 0..20 {
             let dir = tempfile::tempdir().unwrap();
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let bind_port = listener.local_addr().unwrap().port();
-            let relay = speedwave_runtime::compose::container_facing_port(bind_port);
+            let relay = speedwave_runtime::api::compose::container_facing_port(bind_port);
             assert_ne!(relay, bind_port, "mirrored must translate the bind port");
             let alive = dir.path().join(format!("{relay}.lock"));
             std::fs::write(&alive, "{}").unwrap();
@@ -3148,12 +3148,12 @@ mod tests {
     #[test]
     #[serial_test::serial(host_addressing)]
     fn lock_filename_translates_to_relay_port_only_for_container_facing() {
-        let _guard = speedwave_runtime::compose::pin_mirrored_addressing();
+        let _guard = speedwave_runtime::api::compose::pin_mirrored_addressing();
 
         let mut cfg = endpoint_config("ide");
         cfg.container_facing_lock = true;
         let bridge = HostBridge::new(cfg).unwrap();
-        let relay = speedwave_runtime::compose::mirror_relay_port(bridge.port())
+        let relay = speedwave_runtime::api::compose::mirror_relay_port(bridge.port())
             .expect("mirrored pin must yield a relay port");
         assert_eq!(
             bridge.lock_file_path().file_name().and_then(|n| n.to_str()),
@@ -3175,8 +3175,8 @@ mod tests {
     #[test]
     #[serial_test::serial(host_addressing)]
     fn watchdog_relocates_container_facing_lock_after_addressing_flip() {
-        let _direct = speedwave_runtime::compose::pin_direct_addressing(
-            speedwave_runtime::consts::LIMA_VZ_HOST_IP,
+        let _direct = speedwave_runtime::api::compose::pin_direct_addressing(
+            speedwave_runtime::api::consts::LIMA_VZ_HOST_IP,
         );
         let mut cfg = endpoint_config("ide");
         cfg.container_facing_lock = true;
@@ -3187,8 +3187,8 @@ mod tests {
         let old_path = bridge.lock_file_path();
         assert!(old_path.exists(), "raw-port lock written at start");
 
-        let _mirrored = speedwave_runtime::compose::pin_mirrored_addressing();
-        let relay = speedwave_runtime::compose::mirror_relay_port(bridge.port())
+        let _mirrored = speedwave_runtime::api::compose::pin_mirrored_addressing();
+        let relay = speedwave_runtime::api::compose::mirror_relay_port(bridge.port())
             .expect("mirrored pin must yield a relay port");
         let expected_name = format!("{relay}.lock");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -3216,12 +3216,12 @@ mod tests {
     #[serial_test::serial(host_addressing)]
     fn relocate_skips_while_addressing_unresolvable() {
         struct FailingComputer;
-        impl speedwave_runtime::compose::HostAddressingComputer for FailingComputer {
-            fn compute(&self) -> anyhow::Result<speedwave_runtime::compose::HostAddressing> {
+        impl speedwave_runtime::api::compose::HostAddressingComputer for FailingComputer {
+            fn compute(&self) -> anyhow::Result<speedwave_runtime::api::compose::HostAddressing> {
                 Err(anyhow::anyhow!("wsl probe failed"))
             }
         }
-        let _failing = speedwave_runtime::compose::pin_addressing_computer(FailingComputer);
+        let _failing = speedwave_runtime::api::compose::pin_addressing_computer(FailingComputer);
 
         let dir = tempfile::tempdir().unwrap();
         let current = dir.path().join("60123.lock");
@@ -3242,7 +3242,7 @@ mod tests {
     #[test]
     #[serial_test::serial(host_addressing)]
     fn relocate_moves_raw_lock_to_relay_name_on_mirrored_flip() {
-        let _mirrored = speedwave_runtime::compose::pin_mirrored_addressing();
+        let _mirrored = speedwave_runtime::api::compose::pin_mirrored_addressing();
         let dir = tempfile::tempdir().unwrap();
         let raw = dir.path().join("60123.lock");
         std::fs::write(&raw, "{}").unwrap();
@@ -3251,7 +3251,7 @@ mod tests {
 
         relocate_lock_on_addressing_change(&lock_path, 60123, &body_cb, "tok");
 
-        let relay = speedwave_runtime::compose::mirror_relay_port(60123).unwrap();
+        let relay = speedwave_runtime::api::compose::mirror_relay_port(60123).unwrap();
         let expected = dir.path().join(format!("{relay}.lock"));
         assert_eq!(
             *lock_path.lock().unwrap(),

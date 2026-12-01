@@ -1,7 +1,7 @@
 //! `speedwave` CLI: runs Claude Code in a hardened per-project container.
 
-use speedwave_runtime::consts;
-use speedwave_runtime::update_channel::{self, UpdateChannel};
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::update_channel::{self, UpdateChannel};
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,7 +34,7 @@ const REPO_NAME: &str = "speedwave";
 const GITHUB_API_URL: &str = "https://api.github.com";
 const MAX_SIGNATURE_BYTES: u64 = 4096;
 const UPDATE_CHECK_INTERVAL_SECS: u64 =
-    speedwave_runtime::consts::UPDATE_CHECK_INTERVAL_HOURS as u64 * 3600;
+    speedwave_runtime::api::consts::UPDATE_CHECK_INTERVAL_HOURS as u64 * 3600;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct UpdateCheckCache {
@@ -45,7 +45,7 @@ struct UpdateCheckCache {
 fn main() -> anyhow::Result<()> {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(&format!("{info}"));
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(&format!("{info}"));
         log::error!("PANIC: {sanitized}");
         #[cfg(debug_assertions)]
         default_hook(info);
@@ -114,7 +114,7 @@ fn main() -> anyhow::Result<()> {
     maybe_print_update_hint();
 
     if command_needs(&action).plugin_audit {
-        if let Err(failures) = speedwave_runtime::plugin::audit_all() {
+        if let Err(failures) = speedwave_runtime::api::plugin::audit_all() {
             err!("Plugin verification failed:");
             for (slug, reason) in &failures {
                 err!("  • {slug}: {reason}");
@@ -127,13 +127,13 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    if let Err(e) = speedwave_runtime::config::check_telemetry_policy_at_boot() {
+    if let Err(e) = speedwave_runtime::api::config::check_telemetry_policy_at_boot() {
         err!("Organization policy error: {}", redact_err(&e));
         err!("Contact your administrator to correct the managed configuration.");
         std::process::exit(2);
     }
 
-    if let Err(e) = speedwave_runtime::pii_policy::check_pii_policy_at_boot() {
+    if let Err(e) = speedwave_runtime::api::pii_policy::check_pii_policy_at_boot() {
         err!("Organization policy error: {}", redact_err(&e));
         err!("Contact your administrator to correct the managed configuration.");
         std::process::exit(2);
@@ -287,9 +287,9 @@ fn run_self_update() -> anyhow::Result<()> {
 
     if status.is_updated() {
         out!("Updated to version {}.", status.version());
-        let resources_version = speedwave_runtime::build::resolve_build_root()
+        let resources_version = speedwave_runtime::api::build::resolve_build_root()
             .ok()
-            .and_then(|root| speedwave_runtime::bundle::manifest_app_version_in(&root));
+            .and_then(|root| speedwave_runtime::api::bundle::manifest_app_version_in(&root));
         let new_version = status.version().trim_start_matches('v').to_string();
         match resources_version {
             Some(v) if v.trim_start_matches('v') != new_version => {
@@ -316,9 +316,9 @@ fn run_self_update() -> anyhow::Result<()> {
 }
 
 fn run_rebuild(exe: &std::path::Path) -> anyhow::Result<()> {
-    let status = speedwave_runtime::binary::interactive_command(&exe.to_string_lossy())
+    let status = speedwave_runtime::api::binary::interactive_command(&exe.to_string_lossy())
         .arg("update")
-        .env_remove(speedwave_runtime::consts::BUNDLE_RESOURCES_ENV)
+        .env_remove(speedwave_runtime::api::consts::BUNDLE_RESOURCES_ENV)
         .status()
         .map_err(|e| anyhow::anyhow!("Failed to run container image rebuild: {e}"))?;
     if !status.success() {
@@ -406,7 +406,7 @@ fn tag_is_newer_than(current: &str, tag: &str) -> anyhow::Result<bool> {
 }
 
 fn sanitize_output_line(line: &str) -> String {
-    speedwave_runtime::log_sanitizer::sanitize(line)
+    speedwave_runtime::api::log_sanitizer::sanitize(line)
 }
 
 fn redact_err(e: &impl std::fmt::Display) -> String {

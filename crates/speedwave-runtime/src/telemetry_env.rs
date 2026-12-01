@@ -5,7 +5,7 @@ use crate::config::{OtlpProtocol, ResolvedTelemetry};
 use std::collections::HashMap;
 
 /// The master telemetry switch — mapped separately (never an OTEL_* key).
-pub const ENABLE_KEY: &str = "CLAUDE_CODE_ENABLE_TELEMETRY";
+pub(crate) const ENABLE_KEY: &str = "CLAUDE_CODE_ENABLE_TELEMETRY";
 
 /// A telemetry field that maps to an env var. Each variant's env key is defined
 /// once in [`env_key_for`]; `Enabled` is special (→ [`ENABLE_KEY`], not an OTEL key).
@@ -62,7 +62,7 @@ impl TelemetryField {
 }
 
 /// The `OTEL_*` env key for a field, or `None` for `Enabled` (uses `ENABLE_KEY`).
-pub fn env_key_for(field: TelemetryField) -> Option<&'static str> {
+pub(crate) fn env_key_for(field: TelemetryField) -> Option<&'static str> {
     use TelemetryField::*;
     Some(match field {
         Enabled => return None,
@@ -92,7 +92,7 @@ fn protocol_wire(p: OtlpProtocol) -> &'static str {
 
 /// Full telemetry env for the resolved config. When disabled, only the master
 /// switch (`0`) is emitted — no endpoint, headers, or exporters.
-pub fn telemetry_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
+pub(crate) fn telemetry_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     if !t.enabled {
         return HashMap::from([(ENABLE_KEY.to_string(), bool01(false))]);
     }
@@ -147,7 +147,7 @@ fn full_field_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
 /// The subset of the telemetry env whose keys MDM locked — the payload for the
 /// native managed-settings.json `env` block. Reads the full field map so a
 /// co-locked field (e.g. a privacy gate) survives even under the kill-switch.
-pub fn locked_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
+pub(crate) fn locked_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     let mut m: HashMap<String, String> = full_field_env_map(t)
         .into_iter()
         .filter(|(k, _)| t.locked_keys.contains(k))

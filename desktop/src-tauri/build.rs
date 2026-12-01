@@ -27,14 +27,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .to_path_buf();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS")?;
     let allow_stubs = std::env::var_os("SPEEDWAVE_ALLOW_BUNDLE_STUBS").is_some();
-    let hash_root = if speedwave_runtime::bundle::hash_inputs_resolvable(&build_context) {
+    let hash_root = if speedwave_runtime::api::bundle::hash_inputs_resolvable(&build_context) {
         build_context.clone()
     } else {
         repo_root.clone()
     };
 
     validate_bundle_resource_declarations(&manifest_dir, &target_os)?;
-    speedwave_runtime::bundle::validate_bundled_runtime_assets(
+    speedwave_runtime::api::bundle::validate_bundled_runtime_assets(
         &manifest_dir,
         &target_os,
         allow_stubs,
@@ -42,15 +42,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let version = speedwave_version::emit_cargo_version(&repo_root);
 
-    let manifest = speedwave_runtime::bundle::generate_bundle_manifest(
+    let manifest = speedwave_runtime::api::bundle::generate_bundle_manifest(
         &version,
-        speedwave_runtime::defaults::CLAUDE_VERSION,
+        speedwave_runtime::api::defaults::CLAUDE_VERSION,
         &hash_root,
     )?;
     std::fs::create_dir_all(&build_context)?;
     let manifest_json = serde_json::to_vec_pretty(&manifest)?;
     std::fs::write(
-        build_context.join(speedwave_runtime::bundle::BUNDLE_MANIFEST_FILE),
+        build_context.join(speedwave_runtime::api::bundle::BUNDLE_MANIFEST_FILE),
         manifest_json,
     )?;
 
@@ -126,7 +126,7 @@ fn validate_bundle_resource_declarations(
         .and_then(Value::as_object)
         .ok_or_else(|| format!("bundle.resources missing in {}", config_path.display()))?;
 
-    for asset in speedwave_runtime::bundle::required_bundled_assets(target_os)? {
+    for asset in speedwave_runtime::api::bundle::required_bundled_assets(target_os)? {
         if !resource_covers_asset(resources, asset.path) {
             return Err(format!(
                 "tauri resource config {} does not declare required asset {}",

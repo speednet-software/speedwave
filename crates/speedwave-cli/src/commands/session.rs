@@ -2,11 +2,11 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use speedwave_runtime::compose::{self, SecurityCheck};
-use speedwave_runtime::consts;
-use speedwave_runtime::oauth_refresh::{self, RefreshOutcome};
-use speedwave_runtime::plugin;
-use speedwave_runtime::runtime::{ensure_exec_healthy, LockedRuntime};
+use speedwave_runtime::api::compose::{self, SecurityCheck};
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
+use speedwave_runtime::api::plugin;
+use speedwave_runtime::api::runtime::{ensure_exec_healthy, LockedRuntime};
 
 use super::compose_inputs;
 use crate::paste_watcher::PasteWatcher;
@@ -88,7 +88,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
         }
     });
 
-    let instance_id = speedwave_runtime::session::new_instance_id();
+    let instance_id = speedwave_runtime::api::session::new_instance_id();
     let mut tail = vec![consts::CLAUDE_BINARY.to_string()];
     tail.extend(started.flags.iter().cloned());
     let exec_argv = stamped_exec_argv(&instance_id, tail);
@@ -106,9 +106,9 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     }
     let status = status_result?;
 
-    let is_oom = speedwave_runtime::resources::is_oom_exit(&status);
+    let is_oom = speedwave_runtime::api::resources::is_oom_exit(&status);
     if is_oom {
-        err!("{}", speedwave_runtime::resources::OOM_MESSAGE);
+        err!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
     }
     let code = status.code().unwrap_or(if is_oom { 137 } else { 1 });
     std::process::exit(code)
@@ -128,7 +128,7 @@ pub(super) fn bring_up(
         }
         std::process::exit(1);
     }
-    speedwave_runtime::fs_security::ensure_data_dir_permissions(&project.name)?;
+    speedwave_runtime::api::fs_security::ensure_data_dir_permissions(&project.name)?;
     let violations = SecurityCheck::run(
         &inputs.compose_yml,
         &project.name,
@@ -144,10 +144,10 @@ pub(super) fn bring_up(
         std::process::exit(1);
     }
 
-    let bundle_manifest = speedwave_runtime::bundle::load_current_bundle_manifest()?;
-    let enabled_imgs = speedwave_runtime::build::enabled_images(&inputs.integrations);
-    let prior_state = speedwave_runtime::bundle::load_bundle_state();
-    let built = speedwave_runtime::build::build_missing_images_locked(
+    let bundle_manifest = speedwave_runtime::api::bundle::load_current_bundle_manifest()?;
+    let enabled_imgs = speedwave_runtime::api::build::enabled_images(&inputs.integrations);
+    let prior_state = speedwave_runtime::api::bundle::load_bundle_state();
+    let built = speedwave_runtime::api::build::build_missing_images_locked(
         runtime,
         &enabled_imgs,
         &bundle_manifest,
@@ -155,9 +155,9 @@ pub(super) fn bring_up(
     .map_err(|e| anyhow::anyhow!("container image build failed: {}", redact_err(&e)))?;
     if built > 0 {
         out!("Built {built} container image(s) for this app version");
-        match speedwave_runtime::build::resolve_build_root() {
+        match speedwave_runtime::api::build::resolve_build_root() {
             Ok(root) => {
-                if let Err(e) = speedwave_runtime::bundle::sync_claude_resources(&root) {
+                if let Err(e) = speedwave_runtime::api::bundle::sync_claude_resources(&root) {
                     err!(
                         "Warning: claude-resources sync failed: {} (skills may be stale)",
                         redact_err(&e)
@@ -169,7 +169,7 @@ pub(super) fn bring_up(
                 redact_err(&e)
             ),
         }
-        speedwave_runtime::build::prune_superseded_images(
+        speedwave_runtime::api::build::prune_superseded_images(
             runtime,
             &prior_state.applied_image_hashes,
             prior_state.applied_bundle_id.as_deref(),
@@ -182,7 +182,7 @@ pub(super) fn bring_up(
 
     runtime.transaction(&project.name, |runtime| -> anyhow::Result<()> {
         compose::save_compose(&project.name, &inputs.compose_yml)?;
-        speedwave_runtime::runtime::compose_validate_with_retry(runtime, &project.name)?;
+        speedwave_runtime::api::runtime::compose_validate_with_retry(runtime, &project.name)?;
         runtime.compose_up(&project.name)?;
         Ok(())
     })?;
@@ -200,7 +200,7 @@ pub(super) fn bring_up(
 }
 
 pub(super) fn stamped_exec_argv(instance_id: &str, tail: Vec<String>) -> Vec<String> {
-    let mut argv = speedwave_runtime::session::instance_env_argv(instance_id);
+    let mut argv = speedwave_runtime::api::session::instance_env_argv(instance_id);
     argv.extend(tail);
     argv
 }
@@ -212,7 +212,8 @@ pub(super) fn reap_instance(runtime: &LockedRuntime, container: &str, instance_i
 }
 
 fn reap_warning(runtime: &LockedRuntime, container: &str, instance_id: &str) -> Option<String> {
-    let e = speedwave_runtime::session::reap_instance(runtime, container, instance_id).err()?;
+    let e =
+        speedwave_runtime::api::session::reap_instance(runtime, container, instance_id).err()?;
     Some(format!(
         "Warning: Claude Code may still be running in '{container}': {}",
         redact_err(&e)
@@ -302,7 +303,10 @@ mod tests {
         assert_eq!(argv[0], consts::SPEEDWAVE_EXEC_WRAPPER);
         assert_eq!(
             argv[1],
-            format!("{}=id-1", speedwave_runtime::session::SESSION_INSTANCE_ENV)
+            format!(
+                "{}=id-1",
+                speedwave_runtime::api::session::SESSION_INSTANCE_ENV
+            )
         );
         assert_eq!(argv[2], "/usr/local/bin/claude");
         assert_eq!(argv[3], "--flag");
@@ -310,7 +314,7 @@ mod tests {
 
     #[test]
     fn test_exec_cmd_includes_resolved_flags() {
-        use speedwave_runtime::defaults;
+        use speedwave_runtime::api::defaults;
         let mut tail = vec![consts::CLAUDE_BINARY.to_string()];
         tail.extend(defaults::DEFAULT_FLAGS.iter().map(|f| f.to_string()));
         let argv = stamped_exec_argv("id-2", tail);
@@ -325,7 +329,7 @@ mod tests {
     fn a_reap_that_fails_in_a_running_container_warns_that_claude_code_may_still_run() {
         let container = "cli-reap-fails_claude";
         let (runtime, _handles) =
-            speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder::new()
+            speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new()
                 .push_exec_piped_failure("container is not responding")
                 .build();
 
@@ -353,7 +357,7 @@ mod tests {
             ),
         ] {
             let (runtime, handles) =
-                speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder::new()
+                speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new()
                     .push_exec_piped_failure(stderr)
                     .build();
 
@@ -367,7 +371,7 @@ mod tests {
     #[test]
     fn a_reap_that_succeeds_stays_quiet() {
         let (runtime, handles) =
-            speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder::new().build();
+            speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new().build();
 
         let warning = reap_warning(&runtime, "cli-reap-ok_claude", "abc-123");
 
@@ -376,7 +380,7 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(
             calls[0].argv,
-            speedwave_runtime::session::kill_by_instance_command("abc-123")
+            speedwave_runtime::api::session::kill_by_instance_command("abc-123")
         );
     }
 }

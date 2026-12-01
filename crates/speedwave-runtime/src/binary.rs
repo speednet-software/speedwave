@@ -34,7 +34,7 @@ fn is_always_system_command(cmd: &str) -> bool {
 
 /// Resolves a binary via bundled resources or system PATH: if `SPEEDWAVE_RESOURCES_DIR` is set,
 /// tries Lima bundle, nerdctl-full, nodejs, `Resources/`; else falls back to bare-name PATH lookup.
-pub fn resolve_binary(cmd: &str) -> String {
+pub(crate) fn resolve_binary(cmd: &str) -> String {
     if let Ok(resources_dir) = std::env::var(BUNDLE_RESOURCES_ENV) {
         let resources = PathBuf::from(&resources_dir);
 
@@ -215,7 +215,8 @@ pub fn run_powershell(
 
 /// Runs PowerShell under a kill deadline, capturing stdout + stderr. Use for
 /// probes that read output (SHA256, timezone, WMI model).
-pub fn run_powershell_capture(
+#[cfg(target_os = "windows")]
+pub(crate) fn run_powershell_capture(
     args: &[&str],
     deadline: std::time::Duration,
 ) -> anyhow::Result<std::process::Output> {
@@ -320,7 +321,7 @@ pub fn run_wsl_bounded(
 
 /// Waits at most `timeout` for a spawned `child` (piped stdout/stderr), killing it on expiry, then
 /// [`exited_child_output`] for each stream. For callers that must feed stdin before waiting.
-pub fn wait_with_output_timeout(
+fn wait_with_output_timeout(
     child: std::process::Child,
     timeout: std::time::Duration,
 ) -> anyhow::Result<std::process::Output> {
@@ -379,7 +380,7 @@ pub fn run_with_timeout_capture(
 
 /// Returns the isolated LIMA_HOME directory `~/.speedwave/lima` (avoids
 /// collision with a user-installed Lima at `~/.lima`).
-pub fn lima_home() -> Option<PathBuf> {
+pub(crate) fn lima_home() -> Option<PathBuf> {
     Some(consts::data_dir().join(consts::LIMA_SUBDIR))
 }
 

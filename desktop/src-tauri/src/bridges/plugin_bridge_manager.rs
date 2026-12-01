@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use speedwave_runtime::plugin::HostBridgeManifest;
+use speedwave_runtime::api::plugin::HostBridgeManifest;
 use tauri::{AppHandle, Emitter};
 
 use crate::bridges::plugin_host_bridge::{PluginBridgeEvent, PluginHostBridge};
 use crate::reconcile::{global_plugin_bridges, SharedPluginBridges};
 
 pub fn init_and_start(plugin_bridges: &SharedPluginBridges, app_handle: &AppHandle) {
-    let plugins = match speedwave_runtime::plugin::list_verified_plugins() {
+    let plugins = match speedwave_runtime::api::plugin::list_verified_plugins() {
         Ok(p) => p,
         Err(e) => {
             log::warn!("plugin bridges init: list_verified_plugins failed: {e}");
@@ -46,7 +46,7 @@ pub fn stop_for(slug: &str) {
 
 pub fn respawn_for(slug: &str, app_handle: &AppHandle) {
     stop_for(slug);
-    let manifest = match speedwave_runtime::plugin::list_verified_plugins() {
+    let manifest = match speedwave_runtime::api::plugin::list_verified_plugins() {
         Ok(plugins) => plugins
             .into_iter()
             .find(|vp| vp.manifest().slug == slug)

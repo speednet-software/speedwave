@@ -43,7 +43,7 @@ fn data_dir_respects_env_var_and_derives_names() {
 }
 
 fn child_assertions() {
-    use speedwave_runtime::consts;
+    use speedwave_runtime::api::consts;
 
     let dd = consts::data_dir();
     assert_eq!(

@@ -104,7 +104,7 @@ pub struct ModelStatusEntry {
 }
 
 /// A no-op progress callback for callers that don't care about progress.
-pub fn no_progress(_p: DownloadProgress) {}
+pub(crate) fn no_progress(_p: DownloadProgress) {}
 
 /// Accepted on-disk size window for a verified model of estimated size
 /// `approx_bytes`: rejects truncated/oversized leftovers, tolerates drift.

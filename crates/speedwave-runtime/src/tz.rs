@@ -4,7 +4,7 @@
 use std::path::Path;
 
 /// Returns the host IANA timezone name (e.g. `"Europe/Warsaw"`); warns and returns `"Etc/UTC"` on failure.
-pub fn detect_host_timezone() -> String {
+pub(crate) fn detect_host_timezone() -> String {
     let detected = detect_platform();
     match detected {
         Some(tz) => tz,

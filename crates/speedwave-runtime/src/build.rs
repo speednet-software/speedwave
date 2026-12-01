@@ -28,32 +28,32 @@ const MCP_IMAGE_PREFIX: &str = "speedwave-mcp-";
 const CLAUDE_BUILD_ARGS: &[(&str, &str)] = &[("CLAUDE_VERSION", crate::defaults::CLAUDE_VERSION)];
 
 /// Claude Code container image name.
-pub const IMAGE_CLAUDE: &str = "speedwave-claude";
+pub(crate) const IMAGE_CLAUDE: &str = "speedwave-claude";
 /// Speedwave proxy image name (ADR-073).
-pub const IMAGE_PROXY: &str = "proxy";
+pub(crate) const IMAGE_PROXY: &str = "proxy";
 /// MCP hub image name.
-pub const IMAGE_MCP_HUB: &str = "speedwave-mcp-hub";
+pub(crate) const IMAGE_MCP_HUB: &str = "speedwave-mcp-hub";
 /// Slack MCP worker image name.
-pub const IMAGE_MCP_SLACK: &str = "speedwave-mcp-slack";
+pub(crate) const IMAGE_MCP_SLACK: &str = "speedwave-mcp-slack";
 /// SharePoint MCP worker image name.
-pub const IMAGE_MCP_SHAREPOINT: &str = "speedwave-mcp-sharepoint";
+pub(crate) const IMAGE_MCP_SHAREPOINT: &str = "speedwave-mcp-sharepoint";
 /// Redmine MCP worker image name.
-pub const IMAGE_MCP_REDMINE: &str = "speedwave-mcp-redmine";
+pub(crate) const IMAGE_MCP_REDMINE: &str = "speedwave-mcp-redmine";
 /// GitLab MCP worker image name.
-pub const IMAGE_MCP_GITLAB: &str = "speedwave-mcp-gitlab";
+pub(crate) const IMAGE_MCP_GITLAB: &str = "speedwave-mcp-gitlab";
 /// GitHub MCP worker image name.
-pub const IMAGE_MCP_GITHUB: &str = "speedwave-mcp-github";
+pub(crate) const IMAGE_MCP_GITHUB: &str = "speedwave-mcp-github";
 /// Atlassian MCP worker image name.
-pub const IMAGE_MCP_ATLASSIAN: &str = "speedwave-mcp-atlassian";
+pub(crate) const IMAGE_MCP_ATLASSIAN: &str = "speedwave-mcp-atlassian";
 /// Office documents MCP worker image name.
-pub const IMAGE_MCP_OFFICE: &str = "speedwave-mcp-office";
+pub(crate) const IMAGE_MCP_OFFICE: &str = "speedwave-mcp-office";
 /// Playwright MCP worker image name.
-pub const IMAGE_MCP_PLAYWRIGHT: &str = "speedwave-mcp-playwright";
+pub(crate) const IMAGE_MCP_PLAYWRIGHT: &str = "speedwave-mcp-playwright";
 /// Context7 MCP worker image name.
-pub const IMAGE_MCP_CONTEXT7: &str = "speedwave-mcp-context7";
+pub(crate) const IMAGE_MCP_CONTEXT7: &str = "speedwave-mcp-context7";
 
 /// All container images built by Speedwave (SSOT, aligned with `bundle-build-context.sh`).
-pub const IMAGES: &[ImageDef] = &[
+pub(crate) const IMAGES: &[ImageDef] = &[
     ImageDef {
         name: IMAGE_CLAUDE,
         context_dir: "containers",
@@ -240,7 +240,7 @@ const TRANSIENT_BUILD_RETRY_BASE_DELAY: std::time::Duration = std::time::Duratio
 const TRANSIENT_BUILD_RETRY_BASE_DELAY: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// Tags an image name with its build-input hash (`name:hash`).
-pub fn image_ref(name: &str, hash: &str) -> String {
+pub(crate) fn image_ref(name: &str, hash: &str) -> String {
     format!("{name}:{hash}")
 }
 
@@ -651,7 +651,7 @@ pub fn prune_orphan_current_bundle_images_locked(
 }
 
 /// Builds images from `images` whose per-image tag is absent. Returns count built.
-pub fn build_missing_images(
+fn build_missing_images(
     runtime: &crate::runtime::LockedRuntime,
     images: &[&ImageDef],
     manifest: &bundle::BundleManifest,
@@ -662,7 +662,7 @@ pub fn build_missing_images(
 
 /// Env-free core of [`build_missing_images`]: takes an explicit build root so tests never read
 /// `SPEEDWAVE_RESOURCES_DIR` or the production `~/.speedwave` marker.
-pub fn build_missing_images_in(
+fn build_missing_images_in(
     runtime: &crate::runtime::LockedRuntime,
     images: &[&ImageDef],
     manifest: &bundle::BundleManifest,
@@ -683,7 +683,7 @@ pub fn build_missing_images_in(
 }
 
 /// `Some(old_id)` only when the applied bundle exists and differs from `new_bundle_id`.
-pub fn should_prune_bundle<'a>(applied: Option<&'a str>, new_bundle_id: &str) -> Option<&'a str> {
+fn should_prune_bundle<'a>(applied: Option<&'a str>, new_bundle_id: &str) -> Option<&'a str> {
     match applied {
         Some(old) if old != new_bundle_id => Some(old),
         _ => None,
@@ -692,7 +692,7 @@ pub fn should_prune_bundle<'a>(applied: Option<&'a str>, new_bundle_id: &str) ->
 
 /// Force-removes orphan tags for the current manifest (exist in runtime, not in `keep`). Filtered
 /// through `image_exists` so a fresh setup never spams `rmi: no such image` warnings.
-pub fn prune_orphan_current_bundle_images(
+pub(crate) fn prune_orphan_current_bundle_images(
     runtime: &crate::runtime::LockedRuntime,
     manifest: &bundle::BundleManifest,
     keep: &[&ImageDef],
@@ -764,7 +764,7 @@ pub fn prune_superseded_images(
 
 /// Force-removes a pre-ADR-072 bundle's tags (`name:<old_bundle_id>`); one-time migration prune.
 /// `--force` is required: stopped containers from a prior session block plain `rmi`.
-pub fn prune_old_bundle_images(
+pub(crate) fn prune_old_bundle_images(
     runtime: &crate::runtime::LockedRuntime,
     old_bundle_id: &str,
 ) -> anyhow::Result<()> {
@@ -785,7 +785,7 @@ pub fn prune_old_bundle_images(
 
 /// Builds `images` for `manifest`'s per-image tags. Snapshotter/transient errors
 /// retry internally (see `is_snapshotter_error` / `is_transient_build_error`).
-pub fn build_images_for_bundle(
+fn build_images_for_bundle(
     runtime: &crate::runtime::LockedRuntime,
     images: &[&ImageDef],
     manifest: &bundle::BundleManifest,
@@ -796,7 +796,7 @@ pub fn build_images_for_bundle(
 
 /// Env-free core of [`build_images_for_bundle`]: takes an explicit build root so tests never read
 /// `SPEEDWAVE_RESOURCES_DIR`/the production marker. Public no-arg shim resolves root from env.
-pub fn build_images_for_bundle_in(
+fn build_images_for_bundle_in(
     runtime: &crate::runtime::LockedRuntime,
     images: &[&ImageDef],
     manifest: &bundle::BundleManifest,

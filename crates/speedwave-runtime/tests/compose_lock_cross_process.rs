@@ -84,7 +84,7 @@ fn second_process_blocks_until_first_releases() {
 }
 
 fn run_child_role(role: &str) {
-    use speedwave_runtime::runtime::with_project_compose_lock_in_for_test as with_project_compose_lock_in;
+    use speedwave_runtime::api::runtime::with_project_compose_lock_in_for_test as with_project_compose_lock_in;
     let root = std::env::var(ROOT_ENV).expect("ROOT_ENV must be set in child");
     let hold_ms: u64 = std::env::var(HOLD_MS_ENV)
         .ok()

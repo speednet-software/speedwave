@@ -1,7 +1,7 @@
 //! Guest-side relay for WSL2 mirrored networking: a host bridge binds loopback and a
 //! `socat` unit forwards its `mirror_relay_port` to it. No-op off Windows/mirrored. ADR-080.
 
-use speedwave_runtime::host_mcp_process::{HostMcpProcess, WorkerSpec};
+use speedwave_runtime::api::host_mcp_process::{HostMcpProcess, WorkerSpec};
 
 /// Ensures a guest-side relay for a host listener bound on `bind_port`, asynchronously
 /// (fire-and-forget thread — safe from the UI thread). Best-effort: failures are logged.
@@ -221,18 +221,18 @@ mod imp {
     }
 
     fn ensure_relay_blocking(bind_port: u16, queued_generation: u64) {
-        let Some(relay_port) = speedwave_runtime::compose::mirror_relay_port(bind_port) else {
+        let Some(relay_port) = speedwave_runtime::api::compose::mirror_relay_port(bind_port) else {
             return;
         };
         sweep_orphan_relay_units_once();
-        let upstream = match speedwave_runtime::compose::host_bind_address() {
+        let upstream = match speedwave_runtime::api::compose::host_bind_address() {
             Ok(addr) => addr,
             Err(e) => {
                 log::warn!("host_bind_address unavailable while ensuring relay for bind {bind_port} ({e}); assuming 127.0.0.1");
                 "127.0.0.1".to_string()
             }
         };
-        let gateway = speedwave_runtime::consts::MIRROR_RELAY_GATEWAY_IP;
+        let gateway = speedwave_runtime::api::consts::MIRROR_RELAY_GATEWAY_IP;
         let script = logic::relay_setup_script(
             logic::RelayRoute {
                 relay_port,
@@ -310,14 +310,14 @@ mod imp {
         if DISTRO_NEGATIVE_CACHE.is_negative(std::time::Instant::now()) {
             return false;
         }
-        let running = match speedwave_runtime::binary::run_wsl_bounded(
+        let running = match speedwave_runtime::api::binary::run_wsl_bounded(
             &["--list", "--running", "--quiet"],
             None,
             Duration::from_secs(15),
         ) {
             Ok(out) if out.status.success() => logic::running_list_names_distro(
-                &speedwave_runtime::runtime::decode_wsl_output(&out.stdout),
-                speedwave_runtime::consts::wsl_distro_name(),
+                &speedwave_runtime::api::runtime::decode_wsl_output(&out.stdout),
+                speedwave_runtime::api::consts::wsl_distro_name(),
             ),
             Ok(_) => false,
             Err(e) => {
@@ -332,10 +332,10 @@ mod imp {
     /// Runs `script` as root in the distro via stdin `bash -s` — bare `bash -lc <script>`
     /// splicing breaks on wsl.exe's default-shell reparse of the post-`--` line (ADR-080).
     fn run_in_distro_root(script: &str) -> anyhow::Result<String> {
-        let out = speedwave_runtime::binary::run_wsl_bounded(
+        let out = speedwave_runtime::api::binary::run_wsl_bounded(
             &[
                 "-d",
-                speedwave_runtime::consts::wsl_distro_name(),
+                speedwave_runtime::api::consts::wsl_distro_name(),
                 "-u",
                 "root",
                 "--",
@@ -349,10 +349,12 @@ mod imp {
             anyhow::bail!(
                 "wsl.exe relay command exited with {}: {}",
                 out.status,
-                speedwave_runtime::runtime::decode_wsl_output(&out.stderr).trim()
+                speedwave_runtime::api::runtime::decode_wsl_output(&out.stderr).trim()
             );
         }
-        Ok(speedwave_runtime::runtime::decode_wsl_output(&out.stdout))
+        Ok(speedwave_runtime::api::runtime::decode_wsl_output(
+            &out.stdout,
+        ))
     }
 }
 

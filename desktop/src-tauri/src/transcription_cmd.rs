@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use speedwave_runtime::transcription::{
+use speedwave_runtime::api::transcription::{
     self, AudioSource, AudioSourceInfo, CaptureCapabilities, Diarizer, DiarizerLoader,
     DriverConfig, DriverError, FinalizeConfig, GpuClass, Language, ModelStatusEntry, ModelStore,
     NemotronDiarizer, StopSignal, StoreError, TranscribeOptions, TranscriptDriver, TranscriptEvent,
@@ -272,7 +272,7 @@ fn spawn_driver(
 fn resume_time_base(parts: &[std::path::PathBuf]) -> Result<std::time::Duration, String> {
     let mut total = std::time::Duration::ZERO;
     for part in parts {
-        match speedwave_runtime::transcription::wav_duration(part) {
+        match speedwave_runtime::api::transcription::wav_duration(part) {
             Some(d) => total += d,
             None => {
                 log::warn!("unreadable recorded audio part {}", part.display());
@@ -649,7 +649,7 @@ fn spawn_offline_pass(
             match WhisperCppTranscriber::load(&path, key.clone(), transcription::gpu_class()) {
                 Ok(mut t) => {
                     attach_vad(&mut t, &models_arc);
-                    Box::new(t) as Box<dyn speedwave_runtime::transcription::Transcriber>
+                    Box::new(t) as Box<dyn speedwave_runtime::api::transcription::Transcriber>
                 }
                 Err(e) => {
                     fail(format!("transcriber: {e}"));
@@ -666,7 +666,7 @@ fn spawn_offline_pass(
             pass,
             diarizer,
         };
-        match speedwave_runtime::transcription::run_finalize(cfg) {
+        match speedwave_runtime::api::transcription::run_finalize(cfg) {
             Ok(()) => {}
             Err(DriverError::Deleted) => {
                 log::info!(
@@ -762,7 +762,7 @@ fn validate_source_against_caps(
 /// A short label for the picked source — uses `enumerate_sources` to find a
 /// matching entry's label, falling back to a generic name.
 fn source_label(
-    capture: &dyn speedwave_runtime::transcription::AudioCapture,
+    capture: &dyn speedwave_runtime::api::transcription::AudioCapture,
     src: &AudioSource,
 ) -> String {
     if let Ok(list) = capture.enumerate_sources() {
@@ -1136,7 +1136,7 @@ fn clip_span(
 
 #[cfg(target_os = "macos")]
 fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
-    speedwave_runtime::binary::system_command("open")
+    speedwave_runtime::api::binary::system_command("open")
         .arg("-R")
         .arg(path)
         .spawn()
@@ -1147,7 +1147,7 @@ fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    speedwave_runtime::binary::system_command("explorer.exe")
+    speedwave_runtime::api::binary::system_command("explorer.exe")
         .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn()
         .map(|_| ())
@@ -1393,14 +1393,14 @@ fn download_model_by_key(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::transcription::TranscriptSession;
+    use speedwave_runtime::api::transcription::TranscriptSession;
     use std::path::PathBuf;
 
     fn mk_session_in(store: &TranscriptStore) -> Uuid {
         let s = TranscriptSession::new(
             Language::Pl,
             AudioSourceInfo {
-                source: speedwave_runtime::transcription::AudioSource::SystemWide,
+                source: speedwave_runtime::api::transcription::AudioSource::SystemWide,
                 label: "Test".to_string(),
             },
             PathBuf::from("/tmp/a.wav"),
@@ -1689,7 +1689,7 @@ mod tests {
         let mut s = TranscriptSession::new(
             Language::Pl,
             AudioSourceInfo {
-                source: speedwave_runtime::transcription::AudioSource::SystemWide,
+                source: speedwave_runtime::api::transcription::AudioSource::SystemWide,
                 label: "Test".to_string(),
             },
             PathBuf::from("/tmp/a.wav"),
@@ -1942,7 +1942,7 @@ mod tests {
         store
             .append_segment(
                 id,
-                speedwave_runtime::transcription::Segment {
+                speedwave_runtime::api::transcription::Segment {
                     start: std::time::Duration::ZERO,
                     end: std::time::Duration::from_secs(1),
                     text: "hi".to_string(),
@@ -2160,7 +2160,7 @@ mod tests {
         assert_eq!(pick_offline_model(&store), None);
         plant_model(dir.path(), "tiny");
         assert_eq!(pick_offline_model(&store).as_deref(), Some("tiny"));
-        let best = speedwave_runtime::transcription::finalize_model_for_this_build().key;
+        let best = speedwave_runtime::api::transcription::finalize_model_for_this_build().key;
         plant_model(dir.path(), best);
         assert_eq!(pick_offline_model(&store).as_deref(), Some(best));
     }
@@ -2191,7 +2191,7 @@ mod tests {
         let e = pick_live_model(
             &store,
             "large-v3-turbo",
-            speedwave_runtime::transcription::GpuClass::Discrete,
+            speedwave_runtime::api::transcription::GpuClass::Discrete,
         )
         .unwrap_err();
         assert!(
@@ -2204,7 +2204,7 @@ mod tests {
     /// Plants a catalogue model as "downloaded" (a sparse file of the expected size —
     /// presence checks are size-window based, the SHA runs only at download time).
     fn plant_model(root: &std::path::Path, key: &str) {
-        let info = speedwave_runtime::transcription::whisper_model(key).unwrap();
+        let info = speedwave_runtime::api::transcription::whisper_model(key).unwrap();
         let dir = root.join("whisper");
         std::fs::create_dir_all(&dir).unwrap();
         let f = std::fs::File::create(dir.join(info.file)).unwrap();
@@ -2213,7 +2213,7 @@ mod tests {
 
     #[test]
     fn pick_live_model_falls_back_only_to_models_live_capable_on_the_host_class() {
-        use speedwave_runtime::transcription::GpuClass;
+        use speedwave_runtime::api::transcription::GpuClass;
         let dir = tempfile::tempdir().unwrap();
         let store = ModelStore::with_root(dir.path());
         plant_model(dir.path(), "large-v3");
@@ -2235,18 +2235,18 @@ mod tests {
 
     #[test]
     fn source_label_falls_back_when_no_match() {
-        let cap = speedwave_runtime::transcription::FileAudioCapture::new();
+        let cap = speedwave_runtime::api::transcription::FileAudioCapture::new();
         assert_eq!(
             source_label(
                 &cap,
-                &speedwave_runtime::transcription::AudioSource::SystemWide
+                &speedwave_runtime::api::transcription::AudioSource::SystemWide
             ),
             "System (everything)"
         );
         assert_eq!(
             source_label(
                 &cap,
-                &speedwave_runtime::transcription::AudioSource::Microphone { device: None }
+                &speedwave_runtime::api::transcription::AudioSource::Microphone { device: None }
             ),
             "Microphone"
         );
@@ -2254,7 +2254,7 @@ mod tests {
 
     #[test]
     fn source_label_for_a_mixed_source_falls_back_to_system_plus_microphone() {
-        use speedwave_runtime::transcription::{AudioSource, FileAudioCapture};
+        use speedwave_runtime::api::transcription::{AudioSource, FileAudioCapture};
         let cap = FileAudioCapture::new();
         assert_eq!(
             source_label(&cap, &AudioSource::Mixed { mic: None }),
@@ -2325,7 +2325,7 @@ mod tests {
 
     #[test]
     fn an_imported_file_is_never_captured_or_continued() {
-        use speedwave_runtime::transcription::CaptureCapabilities;
+        use speedwave_runtime::api::transcription::CaptureCapabilities;
         let full = CaptureCapabilities {
             supports_system_audio: true,
             supports_microphone: true,
@@ -2339,7 +2339,7 @@ mod tests {
 
     #[test]
     fn validate_source_against_caps_gates_microphone_and_mixed() {
-        use speedwave_runtime::transcription::{AudioSource, CaptureCapabilities};
+        use speedwave_runtime::api::transcription::{AudioSource, CaptureCapabilities};
         let full = CaptureCapabilities {
             supports_system_audio: true,
             supports_microphone: true,

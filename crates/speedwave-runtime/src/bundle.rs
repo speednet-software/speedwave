@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 /// Filename of the bundled manifest describing the shipped app version.
 pub const BUNDLE_MANIFEST_FILE: &str = "bundle-manifest.json";
 /// Filename of the persisted bundle reconciliation state.
-pub const BUNDLE_STATE_FILE: &str = "bundle-state.json";
+const BUNDLE_STATE_FILE: &str = "bundle-state.json";
 
 const REQUIRED_CLAUDE_RESOURCES: &[&str] = &[
     "CLAUDE.md",
@@ -39,11 +39,11 @@ pub struct BundledAssetSpec {
 }
 
 /// Bundle-relative directory of the PII NER model artifact (ADR-095).
-pub const PII_NER_ASSET_DIR: &str = "pii-ner";
+pub(crate) const PII_NER_ASSET_DIR: &str = "pii-ner";
 /// Manifest file inside [`PII_NER_ASSET_DIR`]; the loader reads weights and tokenizer names from it.
-pub const PII_NER_MANIFEST: &str = "manifest.json";
+pub(crate) const PII_NER_MANIFEST: &str = "manifest.json";
 /// Repo-relative output of `make prepare-pii-ner-model`, the dev-tree source of the asset dir.
-pub const PII_NER_DEV_ARTIFACT_DIR: &str = "desktop/src-tauri/pii-ner";
+pub(crate) const PII_NER_DEV_ARTIFACT_DIR: &str = "desktop/src-tauri/pii-ner";
 
 const COMMON_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     BundledAssetSpec {
@@ -136,10 +136,10 @@ const MACOS_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
 ];
 
 /// Bundle-relative path of the nerdctl-full tarball (Windows offline install).
-pub const NERDCTL_TARBALL_ASSET: &str = "wsl/nerdctl-full.tar.gz";
+pub(crate) const NERDCTL_TARBALL_ASSET: &str = "wsl/nerdctl-full.tar.gz";
 
 /// Bundle-relative path of the Ubuntu WSL rootfs tarball (Windows offline install).
-pub const UBUNTU_ROOTFS_ASSET: &str = "wsl/ubuntu-rootfs.tar.gz";
+pub(crate) const UBUNTU_ROOTFS_ASSET: &str = "wsl/ubuntu-rootfs.tar.gz";
 
 const WINDOWS_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     BundledAssetSpec {
@@ -268,7 +268,7 @@ pub fn load_current_bundle_manifest() -> anyhow::Result<BundleManifest> {
 
 /// Env-free core of [`load_current_bundle_manifest`]: takes an explicit build
 /// root instead of reading `SPEEDWAVE_RESOURCES_DIR` from env.
-pub fn load_current_bundle_manifest_from(build_root: &Path) -> anyhow::Result<BundleManifest> {
+fn load_current_bundle_manifest_from(build_root: &Path) -> anyhow::Result<BundleManifest> {
     let manifest_path = build_root.join(BUNDLE_MANIFEST_FILE);
     let mut resources_version = None;
     if manifest_path.exists() {
@@ -489,7 +489,8 @@ pub fn validate_bundled_runtime_assets(
 
 /// Finds a bundled asset by bundle-relative path across every known resources
 /// root (env var, exe dir, Tauri Windows `resources/` layout, Desktop marker).
-pub fn find_bundled_asset(relative_path: &str) -> Option<PathBuf> {
+#[cfg(target_os = "windows")]
+pub(crate) fn find_bundled_asset(relative_path: &str) -> Option<PathBuf> {
     let roots = bundled_resource_roots(
         std::env::var(consts::BUNDLE_RESOURCES_ENV)
             .ok()
@@ -504,6 +505,7 @@ pub fn find_bundled_asset(relative_path: &str) -> Option<PathBuf> {
 
 /// Candidate resources roots in priority order; pure core of [`find_bundled_asset`].
 /// The exe parent covers a binary living one level inside the resources root.
+#[cfg(any(target_os = "windows", test))]
 fn bundled_resource_roots(
     env_root: Option<PathBuf>,
     exe_dir: Option<PathBuf>,
@@ -523,6 +525,7 @@ fn bundled_resource_roots(
 }
 
 /// Reads the Desktop-written resources marker under `data_dir`; absolute only.
+#[cfg(any(target_os = "windows", test))]
 fn resources_marker_dir(data_dir: &Path) -> Option<PathBuf> {
     let marker = data_dir.join(consts::RESOURCES_MARKER);
     let content = std::fs::read_to_string(marker).ok()?;
@@ -531,6 +534,7 @@ fn resources_marker_dir(data_dir: &Path) -> Option<PathBuf> {
 }
 
 /// First root that actually contains `relative_path`.
+#[cfg(any(target_os = "windows", test))]
 fn find_bundled_asset_in(roots: &[PathBuf], relative_path: &str) -> Option<PathBuf> {
     roots
         .iter()

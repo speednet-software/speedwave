@@ -10,11 +10,12 @@ pub const SAMPLE_RATE_HZ: u32 = 16_000;
 
 /// Chunk granularity `FileAudioCapture` delivers (and the rough cadence real backends aim for —
 /// the macOS CLI's framed stdout protocol uses ~200 ms chunks, ADR-056). A reasonable default.
-pub const CHUNK_DURATION: Duration = Duration::from_millis(200);
+pub(crate) const CHUNK_DURATION: Duration = Duration::from_millis(200);
 
 /// UI label for the default "system loopback + your microphone" source every backend offers
 /// first (ADR-056 dec. 15). Single source so all backends and the Angular fixture agree.
-pub const DEFAULT_MIXED_SOURCE_LABEL: &str = "Whole meeting (system audio + your microphone)";
+pub(crate) const DEFAULT_MIXED_SOURCE_LABEL: &str =
+    "Whole meeting (system audio + your microphone)";
 
 /// What to capture.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -178,7 +179,7 @@ pub trait AudioStream: Send {
 }
 
 /// RMS of a PCM span (0.0 for an empty span).
-pub fn rms(pcm: &[f32]) -> f32 {
+pub(crate) fn rms(pcm: &[f32]) -> f32 {
     if pcm.is_empty() {
         return 0.0;
     }
@@ -189,7 +190,7 @@ pub fn rms(pcm: &[f32]) -> f32 {
 /// Flags a system-audio stream that has been pure digital silence since start
 /// (the signature of a consent-broken CoreAudio tap or a wrong loopback device).
 #[derive(Debug, Default)]
-pub struct ZeroStreakDetector {
+pub(crate) struct ZeroStreakDetector {
     samples_seen: u64,
     nonzero_seen: bool,
     reported: bool,
@@ -201,7 +202,7 @@ pub(crate) const SILENT_AFTER_SAMPLES: u64 = SAMPLE_RATE_HZ as u64 * 15;
 impl ZeroStreakDetector {
     /// Feeds samples; one-shot `Raised` after [`SILENT_AFTER_SAMPLES`] of pure
     /// zeros, one-shot `Cleared` if signal arrives after the warning fired.
-    pub fn feed(&mut self, samples: &[f32]) -> Option<CaptureHealth> {
+    pub(crate) fn feed(&mut self, samples: &[f32]) -> Option<CaptureHealth> {
         if self.nonzero_seen {
             return None;
         }
@@ -338,7 +339,7 @@ impl AudioStream for FilePlaybackStream {
 
 /// Parses a WAV file into mono `f32` samples (no resampling). Returns the downmixed samples and
 /// the file's sample rate so callers can choose to resample or trust it.
-pub fn parse_wav_to_mono_f32(path: &Path) -> Result<(Vec<f32>, u32), CaptureError> {
+pub(crate) fn parse_wav_to_mono_f32(path: &Path) -> Result<(Vec<f32>, u32), CaptureError> {
     let (channels, rate) = parse_wav_to_channels_f32(path)?;
     let mono = match channels.len() {
         0 => Vec::new(),
@@ -472,7 +473,7 @@ pub fn wav_duration(path: &Path) -> Option<Duration> {
 
 /// Rewrites the RIFF and `data` sizes of a WAV whose writer never finalized (the app closed mid
 /// recording, so `hound` left both at 0). Returns `true` when it changed the header.
-pub fn repair_wav_header(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn repair_wav_header(path: &Path) -> std::io::Result<bool> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let mut file = std::fs::OpenOptions::new()
         .read(true)
@@ -526,7 +527,7 @@ fn read_wav_as_mono_16k(path: &Path) -> Result<Vec<f32>, CaptureError> {
 
 /// Decodes raw little-endian f32 bytes into samples. Trailing bytes (`len % 4`)
 /// are silently truncated — the caller already aligns to 4-byte frames.
-pub fn bytes_to_f32_samples(raw: &[u8]) -> Vec<f32> {
+pub(crate) fn bytes_to_f32_samples(raw: &[u8]) -> Vec<f32> {
     raw.chunks_exact(4)
         .map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]]))
         .collect()
@@ -534,7 +535,10 @@ pub fn bytes_to_f32_samples(raw: &[u8]) -> Vec<f32> {
 
 /// Spawns a background thread draining a child's stderr into the log so it can't deadlock on a
 /// full pipe. `target` distinguishes log lines per capture backend.
-pub fn drain_child_stderr(child: &mut std::process::Child, target: &'static str) -> ChildStderr {
+pub(crate) fn drain_child_stderr(
+    child: &mut std::process::Child,
+    target: &'static str,
+) -> ChildStderr {
     use std::io::BufRead;
     let collected = ChildStderr::default();
     if let Some(stderr) = child.stderr.take() {
@@ -568,7 +572,7 @@ const MAX_STDERR_LINES: usize = 50;
 
 /// Handle to a capture child's collected stderr (see [`drain_child_stderr`]).
 #[derive(Clone, Debug, Default)]
-pub struct ChildStderr {
+pub(crate) struct ChildStderr {
     lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -576,7 +580,7 @@ pub struct ChildStderr {
 impl ChildStderr {
     /// Joined stderr lines; waits up to `timeout` for the drain to finish
     /// (the child must already have exited, else this just times out).
-    pub fn wait_snapshot(&self, timeout: Duration) -> String {
+    pub(crate) fn wait_snapshot(&self, timeout: Duration) -> String {
         let deadline = std::time::Instant::now() + timeout;
         while !self.done.load(std::sync::atomic::Ordering::SeqCst)
             && std::time::Instant::now() < deadline
@@ -588,7 +592,7 @@ impl ChildStderr {
 }
 
 /// Best-effort graceful kill: skip if already exited, else SIGKILL + reap.
-pub fn kill_child_gracefully(child: &mut std::process::Child) {
+pub(crate) fn kill_child_gracefully(child: &mut std::process::Child) {
     if child.try_wait().ok().flatten().is_none() {
         let _ = child.kill();
         let _ = child.wait();

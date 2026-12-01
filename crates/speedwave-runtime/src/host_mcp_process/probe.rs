@@ -35,7 +35,7 @@ pub fn is_pid_alive(_pid: u32) -> bool {
 
 /// Probe `<bind_address>:port` over TCP with `attempts` tries and `backoff` between them.
 /// Returns true on first successful connect; `port == 0` or an unparseable address returns false.
-pub fn probe_tcp(bind_address: &str, port: u16, attempts: u32, backoff: Duration) -> bool {
+pub(crate) fn probe_tcp(bind_address: &str, port: u16, attempts: u32, backoff: Duration) -> bool {
     if port == 0 {
         return false;
     }
@@ -61,7 +61,7 @@ pub fn probe_tcp(bind_address: &str, port: u16, attempts: u32, backoff: Duration
 
 /// Helper: resolve `compose::host_bind_address()` with a 127.0.0.1 fallback for
 /// diagnostics. Logs a warning so watchdogs can surface the underlying issue.
-pub fn host_bind_address_for_probe() -> String {
+pub(crate) fn host_bind_address_for_probe() -> String {
     match crate::compose::host_bind_address() {
         Ok(addr) => addr,
         Err(e) => {

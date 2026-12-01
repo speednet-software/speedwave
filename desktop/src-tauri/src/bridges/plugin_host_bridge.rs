@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
-use speedwave_runtime::plugin::{
+use speedwave_runtime::api::plugin::{
     HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy, HostBridgeRoleAuth,
 };
 
@@ -17,7 +17,7 @@ use super::host_bridge::{
 
 const DEFAULT_PENDING_SLOT_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_MAX_FRAME_BYTES: usize = 1024 * 1024;
-pub use speedwave_runtime::plugin::BRIDGE_TOKEN_FILENAME;
+pub use speedwave_runtime::api::plugin::BRIDGE_TOKEN_FILENAME;
 
 /// Lock-file payload written under `~/.speedwave/<slug>-bridge/<port>.lock`.
 #[derive(Serialize)]
@@ -108,7 +108,7 @@ impl PluginHostBridge {
         let opts = HostBridgeNewOptions {
             preferred_port: manifest.preferred_port,
             persistent_token_path: manifest.persistent_token.then(|| {
-                speedwave_runtime::plugin::plugin_state_dir(slug).join(BRIDGE_TOKEN_FILENAME)
+                speedwave_runtime::api::plugin::plugin_state_dir(slug).join(BRIDGE_TOKEN_FILENAME)
             }),
         };
         Ok(Self {
@@ -284,7 +284,7 @@ fn translate_pairing_event(evt: PairingEvent) -> Option<PluginBridgeEvent> {
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
-    use speedwave_runtime::plugin::HostBridgeRoleAuth;
+    use speedwave_runtime::api::plugin::HostBridgeRoleAuth;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Message;
 

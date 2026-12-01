@@ -8,7 +8,7 @@ use super::audio::SAMPLE_RATE_HZ;
 use super::transcriber::TranscriptSource;
 
 /// Message for a missing recording.
-pub const RECORDING_UNAVAILABLE: &str =
+const RECORDING_UNAVAILABLE: &str =
     "Recording file not found. It was moved or deleted, so lines can't be played.";
 
 const CLIP_PADDING: Duration = Duration::from_millis(250);

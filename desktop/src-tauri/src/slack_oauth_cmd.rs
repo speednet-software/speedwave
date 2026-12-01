@@ -3,7 +3,7 @@ use crate::oauth_loopback::{build_authorize_url, wait_for_callback, CallbackFail
 use crate::slack_features;
 use crate::types::check_project;
 use serde::Deserialize;
-use speedwave_runtime::consts::{self, SlackFeature};
+use speedwave_runtime::api::consts::{self, SlackFeature};
 use std::path::Path;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -90,8 +90,8 @@ pub async fn start_slack_oauth(
     let cancel = CancellationToken::new();
     let my_generation = FLOW_STATE.install(request_id.clone(), cancel.clone());
 
-    let pkce = speedwave_runtime::pkce::generate_pkce();
-    let state = speedwave_runtime::pkce::generate_state();
+    let pkce = speedwave_runtime::api::pkce::generate_pkce();
+    let state = speedwave_runtime::api::pkce::generate_state();
 
     let port = consts::SLACK_OAUTH_REDIRECT_PORT;
     // SSOT-allow: browser-side OAuth redirect listener, not a container-reach bind (see ADR-071; same rationale as plugin_oauth_cmd).
@@ -475,14 +475,14 @@ fn persist_slack_tokens_in(
         provider_data.insert("authedUserName".to_string(), user_name.clone());
     }
 
-    let svc_dir = speedwave_runtime::plugin::token_dir_in(data_dir, project, "slack");
+    let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack");
     slack_features::write_features_file_in(&svc_dir, &token.granted_scopes)?;
 
-    speedwave_runtime::oauth_persist::write_oauth_state(
+    speedwave_runtime::api::oauth_persist::write_oauth_state(
         data_dir,
         project,
         "slack",
-        &speedwave_runtime::oauth_persist::OAuthStateParams {
+        &speedwave_runtime::api::oauth_persist::OAuthStateParams {
             provider: crate::oauth_providers::SLACK_PROVIDER_ID,
             grant_type: Some("refresh_token"),
             provider_data,
@@ -798,11 +798,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         persist_slack_tokens_in(tmp.path(), "proj", &sample_token(), &requested()).unwrap();
 
-        let state_raw = std::fs::read_to_string(speedwave_runtime::plugin::oauth_state_file_in(
-            tmp.path(),
-            "proj",
-            "slack",
-        ))
+        let state_raw = std::fs::read_to_string(
+            speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack"),
+        )
         .unwrap();
         let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
         assert_eq!(state["provider"], "slack");
@@ -826,7 +824,7 @@ mod tests {
         );
 
         let features = std::fs::read_to_string(
-            speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "slack")
+            speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack")
                 .join(consts::SLACK_FEATURES_FILE),
         )
         .unwrap();
@@ -837,7 +835,7 @@ mod tests {
             Some(SENTINEL_AT)
         );
         assert!(
-            !speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "slack")
+            !speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack")
                 .join("access_token")
                 .exists()
         );
@@ -910,11 +908,9 @@ mod tests {
         token.team_name = None;
         token.authed_user_id = None;
         persist_slack_tokens_in(tmp.path(), "proj", &token, &requested()).unwrap();
-        let state_raw = std::fs::read_to_string(speedwave_runtime::plugin::oauth_state_file_in(
-            tmp.path(),
-            "proj",
-            "slack",
-        ))
+        let state_raw = std::fs::read_to_string(
+            speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack"),
+        )
         .unwrap();
         let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
         assert!(state["providerData"].get("teamName").is_none());
@@ -926,14 +922,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut token = sample_token();
         token.expires_in = 0;
-        let svc_dir = speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "slack");
+        let svc_dir = speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack");
 
         let result = persist_slack_tokens_in(tmp.path(), "proj", &token, &requested());
 
         assert!(result.is_err());
         assert!(svc_dir.join(consts::SLACK_FEATURES_FILE).exists());
         assert!(
-            !speedwave_runtime::plugin::oauth_state_file_in(tmp.path(), "proj", "slack").exists()
+            !speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack")
+                .exists()
         );
     }
 
@@ -958,10 +955,10 @@ mod tests {
     }
 
     fn stored(data_dir: &Path) -> Stored {
-        let svc_dir = speedwave_runtime::plugin::token_dir_in(data_dir, "proj", "slack");
+        let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, "proj", "slack");
         let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
         Stored {
-            state: read(speedwave_runtime::plugin::oauth_state_file_in(
+            state: read(speedwave_runtime::api::plugin::oauth_state_file_in(
                 data_dir, "proj", "slack",
             )),
             access_token: read_secret(data_dir, "access_token").unwrap(),
@@ -1076,11 +1073,9 @@ mod tests {
         let requested = slack_features::requested_scopes(&[], feature);
         persist_slack_tokens_in(tmp.path(), "proj", &token, &requested).unwrap();
 
-        let state_raw = std::fs::read_to_string(speedwave_runtime::plugin::oauth_state_file_in(
-            tmp.path(),
-            "proj",
-            "slack",
-        ))
+        let state_raw = std::fs::read_to_string(
+            speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack"),
+        )
         .unwrap();
         let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
         let persisted: Vec<String> = state["scopes"]
@@ -1093,7 +1088,7 @@ mod tests {
         assert!(persisted.contains(&"files:write".to_string()));
 
         let features = std::fs::read_to_string(
-            speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "slack")
+            speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack")
                 .join(consts::SLACK_FEATURES_FILE),
         )
         .unwrap();
