@@ -57,36 +57,24 @@ pub struct MockHandles {
     pub network_exists_calls: Arc<Mutex<Vec<String>>>,
 }
 
-/// Recorded arguments of a `build_image` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildCall {
-    /// Image tag.
-    pub tag: String,
-    /// Build context directory.
-    pub context_dir: String,
-    /// Containerfile path.
-    pub containerfile: String,
-    /// Build args passed.
-    pub build_args: Vec<(String, String)>,
+    pub(crate) tag: String,
+    pub(crate) context_dir: String,
+    pub(crate) containerfile: String,
+    pub(crate) build_args: Vec<(String, String)>,
 }
 
-/// Recorded arguments of a container exec call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecCall {
-    /// Target container.
     pub container: String,
-    /// Command argv.
     pub argv: Vec<String>,
 }
 
-/// Recorded arguments of a `vm_exec` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VmExecCall {
-    /// Command executed.
-    pub cmd: String,
-    /// Command args.
-    pub args: Vec<String>,
-    /// Bytes written to the command's stdin.
+    pub(super) cmd: String,
+    pub(super) args: Vec<String>,
     pub stdin: Vec<u8>,
 }
 

@@ -15,13 +15,9 @@ const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 const FRONTMATTER_READ_LIMIT: u64 = 64 * 1024;
 
-/// Indicates whether the discovery result came from Claude Code itself
-/// (`Init`) or discovery could not run (`Unavailable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiscoverySource {
-    /// Discovered from the `system/init` event emitted by `claude -p`.
     Init,
-    /// Discovery timed out or the container was down; no commands to show.
     Unavailable,
 }
 

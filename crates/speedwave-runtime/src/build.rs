@@ -3,26 +3,16 @@ use crate::config::ResolvedIntegrationsConfig;
 use crate::runtime::{EngineTearingDown, VmNotFound, VmStatusUnreadable};
 use std::path::PathBuf;
 
-/// A container image definition. Build set is selected per project via [`enabled_images`].
 pub struct ImageDef {
-    /// Docker/OCI repository name, e.g. `"speedwave-claude"`.
-    pub name: &'static str,
-    /// Context directory relative to the build root (as resolved by `resolve_build_root()`).
-    pub context_dir: &'static str,
-    /// Containerfile path relative to the build root.
-    pub containerfile: &'static str,
-    /// Build arguments passed as `--build-arg KEY=VAL` to the container engine.
-    pub build_args: &'static [(&'static str, &'static str)],
-    /// Paths (relative to build root) feeding this image's build-input hash: the containerfile plus
-    /// every COPY/ADD source — enforced by `hash_inputs_cover_copy_sources` (ADR-072).
-    pub hash_inputs: &'static [&'static str],
+    pub(crate) name: &'static str,
+    context_dir: &'static str,
+    containerfile: &'static str,
+    pub(crate) build_args: &'static [(&'static str, &'static str)],
+    pub(crate) hash_inputs: &'static [&'static str],
 }
 
-/// Prefix on every toggleable MCP worker image; the suffix is the integration
-/// config key (`speedwave-mcp-slack` ↔ `slack`). Same naming rule as compose names.
 const MCP_IMAGE_PREFIX: &str = "speedwave-mcp-";
 
-/// Build args for the Claude container — passes the pinned version to Containerfile.claude.
 const CLAUDE_BUILD_ARGS: &[(&str, &str)] = &[("CLAUDE_VERSION", crate::defaults::CLAUDE_VERSION)];
 
 pub(crate) const IMAGE_CLAUDE: &str = "speedwave-claude";
@@ -209,16 +199,10 @@ pub fn enabled_images(integrations: &ResolvedIntegrationsConfig) -> Vec<&'static
         .collect()
 }
 
-/// Used when `std::thread::available_parallelism()` cannot determine CPU count. Conservative for
-/// nested-VM hosts where extra parallelism amplifies I/O contention (see ADR-032).
 const DEFAULT_BUILD_WORKER_FALLBACK: usize = 4;
 
-/// How many times to retry a build that failed with a transient error (I/O hiccup, DNS not yet
-/// settled after VM boot — see `is_transient_build_error`).
 const TRANSIENT_BUILD_RETRIES: u32 = 2;
 
-/// Base wait before the first transient retry; the Nth retry waits `BASE * N`.
-/// Near-zero under `cfg(test)` so retry-path tests don't actually sleep.
 #[cfg(not(test))]
 const TRANSIENT_BUILD_RETRY_BASE_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 #[cfg(test)]
@@ -228,8 +212,6 @@ pub(crate) fn image_ref(name: &str, hash: &str) -> String {
     format!("{name}:{hash}")
 }
 
-/// In-process half of the global image-build lock. Cross-process half is `<data_dir>/build.lock`
-/// — see [`with_build_lock`].
 static BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Serialises image builds + tag prunes across processes (Desktop reconcile, CLI update, switch),
@@ -370,7 +352,6 @@ pub fn resolve_build_root() -> anyhow::Result<PathBuf> {
     resolve_build_root_with_home(dirs::home_dir())
 }
 
-/// Accepts an explicit home directory for testability (existing pattern).
 fn resolve_build_root_with_home(home: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     let dev_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -379,7 +360,6 @@ fn resolve_build_root_with_home(home: Option<PathBuf>) -> anyhow::Result<PathBuf
     resolve_build_root_inner(home, dev_root)
 }
 
-/// Core resolution logic, separated for testability (`dev_root` can be overridden).
 fn resolve_build_root_inner(
     home: Option<PathBuf>,
     dev_root: Option<PathBuf>,
@@ -451,7 +431,6 @@ fn resolve_pii_ner_artifact_dir_inner(
     manifest.parent().map(std::path::Path::to_path_buf)
 }
 
-/// Build a `<repo-root>/<rel>` path for the dev-tree fallback. `None` when out of tree.
 fn repo_dev_path(rel: &str) -> Option<PathBuf> {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -459,8 +438,6 @@ fn repo_dev_path(rel: &str) -> Option<PathBuf> {
         .map(|repo| repo.join(rel))
 }
 
-/// Resolve a host-side worker script: SPEEDWAVE_RESOURCES_DIR → repo source tree → marker.
-/// `bundled_subpath` is the path inside the resources dir; `label` drives logs.
 fn resolve_worker_script_inner(
     label: &str,
     bundled_subpath: &[&str],
@@ -509,8 +486,6 @@ fn resolve_worker_script_inner(
     None
 }
 
-/// Reads the `~/.speedwave/resources-dir` marker, returning the build-context path if valid
-/// (contains `containers/`). Read by `resolve_build_root()`; written by `write_resources_marker()`.
 fn resolve_from_marker(home: &std::path::Path) -> Option<PathBuf> {
     let marker = home
         .join(crate::consts::DATA_DIR)
@@ -558,7 +533,6 @@ pub fn write_resources_marker(resources_dir: &std::path::Path) -> anyhow::Result
 /// Containerd overlayfs snapshotter corruption that survived a prune attempt.
 #[derive(Debug)]
 pub struct SnapshotterRecoveryFailed {
-    /// The underlying build error after prune-and-retry also failed.
     inner: anyhow::Error,
 }
 
@@ -689,8 +663,6 @@ pub(crate) fn prune_orphan_current_bundle_images(
     Ok(())
 }
 
-/// Force-removes superseded per-image tags: for every image whose applied hash differs from the
-/// manifest's, removes `name:old_hash`. Only touches this install's own applied history (ADR-072).
 pub(crate) fn prune_replaced_images(
     runtime: &crate::runtime::LockedRuntime,
     applied_image_hashes: &std::collections::BTreeMap<String, String>,
@@ -817,8 +789,6 @@ fn build_images_for_bundle_in(
     result
 }
 
-/// Runs `attempt`; on a recoverable failure (disk-full, snapshotter corruption, transient I/O/DNS)
-/// prunes the matching cache and retries. Snapshotter corruption → [`SnapshotterRecoveryFailed`].
 pub(crate) fn with_build_recovery<T>(
     runtime: &crate::runtime::LockedRuntime,
     mut attempt: impl FnMut() -> anyhow::Result<T>,
@@ -869,8 +839,6 @@ pub(crate) fn with_build_recovery<T>(
     })
 }
 
-/// Builds `images` using a bounded worker pool, re-invoked per attempt by [`with_build_recovery`].
-/// Worker count bounded by CPU + image count (ADR-032); errors: snapshotter > transient > first.
 fn try_build_images(
     runtime: &crate::runtime::LockedRuntime,
     images: &[&ImageDef],
@@ -1016,8 +984,6 @@ fn try_build_images(
     })
 }
 
-/// `true` if `err` mentions ENOSPC anywhere in its chain.
-/// Recovery: `prune_unused_images` + retry.
 fn is_disk_full_error(err: &anyhow::Error) -> bool {
     for cause in err.chain() {
         let msg = cause.to_string().to_ascii_lowercase();
@@ -1028,8 +994,6 @@ fn is_disk_full_error(err: &anyhow::Error) -> bool {
     false
 }
 
-/// `true` if the chain matches known containerd snapshotter-bug patterns: apply-layer-error,
-/// prepare-extraction, rename+file-exists, stat-parent+snapshots/ (containerd#11719, nerdctl#3420).
 fn is_snapshotter_error(err: &anyhow::Error) -> bool {
     for cause in err.chain() {
         let msg = cause.to_string().to_ascii_lowercase();
@@ -1044,13 +1008,9 @@ fn is_snapshotter_error(err: &anyhow::Error) -> bool {
     false
 }
 
-/// Registry hostnames our `FROM` lines reference; DNS failures naming these are retried
-/// (see `is_transient_build_error`), failures for other hosts fail fast.
 const BASE_IMAGE_REGISTRY_HOSTS: &[&str] =
     &["registry-1.docker.io", "docker.io", "mcr.microsoft.com"];
 
-/// `true` if the build error is transient (I/O timeout, connection reset, temp unavailable, or a
-/// DNS hiccup naming a registry in `BASE_IMAGE_REGISTRY_HOSTS`); matching is case-insensitive.
 fn is_transient_build_error(err: &anyhow::Error) -> bool {
     for cause in err.chain() {
         let msg = cause.to_string().to_ascii_lowercase();
@@ -1067,13 +1027,10 @@ fn is_transient_build_error(err: &anyhow::Error) -> bool {
     false
 }
 
-/// `true` if `msg` (already lowercased) mentions one of [`BASE_IMAGE_REGISTRY_HOSTS`].
 fn mentions_base_image_registry(msg: &str) -> bool {
     BASE_IMAGE_REGISTRY_HOSTS.iter().any(|h| msg.contains(h))
 }
 
-/// `true` if `msg` (already lowercased) is a DNS-resolution failure (SERVFAIL /
-/// NXDOMAIN / dial-lookup). Caller scopes it to base-image registries.
 fn is_dns_shaped(msg: &str) -> bool {
     msg.contains("server misbehaving")
         || msg.contains("failed to resolve source metadata")
@@ -1081,8 +1038,6 @@ fn is_dns_shaped(msg: &str) -> bool {
         || (msg.contains("dial tcp") && msg.contains("lookup"))
 }
 
-/// `true` if a transient build error is network/DNS-shaped (vs. a local I/O stall), so enrichment
-/// picks guidance matching the actual cause instead of always blaming VM memory.
 fn is_network_build_error(err: &anyhow::Error) -> bool {
     for cause in err.chain() {
         let msg = cause.to_string().to_ascii_lowercase();
@@ -1095,11 +1050,8 @@ fn is_network_build_error(err: &anyhow::Error) -> bool {
     false
 }
 
-/// Tail kept for unclassified engine failures — banners stay readable; the full
-/// log is still written to the session log file.
 const BUILD_ERROR_TAIL_CHARS: usize = 700;
 
-/// Char-boundary-safe tail of `raw`, at most `BUILD_ERROR_TAIL_CHARS` long.
 fn tail_chars(raw: &str) -> &str {
     tail_chars_within(raw, BUILD_ERROR_TAIL_CHARS)
 }
@@ -1122,8 +1074,6 @@ pub fn char_boundary_at_or_before(s: &str, pos: usize) -> usize {
     i
 }
 
-/// Char-boundary-safe tail of `raw`, at most `budget` chars long — the shared
-/// primitive behind [`tail_chars`] for callers clamping to a smaller budget.
 fn tail_chars_within(raw: &str, budget: usize) -> &str {
     if raw.len() <= budget {
         return raw;
@@ -1152,8 +1102,6 @@ pub fn user_facing_silent_engine_error(err: &anyhow::Error) -> String {
     )
 }
 
-/// Condenses a raw engine failure (BuildKit log or nerdctl `level=fatal`) into an
-/// actionable banner; module-private — callers go through [`user_facing_engine_error`].
 fn condense_engine_error(raw: &str) -> String {
     let connectivity_line = raw.lines().map(str::trim).find(|l| {
         let ll = l.to_ascii_lowercase();
@@ -1248,7 +1196,6 @@ mod tests {
         speedwave_fs::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
     }
 
-    /// All built-in images as a slice — the pre-lazy-build "build everything" set.
     fn all_images() -> Vec<&'static ImageDef> {
         IMAGES.iter().collect()
     }
@@ -1449,8 +1396,6 @@ mod tests {
         assert_eq!(char_boundary_at_or_before("", 5), 0);
     }
 
-    /// Integrations config with every built-in MCP service enabled — so `enabled_images` yields
-    /// the full `IMAGES` list (used by tests that predate lazy builds).
     fn all_enabled() -> ResolvedIntegrationsConfig {
         ResolvedIntegrationsConfig {
             slack: true,
@@ -1464,8 +1409,6 @@ mod tests {
         }
     }
 
-    /// Builds the full `IMAGES` set, mirroring old `build_all_images_for_bundle`. Takes an explicit
-    /// build root so no test reads `SPEEDWAVE_RESOURCES_DIR` or the production marker.
     fn build_all_for_bundle(
         rt: &crate::runtime::LockedRuntime,
         bundle_id: &str,
@@ -1475,7 +1418,6 @@ mod tests {
         build_images_for_bundle_in(rt, &all_images(), &manifest, root)
     }
 
-    /// Runs the worker pool over the full `IMAGES` set (old `try_build_all`).
     fn try_build_all(
         rt: &crate::runtime::LockedRuntime,
         vm_root: &std::path::Path,
@@ -1490,7 +1432,6 @@ mod tests {
         assert!(!IMAGES.is_empty());
     }
 
-    /// Repo checkout root — hash-input honesty tests run against real sources.
     fn repo_root() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
@@ -1512,8 +1453,6 @@ mod tests {
         }
     }
 
-    /// Anti-under-rebuild guard (ADR-072): every COPY/ADD source in every Containerfile must be
-    /// covered by that image's `hash_inputs`, else a source change ships stale code.
     #[test]
     fn every_base_image_is_digest_pinned() {
         let root = repo_root();
@@ -1591,8 +1530,6 @@ mod tests {
         }
     }
 
-    /// Structural pin (ADR-072): every host-facing build/prune entry point
-    /// must hold the build lock — a forgotten wrapper reintroduces the race.
     #[test]
     fn build_entry_points_hold_build_lock() {
         let source = include_str!("build.rs");
@@ -1668,8 +1605,6 @@ mod tests {
         }
     }
 
-    /// Verifies shell scripts COPY'd into Containerfile.claude have their shebang
-    /// interpreter (`bash`) installed via `apt-get install` — bookworm-slim ships only dash.
     #[test]
     fn test_containerfile_claude_installs_bash_for_copied_scripts() {
         let _guard = crate::binary::tests::ENV_LOCK.lock().unwrap();
@@ -2431,8 +2366,6 @@ mod tests {
         }
     }
 
-    /// `MockRuntimeBuilder` for retry-with-prune tests: `prepare_build_context` returns
-    /// `build_root`; `build_image(tag)` fails on the `"{tag}:{attempt}"` pairs in `fail_on`.
     fn retry_mock(
         build_root: PathBuf,
         fail_on: std::collections::HashMap<String, String>,
@@ -2452,7 +2385,6 @@ mod tests {
         b.build()
     }
 
-    /// Number of `system_prune` calls recorded on the handles.
     fn count_prunes(handles: &crate::runtime::mock_runtime::MockHandles) -> usize {
         handles
             .prune_calls
@@ -2463,7 +2395,6 @@ mod tests {
             .count()
     }
 
-    /// Number of `prune_unused_images` calls recorded on the handles.
     fn count_unused_prunes(handles: &crate::runtime::mock_runtime::MockHandles) -> usize {
         handles
             .prune_calls
@@ -2474,7 +2405,6 @@ mod tests {
             .count()
     }
 
-    /// Number of `prune_buildkit_cache` calls recorded on the handles.
     fn count_buildkit_prunes(handles: &crate::runtime::mock_runtime::MockHandles) -> usize {
         handles
             .prune_calls
@@ -2485,12 +2415,10 @@ mod tests {
             .count()
     }
 
-    /// Number of `build_image` calls recorded on the handles.
     fn count_builds(handles: &crate::runtime::mock_runtime::MockHandles) -> usize {
         handles.build_call_count()
     }
 
-    /// Number of `build_image` calls for the given tag.
     fn count_builds_for(handles: &crate::runtime::mock_runtime::MockHandles, tag: &str) -> usize {
         handles
             .build_calls
@@ -2501,8 +2429,6 @@ mod tests {
             .count()
     }
 
-    /// Creates a temp directory with the minimum structure needed for
-    /// `try_build_all` (Containerfiles for every IMAGES entry).
     fn create_fake_build_root() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
@@ -2515,8 +2441,6 @@ mod tests {
         (tmp, root)
     }
 
-    /// Build a mock where `image_exists(tag)` is `true` iff the tag's image name
-    /// contains one of the `present` substrings.
     fn lazy_build_mock(
         build_root: PathBuf,
         present: Vec<&str>,
@@ -3227,8 +3151,6 @@ mod tests {
         use super::*;
         use crate::runtime::mock_runtime::MockRuntimeBuilder;
 
-        /// `image_exists(tag)` returns `true` unless `tag` contains one of
-        /// `missing_name_substrings`.
         fn image_check_mock(missing_name_substrings: &[&str]) -> crate::runtime::LockedRuntime {
             let mut b = MockRuntimeBuilder::new().with_image_exists_default(true);
             for s in missing_name_substrings {
@@ -3238,8 +3160,6 @@ mod tests {
             rt
         }
 
-        /// Synthetic manifest so the test never reads `SPEEDWAVE_RESOURCES_DIR` or the production
-        /// marker; the hash is irrelevant since the mock matches on image name substring.
         fn fake_manifest() -> crate::bundle::BundleManifest {
             crate::bundle::BundleManifest::for_tests("testbundle")
         }
@@ -3791,8 +3711,6 @@ mod tests {
         );
     }
 
-    /// A DNS-resolver-race failure naming a base-image registry is network-shaped,
-    /// so the enrichment must NOT blame VM memory.
     #[test]
     fn test_dns_registry_error_is_network_not_io() {
         let err = anyhow::anyhow!(
@@ -3809,8 +3727,6 @@ mod tests {
         );
     }
 
-    /// A plain local I/O stall is transient but NOT network-shaped, so it keeps the
-    /// VM/RAM guidance.
     #[test]
     fn test_io_timeout_is_transient_but_not_network() {
         let err = anyhow::anyhow!("input/output error");
@@ -3821,8 +3737,6 @@ mod tests {
         );
     }
 
-    /// A DNS failure for a host that is NOT one of our base-image registries is
-    /// neither network-classified (could be a typo'd custom registry) nor retried.
     #[test]
     fn test_dns_for_unknown_host_is_not_network() {
         let err = anyhow::anyhow!(
@@ -3832,7 +3746,6 @@ mod tests {
         assert!(!is_transient_build_error(&err));
     }
 
-    /// Chain-wrapped network errors are still classified through the full cause chain.
     #[test]
     fn test_network_error_chain_wrapped() {
         let inner = anyhow::anyhow!(
@@ -3842,7 +3755,6 @@ mod tests {
         assert!(is_network_build_error(&outer));
     }
 
-    /// An unrelated error (permission denied) is neither network nor transient.
     #[test]
     fn test_unrelated_error_is_neither() {
         let err = anyhow::anyhow!("permission denied");
@@ -3850,8 +3762,6 @@ mod tests {
         assert!(!is_transient_build_error(&err));
     }
 
-    /// Flattens a mock's recorded `remove_images` calls into a single `Vec<String>` of removed tags
-    /// (the old `PruneMockRuntime::removed_tags` shape).
     fn collect_removed_tags(handles: &crate::runtime::mock_runtime::MockHandles) -> Vec<String> {
         handles
             .remove_images_calls

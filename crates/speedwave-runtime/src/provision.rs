@@ -85,28 +85,20 @@ provision:
     )
 }
 
-/// Returns a `Command` for `limactl` with bundled-binary resolution and isolated `LIMA_HOME`,
-/// via [`crate::binary::command`].
 #[cfg(target_os = "macos")]
 fn limactl_command() -> std::process::Command {
     crate::binary::command("limactl")
 }
 
-/// Netplan drop-in filename; presence marks a config that already carries the
-/// VPN-aware provision script (see `lima_config` and lima-vm/lima#2984).
 #[cfg(any(target_os = "macos", test))]
 const LIMA_VPN_PROVISION_SENTINEL: &str = "99-speedwave-prefer-vznat.yaml";
 
-/// Clock provision: Lima's SyncTime steps the guest clock every 10s (see `lima_config`).
 #[cfg(any(target_os = "macos", test))]
 const LIMA_TIMESYNC_PROVISION_SENTINEL: &str = "99-speedwave-no-settime.conf";
 
-/// Host-name provision: `sudo` resolves the guest's own name, which `/etc/hosts` must answer
-/// before the upstream DNS of the host's search domains can stall it (SPEED-940).
 #[cfg(any(target_os = "macos", test))]
 const LIMA_HOSTNAME_PROVISION_SENTINEL: &str = "127.0.1.1 $(hostname)";
 
-/// Every managed provision script's sentinel; a config missing one is regenerated.
 #[cfg(any(target_os = "macos", test))]
 const LIMA_PROVISION_SENTINELS: [&str; 3] = [
     LIMA_VPN_PROVISION_SENTINEL,
@@ -147,7 +139,6 @@ fn lima_vm_config_needs_update_with(
     needs_update("memory:", desired_gib) || needs_update("cpus:", desired_cpus)
 }
 
-/// `true` when the config carries every managed provision script (see `LIMA_PROVISION_SENTINELS`).
 #[cfg(any(target_os = "macos", test))]
 fn carries_every_provision_sentinel(config_content: &str) -> bool {
     LIMA_PROVISION_SENTINELS
@@ -166,8 +157,6 @@ fn update_lima_managed_fields(
     rewrite_first_line(&with_memory, "cpus:", &format!("cpus: {desired_cpus}"))
 }
 
-/// Replaces the first line whose trimmed form starts with `prefix` (same match rule as the drift
-/// check), keeping indentation and line ending. `None` if no line matches.
 #[cfg(any(target_os = "macos", test))]
 fn rewrite_first_line(content: &str, prefix: &str, replacement: &str) -> Option<String> {
     let mut replaced = false;
@@ -397,14 +386,11 @@ pub fn init_vm_macos() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Escapes a path for safe interpolation inside PowerShell single-quoted strings.
-/// PowerShell single-quoted strings only require doubling of single quotes.
 #[cfg(target_os = "windows")]
 fn ps_escape(path: &std::path::Path) -> String {
     path.display().to_string().replace('\'', "''")
 }
 
-/// Selects the rootfs URL and SHA256 hash for the current host architecture.
 #[cfg(target_os = "windows")]
 fn wsl_rootfs_for_arch() -> anyhow::Result<(&'static str, &'static str)> {
     match std::env::consts::ARCH {
@@ -420,7 +406,6 @@ fn wsl_rootfs_for_arch() -> anyhow::Result<(&'static str, &'static str)> {
     }
 }
 
-/// Selects the nerdctl-full SHA256 hash for the current host architecture.
 #[cfg(target_os = "windows")]
 fn nerdctl_sha256_for_arch() -> anyhow::Result<&'static str> {
     match std::env::consts::ARCH {
@@ -430,8 +415,6 @@ fn nerdctl_sha256_for_arch() -> anyhow::Result<&'static str> {
     }
 }
 
-/// Verifies SHA256 of a file using PowerShell. `Ok(bool)` is a real match/mismatch;
-/// `Err` (spawn failure or timeout) is not a mismatch and must be handled separately.
 #[cfg(target_os = "windows")]
 fn verify_sha256_ps(file_path: &std::path::Path, expected_sha256: &str) -> anyhow::Result<bool> {
     let escaped = ps_escape(file_path);
@@ -490,13 +473,9 @@ pub fn init_vm_windows() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Marker printed by `relay_packages_script` when `socat` is still missing after install
-/// (non-fatal — the relay degrades). One SSOT for the emitter and the `ensure` matcher.
 #[cfg(any(target_os = "windows", test))]
 const SPW_SOCAT_MISSING_MARKER: &str = "SPW_SOCAT_MISSING";
 
-/// Provision script for `ensure_relay_packages`: fails (exit 1) only when `iptables` is
-/// still missing after install; a missing `socat` degrades to `SPW_SOCAT_MISSING_MARKER`.
 #[cfg(any(target_os = "windows", test))]
 fn relay_packages_script() -> String {
     format!(
@@ -507,8 +486,6 @@ fn relay_packages_script() -> String {
     )
 }
 
-/// Ensures `iptables` (CNI-critical — error when missing) and `socat` (ADR-080 relay —
-/// warn-only) in the distro. Idempotent; runs as root via `bash -s` on stdin; bounded.
 #[cfg(target_os = "windows")]
 fn ensure_relay_packages() -> anyhow::Result<()> {
     let output = crate::binary::run_wsl_bounded(
@@ -567,8 +544,6 @@ pub fn ensure_wslconfig_vpn_compat() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Resets a legacy owner-only protected DACL on `.wslconfig` back to the
-/// inherited profile ACL (earlier releases tightened it). Warn-only.
 #[cfg(target_os = "windows")]
 fn heal_wslconfig_dacl(path: &std::path::Path) {
     if !path.exists() {
@@ -686,8 +661,6 @@ fn merge_wslconfig_vpn_keys(input: &str) -> String {
     out
 }
 
-/// Verifies an existing WSL2 distro [`consts::wsl_distro_name`] was created by Speedwave by
-/// checking for `ext4.vhdx` at the install path; bails with a security error if absent.
 #[cfg(target_os = "windows")]
 fn verify_wsl_distro_origin() -> anyhow::Result<()> {
     verify_wsl_distro_origin_in(consts::data_dir())
@@ -718,21 +691,15 @@ fn expected_wsl_vhdx_path_in(data_dir: &std::path::Path) -> PathBuf {
         .join("ext4.vhdx")
 }
 
-/// Elevated WSL2 install. `-PassThru` plus `exit $p.ExitCode` is load-bearing: without it
-/// PowerShell reports only that the elevated process launched, so a failed install reads as success.
 #[cfg(any(target_os = "windows", test))]
 const WSL_INSTALL_PS_COMMAND: &str = "$p = Start-Process wsl.exe -ArgumentList \
      '--install','--no-distribution' -Verb RunAs -Wait -PassThru; exit $p.ExitCode";
 
-/// What `init_vm_windows` should do about the OS prerequisite verdict.
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WslSetupAction {
-    /// No blocking violation — continue provisioning.
     Proceed,
-    /// `wsl.exe` is missing or failed outright; the elevated installer can fix it.
     Install,
-    /// WSL2 is present but cannot start; report the diagnosis instead of reinstalling.
     Report(String),
 }
 
@@ -754,8 +721,6 @@ pub(crate) fn wsl_setup_action(
     }
 }
 
-/// Maps the elevated-install PowerShell outcome to the bail message for `attempt_wsl_install`,
-/// reporting a spawn/timeout distinctly from a genuine failed/cancelled install.
 #[cfg(any(target_os = "windows", test))]
 fn wsl_install_outcome_message(result: &anyhow::Result<std::process::ExitStatus>) -> anyhow::Error {
     match result {
@@ -778,9 +743,6 @@ fn wsl_install_outcome_message(result: &anyhow::Result<std::process::ExitStatus>
     }
 }
 
-/// Installs WSL2 via elevated PowerShell. Always bails: either with a restart
-/// prompt (success), a timeout notice (install may still be running), or a
-/// failure message.
 #[cfg(target_os = "windows")]
 fn attempt_wsl_install() -> anyhow::Result<()> {
     let result = crate::binary::run_powershell(
@@ -790,8 +752,6 @@ fn attempt_wsl_install() -> anyhow::Result<()> {
     Err(wsl_install_outcome_message(&result))
 }
 
-/// Downloads the Ubuntu rootfs (SHA256-verified) and imports it as a dedicated WSL2 distribution:
-/// bundled rootfs first (offline install), then cached download, then fresh download.
 #[cfg(target_os = "windows")]
 fn import_wsl_distro() -> anyhow::Result<()> {
     use crate::runtime::decode_wsl_output;
@@ -992,7 +952,6 @@ pub fn ensure_wsl_distro_metadata(terminate: TerminateOnChange) -> anyhow::Resul
     Ok(())
 }
 
-/// Reads `/etc/wsl.conf` as root; `Ok("")` if absent, `Err` only on spawn failure.
 #[cfg(target_os = "windows")]
 fn read_wsl_conf(distro: &str) -> anyhow::Result<String> {
     let out = crate::binary::system_command("wsl.exe")
@@ -1005,7 +964,6 @@ fn read_wsl_conf(distro: &str) -> anyhow::Result<String> {
     })
 }
 
-/// Writes `content` to `/etc/wsl.conf` via `tee` (stdin), as root in the distro.
 #[cfg(target_os = "windows")]
 fn write_wsl_conf(distro: &str, content: &str) -> anyhow::Result<()> {
     use std::io::Write;
@@ -1027,7 +985,6 @@ fn write_wsl_conf(distro: &str, content: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `true` if any container runs in the distro (containerd-down ⇒ idle; spawn failure ⇒ fail-safe busy).
 #[cfg(target_os = "windows")]
 fn wsl_distro_has_running_containers(distro: &str) -> bool {
     let out = crate::binary::system_command("wsl.exe")
@@ -1154,8 +1111,6 @@ fn merge_wsl_conf_automount(input: &str, opts: &str) -> String {
     out
 }
 
-/// `true` if a `nerdctl --version` line reports exactly `NERDCTL_FULL_VERSION`.
-/// Output shape is `nerdctl version 2.2.2` (tokens after "version").
 #[cfg(any(target_os = "windows", test))]
 fn nerdctl_version_matches_pin(version_line: &str) -> bool {
     version_line
@@ -1163,20 +1118,14 @@ fn nerdctl_version_matches_pin(version_line: &str) -> bool {
         .any(|tok| tok == consts::NERDCTL_FULL_VERSION)
 }
 
-/// `true` when a failed version probe means nerdctl is genuinely absent (vs a
-/// transient wsl.exe transport error that must not trigger reinstall).
 #[cfg(any(target_os = "windows", test))]
 fn probe_indicates_absent(code: Option<i32>, stderr: &str) -> bool {
     code == Some(127) || stderr.contains("not found") || stderr.contains("No such file")
 }
 
-/// In-process half of the nerdctl install lock; the cross-process half is the
-/// `<data_dir>/nerdctl-install.lock` file (see [`with_nerdctl_install_lock_in`]).
 #[cfg(any(target_os = "windows", test))]
 static NERDCTL_INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Serializes the nerdctl ensure/install sequence across processes (Desktop `ensure_ready` + CLI
-/// startup); loser re-probes the pin under lock (`install_nerdctl_full` step 1), skips if aligned.
 #[cfg(any(target_os = "windows", test))]
 fn with_nerdctl_install_lock_in<F, T>(data_dir: &std::path::Path, f: F) -> anyhow::Result<T>
 where
@@ -1186,18 +1135,13 @@ where
     crate::runtime::compose_locks::with_file_lock_in(&NERDCTL_INSTALL_LOCK, &lock_path, f)
 }
 
-/// Persisted download-backoff marker (`consts::NERDCTL_DOWNLOAD_BACKOFF_FILE`); written after a
-/// failed download so short-lived CLI processes back off instead of retrying every invocation.
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct NerdctlDownloadBackoff {
-    /// Unix epoch seconds of the last failed download attempt.
     last_failure_epoch_secs: u64,
-    /// Count of consecutive failed download attempts.
     consecutive_failures: u32,
 }
 
-/// Current Unix time in whole seconds (0 on a pre-epoch clock).
 #[cfg(any(target_os = "windows", test))]
 fn epoch_secs_now() -> u64 {
     std::time::SystemTime::now()
@@ -1206,7 +1150,6 @@ fn epoch_secs_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// `true` when the last download failure is recent enough to skip a retry.
 #[cfg(any(target_os = "windows", test))]
 fn download_backoff_active(state: Option<&NerdctlDownloadBackoff>, now_epoch_secs: u64) -> bool {
     state.is_some_and(|s| {
@@ -1215,14 +1158,12 @@ fn download_backoff_active(state: Option<&NerdctlDownloadBackoff>, now_epoch_sec
     })
 }
 
-/// Loads the backoff marker; absent or unparseable → `None` (treated as fresh).
 #[cfg(any(target_os = "windows", test))]
 fn load_download_backoff(path: &std::path::Path) -> Option<NerdctlDownloadBackoff> {
     let data = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&data).ok()
 }
 
-/// Records a failed download attempt (state-change log; best-effort persist).
 #[cfg(any(target_os = "windows", test))]
 fn record_download_failure(path: &std::path::Path, now_epoch_secs: u64) {
     let state = NerdctlDownloadBackoff {
@@ -1249,7 +1190,6 @@ fn record_download_failure(path: &std::path::Path, now_epoch_secs: u64) {
     }
 }
 
-/// Removes the backoff marker; logs only when a marker actually existed.
 #[cfg(any(target_os = "windows", test))]
 fn clear_download_backoff(path: &std::path::Path) {
     match std::fs::remove_file(path) {
@@ -1544,8 +1484,6 @@ mod tests {
         assert!(!nerdctl_version_matches_pin("command not found"));
     }
 
-    /// Install script must stop daemons before `tar` (ETXTBSY on reinstall),
-    /// must not gate on `is-system-running`, and must `pkill` bare daemons.
     #[test]
     fn nerdctl_install_stops_services_before_tar() {
         let src = include_str!("provision.rs");
@@ -1659,8 +1597,6 @@ mod tests {
         assert!(lima_vm_config_needs_update_with(config, 12, 4));
     }
 
-    /// Appends every managed provision sentinel so memory/CPU tests don't also
-    /// trigger the provision-absent migration branch.
     fn with_provision_sentinel(base: &str) -> String {
         format!(
             "{base}provision:\n  - mode: boot\n    script: |\n      cat > /etc/netplan/99-speedwave-prefer-vznat.yaml <<'YAML'\n  - mode: boot\n    script: |\n      cat > /etc/systemd/system/lima-guestagent.service.d/99-speedwave-no-settime.conf <<'UNIT'\n  - mode: boot\n    script: |\n      entry=\"127.0.1.1 $(hostname)\"\n"
@@ -1715,8 +1651,6 @@ mod tests {
         );
     }
 
-    /// Negative guard: must not contain the obsolete `lima0`-only routing
-    /// that breaks VPN. The fix above is the only sanctioned config.
     #[test]
     fn lima_config_does_not_silently_drop_provision_section() {
         let yaml = lima_config();
@@ -1776,8 +1710,6 @@ mod tests {
         assert!(lima_vm_config_needs_update_with(&config, 8, 4));
     }
 
-    /// Regression guard for the VPN routing fix — installs pre-dating the
-    /// provision-script must trigger migration even if memory matches.
     #[test]
     fn lima_vm_config_without_provision_script_triggers_migration() {
         let config = "vmType: vz\ncpus: 4\nmemory: \"12GiB\"\ndisk: \"30GiB\"\n";
@@ -1787,14 +1719,11 @@ mod tests {
         );
     }
 
-    /// SSOT guard: the sentinel checked by the drift/migration paths must be
-    /// the filename the template actually provisions.
     #[test]
     fn lima_config_contains_vpn_provision_sentinel() {
         assert!(lima_config().contains(LIMA_VPN_PROVISION_SENTINEL));
     }
 
-    /// SSOT guard: the clock-step drop-in filename in the template must match the sentinel.
     #[test]
     fn lima_config_contains_timesync_provision_sentinel() {
         assert!(lima_config().contains(LIMA_TIMESYNC_PROVISION_SENTINEL));
@@ -1808,7 +1737,6 @@ mod tests {
         assert!(lima_vm_config_needs_update_with(&config, 8, 4));
     }
 
-    /// SSOT guard: the host-name script in the template must carry its sentinel.
     #[test]
     fn lima_config_contains_hostname_provision_sentinel() {
         assert!(lima_config().contains(LIMA_HOSTNAME_PROVISION_SENTINEL));
@@ -1827,7 +1755,6 @@ mod tests {
         }
     }
 
-    /// The template's host-name script, with `/etc/hosts` pointed at `hosts`.
     #[cfg(unix)]
     fn hostname_provision_script(hosts: &std::path::Path) -> String {
         let config = lima_config();
@@ -1909,8 +1836,6 @@ mod tests {
         assert!(!lima_vm_config_needs_update_with(&config, 8, 4));
     }
 
-    /// Drift interaction: an 8 GiB host that ran v0.13.3 (`memory: "4GiB"`)
-    /// must NOT be migrated up to a VM sized at 100% of host RAM.
     #[test]
     fn small_host_existing_4gib_vm_is_not_migrated_up() {
         let desired = crate::resources::desired_vm_memory_gib(8);
@@ -1995,8 +1920,6 @@ mod tests {
         );
     }
 
-    /// Structural pins for `ensure_lima_vm_config` (macOS-only fs+process code):
-    /// surgical update first, full regeneration only as loud fallback.
     #[test]
     fn ensure_lima_vm_config_prefers_surgical_update() {
         let src = include_str!("provision.rs");
@@ -2022,8 +1945,6 @@ mod tests {
         );
     }
 
-    /// Structural pin: the migration restart (`init_vm_macos` start path) runs under the
-    /// provisioning-grade timeout with the download hint, not an untimed `.output()`.
     #[test]
     fn init_vm_macos_start_is_timed_and_names_download_cause() {
         let src = include_str!("provision.rs");
@@ -2199,8 +2120,6 @@ mod tests {
         assert!(desired >= 4, "vCPU floor regressed below 4");
     }
 
-    /// Empty/missing .wslconfig → produces a fresh `[wsl2]` section with all
-    /// three VPN-compat keys.
     #[test]
     fn merge_wslconfig_empty_input_produces_full_section() {
         let out = merge_wslconfig_vpn_keys("");
@@ -2210,8 +2129,6 @@ mod tests {
         assert!(out.contains("autoProxy=true"));
     }
 
-    /// Existing file with unrelated `[experimental]` section — must be
-    /// preserved verbatim, and `[wsl2]` appended at the end.
     #[test]
     fn merge_wslconfig_preserves_other_sections() {
         let input = "[experimental]\nfoo=bar\n";
@@ -2222,8 +2139,6 @@ mod tests {
         assert!(out.contains("networkingMode=mirrored"));
     }
 
-    /// Existing `[wsl2]` with `memory=8GB` — keeps memory, inserts all three
-    /// VPN keys at the end of the section before the next section starts.
     #[test]
     fn merge_wslconfig_preserves_user_keys_in_wsl2_section() {
         let input = "[wsl2]\nmemory=8GB\nprocessors=4\n\n[experimental]\nbar=baz\n";
@@ -2235,7 +2150,6 @@ mod tests {
         assert!(out.contains("bar=baz"));
     }
 
-    /// `networkingMode=NAT` already present → must be rewritten to `mirrored`.
     #[test]
     fn merge_wslconfig_overwrites_stale_networking_mode() {
         let input = "[wsl2]\nnetworkingMode=NAT\nmemory=8GB\n";
@@ -2251,7 +2165,6 @@ mod tests {
         assert!(out.contains("memory=8GB"));
     }
 
-    /// Calling the merger twice on its own output must be a no-op (idempotent).
     #[test]
     fn merge_wslconfig_idempotent() {
         let first = merge_wslconfig_vpn_keys("[wsl2]\nmemory=8GB\n");
@@ -2259,8 +2172,6 @@ mod tests {
         assert_eq!(first, second, "merger must be idempotent");
     }
 
-    /// Case-insensitive key match — user wrote `NetworkingMode=NAT` with
-    /// different casing. The merger must still rewrite it, not duplicate.
     #[test]
     fn merge_wslconfig_case_insensitive_key_match() {
         let input = "[wsl2]\nNetworkingMode=NAT\n";
@@ -2269,7 +2180,6 @@ mod tests {
         assert_eq!(mirrored_count, 1, "must rewrite, not duplicate: {out}");
     }
 
-    /// CRLF input must produce valid output and must not mix LF and CRLF.
     #[test]
     fn merge_wslconfig_handles_crlf_line_endings() {
         let input = "[wsl2]\r\nmemory=8GB\r\nnetworkingMode=NAT\r\n";
@@ -2291,7 +2201,6 @@ mod tests {
         );
     }
 
-    /// Pure-LF input must not get CRLF injected for the new VPN keys.
     #[test]
     fn merge_wslconfig_preserves_lf_input_as_lf() {
         let out = merge_wslconfig_vpn_keys("[wsl2]\nmemory=8GB\nnetworkingMode=NAT\n");
@@ -2299,8 +2208,6 @@ mod tests {
         assert!(!out.contains('\r'), "LF input must stay LF: {out:?}");
     }
 
-    /// Input ending without a trailing newline must still produce well-formed
-    /// output (no concatenation of the appended `[wsl2]` to a preceding key).
     #[test]
     fn merge_wslconfig_handles_input_without_trailing_newline() {
         let input = "[experimental]\nfoo=bar";
@@ -2310,7 +2217,6 @@ mod tests {
         assert!(!out.contains("foo=bar[wsl2]"));
     }
 
-    /// Happy path: an existing readable file is returned verbatim.
     #[test]
     fn read_existing_wslconfig_returns_content_on_ok() {
         let path = std::path::Path::new("C:/Users/x/.wslconfig");
@@ -2319,7 +2225,6 @@ mod tests {
         assert_eq!(got, "[wsl2]\nmemory=8GB\n");
     }
 
-    /// Missing file → fresh skeleton (empty), the only error mapped to empty.
     #[test]
     fn read_existing_wslconfig_notfound_maps_to_empty() {
         let path = std::path::Path::new("C:/Users/x/.wslconfig");
@@ -2328,8 +2233,6 @@ mod tests {
         assert_eq!(got, "", "missing .wslconfig must produce a fresh skeleton");
     }
 
-    /// Invalid UTF-8 (UTF-16 .wslconfig from PowerShell `Out-File`) must BAIL —
-    /// treating it as empty would overwrite the user's global [wsl2] settings.
     #[test]
     fn read_existing_wslconfig_invalid_utf8_bails() {
         let path = std::path::Path::new("C:/Users/x/.wslconfig");
@@ -2350,7 +2253,6 @@ mod tests {
         assert!(msg.contains(".wslconfig"), "path context missing: {msg}");
     }
 
-    /// EACCES (no permission) must BAIL, not silently overwrite.
     #[test]
     fn read_existing_wslconfig_permission_denied_bails() {
         let path = std::path::Path::new("C:/Users/x/.wslconfig");
@@ -2361,7 +2263,6 @@ mod tests {
         );
     }
 
-    /// EBUSY (file locked) must BAIL, not silently overwrite.
     #[test]
     fn read_existing_wslconfig_busy_bails() {
         let path = std::path::Path::new("C:/Users/x/.wslconfig");
@@ -2372,7 +2273,6 @@ mod tests {
         );
     }
 
-    /// Ok read passes through unchanged.
     #[test]
     fn wsl_conf_or_warn_passes_ok_through() {
         let got = wsl_conf_or_warn(
@@ -2383,8 +2283,6 @@ mod tests {
         assert_eq!(got, "[automount]\nenabled=true\n");
     }
 
-    /// Err (spawn/IO failure) degrades to empty so the post-write uid re-read
-    /// still guards correctness — but the caller logs a warning (not silent).
     #[test]
     fn wsl_conf_or_warn_err_degrades_to_empty() {
         let err = anyhow::anyhow!("wsl.exe not found");

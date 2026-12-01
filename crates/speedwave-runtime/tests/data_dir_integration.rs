@@ -7,15 +7,11 @@
 
 use std::process::Command;
 
-/// Platform-absolute fixture: `data_dir_from` rejects a non-absolute path,
-/// and `/tmp/...` is not absolute on Windows.
 #[cfg(windows)]
 const TEST_DATA_DIR: &str = r"C:\tmp\test-speedwave-xyz";
 #[cfg(not(windows))]
 const TEST_DATA_DIR: &str = "/tmp/test-speedwave-xyz";
 
-/// Spawns a child process that sets `SPEEDWAVE_DATA_DIR` and verifies
-/// the OnceLock-backed functions return correct derived values.
 #[test]
 fn data_dir_respects_env_var_and_derives_names() {
     if std::env::var("__SPEEDWAVE_INTEGRATION_CHILD").is_ok() {

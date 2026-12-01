@@ -54,36 +54,22 @@ pub fn catalog_model(key: &str) -> Option<CatalogModel> {
     whisper_model(key).map(CatalogModel::Whisper)
 }
 
-/// Where in the pipeline a model fits. Tier names, not scenarios — the class→role mapping lives
-/// in `accel.rs` (`live_model_for_class`/`finalize_model_for_class`, key-pinned by its tests).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelRole {
-    /// `tiny` — dev/test only; Polish quality is poor.
     DevTest,
-    /// `base` — smallest "OK-ish" for Polish; not recommended for real use.
     SmallestUsable,
-    /// `small` — the live model on CPU-only and integrated-GPU hosts (ADR-085 tiering).
     CpuLive,
-    /// `medium` — middle ground; clearly better Polish than `small`.
     Mid,
-    /// `large-v3-turbo` — the live model on discrete-GPU hosts; also the finalize model on
-    /// CPU/iGPU hosts (the largest that still finishes a long meeting there).
     GpuLive,
-    /// `large-v3` — the finalize model on discrete-GPU hosts.
     Finalize,
 }
 
-/// Whether a model is a full-precision GGML model or a quantised variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Quantization {
-    /// Full-precision (`ggml-<size>.bin`).
     Full,
-    /// `q5_0` quantisation — present for `medium`/`large-v3`/`large-v3-turbo`.
     Q5_0,
-    /// `q5_1` quantisation — present for `tiny`/`base`/`small` (the scheme is
-    /// inconsistent across sizes; the catalogue stores the exact filename).
     Q5_1,
 }
 
@@ -250,11 +236,11 @@ pub fn whisper_model(key: &str) -> Option<&'static WhisperModelInfo> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VadModelInfo {
-    pub key: &'static str,
-    pub file: &'static str,
-    pub approx_bytes: u64,
-    pub sha256: &'static str,
-    pub license: &'static str,
+    key: &'static str,
+    pub(super) file: &'static str,
+    pub(super) approx_bytes: u64,
+    sha256: &'static str,
+    license: &'static str,
 }
 
 impl VadModelInfo {
@@ -277,21 +263,14 @@ pub(crate) const VAD_MODEL: VadModelInfo = VadModelInfo {
     license: "MIT",
 };
 
-/// The speaker-diarization model of the optional offline-pass speaker attribution (ADR-098).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiarizationModelInfo {
-    /// Stable key used in Tauri commands, download progress and `ModelsUsed`.
     pub key: &'static str,
-    /// The GGUF filename on Hugging Face.
     pub file: &'static str,
-    /// Human-readable label for the UI.
     pub display_name: &'static str,
-    /// Download size in bytes (the SHA256 check is authoritative).
     pub approx_bytes: u64,
-    /// SHA256 of the file (lowercase hex). Verified on download.
-    pub sha256: &'static str,
-    /// SPDX-ish licence string for the model weights.
-    pub license: &'static str,
+    sha256: &'static str,
+    license: &'static str,
 }
 
 impl DiarizationModelInfo {

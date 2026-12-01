@@ -94,8 +94,6 @@ pub(crate) fn telemetry_env_map(t: &ResolvedTelemetry) -> HashMap<String, String
     m
 }
 
-/// Every field's env value, independent of the master switch — the source both
-/// `telemetry_env_map` (behavior) and `locked_env_map` (lock enforcement) read.
 fn full_field_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     use TelemetryField as F;
     let mut m = HashMap::new();

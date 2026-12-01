@@ -24,10 +24,6 @@ pub(crate) fn write_managed_settings(
     speedwave_fs::write_restricted_file_atomic(&managed_settings_path(data_dir, project), &content)
 }
 
-/// Creates `dir` and every missing ancestor with owner-only permissions from the
-/// moment each level is created — never a default-umask window (Unix) before a
-/// later chmod. Existing ancestors are left untouched; only newly created ones,
-/// plus the leaf, are tightened.
 fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
     let mut to_create = Vec::new();
     let mut cursor = Some(dir);

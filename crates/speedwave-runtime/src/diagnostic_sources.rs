@@ -6,19 +6,14 @@ use crate::export_window::{Retention, TimestampShape};
 /// Bytes of an untimestamped source (`lima/serial.log`) the export keeps.
 pub const SERIAL_LOG_EXPORT_BYTES: usize = 256 * 1024;
 
-/// Platforms a source exists on. `lima/serial.log` is macOS-only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Platforms {
-    /// Available on every supported platform.
     All,
-    /// macOS only.
     MacOnly,
-    /// Windows only.
     WindowsOnly,
 }
 
 impl Platforms {
-    /// True if the source exists on the current target.
     pub fn available_here(self) -> bool {
         match self {
             Platforms::All => true,
@@ -28,17 +23,10 @@ impl Platforms {
     }
 }
 
-/// How a source's raw text is obtained. Models the 1:N cardinality the two
-/// consumers handle differently.
 #[derive(Clone, Copy)]
 pub enum SourceKind {
-    /// One file resolved from `(data_dir, project)`. `None` = not applicable.
     File(fn(&Path, &str) -> Option<PathBuf>),
-    /// Compose stream fetched from the runtime (`/logs` token `compose`; ZIP
-    /// entry `containers/compose.log`). Splits per-container in `/logs`.
     ComposeLogs,
-    /// The tauri-plugin-log directory: one `/logs` source, N `logs/<file>` ZIP
-    /// entries. Each consumer applies its own directory routine.
     DesktopLogDir,
 }
 
@@ -331,8 +319,6 @@ mod tests {
         assert_eq!(mac_only, vec!["lima"]);
     }
 
-    /// Guards against drift if a const filename embedded in a `zip_entry`
-    /// changes.
     #[test]
     fn zip_entries_match_owning_consts() {
         let entry = |key: &str| {

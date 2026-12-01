@@ -216,7 +216,6 @@ fn apply_update_transaction_validate_failure_carries_torn_down_marker() {
     );
 }
 
-/// Pre-ADR-072 state: legacy single-id applied, no per-image map.
 fn legacy_state(applied: Option<&str>) -> speedwave_runtime::api::bundle::BundleState {
     speedwave_runtime::api::bundle::BundleState {
         applied_bundle_id: applied.map(str::to_string),

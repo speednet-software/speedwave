@@ -8,15 +8,12 @@ use crate::log_file::{open_log_file, write_log_line};
 
 use super::PORT_READ_TIMEOUT;
 
-/// Scan outcome for a stdout line during the `{"port": N}` handshake.
 pub(crate) enum PortAnnouncement {
     NotPort,
     Valid(u16),
     Invalid(u64),
 }
 
-/// Classifies a stdout line: not a port line, a valid `u16` port, or a port line
-/// whose value is unusable (`0`/overflow — a wrong worker bind address, not noise).
 pub(crate) fn classify_port_line(line: &str) -> PortAnnouncement {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
         return PortAnnouncement::NotPort;
@@ -38,8 +35,6 @@ pub(crate) fn drain_and_read_port(
     drain_and_read_port_with_timeout(child, log_path, service_tag, PORT_READ_TIMEOUT)
 }
 
-/// The wait is a parameter so behavioural tests are not bound to the product policy value:
-/// a loaded CI runner can exceed it while the code under test is working correctly.
 pub(crate) fn drain_and_read_port_with_timeout(
     child: &mut Child,
     log_path: &Path,

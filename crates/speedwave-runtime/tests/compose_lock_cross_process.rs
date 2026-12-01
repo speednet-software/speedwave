@@ -14,8 +14,6 @@ const CHILD_ENV: &str = "__SPEEDWAVE_COMPOSE_LOCK_CHILD";
 const ROOT_ENV: &str = "__SPEEDWAVE_COMPOSE_LOCK_ROOT";
 const HOLD_MS_ENV: &str = "__SPEEDWAVE_COMPOSE_LOCK_HOLD_MS";
 
-/// Holder acquires the lock, writes a sentinel, sleeps `HOLD_MS`; parent polls
-/// for the sentinel, then spawns the waiter and measures its blocking time.
 const READY_SENTINEL: &str = "ready.lock";
 const HOLD_MS: u64 = 800;
 const MIN_BLOCK_MS: u64 = 200;

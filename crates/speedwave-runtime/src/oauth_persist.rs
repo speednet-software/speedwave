@@ -37,8 +37,6 @@ pub struct OAuthStateParams<'a> {
     pub expires_in: u64,
 }
 
-/// Upper bound on a token lifetime (10 years in seconds) — anything larger is a
-/// malformed/hostile response; clamping keeps `now_ms + expires_in*1000` in range.
 const MAX_EXPIRES_IN_SECS: u64 = 10 * 365 * 24 * 60 * 60;
 
 const CLIENT_SECRET_KEY: &str = "clientSecret";

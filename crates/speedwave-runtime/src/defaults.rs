@@ -37,14 +37,9 @@ pub struct ModelPricing {
     pub output: f64,
 }
 
-/// A second price list that applies once a request's prompt tokens (input +
-/// cache read + cache write) exceed `threshold_tokens`. A request at exactly
-/// the threshold still bills at the model's base `pricing`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct LongPromptPricing {
-    /// Prompt-token count above which this pricing applies.
     pub threshold_tokens: u64,
-    /// Rates for a prompt over `threshold_tokens`.
     pub pricing: ModelPricing,
 }
 

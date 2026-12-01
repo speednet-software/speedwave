@@ -110,7 +110,6 @@ pub fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
 mod tests {
     use super::*;
 
-    /// Expected number of compiled rules; a mismatch flags a silently dropped rule.
     const EXPECTED_RULE_COUNT: usize = 25;
 
     #[test]

@@ -11,12 +11,8 @@ use std::time::SystemTime;
 
 use speedwave_runtime::api::{compose, consts};
 
-/// Minimal compose YAML with a resolvable network ref (`save_compose_in`
-/// validates refs in-memory and on read-back).
 const VALID_YAML: &str = "version: '3'\nnetworks:\n  default:\n    driver: bridge\nservices:\n  app:\n    image: nginx\n    networks:\n      - default\n";
 
-/// `SPEEDWAVE_DATA_DIR` basename must match `^[a-z][a-z0-9-]{0,63}$` (`derive_instance_name_from`).
-/// `tempfile` basenames start with a dot and mix case, so nest a regex-valid child under an outer.
 fn regex_valid_data_dir() -> (tempfile::TempDir, PathBuf) {
     let outer = tempfile::tempdir().expect("tempdir");
     let child = outer.path().join("speedwave-prod-untouched");
@@ -24,8 +20,6 @@ fn regex_valid_data_dir() -> (tempfile::TempDir, PathBuf) {
     (outer, child)
 }
 
-/// `None` if the path does not exist (the strongest assertion — production was
-/// never created); otherwise `Some(mtime)`.
 fn snapshot(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }

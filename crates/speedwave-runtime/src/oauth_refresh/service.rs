@@ -28,7 +28,6 @@ pub(super) enum Hold {
 
 type Slots = HashMap<(String, String), Arc<Mutex<Hold>>>;
 
-/// Holds of every `(project, service)` of the process, shared by the start check and the refreshers.
 #[derive(Clone, Default)]
 pub(super) struct Holds(Arc<Mutex<Slots>>);
 
@@ -38,7 +37,6 @@ impl Holds {
         SHARED.get_or_init(Self::default).clone()
     }
 
-    /// The hold of one service; whoever locks it waits while another thread refreshes that service.
     pub(super) fn slot(&self, project: &str, service: &str) -> Arc<Mutex<Hold>> {
         Arc::clone(
             self.0

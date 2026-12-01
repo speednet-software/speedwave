@@ -27,10 +27,9 @@ impl Feature {
     }
 }
 
-/// The `ui.features` map as stored in the user config.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(transparent)]
-pub struct FeatureFlagsConfig(BTreeMap<String, bool>);
+pub(crate) struct FeatureFlagsConfig(BTreeMap<String, bool>);
 
 impl FeatureFlagsConfig {
     pub(crate) fn enabled(&self, feature: Feature) -> bool {

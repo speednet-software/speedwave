@@ -70,8 +70,6 @@ pub fn read_update_channel() -> UpdateChannel {
     read_update_channel_at(&settings_path())
 }
 
-/// GitHub API URL for the release to check on `channel`: `/releases/latest`
-/// for stable, the newest-first releases page for beta.
 fn release_list_url(channel: UpdateChannel) -> String {
     match channel {
         UpdateChannel::Stable => {
@@ -83,8 +81,6 @@ fn release_list_url(channel: UpdateChannel) -> String {
     }
 }
 
-/// Fetches and parses the release tag at `list_url`: no redirects followed,
-/// a non-success status or an oversized body errors before parsing.
 fn fetch_release_tag_from(list_url: &str) -> Result<String, String> {
     let client = build_release_client()?;
     let resp = client
@@ -99,8 +95,6 @@ fn fetch_release_tag_from(list_url: &str) -> Result<String, String> {
     parse_release_tag(&body)
 }
 
-/// Builds a blocking client hardened per ADR-041: no redirects, bounded
-/// timeout, Speedwave UA.
 fn build_release_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -110,7 +104,6 @@ fn build_release_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
-/// Reads `resp`'s body, aborting past [`MAX_RELEASE_RESPONSE_BYTES`].
 fn read_release_body_limited(resp: reqwest::blocking::Response) -> Result<Vec<u8>, String> {
     use std::io::Read;
 
@@ -135,8 +128,6 @@ fn read_release_body_limited(resp: reqwest::blocking::Response) -> Result<Vec<u8
     Ok(buf)
 }
 
-/// Extracts `tag_name` from a GitHub releases API response: a single release
-/// object (`/releases/latest`) or a list (`/releases?per_page=1`, newest first).
 fn parse_release_tag(body: &[u8]) -> Result<String, String> {
     let value: serde_json::Value = serde_json::from_slice(body)
         .map_err(|e| format!("GitHub API response is not valid JSON: {e}"))?;

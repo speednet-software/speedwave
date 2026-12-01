@@ -3,12 +3,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-/// Upper bound on buffered continuation lines for one unclosed block. Reached only on malformed
-/// input (mismatched braces); guards against an unbounded `Vec<String>` on broken SDK output.
 const MAX_BUFFERED_LINES: usize = 10_000;
 
-/// Upper bound on response fragments pending merge. Reached only on pathological streams where
-/// the terminator never arrives (interrupted session, unseen ids); evicts oldest on overflow.
 const MAX_PENDING_RESPONSES: usize = 256;
 
 /// State machine that joins multi-line HTTP debug blocks into single entries
@@ -17,15 +13,10 @@ const MAX_PENDING_RESPONSES: usize = 256;
 pub struct Collator {
     buffer: Vec<String>,
     depth: i32,
-    /// Pending response fragments keyed by `log_id`.
     pending_responses: HashMap<String, ResponseAccumulator>,
-    /// Insertion order of `pending_responses` keys, so overflow eviction
-    /// drops the oldest entry deterministically.
     pending_order: std::collections::VecDeque<String>,
 }
 
-/// Mutable accumulator for the fields harvested from `response …` blocks
-/// belonging to one HTTP transaction.
 #[derive(Default, Debug, Clone)]
 struct ResponseAccumulator {
     status: Option<String>,
@@ -193,7 +184,6 @@ impl Collator {
     }
 }
 
-/// Net change in brace depth for one line, ignoring braces inside `"…"` strings.
 fn brace_delta(line: &str) -> i32 {
     if !line.as_bytes().iter().any(|&b| b == b'{' || b == b'}') {
         return 0;
@@ -249,8 +239,6 @@ fn extract_log_id(line: &str) -> Option<String> {
     RE_LOG_ID.captures(line).map(|c| c[1].to_string())
 }
 
-/// Fields harvested from one of the three response blocks emitted per HTTP
-/// transaction (`response start`, `response NNN Headers`, `response parsed`).
 struct ResponseFields {
     log_id: String,
     status: Option<String>,
@@ -260,8 +248,6 @@ struct ResponseFields {
     duration_ms: Option<String>,
 }
 
-/// Extract response fields from a joined block if it is one of the response
-/// fragments; otherwise `None`.
 fn parse_response_fragment(line: &str) -> Option<ResponseFields> {
     let is_response_start = line.contains("response start") || line.contains("response parsed");
     let is_response_headers = line.starts_with("response ") && line.contains("Headers {");
@@ -442,8 +428,6 @@ fn count_object_placeholders(block: &str, section_key: &str) -> usize {
 mod tests {
     use super::*;
 
-    /// Push every line through the collator and return all emitted entries
-    /// (plus whatever `flush()` produces) as a flat `Vec<String>`.
     fn drive_all(c: &mut Collator, lines: &[&str]) -> Vec<String> {
         let mut out = Vec::new();
         for line in lines {

@@ -1,6 +1,3 @@
-//! Windows Job Object kill-on-close: host MCP workers die with the parent. No-op stubs elsewhere.
-//! See ADR-048 ("PRE-INSTALL orphan worker sweep") for rationale and the TOCTOU known-limitation.
-
 #[cfg(target_os = "windows")]
 #[expect(
     unsafe_code,

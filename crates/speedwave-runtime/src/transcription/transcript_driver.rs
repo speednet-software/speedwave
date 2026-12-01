@@ -19,31 +19,18 @@ use crate::transcription::transcriber::{
 use crate::transcription::transcript::{DiarizationRecord, TranscriptStatus};
 use crate::transcription::transcript_store::{OfflinePass, StoreError, TranscriptStore};
 
-/// Live sliding-window length (seconds): trailing audio re-fed to the transcriber for context.
-/// Longer = more accurate trailing words but more recompute per chunk.
 const LIVE_WINDOW_SECS: f32 = 12.0;
 
-/// How often (in seconds of captured audio) the live transcriber re-decodes.
 const LIVE_DECODE_EVERY_SECS: f32 = 5.0;
 
-/// Ring headroom past the live window: the live pass abandons audio it never reached once its
-/// lag exceeds `LIVE_WINDOW_SECS + LIVE_LAG_TOLERANCE_SECS` (the ring size); the WAV keeps all.
 const LIVE_LAG_TOLERANCE_SECS: f32 = 30.0;
 
-/// Poll cadence while the decode loop waits for the next window — well under
-/// [`LIVE_DECODE_EVERY_SECS`], so a caught-up decoder still reacts promptly to `stop`.
 const DECODE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Cap on one honoured capture gap: a real idle stretch pads up to this much silence; a larger
-/// jump is a corrupt offset and splices without padding (it must not snowball pad per chunk).
 const MAX_GAP_SAMPLES: u64 = SAMPLE_RATE_HZ as u64 * 3600;
 
-/// One silence block per `stop` check while honouring a gap, so a Stop lands within a block
-/// instead of waiting out the whole pad.
 const SILENCE_BLOCK_FRAMES: u64 = SAMPLE_RATE_HZ as u64;
 
-/// Cadence of `TranscriptEvent::AudioLevel` while chunks flow — fast enough for a lively meter,
-/// slow enough to stay negligible next to the ~200 ms capture chunks (ADR-056 Am. 13).
 const LEVEL_EMIT_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A stop signal shared with the driver task; flip to `true` to wind down at the next chunk
@@ -149,20 +136,12 @@ pub struct DriverConfig {
     pub time_base: Duration,
 }
 
-/// Per-channel commit bookkeeping for the live pass: one lane for mono captures, two (system +
-/// mic) for paired captures — each channel is decoded separately (Amendment 9).
 struct Lane {
-    /// Channel tag stamped on this lane's segments (`None` = single-channel).
     source: Option<TranscriptSource>,
-    /// End of the last committed live segment; the live view is append-only.
     published_until: Duration,
-    /// Text of the last committed segment — a wordless jittered re-decode
-    /// repeating it verbatim at the horizon is a duplicate, not new speech.
     last_committed_text: String,
 }
 
-/// Channel→source tagging shared by the live and offline passes: a stereo
-/// capture is [system, mic]; anything else stays untagged.
 fn lane_sources(channel_count: usize) -> Vec<Option<TranscriptSource>> {
     match channel_count {
         2 => vec![Some(TranscriptSource::System), Some(TranscriptSource::Mic)],
@@ -180,13 +159,9 @@ impl Lane {
     }
 }
 
-/// One lane's bounded ring of recent PCM, addressed by absolute sample index: the live pass
-/// reads only a trailing window, so older audio drops (the offline pass re-reads the WAV).
 struct LaneRing {
     buf: VecDeque<f32>,
-    /// Absolute index of `buf.front()`; kept equal to `filled - buf.len()`.
     base: u64,
-    /// Absolute index one past the newest sample appended.
     filled: u64,
     capacity: usize,
 }
@@ -202,15 +177,12 @@ impl LaneRing {
         }
     }
 
-    /// Appends `samples`, dropping the oldest audio once past `capacity`.
     fn push(&mut self, samples: &[f32]) {
         self.buf.extend(samples.iter().copied());
         self.filled += samples.len() as u64;
         self.trim();
     }
 
-    /// Appends `count` silent samples for an honoured capture gap. Only the trailing `capacity`
-    /// of a long gap is materialised; the rest just advances the head.
     fn push_silence(&mut self, count: u64) {
         if count == 0 {
             return;
@@ -229,8 +201,6 @@ impl LaneRing {
         self.base = self.filled - self.buf.len() as u64;
     }
 
-    /// The up-to-`want`-long window ending at absolute index `end`, plus its absolute start.
-    /// Empty when `end` sits at or behind the oldest sample still held.
     fn window_ending_at(&self, end: u64, want: usize) -> (u64, Vec<f32>) {
         let end = end.min(self.filled);
         if end <= self.base {
@@ -243,16 +213,10 @@ impl LaneRing {
     }
 }
 
-/// What the ingest thread publishes to the decode side. The ingest owns the WAV and the rings and
-/// the decode side owns commit bookkeeping, so a slow transcriber can never stall capture.
 struct Ingest {
-    /// Per-channel rings; empty until the first chunk fixes the channel count.
     lanes: Vec<LaneRing>,
-    /// Capture-health transitions not yet forwarded to the store.
     health: Vec<CaptureHealth>,
-    /// Capture or WAV failure that ended the ingest.
     error: Option<DriverError>,
-    /// Set once the ingest has stopped, for any reason.
     finished: bool,
 }
 
@@ -266,14 +230,11 @@ impl Ingest {
         }
     }
 
-    /// Absolute index one past the newest sample any lane holds.
     fn head(&self) -> u64 {
         self.lanes.iter().map(|l| l.filled).max().unwrap_or(0)
     }
 }
 
-/// Locks the shared ingest state, recovering a poisoned mutex — a panicked peer thread must not
-/// strand a recording that is otherwise fine (the join-side check still fails the session).
 fn lock_ingest(shared: &Mutex<Ingest>) -> std::sync::MutexGuard<'_, Ingest> {
     shared.lock().unwrap_or_else(|poisoned| {
         static POISON_WARNED: std::sync::Once = std::sync::Once::new();
@@ -284,18 +245,14 @@ fn lock_ingest(shared: &Mutex<Ingest>) -> std::sync::MutexGuard<'_, Ingest> {
     })
 }
 
-/// Ring size per lane: the live window plus the lag the live pass may absorb before it skips.
 fn ring_capacity_samples() -> usize {
     ((LIVE_WINDOW_SECS + LIVE_LAG_TOLERANCE_SECS) * SAMPLE_RATE_HZ as f32) as usize
 }
 
-/// The absolute sample index a chunk offset lands on.
 fn offset_to_samples(offset: Duration) -> u64 {
     (offset.as_nanos() as u64).saturating_mul(SAMPLE_RATE_HZ as u64) / 1_000_000_000
 }
 
-/// Everything the ingest loop shares with its driver: the rings, stop signal, WAV target,
-/// and the store identity the loudness meter publishes under.
 #[derive(Clone, Copy)]
 struct IngestEnv<'a> {
     shared: &'a Mutex<Ingest>,
@@ -306,8 +263,6 @@ struct IngestEnv<'a> {
     id: Uuid,
 }
 
-/// The ingest thread body: capture chunks → WAV + lane rings, until `stop` or end of stream. The
-/// WAV is finalized here so the offline pass never reads a header that still claims zero samples.
 fn run_ingest(
     mut audio: Box<dyn AudioStream>,
     shared: &Mutex<Ingest>,
@@ -352,8 +307,6 @@ fn run_ingest(
         g.error = Some(e);
     }
 }
-/// Pumps capture chunks into `wav` and the shared rings; each lands at the position its offset
-/// declares, so an idle source leaves silence, and a `stop` mid-pad truncates that silence.
 fn ingest_loop(
     audio: &mut dyn AudioStream,
     env: &IngestEnv<'_>,
@@ -485,21 +438,14 @@ fn ingest_loop(
 pub struct TranscriptDriver {
     id: Uuid,
     store: Arc<TranscriptStore>,
-    /// Handed to the ingest thread by `run()`.
     audio: Option<Box<dyn AudioStream>>,
-    /// `None` = record-only: no live pass, transcript comes from the offline pass.
     transcriber: Option<Box<dyn Transcriber>>,
     transcribe_opts: TranscribeOptions,
     stop: StopSignal,
-    /// Shared with the ingest thread: the recorded rings plus its health and error reports.
     ingest: Arc<Mutex<Ingest>>,
-    /// Per-channel commit state; sized once the ingest reports the channel count.
     lanes: Vec<Lane>,
-    /// Committed-segment time offset (total duration of earlier parts on resume).
     time_base: Duration,
-    /// Seconds of captured audio the live pass has decoded up to.
     last_decode_at: f32,
-    /// Draft (uncommitted tail) last published to the store.
     last_draft: String,
 }
 
@@ -589,8 +535,6 @@ impl TranscriptDriver {
         }
     }
 
-    /// Forwards queued capture-health transitions to the store. A store rejection must leave
-    /// a trace — the warning would otherwise vanish without reaching the UI or the log.
     fn forward_health(&self, health: Vec<CaptureHealth>) {
         for t in health {
             let res = match t {
@@ -606,8 +550,6 @@ impl TranscriptDriver {
         }
     }
 
-    /// The live pass: decode the next window once the ingest has captured enough. `Ok` on end
-    /// of stream or `stop`; `Err` on any failure (the caller flips the session to `Failed`).
     fn decode_loop(&mut self) -> Result<(), DriverError> {
         loop {
             if self.stop.is_stopped() {
@@ -649,15 +591,11 @@ impl TranscriptDriver {
         }
     }
 
-    /// Decodes the newest window with the flush semantics the wind-down needs: the held-back
-    /// tails commit, because nothing after this pass will confirm them.
     fn decode_final_window(&mut self) -> Result<(), DriverError> {
         let head = lock_ingest(&self.ingest).head();
         self.decode_window_ending(head as f32 / SAMPLE_RATE_HZ as f32, true)
     }
 
-    /// Re-decodes the [`LIVE_WINDOW_SECS`] ending at `end_secs` per lane, committing only past
-    /// [`LIVE_COMMIT_HOLDBACK`] (the unstable tail streams as a replace-only draft instead).
     fn decode_window_ending(&mut self, end_secs: f32, flush: bool) -> Result<(), DriverError> {
         let want = (LIVE_WINDOW_SECS * SAMPLE_RATE_HZ as f32) as usize;
         let requested = (end_secs.max(0.0) * SAMPLE_RATE_HZ as f32) as u64;
@@ -730,8 +668,6 @@ impl TranscriptDriver {
         Ok(())
     }
 
-    /// One lane's window decode; returns its ripe commits and its draft tail. `window_start` is the
-    /// absolute position of `window[0]`, so segment times land on the session timeline.
     fn decode_lane_window(
         &mut self,
         lane_idx: usize,
@@ -796,8 +732,6 @@ impl TranscriptDriver {
     }
 }
 
-/// Clamps a jittered segment's `start` to `published_until`, dropping any leading words already
-/// shown; returns `None` when it's a pure re-narration of already-committed audio.
 fn trim_committed_overlap(mut seg: Segment, published_until: Duration) -> Option<Segment> {
     if seg.start >= published_until {
         return Some(seg);
@@ -821,16 +755,10 @@ fn trim_committed_overlap(mut seg: Segment, published_until: Duration) -> Option
     Some(seg)
 }
 
-/// A live segment is published once it is at least this much older than the
-/// newest captured audio; anything younger may still be re-segmented.
 const LIVE_COMMIT_HOLDBACK: Duration = Duration::from_secs(5);
 
-/// Boundary jitter tolerated at the committed edge — window re-decodes shift
-/// segment starts slightly between passes.
 const BOUNDARY_JITTER: Duration = Duration::from_secs(1);
 
-/// Segments not yet committed: those starting at/past the committed horizon
-/// (within [`BOUNDARY_JITTER`]); merged re-decodes of committed audio are out.
 fn uncommitted(segs: &[Segment], published_until: Duration) -> Vec<Segment> {
     segs.iter()
         .filter(|s| s.start + BOUNDARY_JITTER >= published_until)
@@ -859,16 +787,10 @@ pub struct FinalizeConfig {
     pub diarizer: Option<DiarizerLoader>,
 }
 
-/// Offline-pass decode window (seconds); transcribed per-window so the progress bar can move.
-/// A short overlap (below) keeps utterances that straddle a boundary intact.
 const FINALIZE_WINDOW_SECS: f32 = 30.0;
 
-/// Overlap (seconds) at the end of an offline-pass window: segments starting in it go to the next
-/// window, which starts at the last kept end (a step at least), or at a kept tail cut by the edge.
 const FINALIZE_WINDOW_OVERLAP_SECS: f32 = 3.0;
 
-/// A kept tail ending this close (seconds) to the window end was cut by it: whisper.cpp closes the
-/// last segment of its input once it is within 100 ms of the end.
 const FINALIZE_WINDOW_EDGE_SECS: f32 = 0.1;
 
 const FINALIZE_DECODE_START_PROGRESS: f32 = 0.05;
@@ -920,9 +842,7 @@ pub fn run_finalize(cfg: FinalizeConfig) -> Result<(), DriverError> {
     struct PartPlan<'a> {
         path: &'a Path,
         part_base: Duration,
-        /// Frames of the part: the samples of one channel.
         frames: u64,
-        /// Frames × channels — this part's share of the progress band.
         samples: u64,
     }
     let mut plans: Vec<PartPlan> = Vec::new();
@@ -1187,8 +1107,6 @@ fn frame_at(offset: Duration) -> usize {
     (offset.as_secs_f64() * f64::from(SAMPLE_RATE_HZ)).round() as usize
 }
 
-/// How a refused offline-pass write ends the pass: `Deleted` for a deleted session, `Superseded`
-/// for a claim that was put off or replaced; `None` for a real store failure.
 fn pass_stopped(e: &StoreError) -> Option<DriverError> {
     match e {
         StoreError::NotFound(_) => Some(DriverError::Deleted),
@@ -1197,9 +1115,6 @@ fn pass_stopped(e: &StoreError) -> Option<DriverError> {
     }
 }
 
-/// Transcribes `pcm` in `FINALIZE_WINDOW_SECS` windows stepped as `FINALIZE_WINDOW_OVERLAP_SECS`
-/// describes, stitched to one absolute list tagged `source`; `progress` fires 0.0→1.0/window,
-/// and an error it returns stops the decode before the next window.
 fn transcribe_chunked(
     transcriber: &mut dyn Transcriber,
     pcm: &[f32],
@@ -1274,8 +1189,6 @@ fn transcribe_chunked(
     Ok(out)
 }
 
-/// Tiny `hound`-backed WAV writer (16 kHz int16; mono, or stereo with
-/// channel 0 = system / channel 1 = mic). The driver receives `f32` and quantises.
 struct WavWriter {
     inner: hound::WavWriter<std::io::BufWriter<std::fs::File>>,
 }
@@ -1306,7 +1219,6 @@ impl WavWriter {
         Ok(())
     }
 
-    /// Writes one interleaved stereo frame per index (missing samples pad as 0).
     fn write_stereo(&mut self, sys: &[f32], mic: &[f32]) -> Result<(), DriverError> {
         for i in 0..sys.len().max(mic.len()) {
             for side in [sys.get(i), mic.get(i)] {
@@ -1319,8 +1231,6 @@ impl WavWriter {
         Ok(())
     }
 
-    /// Writes `frames` silent frames across `channels` — an honoured capture gap, so the file
-    /// length keeps matching wall-clock time unless a stop cuts the pad short.
     fn write_silence(&mut self, frames: u64, channels: u16) -> Result<(), DriverError> {
         let samples = frames.saturating_mul(u64::from(channels.max(1)));
         for _ in 0..samples {
@@ -1491,8 +1401,6 @@ mod tests {
             .is_ok());
     }
 
-    /// Builds a fixture WAV of `secs` seconds of a quiet 220 Hz tone (16 kHz
-    /// mono int16) and returns its path + the directory guard.
     fn make_fixture_wav(secs: f32) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture.wav");
@@ -1517,7 +1425,6 @@ mod tests {
         (dir, path)
     }
 
-    /// Wraps a test transcriber for the live slot (record-only tests pass `None` directly).
     fn live<T: Transcriber + 'static>(t: T) -> Option<Box<dyn Transcriber>> {
         Some(Box::new(t))
     }
@@ -1605,8 +1512,6 @@ mod tests {
         assert!(!stop.is_paused());
     }
 
-    /// A paired (system+mic) stream: `secs` seconds in 200 ms chunks; system
-    /// carries a tone, the mic a quieter one, so the channels are tellable apart.
     struct DualToneStream {
         pos: usize,
         total: usize,
@@ -1687,7 +1592,6 @@ mod tests {
         }
     }
 
-    /// A stream whose chunks come from a canned script — for shape-violation tests.
     struct ScriptedChunkStream {
         chunks: Vec<crate::transcription::audio::AudioChunk>,
     }
@@ -1714,8 +1618,6 @@ mod tests {
         }
     }
 
-    /// Offset in ms implying half the gap cap: comfortably inside the honoured-pad branch, so
-    /// these tests keep testing padding rather than splicing if `MAX_GAP_SAMPLES` moves.
     fn half_gap_cap_ms() -> u64 {
         (MAX_GAP_SAMPLES / 2) * 1000 / SAMPLE_RATE_HZ as u64
     }
@@ -1775,10 +1677,8 @@ mod tests {
         ));
     }
 
-    /// One real chunk, then endless idle keepalives — a silent source that never ends its stream.
     struct KeepaliveStream {
         sent_real: bool,
-        /// Signalled once, on the first keepalive pull; the real chunk is in the WAV by then.
         idle: Option<std::sync::mpsc::Sender<()>>,
     }
     impl AudioStream for KeepaliveStream {
@@ -1797,8 +1697,6 @@ mod tests {
         }
     }
 
-    /// Trips `stop` once the fixture signals it reached the pull under test: a stop that lands any
-    /// earlier ends the ingest before that pull ever runs.
     fn stop_when(reached: &std::sync::mpsc::Receiver<()>, stop: &StopSignal) {
         let handshake = reached.recv_timeout(Duration::from_secs(10));
         stop.stop();
@@ -1843,8 +1741,6 @@ mod tests {
         assert_eq!(reader.duration(), 1600);
     }
 
-    /// Two chunks with a long declared gap between them; `stop` trips as the second is handed
-    /// over, so ingest meets the pad with a Stop already pending.
     struct GapWithStopStream {
         chunks: Vec<crate::transcription::audio::AudioChunk>,
         stop: StopSignal,
@@ -2210,8 +2106,6 @@ mod tests {
         assert!(finals.windows(2).all(|w| w[0].start <= w[1].start));
     }
 
-    /// A WAV whose header parses (hound reads 24-bit) but whose samples the
-    /// decode pass rejects (`parse_wav_to_channels_f32` supports 16-bit/f32 only).
     fn make_24bit_wav(dir: &Path, secs: f32) -> PathBuf {
         let path = dir.join("part-24bit.wav");
         let mut w = hound::WavWriter::create(
@@ -2387,8 +2281,6 @@ mod tests {
         );
     }
 
-    /// Returns canned window-relative segment lists, one per `feed()` call
-    /// (the last list repeats once the script runs out).
     struct ScriptedTranscriber {
         script: Vec<Vec<Segment>>,
         call: usize,
@@ -2718,7 +2610,6 @@ mod tests {
         assert!(!out_wav.exists());
     }
 
-    /// An `AudioStream` that returns an error on its first `next_chunk()`.
     struct FailingStream;
     impl AudioStream for FailingStream {
         fn next_chunk(
@@ -2761,8 +2652,6 @@ mod tests {
         );
     }
 
-    /// An `AudioStream` that queues a stall warning on the same call that then
-    /// fails — the health transition must still reach the store.
     struct StallThenFailStream;
     impl AudioStream for StallThenFailStream {
         fn next_chunk(
@@ -2815,8 +2704,6 @@ mod tests {
         );
     }
 
-    /// An `AudioStream` emitting `chunks_left` short chunks; the first chunk
-    /// raises the silent warning, the second clears it.
     struct WarningStream {
         chunks_left: usize,
         emitted: usize,
@@ -2904,8 +2791,6 @@ mod tests {
         assert!(s.is_stopped(), "stop() should be visible across clones");
     }
 
-    /// Records a recorded WAV under `<session_dir>/audio.wav` with `secs` of a
-    /// quiet tone, leaving the session in Finalizing state (the post-stop state).
     fn seed_finalizing_session(
         store: &Arc<TranscriptStore>,
         secs: f32,
@@ -3046,8 +2931,6 @@ mod tests {
         );
     }
 
-    /// A transcriber that always errors — to exercise the offline-decode failure
-    /// path.
     struct FailingTranscriber;
     impl Transcriber for FailingTranscriber {
         fn transcribe(
@@ -3086,8 +2969,6 @@ mod tests {
         ));
     }
 
-    /// Deletes its own session from inside `transcribe`, as a user deleting it mid offline pass;
-    /// `fail` makes that window's decode fail too.
     struct DeletingTranscriber {
         store: Arc<TranscriptStore>,
         id: Uuid,
@@ -3140,8 +3021,6 @@ mod tests {
         assert!(!store.session_dir(id).exists());
     }
 
-    /// Puts its own session off from inside `transcribe`, as a user clicking "Later" mid offline
-    /// pass, and records whether the decode was handed a raised cancel flag afterwards.
     struct PostponingTranscriber {
         store: Arc<TranscriptStore>,
         id: Uuid,
@@ -3176,7 +3055,6 @@ mod tests {
         }
     }
 
-    /// Runs the offline pass over a 70 s recording with a transcriber that puts it off.
     fn finalize_postponed_midway(fail: bool) -> (DriverError, usize, TranscriptSession, bool) {
         let store_dir = tempfile::tempdir().unwrap();
         let store = Arc::new(TranscriptStore::with_root(store_dir.path()));
@@ -3774,7 +3652,6 @@ mod tests {
         );
     }
 
-    /// Panics on the second pull — a capture backend blowing up mid-recording.
     struct PanickingStream {
         pulled: bool,
     }
@@ -3814,8 +3691,6 @@ mod tests {
         assert!(crate::transcription::audio::wav_duration(&wav).is_some());
     }
 
-    /// One chunk, then trips `stop` and errors on the next pull — a failure landing after the
-    /// decode loop's last poll (the decode side exits on stop, never seeing it).
     struct LateErrorStream {
         pulled: bool,
         stop: StopSignal,
@@ -3833,8 +3708,6 @@ mod tests {
         }
     }
 
-    /// Trips `stop` as it hands over its only chunk, with a warning queued on it — health landing
-    /// after the decode loop's last drain (the wind-down path must forward it).
     struct LateHealthStream {
         pulled: bool,
         stop: StopSignal,
@@ -3954,8 +3827,6 @@ mod tests {
         );
     }
 
-    /// A paired chunk with distinct per-channel amplitudes, so a channel swap or
-    /// desync is visible in the written WAV.
     fn stereo_chunk_at(ms: u64, samples: usize) -> crate::transcription::audio::AudioChunk {
         crate::transcription::audio::AudioChunk {
             samples: vec![0.1; samples],
@@ -4033,8 +3904,6 @@ mod tests {
         assert!(channels[1].iter().all(|&s| (s - 0.3).abs() < 0.02));
     }
 
-    /// Endless 200 ms chunks, counting what the driver has pulled. The small sleep keeps the
-    /// generated WAV to a sane size while still outrunning any blocked decoder.
     struct CountingStream {
         pulled: Arc<std::sync::atomic::AtomicUsize>,
         next_offset_ms: u64,
@@ -4052,8 +3921,6 @@ mod tests {
         }
     }
 
-    /// Blocks inside `transcribe` until the test releases it, standing in for a host where the
-    /// whisper decode takes far longer than the audio it covers.
     struct GatedTranscriber {
         entered: Arc<std::sync::atomic::AtomicUsize>,
         gate: std::sync::mpsc::Receiver<()>,
@@ -4071,7 +3938,6 @@ mod tests {
         }
     }
 
-    /// Spins until `probe` holds or the deadline passes; reports whether it ever held.
     fn wait_until(deadline: Duration, mut probe: impl FnMut() -> bool) -> bool {
         let start = std::time::Instant::now();
         while start.elapsed() < deadline {

@@ -20,8 +20,6 @@ enum TokenRotation {
     WhenSessionStopped,
 }
 
-/// RAII: inserts the project into `HELD_LOCKS` on construction and removes it
-/// on drop (even on panic).
 struct HeldGuard {
     project: String,
 }
@@ -45,8 +43,6 @@ impl Drop for HeldGuard {
     }
 }
 
-/// Acquires the per-project compose lock if not already held by this thread,
-/// then runs `f`. Reentrant: nested calls on the same project skip re-acquire.
 pub(crate) fn with_acquired<F, T>(project: &str, f: F) -> anyhow::Result<T>
 where
     F: FnOnce() -> anyhow::Result<T>,

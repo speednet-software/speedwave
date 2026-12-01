@@ -5,57 +5,44 @@ use std::path::{Path, PathBuf};
 #[derive(Deserialize, Debug, Clone)]
 pub(crate) struct UsageRecord {
     #[serde(default)]
-    pub ts: String,
+    ts: String,
     #[serde(default)]
-    pub status: String,
+    pub(crate) status: String,
     #[serde(default)]
-    pub model: Option<String>,
+    pub(crate) model: Option<String>,
     #[serde(default)]
-    pub response_id: Option<String>,
+    pub(crate) response_id: Option<String>,
     #[serde(default)]
-    pub provider_kind: String,
+    pub(crate) provider_kind: String,
     #[serde(default)]
-    pub gen_id: Option<String>,
+    pub(crate) gen_id: Option<String>,
     #[serde(default)]
-    pub cost_usd: Option<f64>,
+    cost_usd: Option<f64>,
     #[serde(default)]
-    pub latency_ms: Option<u64>,
+    latency_ms: Option<u64>,
     #[serde(default)]
-    pub ttft_ms: Option<u64>,
+    ttft_ms: Option<u64>,
     #[serde(default)]
-    pub prompt_tokens: Option<u64>,
+    pub(crate) prompt_tokens: Option<u64>,
     #[serde(default)]
-    pub completion_tokens: Option<u64>,
+    pub(crate) completion_tokens: Option<u64>,
     #[serde(default)]
-    pub cache_read: Option<u64>,
+    pub(crate) cache_read: Option<u64>,
     #[serde(default)]
-    pub cache_write: Option<u64>,
+    pub(crate) cache_write: Option<u64>,
 }
 
-/// Aggregate for one (day, model) bucket. No `PartialEq`: the float
-/// `cost_usd` makes `==` an exact-float trap; tests compare fields.
 #[derive(Serialize, Debug, Clone, Default)]
 pub struct UsageBucket {
-    /// Total requests in the bucket.
-    pub requests: u64,
-    /// Requests whose usage line carried `status=failure`.
-    pub failures: u64,
-    /// Summed input tokens.
-    pub prompt_tokens: u64,
-    /// Summed output tokens.
-    pub completion_tokens: u64,
-    /// Summed prompt-cache read tokens.
-    pub cache_read: u64,
-    /// Summed prompt-cache write tokens.
-    pub cache_write: u64,
-    /// Summed cost over priced requests; `None` when none priced (never 0.0).
-    pub cost_usd: Option<f64>,
-    /// Throughput numerator: completion tokens from success records that also
-    /// carried a latency and a ttft. Paired with `decode_latency_ms_sum`.
-    pub throughput_completion_tokens: u64,
-    /// Throughput denominator: decode-phase ms (`latency_ms − ttft_ms`) over the
-    /// same success records that feed `throughput_completion_tokens`.
-    pub decode_latency_ms_sum: u64,
+    requests: u64,
+    failures: u64,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cost_usd: Option<f64>,
+    throughput_completion_tokens: u64,
+    decode_latency_ms_sum: u64,
 }
 
 /// Dashboard payload: day → model → bucket, plus grand totals.
@@ -136,13 +123,10 @@ pub fn get_usage_for_response_in(
     })
 }
 
-/// One scan of the usage window: in-window ids + pending OpenRouter gen-ids.
 #[derive(Default)]
 pub struct UsageWindow {
-    /// Every `effective_response_id` in the live + rotated files.
-    pub ids: std::collections::HashSet<String>,
-    /// Deduped `gen_id`s with no terminal cached cost yet.
-    pub pending_gen_ids: Vec<String>,
+    ids: std::collections::HashSet<String>,
+    pending_gen_ids: Vec<String>,
 }
 
 /// Derives both the in-window id set and the pending gen-ids in one scan, so
@@ -177,7 +161,6 @@ pub fn scan_usage_window_in(
     win
 }
 
-/// `effective_response_id`s present in the current usage window (live + `.1`).
 fn response_ids_in_window(data_dir: &Path, project: &str) -> std::collections::HashSet<String> {
     let mut ids = std::collections::HashSet::new();
     for_each_usage_record(data_dir, project, |rec| {
@@ -304,8 +287,6 @@ pub(crate) fn for_each_usage_record(
     skipped
 }
 
-/// Sidecar cost for a record, joined by `effective_response_id` (gen_id when
-/// message.id is absent), else the record's inline cost (never lost).
 fn joined_cost(
     record: &UsageRecord,
     costs: &std::collections::HashMap<String, crate::usage_cost::CostEntry>,
@@ -357,7 +338,6 @@ pub fn read_usage_summary_in(data_dir: &Path, project: &str) -> UsageSummary {
     summary
 }
 
-/// Aggregates one record; `cost` is the sidecar-joined cost (`None` = unpriced).
 fn apply_record(bucket: &mut UsageBucket, r: &UsageRecord, cost: Option<f64>) {
     bucket.requests += 1;
     let is_failure = r.status == "failure";

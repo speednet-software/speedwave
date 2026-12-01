@@ -1,6 +1,3 @@
-//! Host-side PII NER detector wiring (ADR-096): reads the Desktop service lock and renders
-//! the `ner` section of the proxy config, so the proxy can ask the host for entity spans.
-
 use std::path::Path;
 
 use serde::Serialize;
@@ -10,7 +7,6 @@ use crate::host_mcp_process::lock::{self, LockService};
 
 use super::workers::RenderedUrlState;
 
-/// Confidence below which the proxy drops a detected span.
 const DEFAULT_NER_MIN_CONFIDENCE: f32 = 0.6;
 
 /// Model labels the proxy seals by default.
@@ -35,10 +31,8 @@ pub const DEFAULT_NER_LABELS: &[&str] = &[
     "ZIP_CODE",
 ];
 
-/// A detector whose lock names a live process.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LiveNerService {
-    /// Host bind port of the detector.
     pub port: u16,
     token: String,
 }
@@ -68,7 +62,6 @@ pub fn live_service_in(data_dir: &Path) -> Option<LiveNerService> {
     })
 }
 
-/// The `ner` object of `proxy.json`; field names mirror `containers/proxy/src/ner.rs::NerConfig`.
 #[derive(Serialize, PartialEq)]
 pub(crate) struct NerRenderConfig {
     url: String,
@@ -130,7 +123,6 @@ pub(crate) fn ner_render_config(live: &LiveNerService) -> NerRenderConfig {
     }
 }
 
-/// Accepts only `http://<HOST_GATEWAY_ALIAS>:<port>` with nothing else; returns the port.
 pub(super) fn validate_ner_url(raw: &str) -> Result<u16, String> {
     let url = url::Url::parse(raw).map_err(|e| format!("not a URL: {e}"))?;
     if url.scheme() != "http" {

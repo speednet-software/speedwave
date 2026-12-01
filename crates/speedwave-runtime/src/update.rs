@@ -8,13 +8,10 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct UpdateSnapshot {
-    /// Project the snapshot belongs to.
-    pub project: String,
-    /// The compose file at snapshot time.
-    pub compose_yml: String,
-    /// Plugin manifests enabled at snapshot time.
+    project: String,
+    compose_yml: String,
     #[serde(default)]
-    pub plugin_manifests: Vec<crate::plugin::PluginManifest>,
+    plugin_manifests: Vec<crate::plugin::PluginManifest>,
 }
 
 /// Marker on update failures from `compose_down` onwards (containers may be partly/fully torn down;
@@ -30,17 +27,12 @@ impl std::fmt::Display for ContainersTornDown {
 
 impl std::error::Error for ContainersTornDown {}
 
-/// Outcome of a container update for one project.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContainerUpdateResult {
-    /// Whether the update succeeded.
-    pub success: bool,
-    /// Number of images rebuilt.
+    success: bool,
     pub images_rebuilt: u32,
-    /// Number of containers recreated.
     pub containers_recreated: u32,
-    /// Error message if the update failed.
-    pub error: Option<String>,
+    error: Option<String>,
 }
 
 pub(crate) use crate::validation::validate_project_name;
@@ -60,8 +52,6 @@ fn snapshot_path(project: &str) -> anyhow::Result<PathBuf> {
     Ok(snapshot_dir(project)?.join("snapshot.json"))
 }
 
-/// Sets `0o700` permissions on `dir` and its parent (if any). Used by `save_snapshot()` and
-/// `save_snapshot_in()` to secure `snapshots/<project>/` and its parent `snapshots/` directory.
 #[cfg(unix)]
 fn secure_snapshot_dirs(dir: &std::path::Path) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -127,8 +117,6 @@ fn load_snapshot(project: &str) -> anyhow::Result<UpdateSnapshot> {
     Ok(snapshot)
 }
 
-/// `true` when any configured project OTHER than `target` has running
-/// containers — their live resource mounts forbid the dir swap.
 fn other_projects_running(runtime: &crate::runtime::LockedRuntime, target: &str) -> bool {
     let Ok(cfg) = crate::config::load_user_config() else {
         return false;
@@ -373,19 +361,13 @@ pub fn update_containers(
     })
 }
 
-/// Which compose a rollback should recreate from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RollbackComposeChoice {
-    /// Snapshot passed the security check — restore it verbatim.
     UseSnapshot,
-    /// Snapshot predates a new invariant; a clean fresh render supersedes it.
     UseFreshRender,
-    /// Neither snapshot nor fresh render is safe — abort the rollback.
     Abort,
 }
 
-/// Picks the rollback source: snapshot if it passes, else a clean fresh render (forward-fix for
-/// snapshots predating a new invariant), else abort. `fresh` is `None` when no render was produced.
 fn choose_rollback_compose(
     snapshot_violations: &[compose::SecurityViolation],
     fresh: Option<(&str, &[compose::SecurityViolation])>,
@@ -472,8 +454,6 @@ pub fn rollback_containers(
     }
 }
 
-/// Renders a fresh compose from the current config for a rollback forward-fix.
-/// `None` on render failure so the caller aborts instead of applying it.
 fn render_fresh_compose_for_rollback(
     runtime: &crate::runtime::LockedRuntime,
     user_config: &config::SpeedwaveUserConfig,

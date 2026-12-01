@@ -343,37 +343,20 @@ pub enum FieldStorage {
     OAuthStateProviderData,
 }
 
-/// Descriptor for a single auth/credential field of an MCP service.
 pub struct McpAuthFieldDescriptor {
-    /// Field key used as filename in the tokens directory (e.g. "bot_token").
     pub key: &'static str,
-    /// Human-readable label for the UI (e.g. "Bot Token").
     pub label: &'static str,
-    /// HTML input type: "password", "text", or "url".
     pub field_type: &'static str,
-    /// Placeholder text for the input field.
     pub placeholder: &'static str,
-    /// Whether this field contains a secret (token, key, etc.).
     pub is_secret: bool,
-    /// Mirror of `storage == WorkerMountedConfig`; prefer the
-    /// [`McpAuthFieldDescriptor::stored_in_config_json`] method (kept until Desktop migrates).
     pub stored_in_config_json: bool,
-    /// Obtained via OAuth rather than manual entry; `oauth_flow: true` hides the
-    /// field from the credential form and fills it via the Device Code Flow.
     pub oauth_flow: bool,
-    /// Optional for configuration — shown in the UI but does not block the
-    /// "Configured" status when left empty.
     pub optional: bool,
-    /// Physical storage tier (ADR-060) — drives credential routing in the
-    /// Desktop crate (save/is-configured/delete).
     pub storage: FieldStorage,
-    /// Optional help text rendered under the input. `None` = no hint.
     pub hint: Option<&'static str>,
 }
 
 impl McpAuthFieldDescriptor {
-    /// True when the field lives in the per-service `config.json`
-    /// (`WorkerMountedConfig`). SSOT — prefer this over the mirror field.
     pub fn stored_in_config_json(&self) -> bool {
         self.storage == FieldStorage::WorkerMountedConfig
     }
@@ -458,39 +441,20 @@ pub const SLACK_OAUTH_TOKEN_URL: &str = "https://slack.com/api/oauth.v2.access";
 /// app's registered `http://localhost:41739/callback`).
 pub const SLACK_OAUTH_REDIRECT_PORT: u16 = 41739;
 
-/// Descriptor for a toggleable MCP service.
 pub struct McpServiceDescriptor {
-    /// Config key used in integrations config (e.g. "slack").
     pub config_key: &'static str,
-    /// Compose service name (e.g. "mcp-slack").
-    pub compose_name: &'static str,
-    /// Hub environment variable for worker URL (e.g. "WORKER_SLACK_URL").
-    pub worker_env: &'static str,
-    /// Human-readable display name (e.g. "Slack").
+    pub(crate) compose_name: &'static str,
+    pub(crate) worker_env: &'static str,
     pub display_name: &'static str,
-    /// Short description for the UI.
     pub description: &'static str,
-    /// Auth/credential fields for this service.
     pub auth_fields: &'static [McpAuthFieldDescriptor],
-    /// Files mounted under `tokens/<project>/<service>/` into the worker (ADR-060).
-    /// OAuth-state-only fields live off-mount — see `oauth_state_fields`.
     pub credential_files: &'static [&'static str],
-    /// `Some(_)` = field names in `oauth/<project>/<service>.json` (off-mount);
-    /// `None` for services without OAuth state. See ADR-060.
     pub oauth_state_fields: Option<&'static [&'static str]>,
-    /// Optional UI badge label (e.g. "BETA", "NEW"). `None` = no badge.
     pub badge: Option<&'static str>,
-    /// IdP brand name for OAuth button copy ("Sign in with <label>").
-    /// `None` for services without an OAuth flow.
     pub oauth_provider_label: Option<&'static str>,
-    /// True if the worker runs on its own egress-less network `{NETWORK_NAME}_{config_key}`
-    /// (e.g. `office`); disabling it removes that network + the hub's attachment.
-    pub egress_less: bool,
-    /// True if the token is refreshed on the host.
+    pub(crate) egress_less: bool,
     pub uses_oauth_refresh: bool,
-    /// Container resource limits (mem/cpu/tmpfs/shm) — SSOT the compose renderer
-    /// reads; drift vs `compose.template.yml` is test-caught. See ADR-068.
-    pub resources: ContainerResources,
+    pub(crate) resources: ContainerResources,
 }
 
 /// Toggleable MCP services — Single Source of Truth for service metadata.
@@ -905,13 +869,9 @@ pub const TOGGLEABLE_MCP_SERVICES: &[McpServiceDescriptor] = &[
     },
 ];
 
-/// Descriptor for a toggleable OS integration service (macOS only).
 pub struct OsServiceDescriptor {
-    /// Config key used in OsIntegrationsConfig (e.g. "reminders").
     pub config_key: &'static str,
-    /// Human-readable display name (e.g. "Reminders").
     pub display_name: &'static str,
-    /// Short description for the UI.
     pub description: &'static str,
 }
 

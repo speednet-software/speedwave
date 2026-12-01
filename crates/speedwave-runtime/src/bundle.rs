@@ -26,12 +26,9 @@ pub enum BundledAssetKind {
     ExecutableFile,
 }
 
-/// One asset shipped in the app bundle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BundledAssetSpec {
-    /// Path relative to the bundle resources root.
     pub path: &'static str,
-    /// Asset kind.
     pub kind: BundledAssetKind,
 }
 
@@ -173,7 +170,6 @@ pub struct BundleManifest {
 }
 
 impl BundleManifest {
-    /// Build-input hash for image `name`; errors on names outside the catalogue.
     pub(crate) fn image_hash(&self, name: &str) -> anyhow::Result<&str> {
         self.image_hashes
             .get(name)
@@ -352,8 +348,6 @@ pub fn generate_bundle_manifest(
     })
 }
 
-/// Pure hash of one image's build inputs: name + per-input component hashes +
-/// effective build args. 16-char hex, used as the image tag suffix.
 pub(crate) fn image_content_hash(
     name: &str,
     build_args: &[(&str, &str)],
@@ -379,8 +373,6 @@ pub(crate) fn image_content_hash(
     hash
 }
 
-/// Reconcile id: app_version + sorted per-image hashes + resources hash.
-/// app_version deliberately included — rationale in ADR-072.
 fn reconcile_id(
     app_version: &str,
     image_hashes: &std::collections::BTreeMap<String, String>,
@@ -491,8 +483,6 @@ pub(crate) fn find_bundled_asset(relative_path: &str) -> Option<PathBuf> {
     find_bundled_asset_in(&roots, relative_path)
 }
 
-/// Candidate resources roots in priority order; pure core of [`find_bundled_asset`].
-/// The exe parent covers a binary living one level inside the resources root.
 #[cfg(any(target_os = "windows", test))]
 fn bundled_resource_roots(
     env_root: Option<PathBuf>,
@@ -512,7 +502,6 @@ fn bundled_resource_roots(
     roots
 }
 
-/// Reads the Desktop-written resources marker under `data_dir`; absolute only.
 #[cfg(any(target_os = "windows", test))]
 fn resources_marker_dir(data_dir: &Path) -> Option<PathBuf> {
     let marker = data_dir.join(consts::RESOURCES_MARKER);
@@ -521,7 +510,6 @@ fn resources_marker_dir(data_dir: &Path) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// First root that actually contains `relative_path`.
 #[cfg(any(target_os = "windows", test))]
 fn find_bundled_asset_in(roots: &[PathBuf], relative_path: &str) -> Option<PathBuf> {
     roots
@@ -611,8 +599,6 @@ fn validate_bundled_asset(
     Ok(())
 }
 
-/// A hash input is repo-root-relative; in the bundled build-context the bundle scripts stage
-/// vendored sources under `containers/`, so a missing direct path falls back to that layout.
 fn resolve_hash_input(build_root: &Path, input: &str) -> anyhow::Result<PathBuf> {
     let direct = build_root.join(input);
     if direct.exists() {
@@ -653,8 +639,6 @@ fn digest_paths(paths: &[(&str, &Path)]) -> anyhow::Result<String> {
     Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
 }
 
-/// Host build-output dir names that are never image content — skipped from digests here, skipped at
-/// copy time by bundle-build-context.{sh,ps1}, ignored via `containers/.dockerignore` (test-enforced).
 pub(crate) const HOST_BUILD_OUTPUT_DIRS: &[&str] = &["node_modules", "target", "dist"];
 
 fn collect_directory_entries(
@@ -719,10 +703,7 @@ fn collect_directory_entries(
     Ok(())
 }
 
-/// List of the files a release ships, written into each staged build-context tree by
-/// `bundle-build-context.{sh,ps1}` and read by [`prune_unshipped_files`].
 pub(crate) const SHIPPED_FILES_LIST: &str = ".speedwave-shipped-files";
-/// Build-context trees that carry a [`SHIPPED_FILES_LIST`].
 pub(crate) const SHIPPED_TREES: [&str; 2] = ["containers", "mcp-servers"];
 
 /// Removes from each build-context tree under `build_root` the files its `SHIPPED_FILES_LIST`
@@ -1408,8 +1389,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Materializes every `hash_inputs` path of every catalogue image so
-    /// `generate_bundle_manifest` can digest a synthetic build root.
     fn write_build_tree(root: &Path) {
         write_resource_tree(root);
         for img in build::IMAGES {
@@ -1433,7 +1412,6 @@ mod tests {
         }
     }
 
-    /// Image names whose hash differs between two manifests.
     fn changed_images(a: &BundleManifest, b: &BundleManifest) -> Vec<String> {
         a.image_hashes
             .iter()
@@ -1784,8 +1762,6 @@ mod tests {
         assert_ne!(manifest.bundle_id, "legacy0123456789");
     }
 
-    /// Regeneration over an OLDER Desktop's incomplete tree must name the
-    /// real remedy (update the Desktop app), not a bare digest error.
     #[test]
     fn stale_resources_regeneration_error_names_desktop_update() {
         let temp = tempfile::tempdir().unwrap();
@@ -1803,8 +1779,6 @@ mod tests {
         assert!(msg.contains("v0.1.0"), "error must name the stale version");
     }
 
-    /// Same failure with a matching app_version keeps the raw error (a real
-    /// corruption, not a version skew).
     #[test]
     fn same_version_regeneration_error_stays_raw() {
         let temp = tempfile::tempdir().unwrap();
@@ -1928,8 +1902,6 @@ mod tests {
             .any(|asset| asset.path == "mcp-os/os/dist/index.js"));
     }
 
-    /// Drift guard: every signed macOS Mach-O (sign-bundled-binaries.sh SIGN_TARGETS /
-    /// tauri.macos.conf.json bundle.resources) must be a bundled asset, else it ships unverified.
     #[test]
     fn required_bundled_assets_for_macos_include_audio_capture_cli() {
         let assets = required_bundled_assets("macos").unwrap();

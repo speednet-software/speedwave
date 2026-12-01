@@ -4,15 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-/// Maximum stored length (bytes) of a rule's display name.
 const PII_RULE_NAME_MAX_LEN: usize = 64;
-/// Minimum length (bytes) of an additive rule's regex source, mirroring `pattern-lint.ts`'s `MIN_LENGTH`.
 const PII_PATTERN_MIN_LEN: usize = 3;
-/// Maximum bound of a group-applied counted quantifier (the `){n}`/`){n,}`/`){n,m}`
-/// form), mirroring `pattern-lint.ts`'s `MAX_QUANTIFIER_COUNT`. Atom and char-class
-/// quantifiers are exempt (linear-time, not a ReDoS risk), as in the TS lint.
 const PII_PATTERN_MAX_QUANTIFIER: u32 = 128;
-/// Validator names the engine (`pii-engine::patterns::validator_by_name`) recognizes.
 const KNOWN_VALIDATORS: [&str; 4] = ["pesel", "nip", "iban", "luhn"];
 
 fn default_true() -> bool {
@@ -31,8 +25,6 @@ pub struct RuleFlags {
     pub log: bool,
 }
 
-/// Field-by-field OR of two flag pairs (union semantics: a rule is on/logged
-/// if ANY policy in the effective set turns it on).
 fn or_rule_flags(a: RuleFlags, b: RuleFlags) -> RuleFlags {
     RuleFlags {
         tokenize: a.tokenize || b.tokenize,
@@ -78,19 +70,12 @@ pub struct OwnRuleV3 {
     pub log: bool,
 }
 
-/// One rule from the built-in library (`mcp-servers/policies/rules.yaml`):
-/// detection only, no flags — the library defines what to detect, policies
-/// (templates/user configs) decide what to do with it via `categories`.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LibraryRule {
-    /// Rule id, `^[A-Z][A-Z0-9_]{0,63}$`; referenced by a policy's `categories` map.
     pub id: String,
-    /// Human-readable name shown in UI and audit.
     pub display_name: String,
-    /// Regex patterns; a hit on any one counts as a hit on the rule.
     pub patterns: Vec<String>,
-    /// Named checksum validator (`pesel`/`nip`/`iban`/`luhn`).
     #[serde(default)]
     pub validator: Option<String>,
 }
@@ -101,25 +86,19 @@ struct LibraryFile {
     rules: Vec<LibraryRule>,
 }
 
-/// A rule id, in either the library or an additive `rules` list, must match
-/// `^[A-Z][A-Z0-9_]{0,63}$` (mirrors `pii-engine::policy::RULE_ID_RE`).
 static RULE_ID_RE: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9_]{0,63}$"));
-/// A keyword alias must match `^[A-Za-z][A-Za-z0-9]*$` (mirrors `pii-engine::policy::ALIAS_RE`).
 static KEYWORD_ALIAS_RE: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9]*$"));
 static TEMPLATE_ID_RE: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]{1,63}$"));
 
-/// Fetches a lazily-compiled id-shape regex, mapping a compile failure to a
-/// validation error instead of a panic (no-panic rule outside tests).
 fn id_regex(re: &'static LazyLock<Result<Regex, regex::Error>>) -> Result<&'static Regex, String> {
     (**re)
         .as_ref()
         .map_err(|e| format!("internal id pattern failed to compile: {e}"))
 }
 
-/// Validates a rule id's shape (library or additive `rules` entry): `^[A-Z][A-Z0-9_]{0,63}$`.
 fn validate_rule_id(id: &str) -> Result<(), String> {
     if !id_regex(&RULE_ID_RE)?.is_match(id) {
         return Err(format!(
@@ -162,38 +141,25 @@ pub fn rule_library() -> anyhow::Result<&'static [LibraryRule]> {
     }
 }
 
-/// A named, shippable policy preset loaded from `templates/*.yaml` (v3 schema).
-/// Unknown top-level keys are hard rejected.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PolicyTemplate {
-    /// Schema version; the resolver supports exactly 3.
-    pub version: u32,
-    /// Template id, `^[a-z][a-z0-9-]{1,63}$`; "custom" is reserved.
+    version: u32,
     pub id: String,
-    /// Human-readable template name.
     pub name: String,
-    /// Human-readable template description.
     pub description: String,
-    /// Per-library-rule-id `{tokenize, log}` overrides; a rule id absent here
-    /// is disabled by this template. Every key must be a real library rule id.
     #[serde(default)]
     pub categories: HashMap<String, RuleFlags>,
-    /// Additive custom detection rules shipped with the template.
     #[serde(default)]
     pub rules: Vec<OwnRuleV3>,
-    /// Literal keyword substitutions shipped with the template.
     #[serde(default)]
-    pub keywords: Vec<KeywordV3>,
+    keywords: Vec<KeywordV3>,
 }
 
-/// Provenance of a resolved policy.json v3 (mirrors the contract's `source` object).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolvedPiiPolicySource {
-    /// The effective policy id set (user selection ∪ MDM-forced ids).
     pub policies: Vec<String>,
-    /// The subset of `policies` forced on by MDM.
     pub forced: Vec<String>,
 }
 
@@ -300,8 +266,6 @@ fn validate_value_pattern(pattern: &str) -> Result<(), String> {
     scan_nested_quantifiers(pattern)
 }
 
-/// Validates one additive rule (template/policy `rules[]` entry): id shape and
-/// no collision with a library rule id, display name, pattern set, validator name.
 fn validate_own_rule(r: &OwnRuleV3, library_ids: &HashSet<&str>) -> Result<(), String> {
     validate_rule_id(&r.id)?;
     if library_ids.contains(r.id.as_str()) {
@@ -333,8 +297,6 @@ fn validate_own_rule(r: &OwnRuleV3, library_ids: &HashSet<&str>) -> Result<(), S
     Ok(())
 }
 
-/// Validates one keyword's own fields (length, alias shape, match != alias);
-/// cross-policy checks (uniqueness, alias/match collisions) run at merge time.
 fn validate_keyword_fields(kw: &KeywordV3) -> Result<(), String> {
     let min = crate::consts::PII_KEYWORD_MIN_CHARS;
     let max = crate::consts::PII_KEYWORD_MAX_CHARS;
@@ -367,11 +329,6 @@ fn validate_keyword_fields(kw: &KeywordV3) -> Result<(), String> {
     Ok(())
 }
 
-/// Unions keywords from every member of the effective policy set: per-field
-/// validation, count cap, identical-duplicate collapse, then the cross-policy
-/// checks from the design doc (`SPEED-311-yaml-rules-design.md` §4): the same
-/// `match` with a different `alias`/`caseSensitive` is an error, an `alias`
-/// must be unique, and an `alias` must never equal another keyword's `match`.
 fn merge_and_validate_keywords(raw: Vec<KeywordV3>) -> Result<Vec<KeywordV3>, String> {
     if raw.len() > crate::consts::PII_MAX_KEYWORDS {
         return Err(format!(
@@ -420,8 +377,6 @@ fn merge_and_validate_keywords(raw: Vec<KeywordV3>) -> Result<Vec<KeywordV3>, St
     Ok(merged)
 }
 
-/// Validates a template: version, id shape/reservation, `categories` keys are
-/// real library rule ids, additive rules and keywords are well-formed and unique.
 fn validate_template(t: &PolicyTemplate, library_ids: &HashSet<&str>) -> Result<(), String> {
     if t.version != 3 {
         return Err(format!("unsupported version {}, expected 3", t.version));
@@ -506,8 +461,6 @@ pub fn builtin_templates() -> anyhow::Result<&'static [PolicyTemplate]> {
     }
 }
 
-/// Validates a policy id: shape plus no collision with a built-in template id.
-/// Shared by save-time validation and resolve-time defense-in-depth.
 fn validate_policy_id_against_templates(
     id: &str,
     templates: &[PolicyTemplate],
@@ -525,8 +478,6 @@ fn validate_policy_id_against_templates(
     Ok(())
 }
 
-/// Save-time gate for one policy definition's own contents: `categories` keys,
-/// additive rules, and keywords, plus the list-size caps.
 fn validate_policy_definition_contents(
     def: &crate::config::PiiPolicyDefinition,
     library_ids: &HashSet<&str>,
@@ -601,8 +552,6 @@ pub fn validate_user_policy_config(cfg: &crate::config::PiiPolicyUserConfig) -> 
     Ok(())
 }
 
-/// A quantifier at `b[i]`: `(length consumed, is open-ended)`. A `{` whose
-/// body doesn't start with a digit is left as a literal (not a real quantifier).
 fn quantifier_at(b: &[u8], i: usize) -> Option<(usize, bool)> {
     match b.get(i) {
         Some(b'*') | Some(b'+') => {
@@ -638,16 +587,12 @@ fn quantifier_at(b: &[u8], i: usize) -> Option<(usize, bool)> {
     }
 }
 
-/// Records an open-ended quantifier against the innermost open group (or
-/// drops it if we are at the top level — nothing can wrap the top level).
 fn mark_unbounded(stack: &mut [bool]) {
     if let Some(last) = stack.last_mut() {
         *last = true;
     }
 }
 
-/// Parses a `{...}` body (`n`, `n,`, or `n,m`) into `(lower, upper)`; `upper` is
-/// `None` for the open-ended `n,` form. `None` overall if either number doesn't parse.
 fn parse_counted_bounds(body: &str) -> Option<(u32, Option<u32>)> {
     match body.split_once(',') {
         None => {
@@ -659,8 +604,6 @@ fn parse_counted_bounds(body: &str) -> Option<(u32, Option<u32>)> {
     }
 }
 
-/// If a counted quantifier (`{n}`/`{n,}`/`{n,m}`) starts at `b[i]`, returns its
-/// inner body (between the braces) and the byte length it spans; `None` otherwise.
 fn counted_quantifier_at(b: &[u8], i: usize) -> Option<(&str, usize)> {
     if b.get(i) != Some(&b'{') || !matches!(b.get(i + 1), Some(c) if c.is_ascii_digit()) {
         return None;
@@ -676,10 +619,6 @@ fn counted_quantifier_at(b: &[u8], i: usize) -> Option<(&str, usize)> {
     Some((body, j + 1 - i))
 }
 
-/// Save-time cap mirroring `pattern-lint.ts`'s `MAX_QUANTIFIER_COUNT`: a counted
-/// quantifier applied to a GROUP (the `){n}`/`){n,}`/`){n,m}` form) may not exceed
-/// [`PII_PATTERN_MAX_QUANTIFIER`]. Atom and char-class quantifiers are exempt (linear-time,
-/// not a ReDoS risk). Escape/char-class handling mirrors `scan_nested_quantifiers`.
 fn scan_quantifier_bounds(pattern: &str) -> Result<(), String> {
     let b = pattern.as_bytes();
     let mut i = 0usize;
@@ -725,8 +664,6 @@ fn scan_quantifier_bounds(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Scans a compiled-valid pattern for the `(a+)+`-class: a quantified group
-/// whose body already contains another open-ended quantifier, incl. `((a+)b)+`.
 fn scan_nested_quantifiers(pattern: &str) -> Result<(), String> {
     let b = pattern.as_bytes();
     let mut i = 0usize;
@@ -809,8 +746,6 @@ fn scan_nested_quantifiers(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A resolved policy-set member, borrowed from either a builtin template or a
-/// user policy definition — symmetric inputs to the union.
 struct PolicyMember<'a> {
     id: &'a str,
     categories: &'a HashMap<String, RuleFlags>,
@@ -1006,8 +941,6 @@ fn empty_policy() -> ResolvedPiiPolicy {
     }
 }
 
-/// True when MDM is implicated in a `resolve_pii_policy` failure: present AND
-/// the same user config resolves cleanly without it (mirrors telemetry's helper).
 fn pii_policy_error_implicates_mdm(
     user: Option<&crate::config::PiiPolicyUserConfig>,
     managed: Option<&crate::config::ManagedPiiPolicyConfig>,
@@ -1061,8 +994,6 @@ pub(crate) fn write_policy_config_in(
     Ok(())
 }
 
-/// sha256 of the rendered `policy.json` and `access.json`; digest change forces mcp-hub recreate
-/// (mirrors `compose/proxy.rs::proxy_state_digest_in`).
 pub(crate) fn policy_state_digest_in(data_dir: &Path, project: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -2103,7 +2034,6 @@ keywords: []
         );
     }
 
-    /// Snapshot: written JSON matches the pinned v3 contract shape.
     #[test]
     fn write_policy_config_matches_pinned_contract_shape() {
         let tmp = tempfile::tempdir().unwrap();

@@ -4,8 +4,6 @@ use crate::transcription::model_catalog::{
     ModelRole, Quantization, WhisperModelInfo, WHISPER_MODELS,
 };
 
-/// The GPU backend whisper.cpp was compiled against, or `None` for a CPU-only build: Metal on
-/// macOS, Vulkan on Windows (ADR-085). CUDA stays deferred (ADR-056). CPU is always compiled in.
 fn compiled_gpu_backend() -> Option<&'static str> {
     #[cfg(all(feature = "audio-transcription", target_os = "macos"))]
     {
@@ -67,8 +65,6 @@ pub fn accel_label() -> String {
     }
 }
 
-/// Ceiling on whisper decode threads. Scaling flattens well before this on laptop CPUs, and
-/// Speedwave also runs a VM full of containers that must not be starved of cores.
 const MAX_DECODE_THREADS: usize = 8;
 
 /// Threads to give whisper.cpp. It is matmul- and bandwidth-bound, so SMT siblings add no
@@ -77,8 +73,6 @@ pub fn decode_threads() -> i32 {
     num_cpus::get_physical().clamp(1, MAX_DECODE_THREADS) as i32
 }
 
-/// The full-precision catalogue entry for `role`, falling back to the first entry so a catalogue
-/// edit can never leave the pipeline without a model.
 fn full_model_with_role(role: ModelRole) -> &'static WhisperModelInfo {
     WHISPER_MODELS
         .iter()
@@ -86,8 +80,6 @@ fn full_model_with_role(role: ModelRole) -> &'static WhisperModelInfo {
         .unwrap_or(&WHISPER_MODELS[0])
 }
 
-/// The live-pass model for a host GPU `class`: `large-v3-turbo` where a discrete GPU carries
-/// it, `small` everywhere else (an iGPU cannot hold the GPU-tier model at live cadence).
 pub(super) fn live_model_for_class(class: GpuClass) -> &'static WhisperModelInfo {
     full_model_with_role(match class {
         GpuClass::Discrete => ModelRole::GpuLive,
@@ -95,8 +87,6 @@ pub(super) fn live_model_for_class(class: GpuClass) -> &'static WhisperModelInfo
     })
 }
 
-/// The finalize-pass model for `class`: `large-v3` on a discrete GPU, else the turbo variant —
-/// the largest that still finishes a long meeting (4 decoder layers against 32).
 pub(super) fn finalize_model_for_class(class: GpuClass) -> &'static WhisperModelInfo {
     full_model_with_role(match class {
         GpuClass::Discrete => ModelRole::Finalize,

@@ -14,20 +14,14 @@ use super::mix::{
     poll_paired_chunk, MixBuffer, MixSource, SingleStreamWatchdog, CHUNK_SAMPLES, KEEPALIVE_AFTER,
 };
 
-/// Channel depth for chunks in flight from the capture thread to the consumer — a few seconds of
-/// audio, enough to absorb a slow consumer without unbounded growth (a full channel drops chunks).
 const CHANNEL_DEPTH: usize = 32;
 
-/// Which default render endpoint a loopback thread captures. Teams/Slack play
-/// call audio to the Communications-role endpoint, often a different device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoopbackRole {
     Console,
     Communications,
 }
 
-/// Counts chunks a full consumer channel forced the capture thread to drop, and latches the
-/// one-shot report — a silent hole in a recording is worse than a banner. Shared via `Arc`.
 #[derive(Clone, Default)]
 struct DropCounter(Arc<DropState>);
 
@@ -58,7 +52,6 @@ impl DropCounter {
         self.0.count.load(Ordering::Relaxed)
     }
 
-    /// One-shot `AudioDropped` transition once any chunk has been lost.
     fn take_health(&self) -> Option<CaptureHealth> {
         let n = self.count();
         if n == 0 || self.0.reported.swap(true, Ordering::Relaxed) {
@@ -230,8 +223,6 @@ impl AudioCapture for WasapiAudioCapture {
     }
 }
 
-/// Builds the cpal input stream for the given sample format, wiring its data callback to
-/// down-mix → resample → deliver chunks to `sink`. The flag is raised by any cpal stream error.
 fn build_stream(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -273,8 +264,6 @@ fn build_stream(
     Ok((stream, failed))
 }
 
-/// Opens a cpal capture stream on a microphone `device`, resampling to 16 kHz mono into `sink`.
-/// Returns the running `Stream` (dropping it stops capture) and its device-error flag.
 fn open_capture_stream(
     device: &cpal::Device,
     sink: ResamplerSink,
@@ -294,7 +283,6 @@ fn open_capture_stream(
     Ok((stream, failed))
 }
 
-/// Resolves a mic device name (`None` = default input) to a cpal input device.
 fn resolve_mic(host: &cpal::Host, device: &Option<String>) -> Result<cpal::Device, CaptureError> {
     match device {
         None => host
@@ -308,14 +296,10 @@ fn resolve_mic(host: &cpal::Host, device: &Option<String>) -> Result<cpal::Devic
     }
 }
 
-/// The human-readable name of a cpal device, or `None` if it can't be read. Wraps the
-/// (non-deprecated) `description()` API so enumerate/resolve use one consistent naming source.
 fn device_name(dev: &cpal::Device) -> Option<String> {
     dev.description().ok().map(|d| d.name().to_string())
 }
 
-/// Handle to a running wasapi capture thread. Dropping it signals the stop flag and joins the
-/// thread; `failed` is set by the thread if it dies on a device-read error (vs. a clean stop).
 struct WasapiCaptureHandle {
     stop: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
@@ -323,7 +307,6 @@ struct WasapiCaptureHandle {
 }
 
 impl WasapiCaptureHandle {
-    /// `true` if the capture thread aborted on an error rather than a clean stop.
     fn aborted(&self) -> bool {
         self.failed.load(Ordering::SeqCst)
     }
@@ -338,8 +321,6 @@ impl Drop for WasapiCaptureHandle {
     }
 }
 
-/// Spawns the wasapi system-loopback capture thread, delivering 16 kHz mono chunks into `sink`
-/// until `stop`; `epoch` anchors the resampler (share one `Instant` across paired threads).
 fn spawn_wasapi_loopback(
     role: LoopbackRole,
     sink: ResamplerSink,
@@ -377,8 +358,6 @@ fn spawn_wasapi_loopback(
     }
 }
 
-/// The wasapi capture thread body: init COM, open the loopback capture client, signal readiness,
-/// then pump frames → `Resampler` → `sink` until `stop`. `epoch` anchors the resampler.
 #[cfg(windows)]
 fn run_wasapi_loopback(
     role: LoopbackRole,
@@ -521,8 +500,6 @@ fn run_wasapi_loopback(
     wasapi::deinitialize();
 }
 
-/// Decodes a raw interleaved WASAPI byte buffer into `f32` samples. Handles 32-bit float and
-/// 16/32-bit int; pure byte math, so it's unit-tested on any host.
 fn decode_pcm_to_f32(raw: &[u8], bytes_per_sample: usize, is_float: bool) -> Vec<f32> {
     if bytes_per_sample == 0 {
         return Vec::new();
@@ -545,8 +522,6 @@ fn decode_pcm_to_f32(raw: &[u8], bytes_per_sample: usize, is_float: bool) -> Vec
     out
 }
 
-/// On non-Windows targets the wasapi thread body is never reached (the module is
-/// `#[cfg(windows)]` in production), but the cross-target test build needs the symbol to resolve.
 #[cfg(not(windows))]
 fn run_wasapi_loopback(
     _role: LoopbackRole,
@@ -559,27 +534,18 @@ fn run_wasapi_loopback(
     let _ = ready.send(Err("wasapi loopback is Windows-only".to_string()));
 }
 
-/// Where a resampler delivers its 16 kHz mono output: a channel to a single-stream consumer, or
-/// a shared `MixBuffer` (mixed capture — two streams push as `source`, the buffer sums them).
 enum ResamplerSink {
-    /// Single-stream: push `AudioChunk`s, counting the ones a full channel forced us to drop.
     Channel {
-        /// The consumer channel.
         tx: SyncSender<AudioChunk>,
-        /// Shared with the owning stream, which turns a loss into a one-shot warning.
         dropped: DropCounter,
     },
-    /// Mixed: push into the shared buffer tagged with which stream this is.
     Mixed {
-        /// The buffer both streams write into.
         buf: Arc<Mutex<MixBuffer>>,
-        /// Which side these samples are.
         source: MixSource,
     },
 }
 
 impl ResamplerSink {
-    /// Delivers one completed chunk: `samples` start at `offset_ns` from start.
     fn deliver(&self, samples: Vec<f32>, offset_ns: u64) {
         match self {
             ResamplerSink::Channel { tx, dropped } => {
@@ -603,32 +569,20 @@ impl ResamplerSink {
     }
 }
 
-/// Down-mixes interleaved multi-channel f32 to mono and linear-resamples to 16 kHz, emitting
-/// ~`CHUNK_SAMPLES`-sized chunks to its `ResamplerSink`.
 struct Resampler {
-    /// Source sample rate (e.g. 48000).
     src_rate: u32,
-    /// Source channel count (interleaved).
     channels: usize,
-    /// Fractional position into the (virtual) mono source stream.
     pos: f64,
-    /// Last mono sample carried over between callbacks (for interpolation across the boundary).
     last: f32,
-    /// Accumulating output chunk; flushed at `CHUNK_SAMPLES`.
     out: Vec<f32>,
-    /// Total output samples emitted so far — used to stamp the chunk offset.
     emitted: u64,
-    /// Wall-clock epoch for gappy sources (idle loopback delivers nothing).
     anchor: Option<std::time::Instant>,
-    /// Offset (ns) added on top of the stream position when anchored.
     base_ns: u64,
 }
 
-/// A chunk landing this far before "now" means the source was idle — re-anchor.
 const REANCHOR_GAP_NS: u64 = 1_000_000_000;
 
 impl Resampler {
-    /// Creates a resampler from `src_rate`/`channels` to 16 kHz mono.
     fn new(src_rate: u32, channels: usize) -> Self {
         Self {
             src_rate: src_rate.max(1),
@@ -642,14 +596,11 @@ impl Resampler {
         }
     }
 
-    /// Anchors to a caller-supplied epoch. Multiple resamplers sharing one `epoch` (e.g. the
-    /// Console and Communications loopback threads) stay coherent when they re-anchor.
     fn anchored_at(mut self, epoch: std::time::Instant) -> Self {
         self.anchor = Some(epoch);
         self
     }
 
-    /// Feeds one interleaved callback buffer; pushes any completed chunks.
     fn feed(&mut self, interleaved: &[f32], sink: &ResamplerSink) {
         if interleaved.is_empty() {
             return;
@@ -699,7 +650,6 @@ impl Resampler {
         self.last = mono(interleaved, channels, nmono - 1);
     }
 
-    /// Hands the accumulated chunk to the sink (best-effort; `ResamplerSink` never blocks cpal).
     fn flush(&mut self, sink: &ResamplerSink) {
         if self.out.is_empty() {
             return;
@@ -722,18 +672,11 @@ impl Resampler {
     }
 }
 
-/// `AudioStream` reading chunks the cpal callback pushes through the channel; dropping it
-/// drops the cpal `Stream`(s), which stops capture.
 struct CpalAudioStream {
-    /// Held to keep the stream(s) alive (one for system or mic capture).
     _streams: Vec<cpal::Stream>,
     rx: Receiver<AudioChunk>,
-    /// Chunks a full channel forced the callback to drop (carries the one-shot report latch).
     dropped: DropCounter,
-    /// Raised by any cpal stream error, recoverable xruns included — so it only decides *why*
-    /// `rx` disconnected, never whether a still-delivering stream is healthy.
     failed: Arc<AtomicBool>,
-    /// Liveness deadline running from stream open, so a mic that never delivers gives up too.
     watchdog: SingleStreamWatchdog,
 }
 
@@ -760,16 +703,11 @@ impl AudioStream for CpalAudioStream {
     }
 }
 
-/// `AudioStream` for a system-audio capture: the wasapi capture thread pushes chunks through
-/// the channel; the held `WasapiCaptureHandle` stops + joins the thread on drop.
 struct WasapiLoopbackStream {
     rx: Receiver<AudioChunk>,
-    /// Held to keep the capture thread alive; its `Drop` winds the thread down.
     _handle: WasapiCaptureHandle,
-    /// Flags a capture that has been digital silence since start.
     zero: ZeroStreakDetector,
     health: Vec<CaptureHealth>,
-    /// Chunks a full channel forced the capture thread to drop (carries the report latch).
     dropped: DropCounter,
 }
 
@@ -797,28 +735,19 @@ impl AudioStream for WasapiLoopbackStream {
     }
 }
 
-/// `AudioStream` for a mixed capture: the wasapi system-loopback thread + a cpal mic stream
-/// feed one shared `MixBuffer` polled by `next_chunk`; dropping it stops both.
 struct MixedWasapiAudioStream {
-    /// The buffer both sides push into; `next_chunk` pops from it.
     buf: Arc<Mutex<MixBuffer>>,
-    /// Held to keep the wasapi capture thread alive; its `Drop` stops + joins.
     handle: Option<WasapiCaptureHandle>,
-    /// Communications-endpoint capture, when it's a distinct device.
     comms_handle: Option<WasapiCaptureHandle>,
-    /// One-shot latch for a comms-thread abort warning.
     comms_abort_reported: bool,
-    /// Held to keep the cpal mic stream alive.
     _mic: cpal::Stream,
 }
 
 impl MixedWasapiAudioStream {
-    /// `true` if the console wasapi thread aborted on a device-read error.
     fn aborted(&self) -> bool {
         self.handle.as_ref().is_some_and(|h| h.aborted())
     }
 
-    /// The error surfaced when the wasapi thread aborted mid-recording.
     fn abort_err() -> CaptureError {
         CaptureError::Failed("wasapi capture stopped on a device-read error".to_string())
     }
@@ -907,7 +836,6 @@ mod tests {
 
     use super::super::mix::SINGLE_STREAM_GIVE_UP;
 
-    /// A mic stream with nothing queued, its liveness deadline wound back by `age`.
     fn idle_mic_stream(age: Duration, failed: bool) -> (SyncSender<AudioChunk>, CpalAudioStream) {
         let (tx, rx) = std::sync::mpsc::sync_channel::<AudioChunk>(CHANNEL_DEPTH);
         let mut watchdog = SingleStreamWatchdog::new();
@@ -974,7 +902,6 @@ mod tests {
         assert!(next.samples.is_empty(), "the deadline must have restarted");
     }
 
-    /// Drains a channel sink into a flat sample vector.
     fn drain(rx: Receiver<AudioChunk>) -> Vec<f32> {
         let mut got = Vec::new();
         while let Ok(c) = rx.recv() {

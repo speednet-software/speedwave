@@ -29,8 +29,6 @@ pub fn any_cli_session_active(data_dir: &Path) -> bool {
     probe_says_active(file.try_lock())
 }
 
-/// Maps the exclusive-probe outcome (`Ok` = no shared holders). Inconclusive
-/// fails toward active: a skipped VM stop is recoverable, a killed session is not.
 fn probe_says_active(probe: Result<(), std::fs::TryLockError>) -> bool {
     match probe {
         Ok(()) => false,

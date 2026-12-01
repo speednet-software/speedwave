@@ -62,7 +62,6 @@ pub fn truncate_if_oversized(path: &Path, max_bytes: u64) {
 mod tests {
     use super::*;
 
-    /// Split a written log line into `(timestamp, rest)` at the first space.
     fn split_line(content: &str) -> (&str, &str) {
         let first = content.lines().next().expect("at least one line");
         let space = first

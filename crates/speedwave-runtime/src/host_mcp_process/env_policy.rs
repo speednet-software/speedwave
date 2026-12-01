@@ -59,7 +59,7 @@ pub(crate) mod test_support {
     use std::collections::HashMap;
 
     pub(crate) struct FakeEnv {
-        pub vars: HashMap<String, String>,
+        vars: HashMap<String, String>,
     }
 
     impl FakeEnv {

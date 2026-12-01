@@ -1,13 +1,9 @@
 use std::fmt;
 
-/// Compile-time enumeration of OS prerequisite rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrereqRule {
-    /// Windows: `wsl.exe` is missing or failed outright — installing WSL2 can fix it.
     NotAvailable,
-    /// Windows: `wsl.exe` answered but reports WSL2 cannot start — installing again cannot fix it.
     CannotStart,
-    /// Windows: `wsl.exe --status` ran but did not answer — WSL is wedged, not missing.
     Unresponsive,
 }
 
@@ -82,15 +78,11 @@ fn wsl_status_reports_failure(body: &str) -> bool {
 #[cfg(any(target_os = "windows", test))]
 const PENDING_TRANSACTION_FILE: &str = "pending.xml";
 
-/// Windows servicing-store state, which decides whether enabling a feature can work at all.
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServicingState {
-    /// Nothing outstanding — a feature install can proceed.
     Clean,
-    /// A restart is queued; it will apply the staged change.
     RebootPending,
-    /// A transaction never completed; restarting does not clear it and installs cannot land.
     TransactionStuck,
 }
 
@@ -249,8 +241,6 @@ pub fn check_os_warnings() -> Vec<String> {
     warnings
 }
 
-/// Warns when the Windows build is older than 22H2 (build 22621), where
-/// `.wslconfig` `networkingMode=mirrored` is silently ignored.
 #[cfg(target_os = "windows")]
 fn check_wsl_mirrored_mode_supported() -> Vec<String> {
     let build = match windows_build_number() {
@@ -303,8 +293,6 @@ fn check_low_memory_with(host_ram_gib: u32) -> Vec<String> {
     }
 }
 
-/// Parses JSON from `Get-CimInstance Win32_ComputerSystem` and extracts `Model`/`Manufacturer`.
-/// Returns `None` for malformed, missing, or non-string fields.
 #[cfg(any(target_os = "windows", test))]
 fn parse_vm_info(json: &str) -> Option<(String, String)> {
     let val: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -316,8 +304,6 @@ fn parse_vm_info(json: &str) -> Option<(String, String)> {
     Some((model, manufacturer))
 }
 
-/// Returns `true` if the WMI Model/Manufacturer strings indicate a virtual machine.
-/// Case-insensitive matching against VMware/VirtualBox/Hyper-V/QEMU markers.
 #[cfg(any(target_os = "windows", test))]
 fn is_virtual_machine(model: &str, manufacturer: &str) -> bool {
     let model_lower = model.to_ascii_lowercase();

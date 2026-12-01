@@ -37,10 +37,6 @@ fn manifest_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The bare-`data_dir()` resolutions forbidden inside test regions, ordered
-/// longest-first so a qualified form is reported once, not as a substring.
-/// Beyond the literal calls, this lists every bare production wrapper that
-/// resolves `data_dir()` transitively — tests must use its `_in` twin.
 const PATTERNS: &[&str] = &[
     "speedwave_runtime::api::consts::data_dir()",
     "crate::consts::data_dir()",
@@ -62,8 +58,6 @@ const PATTERNS: &[&str] = &[
     "token_dir(",
 ];
 
-/// True when `#[cfg(test)]` / `#[cfg(any(test...` guards a test *module*
-/// (the next item is `mod`), not a test-only production helper (`fn`/`pub fn`).
 fn cfg_test_guards_a_module(lines: &[&str], cfg_idx: usize) -> bool {
     for l in lines.iter().skip(cfg_idx + 1) {
         let l = l.trim_start();
@@ -95,14 +89,10 @@ fn is_in_test_module(lines: &[&str], idx: usize) -> bool {
     false
 }
 
-/// A file under a `tests/` directory is a cargo integration-test binary: the
-/// whole file is test code, so every line is treated as a test region.
 fn is_integration_test_file(rel_str: &str) -> bool {
     rel_str.contains("/tests/")
 }
 
-/// True when byte `pos` sits inside a `"..."` literal — structural tests assert
-/// on source-as-string (`source.contains("save_user_config(")`) and must not flag.
 fn in_string_literal(line: &str, pos: usize) -> bool {
     let mut in_str = false;
     let mut escaped = false;
@@ -123,8 +113,6 @@ fn in_string_literal(line: &str, pos: usize) -> bool {
     in_str
 }
 
-/// True when `pat` occurs as a real call: word boundary before it (`token_dir(`
-/// must not match `removes_empty_token_dir()` or an `_in(` twin), outside strings.
 fn matches_bare_call(line: &str, pat: &str) -> bool {
     let mut start = 0;
     while let Some(pos) = line[start..].find(pat) {
@@ -146,8 +134,6 @@ fn has_allow_marker(line: &str, prev: Option<&&str>) -> bool {
     line.contains("// SSOT-allow:") || prev.is_some_and(|p| p.contains("// SSOT-allow:"))
 }
 
-/// Integration-test binaries that legitimately set `SPEEDWAVE_DATA_DIR` to a tempdir, plus this
-/// detector's own self-exclusion (`consts::data_dir()` appears in `PATTERNS` as data, not a call).
 const ALLOWLISTED_FILES: &[&str] = &[
     "crates/speedwave-runtime/tests/apply_transaction_behaviour.rs",
     "crates/speedwave-runtime/tests/data_dir_integration.rs",

@@ -63,8 +63,6 @@ pub fn read_project_key_in(data_dir: &Path, project: &str) -> anyhow::Result<[u8
     })
 }
 
-/// Decodes exactly 32 bytes from a lowercase-or-uppercase hex string; never
-/// echoes the input in an error (only its length).
 fn decode_hex_key(hex: &str) -> Result<[u8; 32], String> {
     if hex.len() != 64 {
         return Err(format!("expected 64 hex characters, found {}", hex.len()));

@@ -6,7 +6,6 @@ pub fn ensure_data_dir_permissions(project: &str) -> anyhow::Result<()> {
     ensure_data_dir_permissions_in(consts::data_dir(), project)
 }
 
-/// Testable version accepting an explicit data directory.
 #[cfg(unix)]
 pub(crate) fn ensure_data_dir_permissions_in(
     data_dir: &std::path::Path,
@@ -83,7 +82,6 @@ pub(crate) fn ensure_data_dir_permissions_in(
     Ok(())
 }
 
-/// No-op on non-Unix platforms.
 #[cfg(not(unix))]
 pub(crate) fn ensure_data_dir_permissions_in(
     _data_dir: &std::path::Path,
@@ -93,8 +91,6 @@ pub(crate) fn ensure_data_dir_permissions_in(
     Ok(())
 }
 
-/// Enumerates security-sensitive paths under `data_dir`: `dirs` must be `0o700`, `files` must be `0o600`.
-/// Used by both the autofix path and `SecurityCheck::check_file_security_with_uid()`.
 #[cfg(unix)]
 pub(crate) fn collect_security_paths(
     data_dir: &std::path::Path,
@@ -211,7 +207,6 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
-    /// Creates a fully populated data dir tree for testing.
     fn create_test_tree(data_dir: &std::path::Path, correct_perms: bool) {
         let dir_mode = if correct_perms { 0o700 } else { 0o755 };
         let file_mode = if correct_perms { 0o600 } else { 0o644 };

@@ -435,15 +435,11 @@ pub struct IntegrationConfig {
     pub access: AccessMode,
 }
 
-/// Enable toggle and repository allowlist of a git forge integration (GitHub, GitLab).
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct GitForgeIntegrationConfig {
-    /// Whether the integration is enabled (`None` = inherit default).
-    pub enabled: Option<bool>,
-    /// Access mode of the integration.
+    pub(crate) enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "AccessMode::is_full")]
-    pub access: AccessMode,
-    /// Repositories the git transport may reach (`owner/repo`, `owner/*`), approved in Desktop.
+    pub(crate) access: AccessMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
 }
@@ -759,10 +755,8 @@ impl ResolvedIntegrationsConfig {
 
 #[derive(Serialize, Deserialize, Default, Debug)]
 struct ProjectRepoConfig {
-    /// Claude overrides (repo may set `model` only; rest stripped on merge).
-    pub claude: Option<ClaudeOverrides>,
-    /// Integration toggles requested by the repo.
-    pub integrations: Option<IntegrationsConfig>,
+    claude: Option<ClaudeOverrides>,
+    integrations: Option<IntegrationsConfig>,
 }
 
 /// One registered project in the user's `~/.speedwave/config.json`.
@@ -800,20 +794,15 @@ pub struct SelectedIde {
     pub port: u16,
 }
 
-/// UI preferences. Top-level user-only: a checked-in repo `.speedwave.json`
-/// is not allowed to set them.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(from = "UiPrefsWire")]
 pub struct UiPrefsConfig {
-    /// Feature flags by key; an unset flag is off.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub features: Option<crate::feature_flags::FeatureFlagsConfig>,
-    /// Native OS notifications for chat-session events (SPEED-522).
+    features: Option<crate::feature_flags::FeatureFlagsConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub notifications: Option<NotificationPrefsConfig>,
-    /// Keep the computer out of idle sleep while work runs (SPEED-917). Default = on.
+    notifications: Option<NotificationPrefsConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub keep_awake: Option<bool>,
+    keep_awake: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -838,17 +827,12 @@ impl From<UiPrefsWire> for UiPrefsConfig {
     }
 }
 
-/// Stored notification switches; an unset switch resolves to on.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 pub struct NotificationPrefsConfig {
-    /// Master switch for every notification.
-    pub enabled: Option<bool>,
-    /// A session finished its turn.
-    pub turn_finished: Option<bool>,
-    /// A session waits for the user's answer.
-    pub awaiting_input: Option<bool>,
-    /// A session stopped with an error.
-    pub session_error: Option<bool>,
+    enabled: Option<bool>,
+    turn_finished: Option<bool>,
+    awaiting_input: Option<bool>,
+    session_error: Option<bool>,
 }
 
 /// Resolved notification switches.
@@ -1698,13 +1682,10 @@ impl SpeedwaveUserConfig {
     }
 }
 
-/// Repository allowlists of the git forge integrations, as stored in the user config.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GitRepositoryLists {
-    /// GitHub entries (`owner/repo`, `owner/*`).
-    pub github: Vec<String>,
-    /// GitLab entries (`group/sub/repo`, `group/*`).
-    pub gitlab: Vec<String>,
+    pub(crate) github: Vec<String>,
+    pub(crate) gitlab: Vec<String>,
 }
 
 impl GitRepositoryLists {

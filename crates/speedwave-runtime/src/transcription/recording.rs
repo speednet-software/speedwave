@@ -18,16 +18,12 @@ struct ReadablePart<'a> {
     end: Duration,
 }
 
-/// Clip error.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ClipError {
-    /// The audio is missing.
     #[error("{RECORDING_UNAVAILABLE}")]
     Unavailable,
-    /// The span is invalid.
     #[error("invalid span: {0}")]
     InvalidSpan(String),
-    /// Reading failed.
     #[error("could not read the recording: {0}")]
     Read(String),
 }

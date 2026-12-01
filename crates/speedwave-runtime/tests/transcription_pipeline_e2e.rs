@@ -20,8 +20,6 @@ fn env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
 }
 
-/// Writes a synthetic 16 kHz mono WAV (a quiet tone) — exercises the pipeline
-/// plumbing when no real-speech clip is provided.
 fn synth_wav(dir: &std::path::Path, secs: f32) -> PathBuf {
     let path = dir.join("synth.wav");
     let mut w = hound::WavWriter::create(

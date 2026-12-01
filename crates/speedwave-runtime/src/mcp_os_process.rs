@@ -6,7 +6,6 @@ use crate::consts;
 use crate::host_mcp_process::lock::{self, LockService};
 use crate::host_mcp_process::{HostMcpProcess, LivenessProbe, SpawnContext, WorkerSpec};
 
-/// `WorkerSpec` for the mcp-os singleton.
 #[derive(Clone, Copy, Debug)]
 pub struct McpOsSpec;
 
@@ -24,8 +23,6 @@ impl WorkerSpec for McpOsSpec {
         cmd.env("PORT", "0")
             .env("MCP_OS_AUTH_TOKEN", ctx.auth_token);
     }
-    /// Write the standalone token mount file *before* the generic spawn
-    /// writes `lock.json` (crash-safety order).
     fn pre_spawn(&self, ctx: &SpawnContext) -> anyhow::Result<()> {
         let token_mount_path = ctx.data_dir.join(consts::MCP_OS_AUTH_TOKEN_FILE);
         speedwave_fs::write_restricted_file(&token_mount_path, ctx.auth_token)
@@ -33,15 +30,11 @@ impl WorkerSpec for McpOsSpec {
     fn probe(&self) -> LivenessProbe {
         LivenessProbe::Custom(is_mcp_os_alive_static)
     }
-    /// Standalone token mount file written by [`McpOsSpec::pre_spawn`] — must be removed on Drop
-    /// alongside `lock.json` so the hub does not see a stale token.
     fn extra_cleanup_files(&self, ctx: &SpawnContext) -> Vec<PathBuf> {
         vec![ctx.data_dir.join(consts::MCP_OS_AUTH_TOKEN_FILE)]
     }
 }
 
-/// Static probe wrapper for [`LivenessProbe::Custom`]; the `fn` pointer
-/// cannot capture `data_dir`, so it reads `consts::data_dir()` directly.
 fn is_mcp_os_alive_static(_state_dir: &Path) -> bool {
     is_mcp_os_alive()
 }
@@ -56,8 +49,6 @@ impl McpOsProcess {
         Self::spawn_with_data_dir(script_path, consts::data_dir())
     }
 
-    /// Test-only entry point; lets tests redirect lock + audit log to
-    /// a temp directory without poking the global `data_dir()` OnceLock.
     pub(crate) fn spawn_with_data_dir(script_path: &str, data_dir: &Path) -> anyhow::Result<Self> {
         HostMcpProcess::spawn_with_spec(
             McpOsSpec,
@@ -238,8 +229,6 @@ mod tests {
         drop(listener);
     }
 
-    /// Regression: `respawn` must not let the dropped old instance delete
-    /// the replacement's freshly-written token mount.
     #[cfg(unix)]
     #[test]
     #[serial_test::parallel(host_addressing)]

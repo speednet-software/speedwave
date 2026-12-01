@@ -25,8 +25,6 @@ const REAP_EXIT_WAIT_TENTHS: u32 = 30;
 
 const REAP_KILL_WAIT_TENTHS: u32 = 10;
 
-/// Transport time one reap exec may spend outside the script's own waits: one stalled `sudo`
-/// of the Lima guest plus the exec's usual round trips.
 const REAP_TRANSPORT_MARGIN: Duration = Duration::from_secs(20);
 
 const REAP_DEADLINE: Duration =

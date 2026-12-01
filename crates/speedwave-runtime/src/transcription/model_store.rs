@@ -10,16 +10,10 @@ use crate::transcription::model_catalog::{
     VAD_MODEL,
 };
 
-/// Max time to establish the connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Whole-request backstop. 8 h keeps a ~100 KB/s link viable for a 2.9 GiB
-/// model (1 h aborted those); dead links are caught earlier by TCP keepalive.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(8 * 60 * 60);
-/// Keepalive probe interval — detects a dead peer without capping transfer time.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(60);
 
-/// Read-buffer size for the streaming download (also the granularity at which
-/// progress is reported).
 const READ_CHUNK: usize = 256 * 1024;
 
 /// Errors the model store can produce.
@@ -102,14 +96,10 @@ pub struct ModelStatusEntry {
 
 pub(crate) fn no_progress(_p: DownloadProgress) {}
 
-/// Accepted on-disk size window for a verified model of estimated size
-/// `approx_bytes`: rejects truncated/oversized leftovers, tolerates drift.
 fn size_window(approx_bytes: u64) -> (u64, u64) {
     (approx_bytes / 10 * 9, download_cap(approx_bytes))
 }
 
-/// Per-download byte cap: the estimate plus 5% headroom (guards a wildly-wrong
-/// `Content-Length` from writing gigabytes; the file itself is a fixed size).
 fn download_cap(approx_bytes: u64) -> u64 {
     approx_bytes + approx_bytes / 20 + 1024
 }
@@ -138,13 +128,10 @@ impl ModelStore {
         self.root.join("whisper")
     }
 
-    /// Local path a Whisper model lives at once downloaded (`<root>/whisper/<file>`).
     fn whisper_path(&self, info: &WhisperModelInfo) -> PathBuf {
         self.whisper_dir().join(info.file)
     }
 
-    /// `true` if the file size is within the [`size_window`] of the catalogue
-    /// estimate (SHA-verified before rename put it there).
     fn whisper_is_present(&self, info: &WhisperModelInfo) -> bool {
         file_in_size_window(&self.whisper_path(info), info.approx_bytes)
     }
@@ -220,8 +207,6 @@ impl ModelStore {
         Ok(())
     }
 
-    /// Downloads `url` to `dest`, verifies SHA256 against `expected_sha256`, enforces `cap`,
-    /// restricts perms. Shared body of `ensure_model` / test seam.
     fn download_to(
         &self,
         url: &str,
@@ -349,8 +334,6 @@ fn file_in_size_window(path: &Path, approx_bytes: u64) -> bool {
     }
 }
 
-/// Model-download client: connect timeout + a generous whole-request backstop
-/// and redirects only to allowlisted hosts that pass the shared SSRF validator.
 fn build_client() -> Result<reqwest::blocking::Client, ModelStoreError> {
     reqwest::blocking::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -374,8 +357,6 @@ fn build_client() -> Result<reqwest::blocking::Client, ModelStoreError> {
         .map_err(|e| ModelStoreError::Http(format!("failed to build HTTP client: {e}")))
 }
 
-/// `true` if `url`'s host is an exact match for, or a subdomain of, an entry in
-/// `consts::TRANSCRIPTION_MODEL_ALLOWED_REDIRECT_HOSTS`.
 fn host_on_allowlist(url: &reqwest::Url) -> bool {
     match url.host_str() {
         Some(h) => consts::TRANSCRIPTION_MODEL_ALLOWED_REDIRECT_HOSTS
@@ -385,8 +366,6 @@ fn host_on_allowlist(url: &reqwest::Url) -> bool {
     }
 }
 
-/// Streams `url` into a temp, verifies SHA256 against `expected_sha256`, then atomically
-/// renames into `dest` — an unverified file is never visible at the public path.
 fn download_verified(
     url: &str,
     dest: &Path,
@@ -421,8 +400,6 @@ fn download_verified(
     Ok(())
 }
 
-/// The shared streaming-download-with-hash core. Writes to `path`, returns the
-/// hex SHA256. On error removes `path`.
 fn stream_to_path(
     url: &str,
     path: &Path,
@@ -505,8 +482,6 @@ fn stream_to_path(
     Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
 }
 
-/// Maps a `reqwest::Error` to our error type, surfacing a redirect-policy rejection specially
-/// (`is_redirect()`, message buried in `source()`) so the UI can say "the model URL changed".
 fn classify_reqwest_err(e: &reqwest::Error) -> ModelStoreError {
     if e.is_redirect() {
         let mut src: Option<&dyn std::error::Error> = Some(e);
@@ -530,7 +505,6 @@ fn classify_reqwest_err(e: &reqwest::Error) -> ModelStoreError {
     }
 }
 
-/// Recursively sums file sizes under `dir`. Returns 0 if `dir` doesn't exist.
 fn dir_size(dir: &Path) -> u64 {
     let mut total = 0u64;
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -547,14 +521,12 @@ fn dir_size(dir: &Path) -> u64 {
     total
 }
 
-/// Best-effort owner-only dir perms (Unix `chmod 0o700` / Windows DACL); logs, doesn't fail.
 fn restrict_dir_perms(dir: &Path) {
     if let Err(e) = speedwave_fs::set_owner_only_dir(dir) {
         log::warn!(target: "transcription::models", "failed to restrict perms on {}: {e}", dir.display());
     }
 }
 
-/// Best-effort owner-only file perms (Unix `chmod 0o600` / Windows DACL); logs, doesn't fail.
 fn restrict_file_perms(file: &Path) {
     if let Err(e) = speedwave_fs::set_owner_only(file) {
         log::warn!(target: "transcription::models", "failed to restrict perms on {}: {e}", file.display());
@@ -566,8 +538,6 @@ fn restrict_file_perms(file: &Path) {
 mod tests {
     use super::*;
 
-    /// Spins up a `mockito` server serving `body` at `/model.bin`, returns
-    /// `(server, url)`. `mockito` is local — no real network in unit tests.
     fn serve_bytes(body: &[u8]) -> (mockito::ServerGuard, String) {
         let mut server = mockito::Server::new();
         let url = format!("{}/model.bin", server.url());
@@ -666,7 +636,6 @@ mod tests {
         assert!(no_part_files(dir.path()), "temp gone after rename");
     }
 
-    /// `true` when `dir` holds no leftover `.part` temp files.
     fn no_part_files(dir: &Path) -> bool {
         std::fs::read_dir(dir)
             .unwrap()
@@ -913,8 +882,6 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// Regression: a complete file whose size drifts from the catalogue estimate is still
-    /// "present" (large-v3 was falsely "not downloaded" under the old 64-byte tolerance).
     #[test]
     fn present_check_tolerates_size_drift_but_rejects_truncation() {
         let dir = tempfile::tempdir().unwrap();

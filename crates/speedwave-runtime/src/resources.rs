@@ -10,18 +10,12 @@ const CLAUDE_PER_EXTRA_TAB_GIB: u32 = 3;
 
 const CLAUDE_VM_HEADROOM_GIB: u32 = 2;
 
-/// Resource limits for one container. Sizes in MiB, except `cpus` (fractional
-/// cores); `shm_mib` is `None` unless above the 64 MiB default.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ContainerResources {
-    /// Hard memory cap, MiB.
-    pub mem_mib: u32,
-    /// CPU cap in fractional cores.
-    pub cpus: f32,
-    /// tmpfs `/tmp` size, MiB.
-    pub tmpfs_mib: u32,
-    /// Shared-memory size, MiB; `None` keeps the 64 MiB default.
-    pub shm_mib: Option<u32>,
+pub(crate) struct ContainerResources {
+    pub(crate) mem_mib: u32,
+    pub(crate) cpus: f32,
+    pub(crate) tmpfs_mib: u32,
+    pub(crate) shm_mib: Option<u32>,
 }
 
 fn claude_memory_gib(vm_gib: u32) -> u32 {
@@ -66,7 +60,6 @@ pub(crate) const STANDARD_WORKER_RESOURCES: ContainerResources = ContainerResour
     shm_mib: None,
 };
 
-/// Converts raw bytes to GiB using floor division (never over-reports host RAM).
 #[cfg(any(target_os = "macos", test))]
 fn bytes_to_gib(bytes: u64) -> u32 {
     (bytes / (1024 * 1024 * 1024)) as u32

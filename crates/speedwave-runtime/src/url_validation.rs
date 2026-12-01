@@ -65,8 +65,6 @@ pub fn is_private_on_premise(url: &url::Url, policy: PrivatePolicy) -> bool {
     is_on_premise_allowed(ip)
 }
 
-/// Shared preamble for both validators: reject backslashes (Windows path /
-/// scheme confusion), require http/https, reject embedded credentials.
 fn parse_http_url_no_creds(url: &str) -> Result<url::Url, String> {
     if url.contains('\\') {
         return Err("URL must not contain backslashes".to_string());
@@ -87,8 +85,6 @@ fn parse_http_url_no_creds(url: &str) -> Result<url::Url, String> {
     Ok(parsed)
 }
 
-/// On-premise allowlist for `AllowLoopback`: loopback, RFC 1918, CGNAT, IPv6 ULA.
-/// Link-local, TEST-NET, RFC 2544, and other reserved ranges stay blocked.
 fn is_on_premise_allowed(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
@@ -100,8 +96,6 @@ fn is_on_premise_allowed(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// Host classifier for both validators: `Some(reason)` when blocked under `policy`.
-/// localhost always blocked; `AllowLoopback` excuses only `is_on_premise_allowed`.
 fn host_block_reason(url: &url::Url, policy: PrivatePolicy) -> Option<String> {
     use std::net::IpAddr;
     let allow_loopback = matches!(policy, PrivatePolicy::AllowLoopback);

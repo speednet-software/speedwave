@@ -9,30 +9,20 @@ use super::audio::{
     SAMPLE_RATE_HZ,
 };
 
-/// Target per-source loudness of active audio (−20 dBFS RMS) —
-/// a far-field mic must not vanish under a loud system stream.
 const LEVEL_TARGET_RMS: f32 = 0.1;
 
-/// Chunks below this RMS (−50 dBFS) never adapt the level estimate: noise
-/// floors and pauses must not drive the boost.
 const LEVEL_ACTIVITY_FLOOR: f32 = 0.003;
 
-/// Boost ceiling (+18 dB). Boost-only: a hot source is never attenuated.
 const LEVEL_MAX_BOOST: f32 = 8.0;
 
-/// Time constant of the active-RMS estimate, in seconds of active audio.
 const LEVEL_EMA_SECS: f32 = 3.0;
 
-/// Per-source boost-only levelling toward [`LEVEL_TARGET_RMS`].
 #[derive(Debug, Default)]
 struct LevelBalancer {
-    /// EMA of the source's above-floor RMS; `None` until the first active chunk.
     active_rms: Option<f32>,
 }
 
 impl LevelBalancer {
-    /// Feeds one chunk and returns the gain to apply to it. The gain holds
-    /// through pauses (the estimate only moves on above-floor audio).
     fn gain(&mut self, samples: &[f32]) -> f32 {
         let level = rms(samples);
         if level > LEVEL_ACTIVITY_FLOOR {
@@ -55,8 +45,6 @@ impl LevelBalancer {
     }
 }
 
-/// Hard cap on buffered samples per side — ~1 minute at 16 kHz. A larger declared offset
-/// (e.g. a corrupt timestamp) is refused rather than driving an unbounded allocation.
 const MAX_BUFFERED_SAMPLES: usize = SAMPLE_RATE_HZ as usize * 60;
 
 pub(crate) const STALL_GIVE_UP: Duration = Duration::from_secs(2);
@@ -97,11 +85,8 @@ impl Default for SingleStreamWatchdog {
 
 pub(crate) const KEEPALIVE_AFTER: Duration = Duration::from_millis(100);
 
-/// One side lagging this far behind the other (5 s of samples) is treated as
-/// dead: the mix keeps flowing from the healthy side instead of stalling.
 const DEAD_GAP_SAMPLES: u64 = SAMPLE_RATE_HZ as u64 * 5;
 
-/// Poll cadence for `poll_paired_chunk` (well under the ~200 ms chunk interval).
 #[cfg(any(target_os = "windows", test))]
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -122,38 +107,23 @@ pub(crate) enum MixSource {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PairedPcm {
-    pub system: Vec<f32>,
-    pub mic: Vec<f32>,
+    pub(crate) system: Vec<f32>,
+    pub(crate) mic: Vec<f32>,
 }
 
 pub(crate) struct MixBuffer {
-    /// System samples not yet popped, starting at sample index `base`.
     sys: Vec<f32>,
-    /// Mic samples not yet popped, starting at sample index `base`.
     mic: Vec<f32>,
-    /// Absolute sample index of `sys[0]` / `mic[0]` (samples already popped).
     base: u64,
-    /// Highest absolute sample index the system stream has delivered (exclusive).
     sys_filled: u64,
-    /// Highest absolute sample index the mic stream has delivered (exclusive).
     mic_filled: u64,
-    /// `true` once a stream signals end-of-input — `pop` then drains whatever is
-    /// left without waiting for the other side.
     finished: bool,
-    /// Side currently treated as dead (lagging > [`DEAD_GAP_SAMPLES`]), if any.
     lagging: Option<MixSource>,
-    /// Levelling state for the system side.
     sys_level: LevelBalancer,
-    /// Levelling state for the mic side.
     mic_level: LevelBalancer,
-    /// One-shot all-zeros detection for the system side (shared mechanism).
     zero: ZeroStreakDetector,
-    /// One-shot latch for the over-cap drop warning below.
     dropped_reported: bool,
-    /// Health transitions not yet drained by `take_health`.
     pending_health: Vec<CaptureHealth>,
-    /// When either side last delivered (any push). Read by [`poll_paired_chunk`] so its
-    /// give-up never fires while one side is alive (mic delivering, loopback idle).
     last_delivery: std::time::Instant,
 }
 
@@ -163,7 +133,6 @@ impl Default for MixBuffer {
     }
 }
 
-/// The stall warning corresponding to a mix side.
 fn stall_warning(side: MixSource) -> CaptureWarning {
     match side {
         MixSource::Mic => CaptureWarning::MicrophoneStalled,
@@ -190,7 +159,6 @@ impl MixBuffer {
         }
     }
 
-    /// Converts an offset-from-start to an absolute sample index at 16 kHz.
     fn index_of(offset_ns: u64) -> u64 {
         offset_ns.saturating_mul(SAMPLE_RATE_HZ as u64) / 1_000_000_000
     }
@@ -253,8 +221,6 @@ impl MixBuffer {
         self.refresh_health();
     }
 
-    /// Re-evaluates the lag state after a watermark change; queues one-shot
-    /// transitions and logs them only (never per push).
     fn refresh_health(&mut self) {
         let gap = self.sys_filled.abs_diff(self.mic_filled);
         let lagging_side = if self.sys_filled < self.mic_filled {
@@ -289,8 +255,6 @@ impl MixBuffer {
         self.finished = true;
     }
 
-    /// Emittable index: the slower side's watermark, except a side lagging >
-    /// [`DEAD_GAP_SAMPLES`] stops gating (dead mic/tap must not stall the mix).
     fn ready_until(&self) -> u64 {
         if self.finished {
             return self.base + self.sys.len().max(self.mic.len()) as u64;
@@ -387,8 +351,6 @@ pub(crate) fn poll_paired_chunk(
 }
 
 impl MixBuffer {
-    /// `true` when `finish()` was called and no buffered samples remain — i.e.
-    /// the stream has cleanly ended.
     #[cfg(any(target_os = "windows", test))]
     fn is_finished_and_empty(&self) -> bool {
         self.finished && self.sys.is_empty() && self.mic.is_empty()

@@ -36,8 +36,6 @@ fn managed_config_path() -> anyhow::Result<Option<PathBuf>> {
     }
 }
 
-/// Resolves the system ProgramData directory via `SHGetKnownFolderPath`, never the
-/// user-controllable `%ProgramData%` env var (which could hide MDM policy).
 #[cfg(target_os = "windows")]
 #[expect(
     unsafe_code,

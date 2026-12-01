@@ -22,12 +22,9 @@ pub(crate) fn write_access_config_in(
     Ok(())
 }
 
-/// State of the project-wide read-only switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOnlyState {
-    /// Read-only is on.
     pub enabled: bool,
-    /// The organization locks the switch.
     pub locked: bool,
 }
 
@@ -68,12 +65,9 @@ pub fn set_read_only(
     Ok(())
 }
 
-/// Access state of one integration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntegrationAccessState {
-    /// Mode stored for the integration.
     pub mode: AccessMode,
-    /// Project-wide read-only state.
     pub global: ReadOnlyState,
 }
 

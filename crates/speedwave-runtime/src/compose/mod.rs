@@ -197,10 +197,8 @@ pub fn render_compose(
 }
 
 struct RenderInputs<'a> {
-    /// Host bridge lock state.
-    pub bridges: &'a HostBridgesInfo,
-    /// Manifest whose per-image hashes become the image tags.
-    pub bundle_manifest: &'a bundle::BundleManifest,
+    bridges: &'a HostBridgesInfo,
+    bundle_manifest: &'a bundle::BundleManifest,
 }
 
 fn render_compose_in(

@@ -92,12 +92,9 @@ impl fmt::Display for GitEntryError {
 
 impl std::error::Error for GitEntryError {}
 
-/// A repository found in the project directory that the user may add to the allowlist.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitRepositorySuggestion {
-    /// Normalised allowlist entry (`owner/repo`).
     pub entry: String,
-    /// Directory of the repository relative to the project directory, `.` for its root.
     pub source_dir: String,
 }
 

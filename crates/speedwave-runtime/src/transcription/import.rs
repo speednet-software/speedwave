@@ -1,6 +1,3 @@
-//! Audio-file import (SPEED-462): decodes a recording made outside Speedwave into the 16 kHz
-//! mono WAV the offline pass reads, streaming, so memory does not grow with the file's length.
-
 use std::path::Path;
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
@@ -18,32 +15,24 @@ pub const IMPORT_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "mp4", "flac", "og
 
 const SUPPORTED_CODECS: &str = "PCM, MP3, AAC-LC, FLAC and Vorbis";
 
-/// Why a file could not be imported; the text is shown to the user after the file name.
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
-    /// The extension is not in [`IMPORT_EXTENSIONS`].
     #[error("this file type is not supported; use {}", supported_formats())]
     UnsupportedFormat,
-    /// No reader takes the content as the format its extension names: damaged, or renamed.
     #[error(
         "it is not a readable {0} file; it may be damaged, or be another format under that \
          name; use {fmts}",
         fmts = supported_formats()
     )]
     NotReadable(String),
-    /// The container holds no audio track, or one in a codec the decoder lacks (Opus, HE-AAC).
     #[error("its audio is in a codec this app cannot decode; supported are {SUPPORTED_CODECS}")]
     UnsupportedAudio,
-    /// The file is damaged: its container or its audio stopped decoding.
     #[error("the file is damaged and could not be decoded ({0})")]
     Damaged(String),
-    /// The file decoded to no samples at all.
     #[error("the file holds no audio")]
     Empty,
-    /// The file could not be opened or read.
     #[error("the file could not be read ({0})")]
     Read(std::io::Error),
-    /// The decoded audio could not be written to the recording.
     #[error("the imported audio could not be saved ({0})")]
     Write(String),
 }

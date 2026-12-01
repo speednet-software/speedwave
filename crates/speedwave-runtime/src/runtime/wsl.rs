@@ -94,8 +94,6 @@ impl WslRuntime {
         )
     }
 
-    /// Runs `argv` via `sh -c` with POSIX quoting: wsl.exe re-parses the post-`--` line via the
-    /// default shell, so bare splicing breaks on %USERPROFILE% metachars (`'`, `(`, `$`, backtick).
     fn run_in_distro(&self, argv: &[&str], root: bool) -> anyhow::Result<String> {
         let remote_cmd = super::shell_quote_argv(argv);
         let mut full: Vec<&str> = vec!["-d", self.distro()];
@@ -123,23 +121,17 @@ impl WslRuntime {
         command
     }
 
-    /// Flushes the stale CNI iptables chains / bridges in `targets`, as root in the
-    /// distro. Best-effort; see [`super::cni_cleanup_command`].
     fn cleanup_stale_cni(&self, targets: &super::CniTargets) -> anyhow::Result<()> {
         self.run_in_distro(&["sh", "-c", &super::cni_cleanup_command(targets)], true)
             .map(|_| ())
     }
 
-    /// Releases the project's provably-dead name-store reservations named in `err`
-    /// (fail-closed, under the store flock); see [`super::name_store_heal_command_in`].
     fn cleanup_stale_name_store(&self, err: &anyhow::Error, project: &str) -> anyhow::Result<()> {
         let cmd =
             super::name_store_heal_command_in(&super::NameStoreLayout::production(), err, project);
         self.run_in_distro(&["sh", "-c", &cmd], true).map(|_| ())
     }
 
-    /// Ghost sweep for a project with no rendered compose.yml (down path);
-    /// see [`super::name_store_sweep_command_in`].
     fn sweep_stale_name_store(&self, project: &str) -> anyhow::Result<()> {
         let cmd = super::name_store_sweep_command_in(
             &super::NameStoreLayout::production(),
@@ -167,8 +159,6 @@ impl WslRuntime {
         )
     }
 
-    /// Chowns claude-home (incl. the nested .claude/ide mountpoint) to the container uid around
-    /// every `up` — nerdctl root-creates missing bind-mount sources (ADR-052). Fail-open.
     fn ensure_claude_home_writable(&self, project: &str) {
         let host = crate::claude_home::claude_home_dir(consts::data_dir(), project);
         let path = match crate::engine_path::to_engine_path(&host) {
@@ -218,8 +208,6 @@ impl WslRuntime {
             .map_err(super::explain_compose_up_deadline)
     }
 
-    /// Checks a service runs in the WSL distro; on failure starts it via systemctl
-    /// and retries up to `WSL_SERVICE_CHECK_MAX_RETRIES` times.
     fn check_service(
         &self,
         distro: &str,
@@ -280,8 +268,8 @@ impl WslRuntime {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WslUncInfo {
-    pub distro: String,
-    pub rest: String,
+    pub(crate) distro: String,
+    pub(crate) rest: String,
 }
 
 impl WslUncInfo {
@@ -305,8 +293,6 @@ pub(crate) fn is_root_path(p: &Path) -> bool {
     depth == 0
 }
 
-/// SSOT parser for the WSL UNC prefix: strips `\\?\UNC\` (UNC segment case-insensitive)
-/// or `\\`, returning the remainder; `None` if no UNC marker.
 fn strip_unc_prefix(s: &str) -> Option<&str> {
     let bytes = s.as_bytes();
     if bytes.len() >= 8
@@ -321,8 +307,6 @@ fn strip_unc_prefix(s: &str) -> Option<&str> {
     s.strip_prefix(r"\\")
 }
 
-/// Returns `true` if `server` is a WSL UNC server name (`wsl.localhost` or
-/// `wsl$`, case-insensitive). Single SSOT for server matching.
 fn is_wsl_server(server: &str) -> bool {
     server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")
 }
@@ -362,8 +346,6 @@ fn looks_like_wsl_unc_prefix(s: &str) -> bool {
     }
 }
 
-/// Converts a Windows path (`C:\foo`, `C:/foo`, `\\?\C:\...`) to a WSL mount path (`/mnt/c/foo`);
-/// passes Unix paths through. WSL UNC: runtime distro → `/<rest>`; other → error; network UNC → error.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn windows_to_wsl_path(path: &Path) -> anyhow::Result<PathBuf> {
     let s = path.to_string_lossy();
@@ -418,7 +400,6 @@ pub(crate) fn windows_to_wsl_path(path: &Path) -> anyhow::Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-/// Returns the compose file path translated to a WSL mount path (`/mnt/c/...`).
 #[cfg(any(target_os = "windows", test))]
 fn wsl_compose_file_path(project: &str) -> anyhow::Result<String> {
     let win_path = super::compose_file_path(project)?;
@@ -1390,8 +1371,6 @@ mod tests {
         assert_eq!(logs, "log output here");
     }
 
-    /// Mock key must come from `wsl_compose_file_path` (the `/mnt/c/...`-translating
-    /// helper production `compose_logs` uses), not `compose_file_path`.
     #[test]
     fn test_compose_logs() {
         let compose_file = wsl_compose_file_path("acme").unwrap();
@@ -1486,8 +1465,6 @@ mod tests {
         );
     }
 
-    /// Same regression as lima's `test_container_exec_remote_cmd_survives_shell_roundtrip`:
-    /// wsl.exe execs everything after `--` via bash — `(`, `'`, backtick must shell-quote.
     #[test]
     #[serial_test::serial(env_term)]
     fn test_container_exec_remote_cmd_survives_shell_roundtrip() {
@@ -2941,7 +2918,6 @@ mod tests {
         use crate::runtime::test_support::SequentialMockRunner;
         use std::sync::Arc;
 
-        /// Engine-side claude-home path exactly as the runtime derives it.
         fn engine_home(project: &str) -> String {
             // SSOT-allow: mirrors production chown (wsl.rs:101), which reads data_dir() directly.
             let host = crate::claude_home::claude_home_dir(consts::data_dir(), project);
@@ -2953,7 +2929,6 @@ mod tests {
             format!("{uid}:{gid}")
         }
 
-        /// Expected argv per step: mkdir, stat probe, chown -R, chmod -R.
         fn chown_steps(distro: &str, project: &str) -> [Vec<String>; 4] {
             let home = engine_home(project);
             let nested = format!("{home}/.claude/ide");
@@ -2977,7 +2952,6 @@ mod tests {
             ]
         }
 
-        /// Responses for one not-yet-owned chown pass (probe says root-owned).
         fn unowned_pass() -> Vec<anyhow::Result<String>> {
             vec![
                 Ok("".into()),
@@ -2987,7 +2961,6 @@ mod tests {
             ]
         }
 
-        /// Responses for an already-owned pass (probe short-circuits).
         fn owned_pass() -> Vec<anyhow::Result<String>> {
             vec![Ok("".into()), Ok(format!("{u}\n{u}", u = uidgid()))]
         }

@@ -2,10 +2,10 @@ use crate::slash::SlashKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NativeSlashCommand {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub badge: SlashKind,
-    pub show: bool,
+    name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) badge: SlashKind,
+    pub(crate) show: bool,
 }
 
 const NATIVE_SLASH_COMMANDS: &[NativeSlashCommand] = &[

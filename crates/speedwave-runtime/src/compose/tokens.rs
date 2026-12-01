@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-/// Returns the tokens directory for a project under an explicit data dir.
 pub(crate) fn resolve_tokens_dir_in(data_dir: &Path, project_name: &str) -> PathBuf {
     data_dir.join("tokens").join(project_name)
 }
