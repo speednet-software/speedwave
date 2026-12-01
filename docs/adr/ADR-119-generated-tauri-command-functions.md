@@ -6,7 +6,7 @@
 
 ## Context
 
-`desktop/src-tauri/src/main.rs` registers 175 commands in `tauri::generate_handler!`. Three of them (`e2e_chat_spawn`, `e2e_last_applied_effort`, `e2e_restart_app`) sit behind `#[cfg(feature = "e2e")]` and only the e2e suite calls them, through `desktop/e2e/helpers/tauri-invoke.ts`. The unused-code check of SPEED-1073 needs a TypeScript symbol per command so that Knip can report one that production code never calls. The e2e helper needs the list of valid names so that a wrong name stops `tsc`.
+`desktop/src-tauri/src/main.rs` registers 174 commands in `tauri::generate_handler!`. Three of them (`e2e_chat_spawn`, `e2e_last_applied_effort`, `e2e_restart_app`) sit behind `#[cfg(feature = "e2e")]` and only the e2e suite calls them, through `desktop/e2e/helpers/tauri-invoke.ts`. The unused-code check of SPEED-1073 needs a TypeScript symbol per command so that Knip can report one that production code never calls. The e2e helper needs the list of valid names so that a wrong name stops `tsc`.
 
 ## Decision
 
