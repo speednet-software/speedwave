@@ -65,6 +65,21 @@ module.exports = tseslint.config(
   },
 
   {
+    files: ["**/*.ts"],
+    ignores: ["**/*.spec.ts", "src/app/testing/**"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "CallExpression[callee.property.name='invoke']:matches([callee.object.name='tauri'], [callee.object.property.name='tauri'])",
+          message: "Call the generated function from services/tauri-commands.generated.ts instead of TauriService.invoke.",
+        },
+      ],
+    },
+  },
+
+  {
     files: ["**/error-handler.ts"],
     rules: { "no-console": "off" },
   },
