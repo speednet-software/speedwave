@@ -37,7 +37,8 @@ if [ -x "$dest/shellcheck" ]; then
   exit 0
 fi
 
-work="$(mktemp -d)"
+mkdir -p "$CACHE_DIR"
+work="$(mktemp -d "$CACHE_DIR/.install.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 archive="shellcheck-v$version.$platform.tar.gz"
@@ -47,7 +48,8 @@ actual="$(bash "$REPO_ROOT/scripts/sha256.sh" "$work/$archive")"
 
 mkdir -p "$work/unpacked"
 tar -xzf "$work/$archive" -C "$work/unpacked" "shellcheck-v$version/shellcheck"
-installed="$("$work/unpacked/shellcheck-v$version/shellcheck" --version | awk '$1 == "version:" { print $2 }')"
+installed="$("$work/unpacked/shellcheck-v$version/shellcheck" --version | awk '$1 == "version:" { print $2 }')" ||
+  fail "cannot run the downloaded shellcheck from $CACHE_DIR (is it on a noexec mount?)"
 [ "$installed" = "$version" ] || fail "downloaded shellcheck reports '$installed', expected '$version'"
 
 mkdir -p "$dest"
