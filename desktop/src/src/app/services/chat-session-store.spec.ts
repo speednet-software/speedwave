@@ -1727,6 +1727,88 @@ describe('ChatSessionStore', () => {
     });
   });
 
+  describe('receiveChunk', () => {
+    const SAMPLES: { [K in StreamChunk['chunk_type']]: Extract<StreamChunk, { chunk_type: K }> } = {
+      Text: { chunk_type: 'Text', data: { content: 'x' } },
+      Thinking: { chunk_type: 'Thinking', data: { content: 'x' } },
+      ToolStart: { chunk_type: 'ToolStart', data: { tool_id: 't1', tool_name: 'Read' } },
+      ToolInputDelta: { chunk_type: 'ToolInputDelta', data: { tool_id: 't1', partial_json: '{' } },
+      ToolInputComplete: {
+        chunk_type: 'ToolInputComplete',
+        data: { tool_id: 't1', input_json: '{}' },
+      },
+      ToolResult: {
+        chunk_type: 'ToolResult',
+        data: { tool_id: 't1', content: 'x', is_error: false },
+      },
+      AskUserQuestion: {
+        chunk_type: 'AskUserQuestion',
+        data: { tool_id: 't1', questions: [], current_index: 0 },
+      },
+      Result: { chunk_type: 'Result', data: { session_id: 's1' } },
+      Error: { chunk_type: 'Error', data: { content: 'x' } },
+      SystemInit: { chunk_type: 'SystemInit', data: { model: 'm' } },
+      ControlChip: { chunk_type: 'ControlChip', data: { command: '/c', argument: '' } },
+      RateLimit: {
+        chunk_type: 'RateLimit',
+        data: {} as Extract<StreamChunk, { chunk_type: 'RateLimit' }>['data'],
+      },
+      UserMessageCommit: { chunk_type: 'UserMessageCommit', data: { uuid: 'u1' } },
+      QueueDrained: { chunk_type: 'QueueDrained', data: { session_id: 's1', text: 'x' } },
+      TurnStarted: { chunk_type: 'TurnStarted', data: { origin: 'user' } },
+      SubagentActivity: {
+        chunk_type: 'SubagentActivity',
+        data: { parent_tool_id: 'p1', tool_id: 't1', tool_name: 'Read', input_json: '{}' },
+      },
+      TaskStatus: {
+        chunk_type: 'TaskStatus',
+        data: { tool_id: 't1', status: 'running', summary: 'x' },
+      },
+      WorkflowProgress: {
+        chunk_type: 'WorkflowProgress',
+        data: { tool_id: 't1', phases: [], agents: [] },
+      },
+    };
+    const OUTSIDE_TURN = [
+      'SystemInit',
+      'RateLimit',
+      'QueueDrained',
+      'TurnStarted',
+      'SubagentActivity',
+      'TaskStatus',
+      'WorkflowProgress',
+    ];
+    const chunkTypes = Object.keys(SAMPLES) as StreamChunk['chunk_type'][];
+
+    it.each(chunkTypes)('%s outside a turn: passes only for the outside-turn types', (type) => {
+      const handle = vi.spyOn(store, 'handleStreamChunk').mockImplementation(() => undefined);
+      store.isStreaming = false;
+
+      store.receiveChunk(SAMPLES[type]);
+
+      expect(handle).toHaveBeenCalledTimes(OUTSIDE_TURN.includes(type) ? 1 : 0);
+    });
+
+    it.each(chunkTypes)('%s during a turn: passes', (type) => {
+      const handle = vi.spyOn(store, 'handleStreamChunk').mockImplementation(() => undefined);
+      store.isStreaming = true;
+
+      store.receiveChunk(SAMPLES[type]);
+
+      expect(handle).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(chunkTypes)('%s while the session is starting: dropped', (type) => {
+      const handle = vi.spyOn(store, 'handleStreamChunk').mockImplementation(() => undefined);
+      vi.spyOn(store, 'sessionStartInFlightFromState').mockReturnValue(true);
+      store.isStreaming = true;
+
+      store.receiveChunk(SAMPLES[type]);
+
+      expect(handle).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handleStreamChunk', () => {
     it('accumulates text chunks into currentBlocks', () => {
       const chunk1: StreamChunk = { chunk_type: 'Text', data: { content: 'Hello ' } };
