@@ -1,5 +1,3 @@
-//! Host-side clipboard watcher for CLI paste (ADR-065).
-
 use anyhow::{Context, Result};
 use arboard::Clipboard;
 use image::{ColorType, ImageEncoder};
@@ -20,14 +18,12 @@ const CLIP_FILE: &str = "clip.png";
 
 const CLIP_TMP_FILE: &str = "clip.png.tmp";
 
-/// Owned watcher handle — drop or call `stop()` to terminate.
 pub struct PasteWatcher {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl PasteWatcher {
-    /// Spawns the watcher thread; returns immediately.
     pub fn spawn(project_dir: PathBuf) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();

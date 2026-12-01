@@ -11,7 +11,6 @@ pub(crate) const TOKEN_SPAN_RE: &str = r"\[[A-Z0-9_]+:TOKEN_[A-Za-z0-9_-]+\]";
 static TOKEN_SPAN_REGEX: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(TOKEN_SPAN_RE));
 
-/// Fetches the lazily-compiled token-span regex, never panicking on a compile failure.
 fn token_span_regex() -> Result<&'static Regex, ()> {
     TOKEN_SPAN_REGEX.as_ref().map_err(|_| ())
 }
@@ -137,14 +136,11 @@ impl fmt::Display for DetokenizeError {
 
 impl std::error::Error for DetokenizeError {}
 
-/// A run of text: untouched source with its byte offset in the scanned input, or an
-/// already-sealed token span to never rescan.
 enum Segment {
     Plain { text: String, origin: usize },
     Masked(String),
 }
 
-/// Splits `text` on every existing token span so later scanning never re-enters one (idempotency).
 fn mask_spans(text: &str) -> Result<Vec<Segment>, ScanError> {
     let re = token_span_regex().map_err(|_| ScanError::TokenPatternInvalid)?;
     let mut segments = Vec::new();
@@ -168,14 +164,12 @@ fn mask_spans(text: &str) -> Result<Vec<Segment>, ScanError> {
     Ok(segments)
 }
 
-/// Outcome of walking the span grammar from a `[`: complete span, viable prefix, or dead end.
 enum PrefixScan {
     Viable,
     Complete(usize),
     Invalid,
 }
 
-/// Walks the span grammar `\[[A-Z0-9_]+:TOKEN_[A-Za-z0-9_-]+\]` from `bytes[0]` (a `[`).
 fn span_prefix_scan(bytes: &[u8]) -> PrefixScan {
     const MARKER: &[u8] = b"TOKEN_";
     let mut i = 1;
@@ -232,7 +226,6 @@ pub fn incomplete_token_span_start(text: &str) -> Option<usize> {
     None
 }
 
-/// Builds the verbatim token span for a sealed value in the given category.
 fn build_token(key: &EngineKey, category: &str, value: &str) -> Result<String, ScanError> {
     let ciphertext = seal_deterministic(key, category, value.as_bytes())
         .map_err(|_| ScanError::SealFailed(category.to_string()))?;
@@ -242,7 +235,6 @@ fn build_token(key: &EngineKey, category: &str, value: &str) -> Result<String, S
     ))
 }
 
-/// Runs one rule over every unmasked segment, replacing hits when `flags.tokenize` is set.
 fn apply_rule(
     segments: Vec<Segment>,
     rule: &crate::policy::CompiledRule,
@@ -263,8 +255,6 @@ fn apply_rule(
     Ok((new_segments, total))
 }
 
-/// Finds validated hits in one plain segment across every pattern in the rule (any pattern
-/// matching counts as a hit) and, if tokenizing, replaces them (dedup by value).
 fn tokenize_segment(
     segment: &str,
     origin: usize,
@@ -334,8 +324,6 @@ fn tokenize_segment(
     Ok((result, count))
 }
 
-/// Keeps the spans that are well-formed for `text`, earliest first, longest at equal start,
-/// dropping any span overlapping an already kept one.
 fn normalize_external<'a>(text: &str, spans: &'a [ExternalSpan]) -> Vec<&'a ExternalSpan> {
     let mut valid: Vec<&ExternalSpan> = spans
         .iter()
@@ -372,8 +360,6 @@ fn count_hit(detections: &mut Vec<Detection>, category: &str, action: DetectionA
     }
 }
 
-/// Seals every external span lying entirely inside one plain segment. Spans touching a masked
-/// segment are dropped (rules and existing tokens win); observation-mode categories only count.
 fn apply_external(
     segments: Vec<Segment>,
     spans: &[&ExternalSpan],
@@ -492,7 +478,6 @@ pub(crate) fn scan_text_with_external(
     })
 }
 
-/// Merges a sub-tree's detections into the whole-tree aggregate.
 fn merge_detections(agg: &mut Vec<Detection>, more: Vec<Detection>) {
     for d in more {
         if let Some(existing) = agg.iter_mut().find(|e| e.category == d.category) {
@@ -622,13 +607,11 @@ fn scan_json_value(
     Ok(())
 }
 
-/// Splits a token span's inner text into (category, base64url payload).
 fn parse_token_span(span: &str) -> Option<(&str, &str)> {
     let inner = span.strip_prefix('[')?.strip_suffix(']')?;
     inner.split_once(":TOKEN_")
 }
 
-/// Resolves one token span to its plaintext; `None` on any parse or verification failure.
 fn resolve_span(key: &EngineKey, span: &str) -> Option<String> {
     let (category, payload) = parse_token_span(span)?;
     let ciphertext = decode_payload(payload).ok()?;
@@ -720,7 +703,6 @@ pub fn detokenize_json(
     Ok(())
 }
 
-/// Case pattern detected in a matched span, applied to the substituted replacement text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CasePattern {
     Lowercase,
@@ -729,8 +711,6 @@ enum CasePattern {
     Mixed,
 }
 
-/// Classifies a span's letter casing: all-lower, all-upper, first-letter-upper-rest-lower
-/// (Title), or anything else (Mixed, returned verbatim by [`apply_case_pattern`]).
 fn detect_case_pattern(text: &str) -> CasePattern {
     let alpha: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
     if alpha.is_empty() {
@@ -754,8 +734,6 @@ fn detect_case_pattern(text: &str) -> CasePattern {
     }
 }
 
-/// Reshapes `text` into the given case pattern; `Mixed` is returned verbatim (no single
-/// case transform represents it correctly).
 fn apply_case_pattern(text: &str, pattern: CasePattern) -> String {
     match pattern {
         CasePattern::Lowercase => text.to_lowercase(),
@@ -773,9 +751,6 @@ fn apply_case_pattern(text: &str, pattern: CasePattern) -> String {
     }
 }
 
-/// Byte range of the first case-insensitive match of `needle` in `text` at or after byte
-/// offset `from`. Case folding is ASCII-only (matches keyword semantics); a needle containing
-/// only ASCII letters/digits/punctuation is unaffected, non-ASCII letters compare literally.
 fn find_case_insensitive(text: &str, needle: &str, from: usize) -> Option<(usize, usize)> {
     if needle.is_empty() {
         return None;
@@ -802,8 +777,6 @@ fn find_case_insensitive(text: &str, needle: &str, from: usize) -> Option<(usize
     None
 }
 
-/// Replaces every occurrence of `needle` with `replacement`; case-sensitive mode is a plain
-/// substring replace, case-insensitive mode preserves each match's case pattern.
 fn substitute_preserving_case(
     text: &str,
     needle: &str,
@@ -815,8 +788,6 @@ fn substitute_preserving_case(
     })
 }
 
-/// [`substitute_preserving_case`] with `render` applied to each replacement after the
-/// case-pattern reshaping (so escaping is never distorted by case folding).
 fn substitute_preserving_case_with(
     text: &str,
     needle: &str,
@@ -937,7 +908,6 @@ pub fn unalias_json_preserving_tokens(
     })
 }
 
-/// Rewrites every string leaf of a JSON tree with `transform`, counting changed leaves.
 fn map_json_strings(value: &mut serde_json::Value, transform: &dyn Fn(&str) -> String) -> u32 {
     match value {
         serde_json::Value::String(s) => {
@@ -1243,8 +1213,6 @@ mod tests {
         assert!(!outcome.text.contains(&iban));
     }
 
-    /// Builds a checksum-valid PESEL from a seed; digit runs are assembled at runtime so
-    /// no fixture literal in this file matches a PII rule.
     fn generated_pesel(seed: u32) -> String {
         let weights = [1, 3, 7, 9, 1, 3, 7, 9, 1, 3];
         let base: Vec<u32> = (0..10).map(|i| (seed + 3 * i) % 10).collect();

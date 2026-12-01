@@ -395,7 +395,6 @@ fn target_release_tag(channel: UpdateChannel) -> anyhow::Result<String> {
     update_channel::fetch_release_tag(channel).map_err(|e| anyhow::anyhow!(e))
 }
 
-/// `true` when `tag` is a strictly newer release than `current` (full `Ord`, build metadata included).
 fn tag_is_newer_than(current: &str, tag: &str) -> anyhow::Result<bool> {
     let current_version = semver::Version::parse(current)
         .map_err(|e| anyhow::anyhow!("Cannot parse current version {current}: {e}"))?;

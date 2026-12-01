@@ -1,6 +1,3 @@
-//! Client of the host-side PII NER detector (ADR-096): one POST per request carrying every
-//! scanned string leaf, byte-offset spans back. Any failure degrades to `Unavailable`.
-
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
@@ -10,25 +7,19 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use speedwave_pii_engine::ExternalSpan;
 
-/// Header carrying the detector secret; mirror of `consts::PII_NER_AUTH_HEADER` (cross-read
-/// test in `crates/speedwave-runtime/src/consts.rs`).
 pub const NER_AUTH_HEADER: &str = "x-speedwave-pii-ner-auth";
 
-/// The only host a rendered `ner.url` may name; mirror of `consts::HOST_GATEWAY_ALIAS`.
 const HOST_GATEWAY_ALIAS: &str = "host.docker.internal";
 
 const DEFAULT_MIN_CONFIDENCE: f32 = 0.6;
 
-/// Detector endpoint path appended to the configured base URL.
 const DETECT_PATH: &str = "/v1/detect";
 
-/// Largest total text volume sent to the detector; bigger requests skip NER (regex still runs).
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const WARN_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Detected span lists kept per generation; two generations bound the cache.
 const CACHE_GENERATION_ENTRIES: usize = 2048;
 
 fn default_min_confidence() -> f32 {
@@ -39,14 +30,12 @@ fn default_timeout_ms() -> u64 {
     15000
 }
 
-/// The `ner` object of `proxy.json`; rendered by `compose/pii_ner.rs::NerRenderConfig`.
 #[derive(Deserialize, Clone)]
 pub struct NerConfig {
     pub url: String,
     pub token: String,
     #[serde(default = "default_min_confidence")]
     pub min_confidence: f32,
-    /// Labels to seal; an empty list accepts every label the detector reports.
     #[serde(default)]
     pub labels: Vec<String>,
     #[serde(default = "default_timeout_ms")]
@@ -65,12 +54,9 @@ impl std::fmt::Debug for NerConfig {
     }
 }
 
-/// Result of one detector round trip.
 #[derive(Debug, PartialEq)]
 pub enum NerOutcome {
-    /// One span list per input text, already filtered by label and confidence.
     Spans(Vec<Vec<ExternalSpan>>),
-    /// The detector did not answer usably; the reason never carries request text.
     Unavailable(String),
 }
 
@@ -92,11 +78,8 @@ struct WireSpan {
     confidence: f32,
 }
 
-/// Identifies a text without keeping it: its length plus two independently seeded hashes.
 type CacheKey = (usize, u64, u64);
 
-/// Spans already detected per text: offsets only, keyed by a per-process seeded hash.
-/// Two generations bound it; a hit promotes the entry back to the young one.
 struct SpanCache {
     seed_a: RandomState,
     seed_b: RandomState,
@@ -151,15 +134,11 @@ impl SpanCache {
     }
 }
 
-/// A detector round trip that did not produce spans.
 enum PostError {
-    /// Nothing came back: connection refused, reset, connect timeout, read timeout.
     Transport(reqwest::Error),
-    /// The detector answered, but not with a usable body.
     Rejected(String),
 }
 
-/// Ready-to-call detector client; built once at startup from the `ner` section.
 pub struct NerClient {
     endpoint: String,
     token: String,
@@ -168,7 +147,6 @@ pub struct NerClient {
     client: reqwest::Client,
     last_warn: Mutex<Option<Instant>>,
     cache: SpanCache,
-    /// One detector call at a time.
     gate: tokio::sync::Semaphore,
 }
 
@@ -181,7 +159,6 @@ impl std::fmt::Debug for NerClient {
 }
 
 impl NerClient {
-    /// Validates the URL shape and builds the client; an error is a fatal config error.
     pub fn from_config(cfg: NerConfig) -> Result<Self, String> {
         validate_base_url(&cfg.url)?;
         if cfg.token.is_empty() {
@@ -204,8 +181,6 @@ impl NerClient {
         })
     }
 
-    /// Detects spans for every text: one list per input, in order, or `Unavailable`.
-    /// Blank and already-cached texts never reach the detector.
     pub async fn detect_batch(&self, texts: &[String]) -> NerOutcome {
         if texts.is_empty() {
             return NerOutcome::Spans(Vec::new());
@@ -285,7 +260,6 @@ impl NerClient {
         }
     }
 
-    /// Repeats the POST once when it got no answer; a timeout is not repeated.
     async fn post_once_then_retry(&self, texts: &[String]) -> Result<DetectResponse, String> {
         match self.post(texts).await {
             Ok(parsed) => Ok(parsed),
@@ -343,7 +317,6 @@ impl NerClient {
             .collect()
     }
 
-    /// Logs an unavailability at most once per minute; a dead detector must not flood the log.
     pub fn warn_unavailable(&self, reason: &str) {
         let mut last = self
             .last_warn
@@ -357,7 +330,6 @@ impl NerClient {
     }
 }
 
-/// Accepts only `http://host.docker.internal:<port>` with nothing else.
 fn validate_base_url(raw: &str) -> Result<(), String> {
     let url = reqwest::Url::parse(raw).map_err(|e| format!("not a URL: {e}"))?;
     if url.scheme() != "http" {
@@ -388,12 +360,10 @@ fn build_client(timeout: Duration) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("building the detector client: {e}"))
 }
 
-/// The span lists once every slot is filled, else `None`.
 fn all_resolved(resolved: &[Option<Vec<ExternalSpan>>]) -> Option<Vec<Vec<ExternalSpan>>> {
     resolved.iter().cloned().collect()
 }
 
-/// The error and every cause below it.
 fn error_chain(error: &reqwest::Error) -> String {
     let mut parts = vec![error.to_string()];
     let mut source = std::error::Error::source(error);
@@ -534,8 +504,6 @@ mod tests {
         ));
     }
 
-    /// Detector stand-in: answers every text with one span, counts the texts per request and
-    /// can drop the first connection unanswered the way the VM gateway drops a stale one.
     struct FakeDetector {
         port: u16,
         batches: std::sync::Arc<Mutex<Vec<usize>>>,
@@ -603,7 +571,6 @@ mod tests {
         }
     }
 
-    /// Reads one HTTP request off the socket and returns the `texts` it carries.
     async fn read_texts(stream: &mut tokio::net::TcpStream) -> Option<Vec<String>> {
         use tokio::io::AsyncReadExt;
         let mut buffer = Vec::new();

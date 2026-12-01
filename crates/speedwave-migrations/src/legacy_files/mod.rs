@@ -1,9 +1,3 @@
-//! Removes files and directories under the data directory that older releases wrote and the
-//! current code neither reads nor writes: the host-exec state tree, the SharePoint v1 secrets, the
-//! mcp-os port and pid files, the in-tree plugin image marker, the state of the removed OAuth
-//! worker, and the worker bearers, proxy caller token and OAuth refresh locks that moved into the
-//! secret store layout. Jira: SPEED-1013, SPEED-1016. Added in: v0.23.0
-
 use std::path::Path;
 
 use crate::Migration;

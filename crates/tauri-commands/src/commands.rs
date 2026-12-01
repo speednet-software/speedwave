@@ -288,16 +288,11 @@ mod tests {
     "#;
 
     const SPLIT_CMD_INNER: &str = r#"
-        /// Does beta.
-        /// @internal 98-beta.spec.ts
         #[tauri::command]
         pub fn beta_two() {}
     "#;
 
     const E2E_SUPPORT: &str = r#"
-        /// Reports the probe.
-        ///
-        /// @internal 99-probe.spec.ts
         #[tauri::command]
         pub fn e2e_probe() {}
     "#;

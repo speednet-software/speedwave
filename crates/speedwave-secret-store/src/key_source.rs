@@ -9,22 +9,17 @@ use super::error::{io_failure, operation_failure, SecretStoreError};
 
 const KEY_LEN: usize = 32;
 
-/// Where the install key lives.
 pub(super) trait KeySource: Send + Sync {
-    /// Returns the key, or `None` when none was created yet; a malformed key is an error.
     fn load(&self) -> Result<Option<Key>, SecretStoreError>;
 
-    /// Creates a fresh key; when another creator wins the race, returns the winner's key.
     fn create(&self) -> Result<Key, SecretStoreError>;
 }
 
-/// Key stored as 64 hex characters in an owner-only file.
 pub(super) struct FileKeySource {
     path: PathBuf,
 }
 
 impl FileKeySource {
-    /// Key source backed by the file at `path`.
     pub(super) fn new(path: PathBuf) -> Self {
         Self { path }
     }
