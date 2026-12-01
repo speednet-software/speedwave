@@ -2216,10 +2216,11 @@ impl SecurityCheck {
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
         let mut violations = Vec::new();
-        let walked = crate::fs_security::walk_data_dir(data_dir, |entry| {
-            violations.extend(Self::verify_entry(entry, expected_uid));
-            None
-        });
+        let walked = crate::fs_security::walk_data_dir(
+            data_dir,
+            |entry| violations.extend(Self::verify_entry(entry, expected_uid)),
+            |_| None,
+        );
         if let Err(e) = walked {
             log::warn!("check_file_security: {e}");
         }

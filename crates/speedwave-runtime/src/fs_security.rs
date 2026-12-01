@@ -1,9 +1,8 @@
-//! Fixes data dir permissions before `SecurityCheck::run()`; `speedwave check` only reports.
+//! Fixes data dir permissions before `SecurityCheck::run()`.
 
 use crate::consts;
 
-/// Fixes permissions under the default data directory (`~/.speedwave/`): directories to `0o700`,
-/// files lose their group and other bits. Skips symlinks; idempotent; no-op on non-Unix.
+/// Fixes the permissions of the data directory.
 pub fn ensure_data_dir_permissions() -> anyhow::Result<()> {
     ensure_data_dir_permissions_in(consts::data_dir())
 }
@@ -24,10 +23,14 @@ pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyh
         }
     };
 
-    let fixed = walk_data_dir(data_dir, |entry| {
-        let target = target_mode(entry.is_dir, entry.mode);
-        (entry.mode != target && entry.uid == expected_uid).then_some(target)
-    })?;
+    let fixed = walk_data_dir(
+        data_dir,
+        |_| {},
+        |entry| {
+            let target = target_mode(entry.is_dir, entry.mode);
+            (entry.mode != target && entry.uid == expected_uid).then_some(target)
+        },
+    )?;
 
     if fixed == 0 {
         log::info!("data dir permissions verified");
@@ -53,7 +56,8 @@ pub(crate) struct Entry<'a> {
 #[cfg(unix)]
 pub(crate) fn walk_data_dir(
     data_dir: &std::path::Path,
-    mut visit: impl FnMut(&Entry<'_>) -> Option<u32>,
+    mut report: impl FnMut(&Entry<'_>),
+    mut fix: impl FnMut(&Entry<'_>) -> Option<u32>,
 ) -> anyhow::Result<u32> {
     use rustix::fs::{openat, Mode, OFlags, CWD};
     use rustix::io::Errno;
@@ -72,7 +76,7 @@ pub(crate) fn walk_data_dir(
         }
     };
     let mut fixed = 0;
-    walk_dir(&root, data_dir, &mut visit, &mut fixed)?;
+    walk_dir(&root, data_dir, &mut report, &mut fix, &mut fixed)?;
     Ok(fixed)
 }
 
@@ -80,10 +84,11 @@ pub(crate) fn walk_data_dir(
 fn walk_dir(
     dir: &rustix::fd::OwnedFd,
     path: &std::path::Path,
-    visit: &mut dyn FnMut(&Entry<'_>) -> Option<u32>,
+    report: &mut dyn FnMut(&Entry<'_>),
+    fix: &mut dyn FnMut(&Entry<'_>) -> Option<u32>,
     fixed: &mut u32,
 ) -> anyhow::Result<()> {
-    use rustix::fs::{statat, AtFlags, FileType, RawMode};
+    use rustix::fs::{statat, AtFlags, OFlags};
     use rustix::io::Errno;
     use std::os::unix::ffi::OsStrExt;
 
@@ -97,34 +102,52 @@ fn walk_dir(
                 continue;
             }
         };
-        let is_dir = match FileType::from_raw_mode(stat.st_mode as RawMode) {
-            FileType::Directory => true,
-            FileType::RegularFile => false,
-            _ => continue,
+        let Some(entry) = entry_of(&entry_path, &stat) else {
+            continue;
         };
-        let mode = stat.st_mode as u32 & 0o777;
-        let wanted = visit(&Entry {
-            path: &entry_path,
-            mode,
-            uid: stat.st_uid,
-            is_dir,
-        });
-        if is_dir {
-            let Some(child) = open_below(dir, &name, &entry_path, rustix::fs::OFlags::DIRECTORY)
-            else {
-                continue;
-            };
-            if let Some(target) = wanted {
-                chmod_open(&child, &entry_path, mode, target, fixed)?;
-            }
-            walk_dir(&child, &entry_path, visit, fixed)?;
-        } else if let Some(target) = wanted {
-            if let Some(file) = open_below(dir, &name, &entry_path, rustix::fs::OFlags::NONBLOCK) {
-                chmod_open(&file, &entry_path, mode, target, fixed)?;
-            }
+        report(&entry);
+        let flags = if entry.is_dir {
+            OFlags::DIRECTORY
+        } else if fix(&entry).is_some() {
+            OFlags::NONBLOCK
+        } else {
+            continue;
+        };
+        let Some(opened) = open_below(dir, &name, &entry_path, flags) else {
+            continue;
+        };
+        let Ok(stat) = rustix::fs::fstat(&opened) else {
+            continue;
+        };
+        let Some(current) = entry_of(&entry_path, &stat).filter(|now| now.is_dir == entry.is_dir)
+        else {
+            continue;
+        };
+        if let Some(target) = fix(&current) {
+            chmod_open(&opened, &entry_path, current.mode, target, fixed)?;
+        }
+        if current.is_dir {
+            walk_dir(&opened, &entry_path, report, fix, fixed)?;
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn entry_of<'a>(path: &'a std::path::Path, stat: &rustix::fs::Stat) -> Option<Entry<'a>> {
+    use rustix::fs::{FileType, RawMode};
+
+    let is_dir = match FileType::from_raw_mode(stat.st_mode as RawMode) {
+        FileType::Directory => true,
+        FileType::RegularFile => false,
+        _ => return None,
+    };
+    Some(Entry {
+        path,
+        mode: (u64::from(stat.st_mode) & 0o777) as u32,
+        uid: stat.st_uid,
+        is_dir,
+    })
 }
 
 #[cfg(unix)]
@@ -136,11 +159,18 @@ fn entry_names(dir: &rustix::fd::OwnedFd, path: &std::path::Path) -> Vec<std::ff
             return Vec::new();
         }
     };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_owned())
-        .filter(|name| !matches!(name.to_bytes(), b"." | b".."))
-        .collect()
+    let mut names = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => names.push(entry.file_name().to_owned()),
+            Err(e) => {
+                log::warn!("data dir walk: cannot read {}: {e}", path.display());
+                break;
+            }
+        }
+    }
+    names.retain(|name| !matches!(name.to_bytes(), b"." | b".."));
+    names
 }
 
 #[cfg(unix)]
@@ -178,16 +208,10 @@ fn chmod_open(
 ) -> anyhow::Result<()> {
     use anyhow::Context;
     use rustix::fs::{fchmod, Mode};
-    use rustix::io::Errno;
 
-    match fchmod(fd, Mode::from_raw_mode(target as rustix::fs::RawMode)) {
-        Ok(()) => {}
-        Err(Errno::NOENT) => return Ok(()),
-        Err(e) => {
-            return Err(std::io::Error::from(e))
-                .with_context(|| format!("failed to fix permissions on {}", path.display()));
-        }
-    }
+    fchmod(fd, Mode::from_raw_mode(target as rustix::fs::RawMode))
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("failed to fix permissions on {}", path.display()))?;
     log::warn!(
         "fixed permissions on {}: {mode:#05o} -> {target:#05o}",
         path.display()
@@ -393,14 +417,16 @@ mod tests {
         std::fs::write(&outside_file, "x").unwrap();
         set_mode(&outside_file, 0o644);
 
-        let fixed = walk_data_dir(&data_dir, |entry| {
-            if entry.path.ends_with("victim") {
-                std::fs::remove_dir(entry.path).unwrap();
-                std::os::unix::fs::symlink(&outside, entry.path).unwrap();
-                return Some(0o700);
-            }
-            Some(0o600)
-        })
+        let fixed = walk_data_dir(
+            &data_dir,
+            |entry| {
+                if entry.path.ends_with("victim") {
+                    std::fs::remove_dir(entry.path).unwrap();
+                    std::os::unix::fs::symlink(&outside, entry.path).unwrap();
+                }
+            },
+            |_| Some(0o700),
+        )
         .unwrap();
 
         assert_eq!(fixed, 0);
@@ -418,18 +444,43 @@ mod tests {
         std::fs::write(data_dir.join("kept"), "x").unwrap();
         set_mode(&data_dir.join("kept"), 0o644);
 
-        let fixed = walk_data_dir(data_dir, |entry| {
-            if entry.path.ends_with("gone-dir") {
-                std::fs::remove_dir_all(entry.path).unwrap();
-            } else if entry.path.ends_with("gone-file") {
-                std::fs::remove_file(entry.path).unwrap();
-            }
-            Some(0o600)
-        })
+        let fixed = walk_data_dir(
+            data_dir,
+            |entry| {
+                if entry.path.ends_with("gone-dir") {
+                    std::fs::remove_dir_all(entry.path).unwrap();
+                } else if entry.path.ends_with("gone-file") {
+                    std::fs::remove_file(entry.path).unwrap();
+                }
+            },
+            |_| Some(0o600),
+        )
         .unwrap();
 
         assert_eq!(fixed, 1);
         assert_eq!(get_mode(&data_dir.join("kept")), 0o600);
+    }
+
+    #[test]
+    fn test_walk_takes_the_mode_from_the_opened_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let swapped = data_dir.join("swapped");
+        std::fs::write(&swapped, "x").unwrap();
+        set_mode(&swapped, 0o644);
+
+        walk_data_dir(
+            data_dir,
+            |entry| {
+                std::fs::remove_file(entry.path).unwrap();
+                std::fs::write(entry.path, "y").unwrap();
+                set_mode(entry.path, 0o755);
+            },
+            |entry| Some(target_mode(entry.is_dir, entry.mode)),
+        )
+        .unwrap();
+
+        assert_eq!(get_mode(&swapped), 0o700);
     }
 
     #[test]

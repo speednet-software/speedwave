@@ -25,11 +25,11 @@ We implement approach 2 (auto-fix) combined with creation-time fixes:
 A new `fs_security` module in `speedwave-runtime` provides `ensure_data_dir_permissions()` which is called before `SecurityCheck::run()` on all container start paths (CLI, Desktop, update, rollback). It:
 
 - Walks the `data_dir` tree recursively with `walk_data_dir()`, the one enumeration `SecurityCheck::check_file_security()` also uses (single source of truth); no directory list or knowledge of what lives where is hard-coded
-- For each directory and regular file: a directory must be `0o700`; a file loses its group and other bits (`mode & 0o077` must be 0) and keeps its owner bits, so executables under `bin/` or `nodejs/` keep their exec bit. A differing mode is fixed with `set_permissions()`
+- For each directory and regular file: a directory must be `0o700`; a file loses its group and other bits (`mode & 0o077` must be 0) and keeps its owner bits, so executables under `bin/` or `nodejs/` keep their exec bit. A differing mode is fixed with `fchmod` on the opened descriptor
 - Logs each fix at `warn!` level (degraded condition that was auto-remediated)
 - Skips symlinks and does not descend into them (same safety logic as SecurityCheck); an unreadable directory is logged and skipped
 - Does not repair a path owned by another UID, which SecurityCheck reports
-- Propagates errors: if `set_permissions()` fails, startup fails with a clear error
+- Propagates errors: if `fchmod` fails, startup fails with a clear error
 
 ### Diagnostic-only for `speedwave check`
 
@@ -46,7 +46,7 @@ Auto-applying `chmod` (`0o700` on directories, removal of group and other bits o
 - It only **tightens** permissions (never loosens) — the target modes are strictly more restrictive than umask defaults
 - The affected paths are exclusively within `~/.speedwave/`, a directory owned by the current user
 - The operation is idempotent — re-running on already-correct paths is a no-op
-- The walk is fd-relative (`crates/speedwave-runtime/src/fs_security.rs`, `walk_data_dir`): each directory is opened from its parent's descriptor with `O_NOFOLLOW | O_DIRECTORY`, children are stat'ed with `fstatat(AT_SYMLINK_NOFOLLOW)`, and a mode is changed with `fchmod` on a descriptor opened the same way, never by absolute path. A directory replaced by a symlink while the walk runs is therefore not followed[^3]. A directory that cannot be opened (permission denied, symlink, vanished) is skipped, so one that is not readable by its owner is reported by SecurityCheck but not repaired
+- The walk is fd-relative (`crates/speedwave-runtime/src/fs_security.rs`, `walk_data_dir`): each directory is opened from its parent's descriptor with `O_NOFOLLOW | O_DIRECTORY`, children are stat'ed with `fstatat(AT_SYMLINK_NOFOLLOW)`, and a mode is changed with `fchmod` on a descriptor opened the same way, never by absolute path. A directory replaced by a symlink while the walk runs is therefore not followed[^3]. A directory that cannot be opened (permission denied, symlink, vanished) is skipped, so one that is not readable by its owner is reported by SecurityCheck but not repaired; a file its owner cannot open for reading is skipped the same way and still reported by the check
 - Errors are propagated, not swallowed — a failed `chmod` blocks startup with an actionable message
 
 ## Consequences
