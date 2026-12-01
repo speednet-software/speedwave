@@ -71,6 +71,7 @@ where
 pub(crate) mod test_support {
 
     pub(crate) fn remove_project_lock_dir_for_test(project: &str) {
+        // SSOT-allow: the mock runtime takes its locks through with_project_compose_lock, under the real data_dir, so the cleanup targets the same directory.
         let _ = std::fs::remove_dir_all(crate::consts::data_dir().join("compose").join(project));
     }
 }
