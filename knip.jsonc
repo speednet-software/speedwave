@@ -9,8 +9,6 @@
       "project": ["**/*.ts!", "!src/app/testing/**", "!**/test-helpers.ts", "!**/test-setup.ts"],
       // fałszywy alarm: production mode drops devDependencies, where @angular/cli provides ng
       "ignoreBinaries": ["ng"],
-      // dług: pica 10 ships its own types
-      "ignoreDependencies": ["@types/pica"],
     },
     "desktop/e2e": {
       "entry": ["specs/**/*.spec.ts!", "wdio.conf.ts!"],
