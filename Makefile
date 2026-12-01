@@ -765,6 +765,20 @@ check-unused: $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
 	git ls-files '*.sh' | xargs shellcheck --include=SC2329,SC2034
 
 check-unused-swift:
+	@if [ "$$(uname)" != "Darwin" ]; then \
+		echo "⬚  Skipping Swift unused-code check (not macOS)"; \
+	else \
+		swiftlint=$$(scripts/install-swiftlint.sh) || exit 1; \
+		for pkg in shared reminders calendar mail notes audio-capture; do \
+			echo "Analyzing $$pkg..." && \
+			(cd $(CURDIR)/native/macos/$$pkg && \
+				scratch=$$(mktemp -d) && \
+				swift build -v --scratch-path "$$scratch" >"$$scratch.log" 2>&1 && \
+				"$$swiftlint" analyze --strict --config $(CURDIR)/.swiftlint.yml --compiler-log-path "$$scratch.log" Sources; \
+				status=$$?; rm -rf "$$scratch" "$$scratch.log"; exit $$status) || exit 1; \
+		done && \
+		echo "✅ Swift unused-code check passed"; \
+	fi
 
 audit: audit-rust audit-npm audit-office
 	@echo "\n✅ No known vulnerabilities without a valid exception"

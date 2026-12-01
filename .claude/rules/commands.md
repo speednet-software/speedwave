@@ -15,6 +15,7 @@ make check-fmt      # fmt (root + desktop + proxy) + prettier — run before eve
 make check          # lint + clippy + type-check + format — thorough local pass; CI runs the same checks as separate steps
 make check-all      # check + test + coverage + audit
 make check-unused   # unused code and dependencies in TypeScript (Knip --production, baseline in knip.jsonc) and unused Rust dependencies (cargo-shear in the three Cargo workspaces, baseline in [package.metadata.cargo-shear]), unused Python code (vulture on non-test `*.py`, baseline in `scripts/vulture-whitelist.py`) and unused office Python dependencies (deptry, config in `mcp-servers/office/pyproject.toml`) and unused Bash functions and variables (ShellCheck SC2329 and SC2034 on tracked `*.sh`, baseline as `# shellcheck disable=` directives with a reason)
+make check-unused-swift   # macOS only: SwiftLint analyzer rule unused_declaration on Sources of each native/macos package (swift build -v log, then swiftlint analyze --compiler-log-path); public and open declarations are left to review
 make dev            # desktop dev mode (Tauri + Angular hot reload)
 make dev DEV_INSTANCE=speed-533
                     # second dev instance: own data dir (~/.speedwave-speed-533, own Lima VM),

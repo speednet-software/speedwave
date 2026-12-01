@@ -1,0 +1,4 @@
+swiftlint_version: 0.65.1
+
+analyzer_rules:
+  - unused_declaration
