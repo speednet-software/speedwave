@@ -1371,7 +1371,7 @@ describe('issue-tools', () => {
 
       expect(tools).toHaveLength(6);
 
-      for (const { tool, handler } of tools) {
+      for (const { handler } of tools) {
         const result = await handler({});
         expect(result).toEqual({
           content: [

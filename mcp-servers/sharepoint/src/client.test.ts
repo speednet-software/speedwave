@@ -4,7 +4,6 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { withSetupGuidance } from '@speedwave/mcp-shared';
 import {
   SharePointClient,
   initializeSharePointClient,
@@ -16,7 +15,6 @@ import {
 import fs from 'fs/promises';
 import { createWriteStream } from 'fs';
 import { pipeline } from 'stream/promises';
-import path from 'path';
 
 vi.mock('fs/promises');
 vi.mock('fs', async (importOriginal) => {

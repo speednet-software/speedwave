@@ -222,7 +222,6 @@ async function withValidationMessage<T>(
  */
 export class GitHubClient {
   private octokit: InstanceType<typeof MyOctokit>;
-  private config: GitHubConfig;
   /** Connection status tracker. Updated by background test scheduled in init. */
   public readonly statusTracker = new ConnectionStatusTracker();
 
@@ -239,7 +238,6 @@ export class GitHubClient {
     if (!config.token || config.token.trim() === '') {
       throw new Error('GitHubClient requires a non-empty authentication token.');
     }
-    this.config = config;
     this.octokit = new MyOctokit({
       auth: config.token,
       baseUrl: config.baseUrl,

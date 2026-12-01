@@ -7,7 +7,6 @@ import {
   untracked,
   type Signal,
 } from '@angular/core';
-import { type UnlistenFn } from '@tauri-apps/api/event';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from './tauri.service';
 import { ProjectStateService } from './project-state.service';
@@ -101,9 +100,7 @@ export class ChatStateService {
 
   private readonly deps: ChatStoreDeps;
 
-  private unlisten: UnlistenFn | null = null;
   private listenerSetup: Promise<void> | null = null;
-  private unsubProjectChange: (() => void) | null = null;
   private _sawSwitching = false;
   private _resumeDecider: (() => Promise<'resume' | 'fresh'>) | null = null;
   private _backendTabsReset = false;
@@ -711,7 +708,7 @@ export class ChatStateService {
   }
 
   private setupProjectStateListeners(): void {
-    this.unsubProjectChange = this.projectState.onChange(() => {
+    this.projectState.onChange(() => {
       const status = this.projectState.status();
       const project = this.projectState.activeProject();
       if (project && (status === 'no_provider' || status === 'auth_required')) {
@@ -790,7 +787,7 @@ export class ChatStateService {
 
   private async setupStreamListener(): Promise<void> {
     try {
-      this.unlisten = await this.tauri.listen<TabStreamChunk>('chat_stream', (event) => {
+      await this.tauri.listen<TabStreamChunk>('chat_stream', (event) => {
         const chunk = event.payload;
         this._tabs().get(chunk.tab_id)?.receiveChunk(chunk);
       });
