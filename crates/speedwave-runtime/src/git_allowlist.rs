@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const GITHUB_GIT_HOST: &str = "github.com";
-const GITLAB_DEFAULT_HOST_URL: &str = "https://gitlab.com";
+pub(crate) const GITLAB_DEFAULT_HOST_URL: &str = "https://gitlab.com";
 const GITLAB_COM_GIT_HOST: &str = "gitlab.com";
 
 const SKIPPED_DIRS: [&str; 9] = [
