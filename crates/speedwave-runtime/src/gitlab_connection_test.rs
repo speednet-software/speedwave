@@ -6,6 +6,7 @@ use crate::git_allowlist::{
     enforced_entries, gitlab_git_host, gitlab_host_url_or_default, GitForgeService,
 };
 use crate::http_client::{build_hardened_client, error_chain};
+use crate::url_validation::{is_private_on_premise, validate_url, PrivatePolicy};
 use reqwest::header::HeaderValue;
 use reqwest::StatusCode;
 use serde::Serialize;
@@ -18,6 +19,9 @@ const MISSING_TOKEN: &str = "Brak tokenu: wpisz token albo zapisz integrację z 
 const TOKEN_NOT_A_HEADER: &str = "Token zawiera znaki niedozwolone w nagłówku.";
 const ADDRESS_NOT_A_WEB_URL: &str = "Adres GitLaba musi być adresem http:// lub https://.";
 const ADDRESS_WITH_CREDENTIALS: &str = "Adres GitLaba nie może zawierać loginu ani hasła.";
+const ADDRESS_NOT_ALLOWED: &str =
+    "Adres GitLaba wskazuje na adres, który jest zablokowany (localhost, loopback lub link-local).";
+const SAVED_TOKEN_OVER_HTTP: &str = "Zapisany token nie jest wysyłany po http: wpisz token w formularzu albo zmień adres na https://.";
 const GIT_NEEDS_HTTPS: &str =
     "Transport git wymaga adresu https://. Zmień adres GitLaba na https://.";
 const NO_REPOSITORIES: &str = "Nie udało się przetestować git: brak repozytoriów na liście.";
@@ -44,6 +48,35 @@ struct RepoOutcome {
     entry: String,
     #[serde(flatten)]
     outcome: Outcome,
+}
+
+enum Token {
+    Typed(String),
+    Saved(String),
+}
+
+impl Token {
+    fn value(&self) -> &str {
+        match self {
+            Self::Typed(token) | Self::Saved(token) => token,
+        }
+    }
+}
+
+struct Refused {
+    tested_host_url: String,
+    error: &'static str,
+}
+
+impl Refused {
+    fn into_result(self) -> GitLabTestResult {
+        GitLabTestResult {
+            tested_host_url: self.tested_host_url,
+            api: Outcome::failed(self.error),
+            git: Outcome::failed(self.error),
+            repos: Vec::new(),
+        }
+    }
 }
 
 impl Outcome {
@@ -77,15 +110,58 @@ pub async fn test_gitlab_connection(
         .as_ref()
         .map(|integrations| integrations.repositories_of(GitForgeService::Gitlab))
         .unwrap_or_default();
+    let host_url = gitlab_host_url_or_default(host_url);
+    let address =
+        parse_address(&host_url).and_then(|address| allow_destination(&host_url, address));
     let token = match token.map(str::trim).filter(|typed| !typed.is_empty()) {
-        Some(typed) => Some(typed.to_string()),
-        None => saved_token_in(consts::data_dir(), project),
+        Some(typed) => Some(Token::Typed(typed.to_string())),
+        None if address.is_ok() => saved_token_in(consts::data_dir(), project).map(Token::Saved),
+        None => None,
     };
     log::info!(
         "testing the gitlab connection project={project} repositories={}",
         stored_repositories.len()
     );
-    test_connection(host_url, token.as_deref(), stored_repositories).await
+    test_connection(address, token, stored_repositories).await
+}
+
+fn parse_address(host_url: &str) -> Result<url::Url, Refused> {
+    let refuse = |error| Refused {
+        tested_host_url: without_userinfo(host_url),
+        error,
+    };
+    let address = url::Url::parse(host_url).map_err(|_| refuse(ADDRESS_NOT_A_WEB_URL))?;
+    if !address.username().is_empty() || address.password().is_some() {
+        return Err(refuse(ADDRESS_WITH_CREDENTIALS));
+    }
+    if host_url.contains('\\') || !matches!(address.scheme(), "http" | "https") {
+        return Err(refuse(ADDRESS_NOT_A_WEB_URL));
+    }
+    Ok(address)
+}
+
+fn without_userinfo(host_url: &str) -> String {
+    match url::Url::parse(host_url) {
+        Ok(mut address) if address.host().is_some() => {
+            let _ = address.set_username("");
+            let _ = address.set_password(None);
+            address.as_str().trim_end_matches('/').to_string()
+        }
+        _ if host_url.contains('@') => String::new(),
+        _ => host_url.to_string(),
+    }
+}
+
+fn allow_destination(host_url: &str, address: url::Url) -> Result<url::Url, Refused> {
+    if is_private_on_premise(&address, PrivatePolicy::BlockLoopback)
+        || validate_url(host_url).is_ok()
+    {
+        return Ok(address);
+    }
+    Err(Refused {
+        tested_host_url: host_url.to_string(),
+        error: ADDRESS_NOT_ALLOWED,
+    })
 }
 
 fn saved_token_in(data_dir: &Path, project: &str) -> Option<String> {
@@ -103,30 +179,35 @@ fn saved_token_in(data_dir: &Path, project: &str) -> Option<String> {
 }
 
 async fn test_connection(
-    host_url: &str,
-    token: Option<&str>,
+    address: Result<url::Url, Refused>,
+    token: Option<Token>,
     stored_repositories: &[String],
 ) -> Result<GitLabTestResult, String> {
-    let host_url = gitlab_host_url_or_default(host_url);
-    let client = build_hardened_client(concat!("Speedwave/", env!("SPEEDWAVE_VERSION")), None)?;
-    let git_host = gitlab_git_host(&host_url);
-    let Some(token) = token else {
-        let git = match git_host {
-            Some(_) => Outcome::failed(MISSING_TOKEN),
-            None => Outcome::failed(GIT_NEEDS_HTTPS),
-        };
-        return Ok(GitLabTestResult {
-            tested_host_url: host_url,
-            api: Outcome::failed(MISSING_TOKEN),
-            git,
-            repos: Vec::new(),
-        });
+    let address = match address {
+        Ok(address) => address,
+        Err(refused) => return Ok(refused.into_result()),
     };
-    let api = api_outcome(&client, &host_url, token).await;
+    let host_url = address.as_str().trim_end_matches('/').to_string();
+    let git_host = gitlab_git_host(&host_url);
+    let token = match token {
+        Some(Token::Saved(_)) if address.scheme() == "http" => {
+            return Ok(without_request(
+                host_url,
+                SAVED_TOKEN_OVER_HTTP,
+                git_host.is_some(),
+            ))
+        }
+        Some(token) => token,
+        None => {
+            return Ok(without_request(host_url, MISSING_TOKEN, git_host.is_some()));
+        }
+    };
+    let client = build_hardened_client(concat!("Speedwave/", env!("SPEEDWAVE_VERSION")), None)?;
+    let api = api_outcome(&client, &host_url, token.value()).await;
     let (git, repos) = match git_host {
         Some(host) => {
             let (entries, _) = enforced_entries(stored_repositories, &host);
-            git_outcome(&client, &host.base_url(), token, &entries).await
+            git_outcome(&client, &host.base_url(), token.value(), &entries).await
         }
         None => (Outcome::failed(GIT_NEEDS_HTTPS), Vec::new()),
     };
@@ -138,16 +219,24 @@ async fn test_connection(
     })
 }
 
-async fn api_outcome(client: &reqwest::Client, host_url: &str, token: &str) -> Outcome {
-    let Some(address) = url::Url::parse(host_url)
-        .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
-    else {
-        return Outcome::failed(ADDRESS_NOT_A_WEB_URL);
+fn without_request(
+    host_url: String,
+    api_error: &'static str,
+    git_host_usable: bool,
+) -> GitLabTestResult {
+    let git = match git_host_usable {
+        true => Outcome::failed(MISSING_TOKEN),
+        false => Outcome::failed(GIT_NEEDS_HTTPS),
     };
-    if !address.username().is_empty() || address.password().is_some() {
-        return Outcome::failed(ADDRESS_WITH_CREDENTIALS);
+    GitLabTestResult {
+        tested_host_url: host_url,
+        api: Outcome::failed(api_error),
+        git,
+        repos: Vec::new(),
     }
+}
+
+async fn api_outcome(client: &reqwest::Client, host_url: &str, token: &str) -> Outcome {
     let Ok(mut header) = HeaderValue::from_str(token) else {
         return Outcome::failed(TOKEN_NOT_A_HEADER);
     };
@@ -278,6 +367,17 @@ mod tests {
     const TOKEN: &str = "glpat-test";
     const BASIC_OAUTH2_TOKEN: &str = "Basic b2F1dGgyOmdscGF0LXRlc3Q=";
 
+    fn typed() -> Option<Token> {
+        Some(Token::Typed(TOKEN.to_string()))
+    }
+
+    async fn run(host_url: &str, token: Option<Token>, stored: &[String]) -> GitLabTestResult {
+        let host_url = gitlab_host_url_or_default(host_url);
+        test_connection(parse_address(&host_url), token, stored)
+            .await
+            .unwrap()
+    }
+
     async fn api_outcome_at(status: usize) -> (Outcome, String) {
         let mut server = mockito::Server::new_async().await;
         let _mock = server
@@ -285,9 +385,7 @@ mod tests {
             .with_status(status)
             .create_async()
             .await;
-        let result = test_connection(&server.url(), Some(TOKEN), &[])
-            .await
-            .unwrap();
+        let result = run(&server.url(), typed(), &[]).await;
         (result.api, server.url())
     }
 
@@ -310,9 +408,7 @@ mod tests {
             .create_async()
             .await;
 
-        let result = test_connection(&server.url(), Some(TOKEN), &[])
-            .await
-            .unwrap();
+        let result = run(&server.url(), typed(), &[]).await;
 
         assert_eq!(result.api, Outcome::ok());
         mock.assert_async().await;
@@ -379,9 +475,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
 
-        let result = test_connection(&format!("http://127.0.0.1:{port}"), Some(TOKEN), &[])
-            .await
-            .unwrap();
+        let result = run(&format!("http://127.0.0.1:{port}"), typed(), &[]).await;
 
         let error = result.api.error.unwrap();
         assert!(!result.api.ok);
@@ -396,9 +490,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_that_cannot_be_a_header_is_reported_without_a_request() {
-        let result = test_connection("http://127.0.0.1:9", Some("bad\ntoken"), &[])
-            .await
-            .unwrap();
+        let result = run(
+            "http://127.0.0.1:9",
+            Some(Token::Typed("bad\ntoken".to_string())),
+            &[],
+        )
+        .await;
 
         assert_eq!(
             result.api,
@@ -414,9 +511,9 @@ mod tests {
             .with_status(404)
             .create_async()
             .await;
-        let typed = format!("  {}/projA/ ", server.url());
+        let address = format!("  {}/projA/ ", server.url());
 
-        let result = test_connection(&typed, Some(TOKEN), &[]).await.unwrap();
+        let result = run(&address, typed(), &[]).await;
 
         let tested = format!("{}/projA", server.url());
         assert_eq!(result.tested_host_url, tested);
@@ -438,9 +535,7 @@ mod tests {
             .create_async()
             .await;
 
-        let result = test_connection(&server.url(), Some(TOKEN), &entries(&["grupa/repo"]))
-            .await
-            .unwrap();
+        let result = run(&server.url(), typed(), &entries(&["grupa/repo"])).await;
 
         assert_eq!(result.api, Outcome::ok());
         assert_eq!(
@@ -454,26 +549,159 @@ mod tests {
 
     #[tokio::test]
     async fn an_address_with_a_login_or_password_is_refused_without_a_request() {
-        for typed in [
-            "https://user:secret@127.0.0.1:9",
-            "http://user@127.0.0.1:9/gitlab",
-            "https://:secret@127.0.0.1:9",
+        let refused = Outcome::failed("Adres GitLaba nie może zawierać loginu ani hasła.");
+        for (address, shown) in [
+            ("https://user:secret@127.0.0.1:9", "https://127.0.0.1:9"),
+            (
+                "http://user@127.0.0.1:9/gitlab",
+                "http://127.0.0.1:9/gitlab",
+            ),
+            ("https://:secret@127.0.0.1:9", "https://127.0.0.1:9"),
+            ("https://glpat-test@127.0.0.1:9", "https://127.0.0.1:9"),
         ] {
-            let result = test_connection(typed, Some(TOKEN), &[]).await.unwrap();
+            for token in [typed(), None] {
+                let result = run(address, token, &[]).await;
 
-            assert_eq!(
-                result.api,
-                Outcome::failed("Adres GitLaba nie może zawierać loginu ani hasła."),
-                "{typed}"
-            );
+                assert_eq!(result.api, refused, "{address}");
+                assert_eq!(result.git, refused, "{address}");
+                assert_eq!(result.tested_host_url, shown, "{address}");
+            }
         }
     }
 
     #[tokio::test]
-    async fn an_http_address_without_a_token_reports_the_https_requirement_for_git() {
-        let result = test_connection("http://127.0.0.1:9", None, &[])
-            .await
+    async fn an_address_that_is_not_a_url_never_echoes_what_may_be_a_login() {
+        let login = format!("{}:{}@{}", "user", "secret", "gitlab.example.com");
+        let result = run(&login, None, &[]).await;
+
+        assert_eq!(
+            result.api,
+            Outcome::failed("Adres GitLaba musi być adresem http:// lub https://.")
+        );
+        assert_eq!(result.tested_host_url, "");
+    }
+
+    #[test]
+    fn a_destination_is_allowed_on_a_lan_and_blocked_on_loopback_and_link_local() {
+        let allowed = |host_url: &str| {
+            parse_address(host_url)
+                .and_then(|address| allow_destination(host_url, address))
+                .is_ok()
+        };
+        for ok in [
+            "https://gitlab.example.com",
+            "http://gitlab.example.com/gitlab",
+            "https://10.1.2.3",
+            "http://172.16.0.1:8080",
+            "http://192.168.0.5/gitlab",
+            "http://100.64.0.1",
+            "https://[fd00::1]",
+        ] {
+            assert!(allowed(ok), "{ok}");
+        }
+        for blocked in [
+            "http://127.0.0.1:8080",
+            "http://localhost",
+            "https://app.localhost",
+            "http://[::1]",
+            "http://169.254.169.254/latest",
+            "http://0.0.0.0",
+        ] {
+            assert!(!allowed(blocked), "{blocked}");
+        }
+    }
+
+    #[test]
+    fn a_blocked_destination_is_refused_with_its_own_message() {
+        let host_url = "http://169.254.169.254";
+        let refused = parse_address(host_url)
+            .and_then(|address| allow_destination(host_url, address))
+            .err()
             .unwrap();
+
+        let result = refused.into_result();
+
+        let message = Outcome::failed(
+            "Adres GitLaba wskazuje na adres, który jest zablokowany (localhost, loopback lub link-local).",
+        );
+        assert_eq!(result.api, message);
+        assert_eq!(result.git, message);
+        assert_eq!(result.tested_host_url, host_url);
+    }
+
+    #[tokio::test]
+    async fn a_saved_token_is_not_sent_over_http() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/api/v4/user")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let result = run(
+            &server.url(),
+            Some(Token::Saved("glpat-saved".to_string())),
+            &entries(&["grupa/repo"]),
+        )
+        .await;
+
+        assert_eq!(
+            result.api,
+            Outcome::failed(
+                "Zapisany token nie jest wysyłany po http: wpisz token w formularzu albo zmień adres na https://."
+            )
+        );
+        assert_eq!(
+            result.git,
+            Outcome::failed(
+                "Transport git wymaga adresu https://. Zmień adres GitLaba na https://."
+            )
+        );
+        assert!(result.repos.is_empty());
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_saved_token_is_sent_over_https() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let result = run(
+            &format!("https://127.0.0.1:{port}"),
+            Some(Token::Saved("glpat-saved".to_string())),
+            &[],
+        )
+        .await;
+
+        let error = result.api.error.unwrap();
+        assert!(
+            error.starts_with(&format!(
+                "Nie udało się połączyć z GitLabem pod https://127.0.0.1:{port}"
+            )),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_typed_in_the_form_is_sent_over_http() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/api/v4/user")
+            .match_header("private-token", TOKEN)
+            .with_status(200)
+            .create_async()
+            .await;
+
+        let result = run(&server.url(), typed(), &[]).await;
+
+        assert_eq!(result.api, Outcome::ok());
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn an_http_address_without_a_token_reports_the_https_requirement_for_git() {
+        let result = run("http://127.0.0.1:9", None, &[]).await;
 
         assert_eq!(
             result.api,
@@ -489,9 +717,7 @@ mod tests {
 
     #[tokio::test]
     async fn without_a_token_nothing_is_requested_and_both_channels_say_so() {
-        let result = test_connection("https://127.0.0.1:9", None, &[])
-            .await
-            .unwrap();
+        let result = run("https://127.0.0.1:9", None, &[]).await;
 
         let missing = "Brak tokenu: wpisz token albo zapisz integrację z tokenem.";
         assert_eq!(result.api, Outcome::failed(missing));
@@ -694,9 +920,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_address_without_a_scheme_is_reported_without_a_request() {
-        let result = test_connection("gitlab.example.com", Some(TOKEN), &[])
-            .await
-            .unwrap();
+        let result = run("gitlab.example.com", typed(), &[]).await;
 
         assert_eq!(
             result.api,
