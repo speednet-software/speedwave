@@ -14,7 +14,7 @@ SSH_OPTS_BASE="-o ConnectTimeout=10 -o BatchMode=yes -o StrictHostKeyChecking=ac
 WINDOWS_SSH_OPTS="${WINDOWS_SSH_OPTS:-$SSH_OPTS_BASE -p $WINDOWS_SSH_PORT}"
 MACOS_SSH_OPTS="${MACOS_SSH_OPTS:-$SSH_OPTS_BASE}"
 
-# shellcheck disable=SC2034 # fałszywy alarm: read by scripts/e2e-vm.sh, which sources this file
+# shellcheck disable=SC2034 # false positive: read by scripts/e2e-vm.sh, which sources this file
 WINDOWS_WSL_DISTRO="${SPEEDWAVE_WINDOWS_WSL_DISTRO:-Ubuntu-22.04}"
 
 

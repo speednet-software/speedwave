@@ -1,18 +1,18 @@
 {
   "workspaces": {
     ".": {
-      // fałszywy alarm: the Makefile runs prettier through npx, which Knip does not read
+      // false positive: the Makefile runs prettier through npx, which Knip does not read
       "ignoreDependencies": ["prettier"],
     },
     "mcp-servers": {
-      // fałszywy alarm: ESLint loads eslint.config.js, no code imports it
+      // false positive: ESLint loads eslint.config.js, no code imports it
       "ignore": ["eslint.config.js"],
     },
     "desktop/src": {
       "project": ["**/*.ts!", "!src/app/testing/**", "!**/test-helpers.ts", "!**/test-setup.ts"],
-      // fałszywy alarm: production mode drops devDependencies, where @angular/cli provides ng
+      // false positive: production mode drops devDependencies, where @angular/cli provides ng
       "ignoreBinaries": ["ng"],
-      // fałszywy alarm: the Makefile runs tauri through npx --prefix, which Knip does not read
+      // false positive: the Makefile runs tauri through npx --prefix, which Knip does not read
       "ignoreDependencies": ["@tauri-apps/cli"],
     },
     "desktop/e2e": {
@@ -20,7 +20,7 @@
     },
     "mcp-servers/*": {
       "project": ["**/*.ts!", "!**/test-helpers.ts", "!**/*-test-helpers.ts", "!**/test-setup.ts"],
-      // fałszywy alarm: mcp-servers/eslint.config.js imports the ESLint stack, but the file sits outside the package workspaces
+      // false positive: mcp-servers/eslint.config.js imports the ESLint stack, but the file sits outside the package workspaces
       "ignoreDependencies": [
         "@eslint/js",
         "eslint-config-prettier",
@@ -30,25 +30,25 @@
         "prettier",
         "typescript-eslint",
       ],
-      // fałszywy alarm: the dev and lint scripts run ts-node and eslint, which npm workspaces hoist from the hub and the other packages
+      // false positive: the dev and lint scripts run ts-node and eslint, which npm workspaces hoist from the hub and the other packages
       "ignoreBinaries": ["eslint", "ts-node"],
     },
     "mcp-servers/playwright": {
-      // fałszywy alarm: Containerfile runs the @playwright/mcp binary, no TypeScript imports it
+      // false positive: Containerfile runs the @playwright/mcp binary, no TypeScript imports it
       "ignoreDependencies": ["@playwright/mcp"],
     },
   },
   "ignoreIssues": {
-    // dług: files with no importer in production code
+    // debt: files with no importer in production code
     "crates/pii-engine-wasm/smoke/smoke.mjs": ["files"],
     "desktop/src/src/app/guards/auth-required.guard.ts": ["files"],
     "mcp-servers/atlassian/src/domains/index.ts": ["files"],
-    // dług: desktop/e2e helper exports that no spec imports
+    // debt: desktop/e2e helper exports that no spec imports
     "desktop/e2e/helpers/engine.ts": ["exports"],
     "desktop/e2e/helpers/health.ts": ["types"],
     "desktop/e2e/helpers/llm.ts": ["exports"],
     "desktop/e2e/helpers/preflight.ts": ["exports", "types"],
-    // dług: desktop/src exports and types that no production code imports
+    // debt: desktop/src exports and types that no production code imports
     "desktop/src/src/app/chat/agents/agents.ts": ["types"],
     "desktop/src/src/app/chat/agents/workflows.ts": ["exports", "types"],
     "desktop/src/src/app/chat/blocks/diff-view.component.ts": ["exports"],
@@ -90,7 +90,7 @@
     "desktop/src/src/app/shared/mermaid-renderer.service.ts": ["exports"],
     "desktop/src/src/app/shared/tooltip.directive.ts": ["exports"],
     "desktop/src/src/app/system-view/system-view.component.ts": ["exports"],
-    // dług: mcp-servers/atlassian exports and types that no production code imports
+    // debt: mcp-servers/atlassian exports and types that no production code imports
     "mcp-servers/atlassian/src/adf.ts": ["exports"],
     "mcp-servers/atlassian/src/auth.ts": ["exports"],
     "mcp-servers/atlassian/src/domains/confluence-content.ts": ["exports"],
@@ -101,17 +101,17 @@
     "mcp-servers/atlassian/src/domains/jira-issues.ts": ["exports"],
     "mcp-servers/atlassian/src/domains/jira-projects.ts": ["exports"],
     "mcp-servers/atlassian/src/tools/index.ts": ["exports"],
-    // dług: mcp-servers/context7 exports and types that no production code imports
+    // debt: mcp-servers/context7 exports and types that no production code imports
     "mcp-servers/context7/src/tools/index.ts": ["exports"],
     "mcp-servers/context7/src/tools/query_docs.ts": ["exports", "types"],
     "mcp-servers/context7/src/tools/resolve_library_id.ts": ["exports", "types"],
-    // dług: mcp-servers/github exports and types that no production code imports
+    // debt: mcp-servers/github exports and types that no production code imports
     "mcp-servers/github/src/tool-names.ts": ["types"],
     "mcp-servers/github/src/tools/index.ts": ["exports"],
-    // dług: mcp-servers/gitlab exports and types that no production code imports
+    // debt: mcp-servers/gitlab exports and types that no production code imports
     "mcp-servers/gitlab/src/client.ts": ["types"],
     "mcp-servers/gitlab/src/tools/index.ts": ["exports"],
-    // dług: mcp-servers/hub exports and types that no production code imports
+    // debt: mcp-servers/hub exports and types that no production code imports
     "mcp-servers/hub/src/access-config.ts": ["exports", "types"],
     "mcp-servers/hub/src/audit-pii.ts": ["types"],
     "mcp-servers/hub/src/executor.ts": ["exports"],
@@ -122,30 +122,30 @@
     "mcp-servers/hub/src/search-tools.ts": ["exports"],
     "mcp-servers/hub/src/tool-discovery.ts": ["exports"],
     "mcp-servers/hub/src/tool-registry.ts": ["exports", "types"],
-    // dług: mcp-servers/office exports and types that no production code imports
+    // debt: mcp-servers/office exports and types that no production code imports
     "mcp-servers/office/src/config.ts": ["exports"],
     "mcp-servers/office/src/engine/chart.ts": ["exports"],
     "mcp-servers/office/src/path-policy.ts": ["exports"],
     "mcp-servers/office/src/subprocess.ts": ["exports"],
     "mcp-servers/office/src/tools/index.ts": ["exports"],
     "mcp-servers/office/src/types.ts": ["types"],
-    // dług: mcp-servers/os exports and types that no production code imports
+    // debt: mcp-servers/os exports and types that no production code imports
     "mcp-servers/os/src/platform-runner.ts": ["exports", "types"],
     "mcp-servers/os/src/tools/calendar-tools.ts": ["exports"],
     "mcp-servers/os/src/tools/index.ts": ["exports", "types"],
     "mcp-servers/os/src/tools/notes-tools.ts": ["exports"],
     "mcp-servers/os/src/tools/reminder-tools.ts": ["exports"],
     "mcp-servers/os/src/tools/validation.ts": ["exports", "types"],
-    // dług: mcp-servers/redmine exports and types that no production code imports
+    // debt: mcp-servers/redmine exports and types that no production code imports
     "mcp-servers/redmine/src/client.ts": ["exports"],
     "mcp-servers/redmine/src/tools/helpers.ts": ["exports"],
     "mcp-servers/redmine/src/tools/index.ts": ["exports"],
-    // dług: mcp-servers/shared exports and types that no production code imports
+    // debt: mcp-servers/shared exports and types that no production code imports
     "mcp-servers/shared/src/sanitizer.ts": ["exports"],
     "mcp-servers/shared/src/sse.ts": ["exports"],
     "mcp-servers/shared/src/timeouts.ts": ["types"],
     "mcp-servers/shared/src/types.ts": ["exports", "types"],
-    // dług: mcp-servers/sharepoint exports and types that no production code imports
+    // debt: mcp-servers/sharepoint exports and types that no production code imports
     "mcp-servers/sharepoint/src/client.ts": ["exports", "types"],
     "mcp-servers/sharepoint/src/graph/pages-client.ts": ["exports"],
     "mcp-servers/sharepoint/src/graph/site-client.ts": ["exports"],
@@ -155,7 +155,7 @@
     "mcp-servers/sharepoint/src/tools/list-tools.ts": ["exports", "types"],
     "mcp-servers/sharepoint/src/tools/page-tools.ts": ["exports", "types"],
     "mcp-servers/sharepoint/src/tools/user-tools.ts": ["exports"],
-    // dług: mcp-servers/slack exports and types that no production code imports
+    // debt: mcp-servers/slack exports and types that no production code imports
     "mcp-servers/slack/src/client.ts": ["exports", "types"],
     "mcp-servers/slack/src/features.ts": ["exports"],
     "mcp-servers/slack/src/tools/channel-tools.ts": ["exports"],

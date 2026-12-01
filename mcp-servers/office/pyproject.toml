@@ -8,5 +8,5 @@ python-docx = "docx"
 python-pptx = "pptx"
 
 [tool.deptry.per_rule_ignores]
-# fałszywy alarm: markitdown is run as a command by the TypeScript worker, never imported
+# false positive: markitdown is run as a command by the TypeScript worker, never imported
 DEP002 = ["markitdown"]
