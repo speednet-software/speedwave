@@ -15,6 +15,20 @@ pub(crate) struct Command {
     pub(crate) internal: bool,
 }
 
+struct HandlerEntry {
+    attrs: Vec<Attribute>,
+    path: Path,
+}
+
+struct HandlerFinder<'ast> {
+    found: Vec<&'ast Macro>,
+}
+
+struct Modules<L> {
+    load: L,
+    files: HashMap<Vec<String>, File>,
+}
+
 pub(crate) fn read_commands(
     main_rs: &str,
     load_module: impl Fn(&[String]) -> Result<String, String>,
@@ -49,20 +63,6 @@ pub(crate) fn read_commands(
     Ok(commands)
 }
 
-struct HandlerEntry {
-    attrs: Vec<Attribute>,
-    path: Path,
-}
-
-impl Parse for HandlerEntry {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        Ok(Self {
-            attrs: input.call(Attribute::parse_outer)?,
-            path: input.call(Path::parse_mod_style)?,
-        })
-    }
-}
-
 fn handler_entries(main_file: &File) -> Result<Vec<HandlerEntry>, String> {
     let mut finder = HandlerFinder { found: Vec::new() };
     finder.visit_file(main_file);
@@ -78,8 +78,13 @@ fn handler_entries(main_file: &File) -> Result<Vec<HandlerEntry>, String> {
         .map_err(|e| format!("generate_handler!: {e}"))
 }
 
-struct HandlerFinder<'ast> {
-    found: Vec<&'ast Macro>,
+impl Parse for HandlerEntry {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        Ok(Self {
+            attrs: input.call(Attribute::parse_outer)?,
+            path: input.call(Path::parse_mod_style)?,
+        })
+    }
 }
 
 impl<'ast> Visit<'ast> for HandlerFinder<'ast> {
@@ -109,23 +114,6 @@ fn is_e2e_feature_cfg(attr: &Attribute) -> bool {
         )
 }
 
-struct Modules<L> {
-    load: L,
-    files: HashMap<Vec<String>, File>,
-}
-
-impl<L: Fn(&[String]) -> Result<String, String>> Modules<L> {
-    fn file(&mut self, module: &[String]) -> Result<&File, String> {
-        if !self.files.contains_key(module) {
-            let source = (self.load)(module)?;
-            let parsed =
-                syn::parse_file(&source).map_err(|e| format!("{}: {e}", module.join("::")))?;
-            self.files.insert(module.to_vec(), parsed);
-        }
-        Ok(&self.files[module])
-    }
-}
-
 fn resolve<L: Fn(&[String]) -> Result<String, String>>(
     modules: &mut Modules<L>,
     module: &[String],
@@ -150,6 +138,18 @@ fn resolve<L: Fn(&[String]) -> Result<String, String>>(
     };
     let target_name = target.pop().unwrap_or_default();
     resolve(modules, &target, &target_name, left)
+}
+
+impl<L: Fn(&[String]) -> Result<String, String>> Modules<L> {
+    fn file(&mut self, module: &[String]) -> Result<&File, String> {
+        if !self.files.contains_key(module) {
+            let source = (self.load)(module)?;
+            let parsed =
+                syn::parse_file(&source).map_err(|e| format!("{}: {e}", module.join("::")))?;
+            self.files.insert(module.to_vec(), parsed);
+        }
+        Ok(&self.files[module])
+    }
 }
 
 fn find_function<'a>(file: &'a File, name: &str) -> Option<&'a ItemFn> {
