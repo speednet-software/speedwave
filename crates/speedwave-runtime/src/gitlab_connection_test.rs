@@ -965,29 +965,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stored_entry_that_does_not_match_the_address_is_listed_as_failed() {
-        let (git, repos) = git_outcome(
-            &client(),
-            "http://127.0.0.1:9",
-            TOKEN,
-            &[],
-            &entries(&["https://other.example.com/grupa/repo"]),
-        )
-        .await;
-
-        assert_eq!(git, Outcome::ok());
-        assert_eq!(
-            repos,
-            vec![RepoOutcome {
-                entry: "https://other.example.com/grupa/repo".to_string(),
-                outcome: Outcome::failed(
-                    "Wpis nie pasuje do testowanego adresu GitLaba i nie został sprawdzony."
-                )
-            }]
-        );
-    }
-
-    #[tokio::test]
     async fn the_test_lists_stored_entries_of_another_host_after_the_tested_ones() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

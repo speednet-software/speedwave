@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { GitlabConnectionTestComponent } from '../gitlab-connection-test/gitlab-connection-test.component';
 import { ServiceCardComponent } from './service-card.component';
 import { IntegrationStatusEntry } from '../../models/integration';
 import { TauriService } from '../../services/tauri.service';
@@ -390,55 +392,27 @@ describe('ServiceCardComponent', () => {
       expect(testButton()).toBeNull();
     });
 
-    it('tests the typed address and token and saves nothing', async () => {
-      const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
-      tauri.invokeHandler = async (cmd, args) => {
-        calls.push({ cmd, args });
-        return {
-          tested_host_url: 'https://typed.example.com',
-          api: { ok: true, error: null },
-          git: { ok: true, error: null },
-          repos: [],
-        };
-      };
-      const saved: unknown[] = [];
-      component.saveCredentials.subscribe((e) => saved.push(e));
+    it('passes the typed address and token to the connection test', () => {
       fixture.componentRef.setInput('expanded', true);
       fixture.componentRef.setInput('project', 'proj');
       fixture.detectChanges();
       type(0, 'glpat-typed');
       type(1, 'https://typed.example.com');
 
-      testButton()?.click();
-      await fixture.whenStable();
-
-      expect(calls).toEqual([
-        {
-          cmd: 'test_gitlab_connection',
-          args: { project: 'proj', hostUrl: 'https://typed.example.com', token: 'glpat-typed' },
-        },
-      ]);
-      expect(saved).toEqual([]);
+      const child = fixture.debugElement.query(By.directive(GitlabConnectionTestComponent))
+        .componentInstance as GitlabConnectionTestComponent;
+      expect(child.hostUrl()).toBe('https://typed.example.com');
+      expect(child.token()).toBe('glpat-typed');
     });
 
-    it('tests the saved address and leaves the token to the saved one when only the address is shown', async () => {
-      const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
-      tauri.invokeHandler = async (cmd, args) => {
-        calls.push({ cmd, args });
-        throw new Error('stop');
-      };
+    it('passes the default GitLab address when only the token is shown', () => {
       fixture.componentRef.setInput('expanded', true);
       fixture.componentRef.setInput('project', 'proj');
       fixture.detectChanges();
 
-      testButton()?.click();
-      await fixture.whenStable();
-
-      expect(calls[0].args).toEqual({
-        project: 'proj',
-        hostUrl: 'https://gitlab.com',
-        token: null,
-      });
+      const child = fixture.debugElement.query(By.directive(GitlabConnectionTestComponent))
+        .componentInstance as GitlabConnectionTestComponent;
+      expect(child.hostUrl()).toBe('https://gitlab.com');
     });
   });
 
