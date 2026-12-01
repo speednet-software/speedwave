@@ -37,7 +37,7 @@ Remove the LiteLLM proxy container entirely. When a local LLM provider is select
 ## Where it lives in code
 
 - Compose injection + URL/path validation + local-LLM token paths — `crates/speedwave-runtime/src/compose.rs` (`apply_llm_config_in`, `validate_base_url`, `default_base_url`, `tokens_path`).
-- Owner-only atomic file writes (Unix `chmod 0o600`, Windows per-file `icacls`) — `crates/speedwave-runtime/src/fs_perms.rs` (`write_restricted_file_atomic`, `write_restricted_file_synced`, `ensure_owner_only_dir`).
+- Owner-only atomic file writes (Unix `chmod 0o600`, Windows per-file `icacls`) — `crates/speedwave-fs/src/perms.rs` (`write_restricted_file_atomic`, `ensure_owner_only_dir`).
 - Per-project compose persisted through the restricted-write path — `crates/speedwave-runtime/src/compose.rs::save_compose_in`.
 - Repo-config SSRF guard (only `model` merged from repo) and the local-provider set — `crates/speedwave-runtime/src/config.rs` (`merge_llm_repo`, `LOCAL_PROVIDERS`, `is_local_provider`).
 - Local-provider auth bypass — `desktop/src-tauri/src/setup_wizard.rs::check_claude_auth`.

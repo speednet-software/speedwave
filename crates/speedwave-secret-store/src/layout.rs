@@ -1,13 +1,10 @@
 use std::fs::DirEntry;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
 
 use super::error::{io_failure, SecretStoreError};
 use super::name::ENCRYPTED_SUFFIX;
-use super::STALE_TEMP_AGE;
 
 pub(super) const LOCK_SUFFIX: &str = ".lock";
-const TEMP_INFIX: &str = ".enc.tmp";
 const LEGACY_ANTHROPIC_KEY_FILE: &str = "anthropic_api_key";
 const LEGACY_AUTH_TOKEN_SUFFIX: &str = "-auth-token";
 
@@ -173,35 +170,8 @@ fn is_legacy_plaintext_file(name: &str) -> bool {
 }
 
 fn is_live_atomic_write_temp(entry: &DirEntry, name: &str) -> bool {
-    is_renamed_write_temp(name)
-        || (name.starts_with(speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX)
-            && !is_older_than(entry, STALE_TEMP_AGE))
-}
-
-fn is_older_than(entry: &DirEntry, min_age: Duration) -> bool {
-    entry
-        .metadata()
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_some_and(|age| age >= min_age)
-}
-
-fn is_renamed_write_temp(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix('.') else {
-        return false;
-    };
-    let mut parts = rest.rsplitn(3, '.');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(seq), Some(pid), Some(head)) => {
-            is_number(seq) && is_number(pid) && head.ends_with(TEMP_INFIX)
-        }
-        _ => false,
-    }
-}
-
-pub(super) fn is_number(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+    speedwave_fs::perms::is_atomic_write_temp_name(name)
+        && !speedwave_fs::perms::is_dead_atomic_write_temp(entry)
 }
 
 #[cfg(test)]
@@ -211,6 +181,7 @@ pub(super) fn is_number(value: &str) -> bool {
 )]
 mod tests {
     use super::*;
+    use std::time::{Duration, SystemTime};
 
     fn project_dir(root: &Path) -> std::path::PathBuf {
         let dir = root.join("secrets").join("demo");
@@ -527,58 +498,59 @@ mod tests {
         assert!(dir.join("junk.txt").is_file());
     }
 
+    fn set_age(path: &Path, age: Duration) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
     #[test]
-    fn temp_file_names_are_matched_strictly() {
-        assert!(is_renamed_write_temp(".slack.token.enc.tmp.1.0"));
-        assert!(is_renamed_write_temp(".slack.token.enc.tmp.4242.17"));
-        for name in [
-            "slack.token.enc.tmp.1.0",
-            ".slack.token.tmp.1.0",
-            ".slack.token.enc.tmp.x.0",
-            ".slack.token.enc.tmp.1.",
-            ".slack.token.enc.tmp.1",
-            ".tmp.1.0",
-            ".",
-            "",
-        ] {
-            assert!(!is_renamed_write_temp(name), "{name:?}");
+    fn remove_unexpected_keeps_a_temp_file_younger_than_an_hour_and_removes_an_older_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = project_dir(tmp.path());
+        let young = dir.join(".slack.token.enc.tmp.1.0");
+        let old = dir.join(".slack.token.enc.tmp.1.1");
+        let old_plain = dir.join(".slack.token.tmp.1.2");
+        for path in [&young, &old, &old_plain] {
+            std::fs::write(path, "x").unwrap();
         }
+        set_age(&young, Duration::from_secs(3500));
+        set_age(&old, Duration::from_secs(3600));
+        set_age(&old_plain, Duration::from_secs(3600));
+
+        let removed = remove_unexpected(&tmp.path().join("secrets")).unwrap();
+
+        assert_eq!(removed, 2);
+        assert!(young.is_file());
+        assert!(!old.exists());
+        assert!(!old_plain.exists());
     }
 
     #[test]
     fn remove_unexpected_keeps_the_temp_file_of_a_write_in_progress() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = project_dir(tmp.path());
-        let live = tempfile::NamedTempFile::with_prefix_in(
-            speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX,
-            &dir,
-        )
-        .unwrap();
+        let live = dir.join(".slack.token.enc.tmp.4242.7");
+        std::fs::write(&live, "x").unwrap();
         std::fs::write(dir.join("junk.txt"), "x").unwrap();
 
         let removed = remove_unexpected(&tmp.path().join("secrets")).unwrap();
 
         assert_eq!(removed, 1);
-        assert!(live.path().is_file());
+        assert!(live.is_file());
         assert!(!dir.join("junk.txt").exists());
     }
 
     #[test]
-    fn remove_unexpected_removes_a_write_temp_file_older_than_an_hour() {
+    fn remove_unexpected_removes_a_legacy_write_temp_file_older_than_an_hour() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = project_dir(tmp.path());
-        let orphan = dir.join(format!(
-            "{}orphan",
-            speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX
-        ));
+        let orphan = dir.join("write-orphan");
         std::fs::write(&orphan, "x").unwrap();
-        let two_hours_ago = SystemTime::now() - Duration::from_secs(7200);
-        std::fs::File::options()
-            .write(true)
-            .open(&orphan)
-            .unwrap()
-            .set_modified(two_hours_ago)
-            .unwrap();
+        set_age(&orphan, Duration::from_secs(7200));
 
         let removed = remove_unexpected(&tmp.path().join("secrets")).unwrap();
 
