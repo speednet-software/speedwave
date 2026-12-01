@@ -31,7 +31,7 @@ The Rust SSOT `ALL_PLUGIN_INSTALL_PHASES` is mirrored by `PLUGIN_INSTALL_PHASES`
 
 ## Where it lives in code
 
-- Progress event, outcome, phase SSOT, peek, install signature — `crates/speedwave-runtime/src/plugin.rs` (`PluginInstallProgress`, `InstallOutcome`, `ALL_PLUGIN_INSTALL_PHASES`, `peek_plugin_manifest`, `install_plugin`, `ensure_plugin_images`).
+- Progress event, outcome, peek, install signature — `crates/speedwave-runtime/src/plugin.rs` (`PluginInstallProgress`, `InstallOutcome`, `peek_plugin_manifest`, `install_plugin`, `ensure_plugin_images`).
 - Sanitizer — `crates/speedwave-runtime/src/log_sanitizer.rs` (`sanitize`).
 - Tauri commands — `desktop/src-tauri/src/plugin_cmd.rs` (async `install_plugin`, `peek_plugin_manifest`); registered in `desktop/src-tauri/src/main.rs`.
 - CLI outcome handling — `crates/speedwave-cli/src/commands/plugin.rs` (`InstallOutcome` match, exit 0 both variants).
@@ -46,6 +46,10 @@ The Rust SSOT `ALL_PLUGIN_INSTALL_PHASES` is mirrored by `PLUGIN_INSTALL_PHASES`
 
 - Live `nerdctl build` log streaming through the same `plugin_install_status` channel (needs WSL2 UTF-16LE decoding, chunk-boundary line buffering, and per-line vs per-blob sanitization).
 - Cancellable installs via a stored child handle and a `cancel_install` command.
+
+## Amendment (2026-12-01): the Rust phase list is removed (SPEED-1073)
+
+`ALL_PLUGIN_INSTALL_PHASES` and the test `test_all_plugin_install_phases_lists_expected_strings` are deleted from `crates/speedwave-runtime/src/plugin.rs`: nothing read the constant but its own test. The "Phase-string sync" section no longer applies. `PLUGIN_INSTALL_PHASES` in `desktop/src/src/app/models/plugin.ts` is the only list of the phase strings, and the Rust side writes them as literals in `install_plugin`.
 
 [^1]: Tauri v2 docs, "Calling Rust from the Frontend": "Commands without the async keyword are executed on the main thread unless defined with #[tauri::command(async)]." https://v2.tauri.app/develop/calling-rust/
 
