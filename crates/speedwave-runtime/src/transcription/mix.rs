@@ -366,6 +366,7 @@ pub(super) mod test_support {
             self.last_delivery -= by;
         }
 
+        #[cfg(target_os = "macos")]
         pub(in crate::transcription) fn since_delivery(&self) -> Duration {
             self.last_delivery.elapsed()
         }
