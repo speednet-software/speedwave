@@ -31,7 +31,7 @@ pub fn secret_exists_in(data_dir: &Path, name: &SecretName) -> bool {
         .is_file()
 }
 
-/// Removes the directory of every secret of `project`; a project without secrets is not an error.
+/// Removes every secret of `project`.
 pub fn remove_project_secrets(data_dir: &Path, project: &str) -> std::io::Result<()> {
     if speedwave_fs::names::validate_project_name(project).is_err() {
         return Ok(());
@@ -210,7 +210,7 @@ impl SecretStore {
         self.path_of(name).is_file()
     }
 
-    /// Sealed contents of one secret file for change detection; `Ok(None)` when it does not exist.
+    /// Sealed contents of one secret file for change detection.
     pub fn sealed_bytes(&self, name: &SecretName) -> Result<Option<Vec<u8>>, SecretStoreError> {
         match std::fs::read(self.path_of(name)) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -243,7 +243,7 @@ impl SecretStore {
         Ok(secrets)
     }
 
-    /// Runs `f` while holding the lock of one secret; the lock is released when `f` returns.
+    /// Runs `f` while holding the lock of one secret.
     pub fn with_lock<T>(
         &self,
         name: &SecretName,

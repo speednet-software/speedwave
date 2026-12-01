@@ -1,5 +1,4 @@
-//! Host filesystem permission auto-fix for security-sensitive paths. Called before
-//! `SecurityCheck::run()` on all start paths to fix mode bits; `speedwave check` reports-only.
+//! Fixes data dir permissions before `SecurityCheck::run()`; `speedwave check` only reports.
 
 use crate::consts;
 
@@ -11,8 +10,7 @@ pub fn ensure_data_dir_permissions() -> anyhow::Result<()> {
 
 #[cfg(unix)]
 pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyhow::Result<()> {
-    use anyhow::Context;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
 
     let expected_uid = match std::fs::metadata(data_dir) {
         Ok(meta) => meta.uid(),
@@ -25,22 +23,10 @@ pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyh
             return Ok(());
         }
     };
-    let mut fixed = 0u32;
 
-    walk_data_dir(data_dir, |path, meta| -> anyhow::Result<()> {
-        let mode = meta.mode() & 0o777;
-        let target = target_mode(meta.is_dir(), mode);
-        if mode == target || meta.uid() != expected_uid {
-            return Ok(());
-        }
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(target))
-            .with_context(|| format!("failed to fix permissions on {}", path.display()))?;
-        log::warn!(
-            "fixed permissions on {}: {mode:#05o} -> {target:#05o}",
-            path.display()
-        );
-        fixed += 1;
-        Ok(())
+    let fixed = walk_data_dir(data_dir, |entry| {
+        let target = target_mode(entry.is_dir, entry.mode);
+        (entry.mode != target && entry.uid == expected_uid).then_some(target)
     })?;
 
     if fixed == 0 {
@@ -57,38 +43,156 @@ pub(crate) fn ensure_data_dir_permissions_in(_data_dir: &std::path::Path) -> any
 }
 
 #[cfg(unix)]
-pub(crate) fn walk_data_dir<E>(
+pub(crate) struct Entry<'a> {
+    pub(crate) path: &'a std::path::Path,
+    pub(crate) mode: u32,
+    pub(crate) uid: u32,
+    pub(crate) is_dir: bool,
+}
+
+#[cfg(unix)]
+pub(crate) fn walk_data_dir(
     data_dir: &std::path::Path,
-    mut visit: impl FnMut(&std::path::Path, &std::fs::Metadata) -> Result<(), E>,
-) -> Result<(), E> {
-    let mut pending = vec![data_dir.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+    mut visit: impl FnMut(&Entry<'_>) -> Option<u32>,
+) -> anyhow::Result<u32> {
+    use rustix::fs::{openat, Mode, OFlags, CWD};
+    use rustix::io::Errno;
+
+    let root = match openat(
+        CWD,
+        data_dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(0),
+        Err(e) => {
+            log::warn!("data dir walk: cannot open {}: {e}", data_dir.display());
+            return Ok(0);
+        }
+    };
+    let mut fixed = 0;
+    walk_dir(&root, data_dir, &mut visit, &mut fixed)?;
+    Ok(fixed)
+}
+
+#[cfg(unix)]
+fn walk_dir(
+    dir: &rustix::fd::OwnedFd,
+    path: &std::path::Path,
+    visit: &mut dyn FnMut(&Entry<'_>) -> Option<u32>,
+    fixed: &mut u32,
+) -> anyhow::Result<()> {
+    use rustix::fs::{statat, AtFlags, FileType, RawMode};
+    use rustix::io::Errno;
+    use std::os::unix::ffi::OsStrExt;
+
+    for name in entry_names(dir, path) {
+        let entry_path = path.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
+        let stat = match statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
             Err(e) => {
-                log::warn!("data dir walk: cannot read {}: {e}", dir.display());
+                log::warn!("data dir walk: cannot read {}: {e}", entry_path.display());
                 continue;
             }
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let meta = match entry.metadata() {
-                Ok(meta) => meta,
-                Err(e) => {
-                    log::warn!("data dir walk: cannot read {}: {e}", path.display());
-                    continue;
-                }
-            };
-            if meta.is_symlink() || !(meta.is_dir() || meta.is_file()) {
+        let is_dir = match FileType::from_raw_mode(stat.st_mode as RawMode) {
+            FileType::Directory => true,
+            FileType::RegularFile => false,
+            _ => continue,
+        };
+        let mode = stat.st_mode as u32 & 0o777;
+        let wanted = visit(&Entry {
+            path: &entry_path,
+            mode,
+            uid: stat.st_uid,
+            is_dir,
+        });
+        if is_dir {
+            let Some(child) = open_below(dir, &name, &entry_path, rustix::fs::OFlags::DIRECTORY)
+            else {
                 continue;
+            };
+            if let Some(target) = wanted {
+                chmod_open(&child, &entry_path, mode, target, fixed)?;
             }
-            visit(&path, &meta)?;
-            if meta.is_dir() {
-                pending.push(path);
+            walk_dir(&child, &entry_path, visit, fixed)?;
+        } else if let Some(target) = wanted {
+            if let Some(file) = open_below(dir, &name, &entry_path, rustix::fs::OFlags::NONBLOCK) {
+                chmod_open(&file, &entry_path, mode, target, fixed)?;
             }
         }
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn entry_names(dir: &rustix::fd::OwnedFd, path: &std::path::Path) -> Vec<std::ffi::CString> {
+    let entries = match rustix::fs::Dir::read_from(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::warn!("data dir walk: cannot read {}: {e}", path.display());
+            return Vec::new();
+        }
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_owned())
+        .filter(|name| !matches!(name.to_bytes(), b"." | b".."))
+        .collect()
+}
+
+#[cfg(unix)]
+fn open_below(
+    dir: &rustix::fd::OwnedFd,
+    name: &std::ffi::CStr,
+    path: &std::path::Path,
+    extra: rustix::fs::OFlags,
+) -> Option<rustix::fd::OwnedFd> {
+    use rustix::fs::{openat, Mode, OFlags};
+    use rustix::io::Errno;
+
+    match openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | extra,
+        Mode::empty(),
+    ) {
+        Ok(fd) => Some(fd),
+        Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => None,
+        Err(e) => {
+            log::warn!("data dir walk: cannot open {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+#[cfg(unix)]
+fn chmod_open(
+    fd: &rustix::fd::OwnedFd,
+    path: &std::path::Path,
+    mode: u32,
+    target: u32,
+    fixed: &mut u32,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use rustix::fs::{fchmod, Mode};
+    use rustix::io::Errno;
+
+    match fchmod(fd, Mode::from_raw_mode(target as rustix::fs::RawMode)) {
+        Ok(()) => {}
+        Err(Errno::NOENT) => return Ok(()),
+        Err(e) => {
+            return Err(std::io::Error::from(e))
+                .with_context(|| format!("failed to fix permissions on {}", path.display()));
+        }
+    }
+    log::warn!(
+        "fixed permissions on {}: {mode:#05o} -> {target:#05o}",
+        path.display()
+    );
+    *fixed += 1;
     Ok(())
 }
 
@@ -110,63 +214,6 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::path::Path;
-
-    fn set_mode(path: &Path, mode: u32) {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    fn get_mode(path: &Path) -> u32 {
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
-    fn violations_of(data_dir: &Path) -> Vec<String> {
-        let uid = std::fs::metadata(data_dir).unwrap().uid();
-        crate::compose::SecurityCheck::check_file_security_with_uid(data_dir, uid)
-            .iter()
-            .map(|v| v.message.clone())
-            .collect()
-    }
-
-    fn create_test_tree(data_dir: &Path, correct_perms: bool) {
-        let dir_mode = if correct_perms { 0o700 } else { 0o755 };
-        let file_mode = if correct_perms { 0o600 } else { 0o644 };
-
-        let dirs = [
-            "secrets",
-            "secrets/proj",
-            "snapshots",
-            "snapshots/proj",
-            "tokens",
-            "tokens/proj",
-            "tokens/proj/slack",
-            "tokens/proj/empty-service",
-            "ide-bridge",
-            "oauth",
-            "oauth/proj",
-        ];
-        for dir in dirs {
-            let path = data_dir.join(dir);
-            std::fs::create_dir_all(&path).unwrap();
-            set_mode(&path, dir_mode);
-        }
-
-        let files = [
-            "secrets/proj/slack.token.enc",
-            "tokens/proj/slack/token.txt",
-            "snapshots/proj/snapshot.json",
-            "ide-bridge/1234.lock",
-            "bundle-state.json",
-            "secret-store.key",
-            "mcp-os.lock.json",
-            "oauth/proj/sharepoint.json",
-            "oauth/proj/audit.log",
-        ];
-        for file in files {
-            let path = data_dir.join(file);
-            std::fs::write(&path, "test").unwrap();
-            set_mode(&path, file_mode);
-        }
-    }
 
     #[test]
     fn test_ensure_correct_permissions_noop() {
@@ -311,8 +358,9 @@ mod tests {
         let data_dir = tmp.path().join("data");
         let outside = tmp.path().join("outside");
         std::fs::create_dir_all(data_dir.join("tokens/proj")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
         set_mode(&outside, 0o755);
+        set_mode(&outside.join("sub"), 0o755);
         let outside_file = outside.join("inner.txt");
         std::fs::write(&outside_file, "x").unwrap();
         set_mode(&outside_file, 0o644);
@@ -326,10 +374,62 @@ mod tests {
         ensure_data_dir_permissions_in(&data_dir).unwrap();
 
         assert_eq!(get_mode(&outside), 0o755);
+        assert_eq!(get_mode(&outside.join("sub")), 0o755);
         assert_eq!(get_mode(&outside_file), 0o644);
         assert_eq!(get_mode(&loose_file), 0o644);
         assert_eq!(get_mode(&data_dir.join("tokens/proj")), 0o700);
         assert!(violations_of(&data_dir).is_empty());
+    }
+
+    #[test]
+    fn test_walk_does_not_follow_a_directory_swapped_for_a_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(data_dir.join("victim")).unwrap();
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        set_mode(&outside.join("sub"), 0o755);
+        let outside_file = outside.join("inner.txt");
+        std::fs::write(&outside_file, "x").unwrap();
+        set_mode(&outside_file, 0o644);
+
+        let fixed = walk_data_dir(&data_dir, |entry| {
+            if entry.path.ends_with("victim") {
+                std::fs::remove_dir(entry.path).unwrap();
+                std::os::unix::fs::symlink(&outside, entry.path).unwrap();
+                return Some(0o700);
+            }
+            Some(0o600)
+        })
+        .unwrap();
+
+        assert_eq!(fixed, 0);
+        assert_eq!(get_mode(&outside), 0o755);
+        assert_eq!(get_mode(&outside.join("sub")), 0o755);
+        assert_eq!(get_mode(&outside_file), 0o644);
+    }
+
+    #[test]
+    fn test_walk_skips_an_entry_removed_before_the_fix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        std::fs::create_dir_all(data_dir.join("gone-dir/inner")).unwrap();
+        std::fs::write(data_dir.join("gone-file"), "x").unwrap();
+        std::fs::write(data_dir.join("kept"), "x").unwrap();
+        set_mode(&data_dir.join("kept"), 0o644);
+
+        let fixed = walk_data_dir(data_dir, |entry| {
+            if entry.path.ends_with("gone-dir") {
+                std::fs::remove_dir_all(entry.path).unwrap();
+            } else if entry.path.ends_with("gone-file") {
+                std::fs::remove_file(entry.path).unwrap();
+            }
+            Some(0o600)
+        })
+        .unwrap();
+
+        assert_eq!(fixed, 1);
+        assert_eq!(get_mode(&data_dir.join("kept")), 0o600);
     }
 
     #[test]
@@ -367,5 +467,62 @@ mod tests {
             violations.is_empty(),
             "SecurityCheck should pass after autofix, got: {violations:?}"
         );
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn get_mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn violations_of(data_dir: &Path) -> Vec<String> {
+        let uid = std::fs::metadata(data_dir).unwrap().uid();
+        crate::compose::SecurityCheck::check_file_security_with_uid(data_dir, uid)
+            .iter()
+            .map(|v| v.message.clone())
+            .collect()
+    }
+
+    fn create_test_tree(data_dir: &Path, correct_perms: bool) {
+        let dir_mode = if correct_perms { 0o700 } else { 0o755 };
+        let file_mode = if correct_perms { 0o600 } else { 0o644 };
+
+        let dirs = [
+            "secrets",
+            "secrets/proj",
+            "snapshots",
+            "snapshots/proj",
+            "tokens",
+            "tokens/proj",
+            "tokens/proj/slack",
+            "tokens/proj/empty-service",
+            "ide-bridge",
+            "oauth",
+            "oauth/proj",
+        ];
+        for dir in dirs {
+            let path = data_dir.join(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            set_mode(&path, dir_mode);
+        }
+
+        let files = [
+            "secrets/proj/slack.token.enc",
+            "tokens/proj/slack/token.txt",
+            "snapshots/proj/snapshot.json",
+            "ide-bridge/1234.lock",
+            "bundle-state.json",
+            "secret-store.key",
+            "mcp-os.lock.json",
+            "oauth/proj/sharepoint.json",
+            "oauth/proj/audit.log",
+        ];
+        for file in files {
+            let path = data_dir.join(file);
+            std::fs::write(&path, "test").unwrap();
+            set_mode(&path, file_mode);
+        }
     }
 }

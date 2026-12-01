@@ -2193,8 +2193,6 @@ impl SecurityCheck {
         violations
     }
 
-    /// Validates perms/ownership under `data_dir`: directories 0o700, files without group and
-    /// other bits, all owned by the current UID; symlinks are skipped.
     #[cfg(unix)]
     pub(crate) fn check_file_security(data_dir: &std::path::Path) -> Vec<SecurityViolation> {
         use std::os::unix::fs::MetadataExt;
@@ -2212,22 +2210,22 @@ impl SecurityCheck {
         Self::check_file_security_with_uid(data_dir, expected_uid)
     }
 
-    /// Testable version that accepts an explicit expected UID.
     #[cfg(unix)]
     pub(crate) fn check_file_security_with_uid(
         data_dir: &std::path::Path,
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
         let mut violations = Vec::new();
-        crate::fs_security::walk_data_dir(data_dir, |path, meta| {
-            violations.extend(Self::verify_entry(path, meta, expected_uid));
-            Ok::<(), std::convert::Infallible>(())
-        })
-        .unwrap_or_else(|never| match never {});
+        let walked = crate::fs_security::walk_data_dir(data_dir, |entry| {
+            violations.extend(Self::verify_entry(entry, expected_uid));
+            None
+        });
+        if let Err(e) = walked {
+            log::warn!("check_file_security: {e}");
+        }
         violations
     }
 
-    /// No-op on non-Unix platforms.
     #[cfg(not(unix))]
     pub(crate) fn check_file_security(_data_dir: &std::path::Path) -> Vec<SecurityViolation> {
         Vec::new()
@@ -2235,23 +2233,20 @@ impl SecurityCheck {
 
     #[cfg(unix)]
     fn verify_entry(
-        path: &std::path::Path,
-        meta: &std::fs::Metadata,
+        entry: &crate::fs_security::Entry<'_>,
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
-        use std::os::unix::fs::MetadataExt;
-
-        let is_dir = meta.is_dir();
+        let (path, is_dir) = (entry.path, entry.is_dir);
         let mut violations = Vec::new();
 
-        if meta.uid() != expected_uid {
+        if entry.uid != expected_uid {
             violations.push(SecurityViolation {
                 container: "host".into(),
                 rule: SecurityRule::FileSecurityViolation,
                 message: format!(
                     "{} owned by uid {}, expected uid {}",
                     path.display(),
-                    meta.uid(),
+                    entry.uid,
                     expected_uid
                 ),
                 remediation: if is_dir {
@@ -2262,13 +2257,19 @@ impl SecurityCheck {
             });
         }
 
-        let mode = meta.mode() & 0o777;
-        if mode != crate::fs_security::target_mode(is_dir, mode) {
+        let mode = entry.mode;
+        let target = crate::fs_security::target_mode(is_dir, mode);
+        if mode != target {
             violations.push(SecurityViolation {
                 container: "host".into(),
                 rule: SecurityRule::FileSecurityViolation,
                 message: if is_dir {
-                    format!("{} has mode {:#05o}, expected 0o700", path.display(), mode)
+                    format!(
+                        "{} has mode {:#05o}, expected {:#05o}",
+                        path.display(),
+                        mode,
+                        target
+                    )
                 } else {
                     format!(
                         "{} has mode {:#05o}, group and other access not allowed",

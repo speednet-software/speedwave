@@ -46,7 +46,7 @@ Auto-applying `chmod` (`0o700` on directories, removal of group and other bits o
 - It only **tightens** permissions (never loosens) — the target modes are strictly more restrictive than umask defaults
 - The affected paths are exclusively within `~/.speedwave/`, a directory owned by the current user
 - The operation is idempotent — re-running on already-correct paths is a no-op
-- Symlinks are skipped via `symlink_metadata()` to prevent traversal attacks[^3]
+- The walk is fd-relative (`crates/speedwave-runtime/src/fs_security.rs`, `walk_data_dir`): each directory is opened from its parent's descriptor with `O_NOFOLLOW | O_DIRECTORY`, children are stat'ed with `fstatat(AT_SYMLINK_NOFOLLOW)`, and a mode is changed with `fchmod` on a descriptor opened the same way, never by absolute path. A directory replaced by a symlink while the walk runs is therefore not followed[^3]. A directory that cannot be opened (permission denied, symlink, vanished) is skipped, so one that is not readable by its owner is reported by SecurityCheck but not repaired
 - Errors are propagated, not swallowed — a failed `chmod` blocks startup with an actionable message
 
 ## Consequences
@@ -61,10 +61,10 @@ Auto-applying `chmod` (`0o700` on directories, removal of group and other bits o
 ### Negative
 
 - Auto-modifying filesystem state without user consent may surprise security-conscious users (mitigated by `warn!` logging)
-- The autofix adds ~5ms of filesystem I/O to every container start (negligible compared to container startup time)
+- The autofix reads every entry under `~/.speedwave/`, so its cost is proportional to the number of entries there; it has not been measured
 
 [^1]: https://man7.org/linux/man-pages/man2/mkdir.2.html - `create_dir_all` calls the Unix `mkdir` syscall on each path component (https://doc.rust-lang.org/std/fs/fn.create_dir_all.html), whose resulting directory mode is `(mode & ~umask & 0777)`
 
 [^2]: https://man7.org/linux/man-pages/man2/chown.2.html - `chown` requires `CAP_CHOWN` capability (root) to change file ownership
 
-[^3]: https://man7.org/linux/man-pages/man2/lstat.2.html - `lstat` (used by Rust's `symlink_metadata`) does not follow symbolic links
+[^3]: https://man7.org/linux/man-pages/man2/openat.2.html - `O_NOFOLLOW` makes `openat` fail instead of following a symbolic link in the final path component
