@@ -57,8 +57,10 @@ impl Secrets {
         })
     }
 
-    pub(super) fn lock_path(&self) -> PathBuf {
-        self.store.lock_path(&self.refresh)
+    pub(super) fn with_lock<T>(&self, f: impl FnOnce() -> T) -> Result<T, ErrorCode> {
+        self.store
+            .with_lock(&self.refresh, |_| f())
+            .map_err(|_| ErrorCode::MalformedState)
     }
 
     pub(super) fn refresh_token_bytes(&self) -> std::io::Result<Option<Vec<u8>>> {
@@ -358,13 +360,12 @@ mod tests {
     fn an_unreadable_secret_asks_for_a_reconnect() {
         let dir = tempfile::tempdir().unwrap();
         let paths = seeded(dir.path());
-        let secret_file = speedwave_secret_store::permission_targets(dir.path(), "proj")
-            .files
-            .into_iter()
-            .find(|file| {
-                file.file_name()
-                    .is_some_and(|name| name.to_string_lossy().contains("refresh_token"))
-                    && !file.to_string_lossy().ends_with(".lock")
+        let secret_file = std::fs::read_dir(dir.path().join("secrets/proj"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.extension().is_some_and(|ext| ext == "enc")
+                    && path.to_string_lossy().contains("refresh_token")
             })
             .unwrap();
         std::fs::write(&secret_file, "not a sealed line").unwrap();
@@ -432,20 +433,6 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("slack.json"), "{not json").unwrap();
         assert_eq!(services(dir.path(), "proj"), vec!["slack"]);
-    }
-
-    #[test]
-    fn the_lock_lives_next_to_the_refresh_token_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = seeded(dir.path());
-        let lock = Secrets::open(&paths).unwrap().lock_path();
-        assert_eq!(
-            lock,
-            dir.path()
-                .join("secrets")
-                .join("proj")
-                .join("slack.refresh_token.enc.lock")
-        );
     }
 
     #[test]

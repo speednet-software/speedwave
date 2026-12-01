@@ -31,33 +31,6 @@ pub fn secret_exists_in(data_dir: &Path, name: &SecretName) -> bool {
         .is_file()
 }
 
-/// Directories and files of the store that need owner-only permissions for one project.
-pub struct PermissionTargets {
-    /// The secrets directory and the project directory under it.
-    pub dirs: Vec<PathBuf>,
-    /// The install key file and every file in the project directory.
-    pub files: Vec<PathBuf>,
-}
-
-/// Where the store keeps `project`'s secrets under `data_dir`, for the permission check; nothing is created.
-pub fn permission_targets(data_dir: &Path, project: &str) -> PermissionTargets {
-    let secrets_dir = data_dir.join(SECRETS_DIR);
-    let project_dir = secrets_dir.join(project);
-    let mut files = vec![data_dir.join(KEY_FILE)];
-    if let Ok(entries) = std::fs::read_dir(&project_dir) {
-        files.extend(
-            entries
-                .flatten()
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-                .map(|entry| entry.path()),
-        );
-    }
-    PermissionTargets {
-        dirs: vec![secrets_dir, project_dir],
-        files,
-    }
-}
-
 /// Removes the directory of every secret of `project`; a project without secrets is not an error.
 pub fn remove_project_secrets(data_dir: &Path, project: &str) -> std::io::Result<()> {
     if speedwave_fs::names::validate_project_name(project).is_err() {
@@ -270,12 +243,15 @@ impl SecretStore {
         Ok(secrets)
     }
 
-    /// Path of the lock file that guards one secret; creates the project directory owner-only.
-    pub fn lock_path(&self, name: &SecretName) -> PathBuf {
-        let dir = self
-            .prepare_project_dir(name.project())
-            .unwrap_or_else(|_| self.secrets_dir.join(name.project()));
-        dir.join(format!("{}{LOCK_SUFFIX}", name.file_name()))
+    /// Runs `f` while holding the lock of one secret; the lock is released when `f` returns.
+    pub fn with_lock<T>(
+        &self,
+        name: &SecretName,
+        f: impl FnOnce(&SecretStore) -> T,
+    ) -> Result<T, SecretStoreError> {
+        let lock = self.lock_path(name)?;
+        speedwave_fs::perms::with_file_lock_in(&lock, || Ok(f(self)))
+            .map_err(|_| operation_failure("lock secret"))
     }
 
     pub(super) fn clean_layout(&self) -> Result<(), SecretStoreError> {
@@ -316,6 +292,11 @@ impl SecretStore {
 
     fn path_of(&self, name: &SecretName) -> PathBuf {
         self.secrets_dir.join(name.project()).join(name.file_name())
+    }
+
+    fn lock_path(&self, name: &SecretName) -> Result<PathBuf, SecretStoreError> {
+        let dir = self.prepare_project_dir(name.project())?;
+        Ok(dir.join(format!("{}{LOCK_SUFFIX}", name.file_name())))
     }
 
     fn prepare_project_dir(&self, project: &str) -> Result<PathBuf, SecretStoreError> {
@@ -817,9 +798,9 @@ mod tests {
         for secret in [&token, &refresh, &other_service, &other_project] {
             store.write(secret, "v").unwrap();
         }
-        let lock = store.lock_path(&refresh);
+        let lock = store.lock_path(&refresh).unwrap();
         std::fs::write(&lock, "").unwrap();
-        let other_lock = store.lock_path(&other_service);
+        let other_lock = store.lock_path(&other_service).unwrap();
         std::fs::write(&other_lock, "").unwrap();
         let dir = tmp.path().join("secrets").join("demo");
         std::fs::write(dir.join("svc.note"), "keep").unwrap();
@@ -945,26 +926,67 @@ mod tests {
     }
 
     #[test]
-    fn lock_path_sits_next_to_the_enc_file_and_creates_the_project_dir() {
+    fn with_lock_runs_the_closure_with_the_store_and_keeps_the_lock_file_next_to_the_secret() {
         let tmp = tempfile::tempdir().unwrap();
         let store = SecretStore::open(tmp.path()).unwrap();
         let secret = name("slack", "token");
 
-        let lock = store.lock_path(&secret);
+        let seen = store
+            .with_lock(&secret, |locked| {
+                locked.write(&secret, "v").unwrap();
+                locked.exists(&secret)
+            })
+            .unwrap();
 
-        assert_eq!(
-            lock,
-            tmp.path()
-                .join("secrets")
-                .join("demo")
-                .join("slack.token.enc.lock")
-        );
-        assert!(lock.parent().unwrap().is_dir());
-        speedwave_fs::perms::with_file_lock_in(&lock, || Ok(())).unwrap();
-        store.write(&secret, "v").unwrap();
+        assert!(seen);
+        let dir = tmp.path().join("secrets").join("demo");
+        assert!(dir.join("slack.token.enc.lock").is_file());
         store.clean_layout().unwrap();
-        assert!(lock.is_file());
+        assert!(dir.join("slack.token.enc.lock").is_file());
         assert!(store.exists(&secret));
+    }
+
+    #[test]
+    fn with_lock_excludes_other_holders_of_the_same_secret() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = name("slack", "token");
+        let inside = AtomicUsize::new(0);
+        let overlaps = AtomicUsize::new(0);
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let store = SecretStore::open(tmp.path()).unwrap();
+                    for _ in 0..5 {
+                        store
+                            .with_lock(&secret, |_| {
+                                if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                                    overlaps.fetch_add(1, Ordering::SeqCst);
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                                inside.fetch_sub(1, Ordering::SeqCst);
+                            })
+                            .unwrap();
+                    }
+                });
+            }
+        });
+
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn with_lock_of_different_secrets_does_not_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SecretStore::open(tmp.path()).unwrap();
+        let token = name("slack", "token");
+        let other = name("slack", "other");
+
+        let nested = store.with_lock(&token, |_| store.with_lock(&other, |_| 7).unwrap());
+
+        assert_eq!(nested.unwrap(), 7);
     }
 
     #[test]
@@ -1211,33 +1233,5 @@ mod tests {
 
         assert!(!tmp.path().join("secrets/demo").exists());
         assert!(store.exists(&other));
-    }
-
-    #[test]
-    fn permission_targets_list_the_store_paths_of_a_project() {
-        let tmp = tempfile::tempdir().unwrap();
-        let secret = name("slack", "token");
-        SecretStore::open(tmp.path())
-            .unwrap()
-            .write(&secret, "v")
-            .unwrap();
-
-        let targets = permission_targets(tmp.path(), "demo");
-        assert_eq!(
-            targets.dirs,
-            vec![tmp.path().join("secrets"), tmp.path().join("secrets/demo")]
-        );
-        assert!(targets.files.contains(&key_path(tmp.path())));
-        assert!(targets.files.contains(&enc_path(tmp.path(), &secret)));
-        assert!(targets.files.iter().all(|file| file.is_file()));
-    }
-
-    #[test]
-    fn permission_targets_of_an_empty_data_dir_name_only_the_paths() {
-        let tmp = tempfile::tempdir().unwrap();
-        let targets = permission_targets(tmp.path(), "demo");
-        assert_eq!(targets.dirs.len(), 2);
-        assert_eq!(targets.files, vec![key_path(tmp.path())]);
-        assert!(!tmp.path().join("secrets").exists());
     }
 }

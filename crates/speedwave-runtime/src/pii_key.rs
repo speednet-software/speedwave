@@ -16,19 +16,19 @@ pub fn ensure_project_key_in(data_dir: &Path, project: &str) -> anyhow::Result<(
     if has_readable_key(&store, &name)? {
         return Ok(());
     }
-    speedwave_fs::perms::with_file_lock_in(&store.lock_path(&name), || {
-        if has_readable_key(&store, &name)? {
+    store.with_lock(&name, |locked| {
+        if has_readable_key(locked, &name)? {
             return Ok(());
         }
         if legacy_key_file_in(data_dir, project).exists() {
             anyhow::bail!("PII key migration pending for project '{project}'");
         }
-        if store.exists(&name) {
+        if locked.exists(&name) {
             log::warn!("the PII key of project '{project}' cannot be read, a new key replaces it");
         }
-        store.write(&name, &generate_key_hex()?)?;
+        locked.write(&name, &generate_key_hex()?)?;
         Ok(())
-    })
+    })?
 }
 
 fn has_readable_key(store: &SecretStore, name: &SecretName) -> anyhow::Result<bool> {
