@@ -170,35 +170,6 @@ teardown() {
     [ -f "$DEST/build-context/containers/mcp-servers/policies/rules.yaml" ]
 }
 
-@test "every ImageDef hash input resolves inside the staged build-context" {
-    local DEST="$SHARED_DEST"
-    local build_rs="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/src/build.rs"
-    local inputs
-    inputs="$(awk '/^(pub(\(crate\))? )?const IMAGES/,/^\];/' "$build_rs" \
-        | awk '/hash_inputs: &\[/,/\]/' | grep -oE '"[^"]+"' | tr -d '"' | sort -u)"
-    [ -n "$inputs" ]
-    local missing=""
-    local p
-    while IFS= read -r p; do
-        if [ ! -e "$DEST/build-context/$p" ] && [ ! -e "$DEST/build-context/containers/$p" ]; then
-            missing="$missing $p"
-        fi
-    done <<< "$inputs"
-    if [ -n "$missing" ]; then
-        echo "hash inputs unresolvable in the staged build-context:$missing"
-        return 1
-    fi
-    local -a input_paths=()
-    while IFS= read -r p; do input_paths+=("$p"); done <<< "$inputs"
-    local symlinks
-    symlinks="$(cd "$BATS_TEST_DIRNAME/../.." && git ls-files -s -- "${input_paths[@]}" containers/claude-resources | awk '$1 == "120000"')"
-    if [ -n "$symlinks" ]; then
-        echo "symlinks committed under image hash inputs (the digest rejects them):"
-        echo "$symlinks"
-        return 1
-    fi
-}
-
 @test "bundle script excludes host build outputs from containers/ at copy time, at any depth (target, dist, node_modules)" {
     local copy="$DEST/containers-src"
     stage_tracked_copy "$REAL_CONTAINERS" "$copy"

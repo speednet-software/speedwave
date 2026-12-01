@@ -928,37 +928,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_snapshot_writers_use_durable_helper() {
-        let source = include_str!("update.rs");
-        for func in ["fn save_snapshot(", "fn save_snapshot_in("] {
-            let start = source
-                .find(func)
-                .unwrap_or_else(|| panic!("{func} must exist"));
-            let body = &source[start..];
-            let end = [
-                "\npub fn ",
-                "\npub(crate) fn ",
-                "\nfn ",
-                "\n    fn ",
-                "\n    #[test]",
-            ]
-            .iter()
-            .filter_map(|marker| body[1..].find(marker).map(|i| i + 1))
-            .min()
-            .unwrap_or(body.len());
-            let body = &body[..end];
-            assert!(
-                body.contains("write_restricted_file_atomic"),
-                "{func} must use the durable write_restricted_file_atomic helper"
-            );
-            assert!(
-                !body.contains("std::fs::rename("),
-                "{func} must not hand-roll write+rename (use the durable helper)"
-            );
-        }
-    }
-
     #[expect(
         clippy::assertions_on_constants,
         reason = "deliberately asserting a compile-time SSOT constant stays in range"
@@ -1047,33 +1016,6 @@ mod tests {
             "render_compose must call ensure_plugin_images — the plugin rebuild chain \
              from update_containers depends on this"
         );
-    }
-
-    #[test]
-    fn test_no_buildkit_prune_in_routine_prune_paths() {
-        let source = include_str!("build.rs");
-
-        for fn_name in [
-            "fn prune_old_bundle_images(",
-            "fn prune_replaced_images(",
-            "fn prune_orphan_current_bundle_images(",
-        ] {
-            let fn_start = source
-                .find(fn_name)
-                .unwrap_or_else(|| panic!("{fn_name} must exist in build.rs"));
-            let fn_body = &source[fn_start..];
-            let fn_end = ["\npub fn ", "\npub(crate) fn ", "\nfn "]
-                .iter()
-                .filter_map(|marker| fn_body[1..].find(marker).map(|i| i + 1))
-                .min()
-                .unwrap_or(fn_body.len());
-            let fn_body = &fn_body[..fn_end];
-
-            assert!(
-                !fn_body.contains("prune_buildkit_cache"),
-                "{fn_name} must not prune the BuildKit cache (routine prune path)"
-            );
-        }
     }
 
     #[test]

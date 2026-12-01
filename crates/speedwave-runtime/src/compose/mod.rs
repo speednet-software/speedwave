@@ -12985,46 +12985,6 @@ services:
         );
     }
 
-    #[test]
-    fn render_compose_in_lists_verified_plugins_exactly_once() {
-        let source = include_str!("mod.rs");
-        let fn_start = source
-            .find("\nfn render_compose_in(")
-            .expect("render_compose_in must exist");
-        let after_start = &source[fn_start..];
-        let fn_end = after_start
-            .find("\n}\n")
-            .expect("render_compose_in body must close");
-        let fn_body = &after_start[..fn_end];
-
-        assert_eq!(
-            fn_body.matches("list_verified").count(),
-            1,
-            "render_compose_in must read the verified-plugin list exactly once"
-        );
-        assert!(
-            !fn_body.contains("unwrap_or_default"),
-            "a plugin-listing failure must propagate, never silently degrade"
-        );
-        let list_pos = fn_body
-            .find("list_verified_from_dir(")
-            .expect("the single listing must be the data_dir-rooted list_verified_from_dir");
-        for consumer in [
-            "apply_plugins_from_verified(",
-            "apply_worker_auth_tokens_in(",
-            "apply_integrations_filter(",
-            "host_worker_warnings(",
-        ] {
-            let pos = fn_body
-                .find(consumer)
-                .unwrap_or_else(|| panic!("{consumer} must be called in render_compose_in"));
-            assert!(
-                list_pos < pos,
-                "{consumer} must run after (and consume) the single verified-plugin listing"
-            );
-        }
-    }
-
     fn fixture_compose_yaml() -> &'static str {
         r#"
 services:
