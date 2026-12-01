@@ -9,6 +9,8 @@ NPX := npx
 endif
 
 ANGULAR_NPM_INSTALL := desktop/src/node_modules/.package-lock.json
+E2E_NPM_INSTALL := desktop/e2e/node_modules/.package-lock.json
+TAURI_COMMANDS_TS := desktop/src/src/app/services/tauri-commands.generated.ts
 TAURI := $(NPX) --prefix ../src tauri
 MCP_NPM_INSTALL := mcp-servers/node_modules/.package-lock.json
 
@@ -108,7 +110,7 @@ dev-config: guard-dev-instance
         test-e2e-desktop _e2e-macos _e2e-windows test-e2e-all test-e2e-audio setup-e2e-vms \
         test-e2e-plugin-tamper-release test-engine-contract test-e2e-update-dirty \
         check-clippy check-desktop-clippy check-proxy-clippy check-angular check-mcp check-fmt \
-        check-mcp-lint check-angular-lint check-unused check-unused-swift check-all \
+        check-mcp-lint check-angular-lint generate-tauri-commands check-tauri-commands check-e2e-types check-unused check-unused-swift check-all \
         coverage coverage-rust coverage-mcp coverage-html \
         audit audit-rust audit-npm audit-root audit-mcp audit-playwright audit-desktop audit-e2e audit-office lock-office \
         fmt lint status \
@@ -376,7 +378,7 @@ endif
 	@echo "✅ Build phase complete"
 
 test-rust-run: guard-not-prod-data-dir
-	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
+	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
 	"$(MAKE)" test-transcription
 	@echo "✅ Rust tests passed"
 
@@ -415,7 +417,7 @@ test-proxy: guard-not-prod-data-dir
 	@echo "✅ proxy tests passed"
 
 test-rust: guard-not-prod-data-dir
-	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
+	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
 	"$(MAKE)" test-transcription
 	@echo "✅ Rust tests passed"
 
@@ -515,7 +517,7 @@ coverage: coverage-rust coverage-mcp coverage-angular
 
 coverage-rust:
 	@command -v cargo-llvm-cov >/dev/null 2>&1 || { echo "❌ cargo-llvm-cov not found. Install: cargo install cargo-llvm-cov"; exit 1; }
-	cargo llvm-cov -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-version --features speedwave-version/cli --fail-under-lines 70
+	cargo llvm-cov -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli --fail-under-lines 70
 	@echo "✅ Rust coverage passed (≥70% lines)"
 
 coverage-mcp: build-mcp
@@ -704,7 +706,7 @@ setup-e2e-vms:
 	@bash scripts/e2e-vm-setup.sh all
 
 check-clippy:
-	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-version --features speedwave-version/cli --all-targets -- -D warnings
+	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli --all-targets -- -D warnings
 	cargo clippy -p speedwave-runtime --all-targets --features test-support,audio-transcription -- -D warnings
 	cargo clippy -p speedwave-pii-ner --all-targets --features bench,model-e2e -- -D warnings
 	@echo "✅ Clippy: 0 warnings"
@@ -754,7 +756,17 @@ check-angular-lint: $(ANGULAR_NPM_INSTALL)
 	cd desktop/src && $(NPX) eslint 'src/**/*.ts'
 	@echo "✅ Angular ESLint passed"
 
-check-unused: $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
+generate-tauri-commands:
+	cargo run --quiet -p speedwave-tauri-commands -- desktop/src-tauri/src $(TAURI_COMMANDS_TS)
+	$(NPX) prettier --write $(TAURI_COMMANDS_TS)
+
+check-tauri-commands: generate-tauri-commands
+	git diff --exit-code -- $(TAURI_COMMANDS_TS)
+
+check-e2e-types: $(E2E_NPM_INSTALL)
+	cd desktop/e2e && $(NPX) tsc --noEmit
+
+check-unused: check-tauri-commands check-e2e-types $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
 	$(NPX) knip --production
 	scripts/install-cargo-shear.sh
 	cargo shear --deny-warnings --locked
@@ -853,7 +865,7 @@ fmt:
 	@echo "✅ Formatted"
 
 lint: $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
-	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-ner -p speedwave-version --features speedwave-version/cli -- -D warnings
+	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli -- -D warnings
 	cd desktop/src-tauri && cargo clippy -- -D warnings
 	cd mcp-servers && $(NPX) eslint --fix .
 	cd desktop/src && $(NPX) eslint --fix 'src/**/*.ts'

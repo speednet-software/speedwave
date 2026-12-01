@@ -6263,6 +6263,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-tauri-commands"
+version = "0.0.0"
+dependencies = [
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "speedwave-version"
 version = "0.0.0"
 dependencies = [
