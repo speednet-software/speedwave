@@ -4217,7 +4217,7 @@ describe('ChatSessionStore', () => {
 
       function resumeStarting(): {
         resumed: ReturnType<typeof createDeferred<void>>;
-        resuming: Promise<void>;
+        resuming: Promise<boolean>;
         invokeSpy: ReturnType<typeof vi.spyOn>;
       } {
         const resumed = createDeferred<void>();
