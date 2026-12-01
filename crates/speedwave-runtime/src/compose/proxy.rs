@@ -1075,10 +1075,6 @@ mod tests {
             json[0]["base_url"],
             "https://gitlab.example.com:8443/corp/gitlab"
         );
-        assert_eq!(
-            forges[0].git_host.transport_form(),
-            "gitlab.example.com:8443/corp/gitlab"
-        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::config;
 use crate::consts;
 use crate::git_allowlist::{
-    enforced_entries, gitlab_git_host, GitForgeService, GITLAB_DEFAULT_HOST_URL,
+    enforced_entries, gitlab_git_host, gitlab_host_url_or_default, GitForgeService,
 };
 use crate::http_client::{build_hardened_client, error_chain};
 use reqwest::header::HeaderValue;
@@ -107,7 +107,7 @@ async fn test_connection(
     token: Option<&str>,
     stored_repositories: &[String],
 ) -> Result<GitLabTestResult, String> {
-    let host_url = host_url_or_default(host_url);
+    let host_url = gitlab_host_url_or_default(host_url);
     let client = build_hardened_client(concat!("Speedwave/", env!("SPEEDWAVE_VERSION")), None)?;
     let git_host = gitlab_git_host(&host_url);
     let Some(token) = token else {
@@ -136,13 +136,6 @@ async fn test_connection(
         git,
         repos,
     })
-}
-
-fn host_url_or_default(host_url: &str) -> String {
-    match host_url.trim().trim_end_matches('/') {
-        "" => GITLAB_DEFAULT_HOST_URL.to_string(),
-        typed => typed.to_string(),
-    }
 }
 
 async fn api_outcome(client: &reqwest::Client, host_url: &str, token: &str) -> Outcome {

@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const GITHUB_GIT_HOST: &str = "github.com";
-pub(crate) const GITLAB_DEFAULT_HOST_URL: &str = "https://gitlab.com";
+const GITLAB_DEFAULT_HOST_URL: &str = "https://gitlab.com";
 const GITLAB_COM_GIT_HOST: &str = "gitlab.com";
 
 const SKIPPED_DIRS: [&str; 9] = [
@@ -127,6 +127,12 @@ impl GitHost {
     }
 }
 
+struct SplitUrl<'a> {
+    authority: &'a str,
+    path: &'a str,
+    over_https: bool,
+}
+
 /// Git host of a forge for one project.
 pub fn forge_host_in(data_dir: &Path, project: &str, service: GitForgeService) -> Option<GitHost> {
     match service {
@@ -201,9 +207,8 @@ fn gitlab_host_in(data_dir: &Path, project: &str) -> Option<GitHost> {
         .join(GitForgeService::Gitlab.config_key())
         .join("host_url");
     let host_url = match std::fs::read_to_string(&host_url_path) {
-        Ok(raw) if raw.trim().is_empty() => GITLAB_DEFAULT_HOST_URL.to_string(),
-        Ok(raw) => raw.trim().to_string(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => GITLAB_DEFAULT_HOST_URL.to_string(),
+        Ok(raw) => gitlab_host_url_or_default(&raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => gitlab_host_url_or_default(""),
         Err(e) => {
             log::warn!("could not read gitlab host_url, git transport skipped: {e}");
             return None;
@@ -214,6 +219,13 @@ fn gitlab_host_in(data_dir: &Path, project: &str) -> Option<GitHost> {
         log::warn!("gitlab host_url is not an https URL with a plain host and a plain path: git transport skipped");
     }
     host
+}
+
+pub(crate) fn gitlab_host_url_or_default(raw: &str) -> String {
+    match raw.trim().trim_end_matches('/') {
+        "" => GITLAB_DEFAULT_HOST_URL.to_string(),
+        typed => typed.to_string(),
+    }
 }
 
 pub(crate) fn gitlab_git_host(host_url: &str) -> Option<GitHost> {
@@ -260,12 +272,6 @@ fn path_on_host<'a>(raw: &'a str, host: &GitHost) -> Result<&'a str, GitEntryErr
             .ok_or(GitEntryError::OtherHost),
         None => Ok(raw),
     }
-}
-
-struct SplitUrl<'a> {
-    authority: &'a str,
-    path: &'a str,
-    over_https: bool,
 }
 
 fn split_host<'a>(raw: &'a str, host: &str) -> Option<SplitUrl<'a>> {
@@ -674,6 +680,15 @@ mod tests {
         ] {
             assert_eq!(gitlab_git_host(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn an_empty_gitlab_address_is_gitlab_com_and_a_typed_one_loses_its_slash() {
+        assert_eq!(gitlab_host_url_or_default(" \n"), "https://gitlab.com");
+        assert_eq!(
+            gitlab_host_url_or_default("  https://gitlab.example.com/x/ "),
+            "https://gitlab.example.com/x"
+        );
     }
 
     #[test]
