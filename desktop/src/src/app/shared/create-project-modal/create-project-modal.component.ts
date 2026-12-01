@@ -11,6 +11,11 @@ import {
 import { form, FormField, required } from '@angular/forms/signals';
 import { open } from '@tauri-apps/plugin-dialog';
 import { TauriService } from '../../services/tauri.service';
+import {
+  addProject,
+  createProject,
+  detectCloudstoragePath,
+} from '../../services/tauri-commands.generated';
 import { SpinIconComponent } from '../spin-icon.component';
 
 /** Payload emitted when a project is successfully created. */
@@ -223,8 +228,8 @@ export class CreateProjectModalComponent {
 
   private async detectCloudstorage(dir: string): Promise<void> {
     try {
-      const result = await this.tauri.invoke<{ is_cloudstorage: boolean; provider?: string }>(
-        'detect_cloudstorage_path',
+      const result = await detectCloudstoragePath<{ is_cloudstorage: boolean; provider?: string }>(
+        this.tauri,
         { dir }
       );
       if (result?.is_cloudstorage) {
@@ -255,7 +260,8 @@ export class CreateProjectModalComponent {
     const name = this.name().trim();
     const dir = this.dir();
     try {
-      await this.tauri.invoke(this.command(), { name, dir });
+      const submit = this.command() === 'add_project' ? addProject : createProject;
+      await submit(this.tauri, { name, dir });
       this.reset();
       this.created.emit({ name, dir });
     } catch (e: unknown) {
