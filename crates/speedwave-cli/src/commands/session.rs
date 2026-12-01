@@ -128,7 +128,7 @@ pub(super) fn bring_up(
         }
         std::process::exit(1);
     }
-    speedwave_runtime::fs_security::ensure_data_dir_permissions(&project.name)?;
+    speedwave_runtime::fs_security::ensure_data_dir_permissions()?;
     let violations = SecurityCheck::run(
         &inputs.compose_yml,
         &project.name,

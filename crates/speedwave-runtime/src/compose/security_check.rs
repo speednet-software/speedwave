@@ -678,7 +678,7 @@ impl SecurityCheck {
             Self::check_no_policy_or_audit_mount_on_claude(&doc, data_dir, project),
             Self::check_claude_workspace_mount(&doc, expected_paths, data_dir, project),
             Self::check_egress_less_networks(&doc, project),
-            Self::check_file_security(data_dir, project),
+            Self::check_file_security(data_dir),
         ]
         .into_iter()
         .flatten()
@@ -2193,13 +2193,10 @@ impl SecurityCheck {
         violations
     }
 
-    /// Validates perms/ownership under `data_dir`: files 0o600, dirs 0o700,
-    /// all owned by current UID; missing paths and symlinks are skipped.
+    /// Validates perms/ownership under `data_dir`: directories 0o700, files without group and
+    /// other bits, all owned by the current UID; symlinks are skipped.
     #[cfg(unix)]
-    pub(crate) fn check_file_security(
-        data_dir: &std::path::Path,
-        project: &str,
-    ) -> Vec<SecurityViolation> {
+    pub(crate) fn check_file_security(data_dir: &std::path::Path) -> Vec<SecurityViolation> {
         use std::os::unix::fs::MetadataExt;
         let expected_uid = match std::fs::metadata(data_dir) {
             Ok(m) => m.uid(),
@@ -2212,64 +2209,39 @@ impl SecurityCheck {
                 return Vec::new();
             }
         };
-        Self::check_file_security_with_uid(data_dir, project, expected_uid)
+        Self::check_file_security_with_uid(data_dir, expected_uid)
     }
 
     /// Testable version that accepts an explicit expected UID.
     #[cfg(unix)]
     pub(crate) fn check_file_security_with_uid(
         data_dir: &std::path::Path,
-        project: &str,
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
-        let (dirs, files) = crate::fs_security::collect_security_paths(data_dir, project);
         let mut violations = Vec::new();
-
-        for dir in &dirs {
-            violations.extend(Self::verify_path(dir, 0o700, true, expected_uid));
-        }
-        for file in &files {
-            violations.extend(Self::verify_path(file, 0o600, false, expected_uid));
-        }
-
+        crate::fs_security::walk_data_dir(data_dir, |path, meta| {
+            violations.extend(Self::verify_entry(path, meta, expected_uid));
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|never| match never {});
         violations
     }
 
     /// No-op on non-Unix platforms.
     #[cfg(not(unix))]
-    pub(crate) fn check_file_security(
-        _data_dir: &std::path::Path,
-        _project: &str,
-    ) -> Vec<SecurityViolation> {
+    pub(crate) fn check_file_security(_data_dir: &std::path::Path) -> Vec<SecurityViolation> {
         Vec::new()
     }
 
-    /// Verifies a single path's permissions and ownership.
-    /// Returns empty Vec if path is missing or is a symlink.
     #[cfg(unix)]
-    fn verify_path(
+    fn verify_entry(
         path: &std::path::Path,
-        expected_mode: u32,
-        is_dir: bool,
+        meta: &std::fs::Metadata,
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::MetadataExt;
 
-        let meta = match std::fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-            Err(e) => {
-                log::warn!(
-                    "verify_path: cannot read metadata for {}: {e}",
-                    path.display()
-                );
-                return Vec::new();
-            }
-        };
-        if meta.file_type().is_symlink() {
-            return Vec::new();
-        }
-
+        let is_dir = meta.is_dir();
         let mut violations = Vec::new();
 
         if meta.uid() != expected_uid {
@@ -2290,21 +2262,24 @@ impl SecurityCheck {
             });
         }
 
-        let mode = meta.permissions().mode() & 0o777;
-        if mode != expected_mode {
+        let mode = meta.mode() & 0o777;
+        if mode != crate::fs_security::target_mode(is_dir, mode) {
             violations.push(SecurityViolation {
                 container: "host".into(),
                 rule: SecurityRule::FileSecurityViolation,
-                message: format!(
-                    "{} has mode {:#05o}, expected {:#05o}",
-                    path.display(),
-                    mode,
-                    expected_mode
-                ),
+                message: if is_dir {
+                    format!("{} has mode {:#05o}, expected 0o700", path.display(), mode)
+                } else {
+                    format!(
+                        "{} has mode {:#05o}, group and other access not allowed",
+                        path.display(),
+                        mode
+                    )
+                },
                 remediation: if is_dir {
                     "Run: chmod 700 on the directory shown above"
                 } else {
-                    "Run: chmod 600 on the file shown above"
+                    "Run: chmod go-rwx on the file shown above"
                 },
             });
         }

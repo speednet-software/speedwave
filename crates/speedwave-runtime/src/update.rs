@@ -354,7 +354,7 @@ pub fn update_containers(
         );
     }
 
-    crate::fs_security::ensure_data_dir_permissions(project)?;
+    crate::fs_security::ensure_data_dir_permissions()?;
 
     let manifests = crate::plugin::list_installed_plugins().unwrap_or_else(|e| {
         log::warn!("Failed to list installed plugins for security check: {e}");
@@ -481,7 +481,7 @@ pub fn rollback_containers(
         );
     }
 
-    crate::fs_security::ensure_data_dir_permissions(project)?;
+    crate::fs_security::ensure_data_dir_permissions()?;
 
     let user_config = config::load_user_config()?;
     let project_dir = user_config.require_project(project)?.dir.clone();
