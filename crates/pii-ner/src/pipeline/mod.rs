@@ -40,15 +40,6 @@ pub(crate) struct Detector<B: Backend> {
     description: String,
 }
 
-/// One token of the input with its UTF-8 byte offsets.
-#[cfg(all(test, feature = "model-e2e"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TokenInfo {
-    id: u32,
-    start: usize,
-    end: usize,
-}
-
 /// Raw classifier output for one window, before BIOES decoding.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WindowPrediction {
@@ -120,51 +111,6 @@ impl<B: Backend> Detector<B> {
             device_kind,
             description,
         })
-    }
-
-    /// Tokens of `text` with byte offsets.
-    #[cfg(all(test, feature = "model-e2e"))]
-    fn tokenize(&self, text: &str) -> Result<Vec<TokenInfo>, DetectError> {
-        Ok(self
-            .tokenizer
-            .encode(text)?
-            .into_iter()
-            .map(|t| TokenInfo {
-                id: t.id,
-                start: t.start,
-                end: t.end,
-            })
-            .collect())
-    }
-
-    /// Spans in one text.
-    #[cfg(test)]
-    fn detect(&self, text: &str, opts: &DetectOptions) -> Result<Vec<Span>, DetectError> {
-        Ok(self.detect_all(&[text], opts)?.pop().unwrap_or_default())
-    }
-
-    /// Raw per-window classifier output for one text; the diagnostic view behind `detect`.
-    #[cfg(test)]
-    fn predict_windows(
-        &self,
-        text: &str,
-        opts: &DetectOptions,
-    ) -> Result<Vec<WindowPrediction>, DetectError> {
-        let tokens = self.tokenizer.encode(text)?;
-        let jobs = self.jobs_for(0, &tokens);
-        self.predict_jobs(&jobs, opts)
-    }
-
-    /// Spans from classifier output for `text`, as produced by `predict_windows`.
-    #[cfg(test)]
-    fn spans_from_windows(
-        &self,
-        text: &str,
-        windows: &[WindowPrediction],
-        opts: &DetectOptions,
-    ) -> Result<Vec<Span>, DetectError> {
-        let tokens = self.tokenizer.encode(text)?;
-        self.postprocess(text, &tokens, windows, opts)
     }
 
     fn jobs_for(&self, text: usize, tokens: &[Token]) -> Vec<Job> {
@@ -356,11 +302,17 @@ impl<B: Backend> Detector<B> {
 pub(crate) mod test_support {
     use std::path::Path;
 
-    use crate::artifact::manifest::sample_manifest_json;
+    use burn::tensor::backend::Backend;
+
+    use crate::artifact::manifest::test_support::sample_manifest_json;
     use crate::artifact::weights::test_support::serialize;
     use crate::model::build::test_support::{tiny_config, tiny_weights};
 
+    use crate::error::DetectError;
+    use crate::span::{DetectOptions, Span};
+
     use super::tokenize::test_support::TINY_TOKENIZER_JSON;
+    use super::{Detector, WindowPrediction};
 
     pub(crate) const TINY_LABELS: &[&str] = &[
         "O",
@@ -408,6 +360,36 @@ pub(crate) mod test_support {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
+    }
+
+    impl<B: Backend> Detector<B> {
+        pub(super) fn detect(
+            &self,
+            text: &str,
+            opts: &DetectOptions,
+        ) -> Result<Vec<Span>, DetectError> {
+            Ok(self.detect_all(&[text], opts)?.pop().unwrap_or_default())
+        }
+
+        pub(super) fn predict_windows(
+            &self,
+            text: &str,
+            opts: &DetectOptions,
+        ) -> Result<Vec<WindowPrediction>, DetectError> {
+            let tokens = self.tokenizer.encode(text)?;
+            let jobs = self.jobs_for(0, &tokens);
+            self.predict_jobs(&jobs, opts)
+        }
+
+        pub(super) fn spans_from_windows(
+            &self,
+            text: &str,
+            windows: &[WindowPrediction],
+            opts: &DetectOptions,
+        ) -> Result<Vec<Span>, DetectError> {
+            let tokens = self.tokenizer.encode(text)?;
+            self.postprocess(text, &tokens, windows, opts)
+        }
     }
 }
 

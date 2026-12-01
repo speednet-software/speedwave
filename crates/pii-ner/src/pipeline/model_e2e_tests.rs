@@ -64,6 +64,13 @@ impl From<&Span> for FixtureSpan {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TokenInfo {
+    id: u32,
+    start: usize,
+    end: usize,
+}
+
 const ARGMAX_AGREEMENT: f64 = 0.98;
 const PROB_TOLERANCE: f32 = 0.08;
 const CONFIDENCE_EPSILON: f32 = 1e-5;
@@ -103,6 +110,21 @@ fn assert_tokens_identical(detector: &Detector<CpuBackend>, fixture: &Fixture, n
         .map(|t| (t.id, t.start, t.end))
         .collect();
     assert_eq!(got, want, "{name}: token ids or offsets differ");
+}
+
+impl Detector<CpuBackend> {
+    fn tokenize(&self, text: &str) -> Result<Vec<TokenInfo>, DetectError> {
+        Ok(self
+            .tokenizer
+            .encode(text)?
+            .into_iter()
+            .map(|t| TokenInfo {
+                id: t.id,
+                start: t.start,
+                end: t.end,
+            })
+            .collect())
+    }
 }
 
 fn assert_windows_close(got: &[WindowPrediction], want: &[FixtureWindow], name: &str) {

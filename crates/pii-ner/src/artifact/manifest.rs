@@ -118,17 +118,18 @@ impl Manifest {
 }
 
 #[cfg(test)]
-pub(crate) fn sample_manifest_json(
-    labels: &[&str],
-    hidden: usize,
-    heads: usize,
-    layers: usize,
-    intermediate: usize,
-    vocab: usize,
-) -> String {
-    let labels: Vec<String> = labels.iter().map(|l| format!("\"{l}\"")).collect();
-    format!(
-        r#"{{
+pub(crate) mod test_support {
+    pub(crate) fn sample_manifest_json(
+        labels: &[&str],
+        hidden: usize,
+        heads: usize,
+        layers: usize,
+        intermediate: usize,
+        vocab: usize,
+    ) -> String {
+        let labels: Vec<String> = labels.iter().map(|l| format!("\"{l}\"")).collect();
+        format!(
+            r#"{{
   "artifact_format_version": 1,
   "model": {{"name": "test", "revision": "v0", "version": "0", "source_tflite_sha256": "{sha}", "source_tflite_size": 1, "param_count": 1}},
   "files": {{"weights": "w.safetensors", "weights_sha256": "", "tokenizer": "tokenizer.json", "tokenizer_sha256": ""}},
@@ -138,17 +139,19 @@ pub(crate) fn sample_manifest_json(
   "labels": [{labels}],
   "pipeline": {{"max_content": 254, "stride": 64, "min_score": 0.6, "low_score": 0.3}}
 }}"#,
-        sha = super::SOURCE_TFLITE_SHA256,
-        head_dim = hidden / heads,
-        scale = 1.0 / ((hidden / heads) as f32).sqrt(),
-        n = labels.len(),
-        labels = labels.join(", ")
-    )
+            sha = super::super::SOURCE_TFLITE_SHA256,
+            head_dim = hidden / heads,
+            scale = 1.0 / ((hidden / heads) as f32).sqrt(),
+            n = labels.len(),
+            labels = labels.join(", ")
+        )
+    }
 }
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
+    use super::test_support::sample_manifest_json;
     use super::*;
 
     #[test]
