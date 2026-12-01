@@ -1,3 +1,5 @@
+pub(crate) use speedwave_runtime::http_client::error_chain;
+
 pub(crate) const MAX_RESPONSE_BODY_BYTES: usize =
     speedwave_runtime::consts::HTTP_MAX_RESPONSE_BODY_BYTES;
 
@@ -38,8 +40,6 @@ pub(crate) async fn read_body_limited(
 
     Ok(buf)
 }
-
-pub(crate) use speedwave_runtime::http_client::error_chain;
 
 pub(crate) fn build_hardened_client(
     default_headers: Option<reqwest::header::HeaderMap>,

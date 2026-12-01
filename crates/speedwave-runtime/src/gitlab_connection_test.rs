@@ -87,6 +87,20 @@ pub async fn test_gitlab_connection(
     test_connection(host_url, token.as_deref(), stored_repositories).await
 }
 
+fn saved_token_in(data_dir: &Path, project: &str) -> Option<String> {
+    let name =
+        SecretName::integration(project, GitForgeService::Gitlab.config_key(), "token").ok()?;
+    match SecretStore::open(data_dir).and_then(|store| store.read(&name)) {
+        Ok(token) => token
+            .map(|saved| saved.trim().to_string())
+            .filter(|saved| !saved.is_empty()),
+        Err(_) => {
+            log::warn!("could not read the saved gitlab token");
+            None
+        }
+    }
+}
+
 async fn test_connection(
     host_url: &str,
     token: Option<&str>,
@@ -250,20 +264,6 @@ fn repo_status_outcome(status: StatusCode, entry: &str) -> Outcome {
         _ => Outcome::failed(format!(
             "GitLab odpowiedział statusem {code} dla repozytorium {entry}."
         )),
-    }
-}
-
-fn saved_token_in(data_dir: &Path, project: &str) -> Option<String> {
-    let name =
-        SecretName::integration(project, GitForgeService::Gitlab.config_key(), "token").ok()?;
-    match SecretStore::open(data_dir).and_then(|store| store.read(&name)) {
-        Ok(token) => token
-            .map(|saved| saved.trim().to_string())
-            .filter(|saved| !saved.is_empty()),
-        Err(_) => {
-            log::warn!("could not read the saved gitlab token");
-            None
-        }
     }
 }
 
