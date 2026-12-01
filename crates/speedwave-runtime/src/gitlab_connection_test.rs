@@ -3,7 +3,8 @@
 use crate::config;
 use crate::consts;
 use crate::git_allowlist::{
-    enforced_entries, gitlab_git_host, gitlab_host_url_or_default, GitForgeService,
+    enforced_entries, gitlab_git_host, gitlab_host_url_or_default, GitForgeService, GitHost,
+    GitHostRefusal,
 };
 use crate::http_client::{build_hardened_client, error_chain};
 use crate::url_validation::{is_private_on_premise, validate_url, PrivatePolicy};
@@ -24,6 +25,7 @@ const ADDRESS_NOT_ALLOWED: &str =
 const SAVED_TOKEN_OVER_HTTP: &str = "Zapisany token nie jest wysyłany po http: wpisz token w formularzu albo zmień adres na https://.";
 const GIT_NEEDS_HTTPS: &str =
     "Transport git wymaga adresu https://. Zmień adres GitLaba na https://.";
+const GIT_SUB_PATH_NOT_PLAIN: &str = "Transport git nie obsłuży podścieżki w adresie GitLaba: może mieć tylko litery, cyfry i znaki . _ ~ - (segment nie zaczyna się od kropki).";
 const NO_REPOSITORIES: &str = "Nie udało się przetestować git: brak repozytoriów na liście.";
 const WILDCARD_ENTRY: &str =
     "Nie udało się przetestować: wpis z gwiazdką nie wskazuje konkretnego repozytorium.";
@@ -191,25 +193,21 @@ async fn test_connection(
     let git_host = gitlab_git_host(&host_url);
     let token = match token {
         Some(Token::Saved(_)) if address.scheme() == "http" => {
-            return Ok(without_request(
-                host_url,
-                SAVED_TOKEN_OVER_HTTP,
-                git_host.is_some(),
-            ))
+            return Ok(without_request(host_url, SAVED_TOKEN_OVER_HTTP, &git_host))
         }
         Some(token) => token,
         None => {
-            return Ok(without_request(host_url, MISSING_TOKEN, git_host.is_some()));
+            return Ok(without_request(host_url, MISSING_TOKEN, &git_host));
         }
     };
     let client = build_hardened_client(concat!("Speedwave/", env!("SPEEDWAVE_VERSION")), None)?;
     let api = api_outcome(&client, &host_url, token.value()).await;
     let (git, repos) = match git_host {
-        Some(host) => {
+        Ok(host) => {
             let (entries, _) = enforced_entries(stored_repositories, &host);
             git_outcome(&client, &host.base_url(), token.value(), &entries).await
         }
-        None => (Outcome::failed(GIT_NEEDS_HTTPS), Vec::new()),
+        Err(refusal) => (Outcome::failed(git_refusal_message(refusal)), Vec::new()),
     };
     Ok(GitLabTestResult {
         tested_host_url: host_url,
@@ -222,17 +220,25 @@ async fn test_connection(
 fn without_request(
     host_url: String,
     api_error: &'static str,
-    git_host_usable: bool,
+    git_host: &Result<GitHost, GitHostRefusal>,
 ) -> GitLabTestResult {
-    let git = match git_host_usable {
-        true => Outcome::failed(MISSING_TOKEN),
-        false => Outcome::failed(GIT_NEEDS_HTTPS),
+    let git = match git_host {
+        Ok(_) => Outcome::failed(MISSING_TOKEN),
+        Err(refusal) => Outcome::failed(git_refusal_message(*refusal)),
     };
     GitLabTestResult {
         tested_host_url: host_url,
         api: Outcome::failed(api_error),
         git,
         repos: Vec::new(),
+    }
+}
+
+fn git_refusal_message(refusal: GitHostRefusal) -> &'static str {
+    match refusal {
+        GitHostRefusal::NotHttps => GIT_NEEDS_HTTPS,
+        GitHostRefusal::Credentials => ADDRESS_WITH_CREDENTIALS,
+        GitHostRefusal::SubPath => GIT_SUB_PATH_NOT_PLAIN,
     }
 }
 
@@ -627,6 +633,33 @@ mod tests {
         assert_eq!(result.api, message);
         assert_eq!(result.git, message);
         assert_eq!(result.tested_host_url, host_url);
+    }
+
+    #[tokio::test]
+    async fn an_https_address_git_cannot_carry_gets_its_own_git_message() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let address = format!("https://127.0.0.1:{port}/a%20b");
+        let sub_path = Outcome::failed(
+            "Transport git nie obsłuży podścieżki w adresie GitLaba: może mieć tylko litery, cyfry i znaki . _ ~ - (segment nie zaczyna się od kropki).",
+        );
+
+        let with_token = run(&address, typed(), &entries(&["grupa/repo"])).await;
+        let without_token = run(&address, None, &[]).await;
+
+        assert_eq!(with_token.git, sub_path);
+        assert!(with_token.repos.is_empty());
+        assert!(with_token
+            .api
+            .error
+            .unwrap()
+            .starts_with("Nie udało się połączyć"));
+        assert_eq!(without_token.git, sub_path);
+        assert_eq!(
+            without_token.api,
+            Outcome::failed("Brak tokenu: wpisz token albo zapisz integrację z tokenem.")
+        );
     }
 
     #[tokio::test]

@@ -127,6 +127,13 @@ impl GitHost {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GitHostRefusal {
+    NotHttps,
+    Credentials,
+    SubPath,
+}
+
 struct SplitUrl<'a> {
     authority: &'a str,
     path: &'a str,
@@ -214,7 +221,7 @@ fn gitlab_host_in(data_dir: &Path, project: &str) -> Option<GitHost> {
             return None;
         }
     };
-    let host = gitlab_git_host(&host_url);
+    let host = gitlab_git_host(&host_url).ok();
     if host.is_none() {
         log::warn!("gitlab host_url is not an https URL with a plain host and a plain path: git transport skipped");
     }
@@ -228,19 +235,24 @@ pub(crate) fn gitlab_host_url_or_default(raw: &str) -> String {
     }
 }
 
-pub(crate) fn gitlab_git_host(host_url: &str) -> Option<GitHost> {
-    let url = url::Url::parse(host_url.trim()).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return None;
+pub(crate) fn gitlab_git_host(host_url: &str) -> Result<GitHost, GitHostRefusal> {
+    let url = url::Url::parse(host_url.trim()).map_err(|_| GitHostRefusal::NotHttps)?;
+    if url.scheme() != "https" {
+        return Err(GitHostRefusal::NotHttps);
     }
-    let host = url.host_str()?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(GitHostRefusal::Credentials);
+    }
+    let host = url.host_str().ok_or(GitHostRefusal::NotHttps)?;
     let authority = match url.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
     };
     let sub_path = url.path().trim_matches('/');
-    let plain = sub_path.is_empty() || sub_path.split('/').all(is_plain_path_segment);
-    plain.then(|| GitHost {
+    if !(sub_path.is_empty() || sub_path.split('/').all(is_plain_path_segment)) {
+        return Err(GitHostRefusal::SubPath);
+    }
+    Ok(GitHost {
         authority,
         sub_path: sub_path.to_string(),
     })
@@ -656,11 +668,11 @@ mod tests {
                 "Corp/GitLab",
             ),
         ] {
-            assert_eq!(gitlab_git_host(url), Some(gitlab_under(sub_path)), "{url}");
+            assert_eq!(gitlab_git_host(url), Ok(gitlab_under(sub_path)), "{url}");
         }
         assert_eq!(
             gitlab_git_host("https://gitlab.example.com:8443/gitlab"),
-            Some(GitHost {
+            Ok(GitHost {
                 authority: "gitlab.example.com:8443".to_string(),
                 sub_path: "gitlab".to_string(),
             })
@@ -668,17 +680,28 @@ mod tests {
     }
 
     #[test]
-    fn gitlab_git_host_is_none_for_a_sub_path_the_transport_cannot_carry() {
+    fn gitlab_git_host_names_why_it_refuses_an_address() {
         for bad in [
             "https://gitlab.example.com/a//b",
             "https://gitlab.example.com/.hidden",
             "https://gitlab.example.com/a%2Fb",
             "https://gitlab.example.com/a%20b",
             "https://gitlab.example.com/a;b",
-            "http://gitlab.example.com/gitlab",
-            "https://user:pw@gitlab.example.com/gitlab",
         ] {
-            assert_eq!(gitlab_git_host(bad), None, "{bad}");
+            assert_eq!(gitlab_git_host(bad), Err(GitHostRefusal::SubPath), "{bad}");
+        }
+        for bad in ["http://gitlab.example.com/gitlab", "gitlab.example.com"] {
+            assert_eq!(gitlab_git_host(bad), Err(GitHostRefusal::NotHttps), "{bad}");
+        }
+        for bad in [
+            "https://user:pass@gitlab.example.com/gitlab",
+            "https://user@gitlab.example.com",
+        ] {
+            assert_eq!(
+                gitlab_git_host(bad),
+                Err(GitHostRefusal::Credentials),
+                "{bad}"
+            );
         }
     }
 

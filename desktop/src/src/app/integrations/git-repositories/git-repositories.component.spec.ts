@@ -226,8 +226,9 @@ describe('GitRepositoriesComponent', () => {
     await create(true, 'gitlab');
     const warning = el('git-repositories-host-unusable');
     expect(warning?.textContent).toContain('git transport and the repository list do not work');
-    expect(warning?.textContent).toContain('is not an https:// address');
-    expect(warning?.textContent).toContain('change it to https:// and use the Test button');
+    expect(warning?.textContent).toContain('is not a valid https:// address');
+    expect(warning?.textContent).toContain('no login or password, a plain sub-path');
+    expect(warning?.textContent).toContain('correct the address and use the Test button');
     expect(el('git-repositories-empty-notice')).toBeNull();
     expect((el('git-repositories-add') as HTMLButtonElement).disabled).toBe(true);
   });

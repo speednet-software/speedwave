@@ -43,8 +43,9 @@ import { errorText } from '../../shared/error-text';
           class="mb-2 rounded border border-amber-500/40 bg-amber-500/10 p-3 text-[12px] text-[var(--ink)]"
           data-testid="git-repositories-host-unusable"
         >
-          The git transport and the repository list do not work: the GitLab host URL is not an
-          https:// address. To fix it, change it to https:// and use the Test button.
+          The git transport and the repository list do not work: the GitLab host URL is not a valid
+          https:// address (no login or password, a plain sub-path). To fix it, correct the address
+          and use the Test button.
         </p>
       }
 
