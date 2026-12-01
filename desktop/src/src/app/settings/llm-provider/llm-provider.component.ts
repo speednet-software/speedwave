@@ -14,6 +14,20 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TauriService } from '../../services/tauri.service';
+import {
+  anthropicLogout,
+  clearActiveLlmProvider,
+  deleteApiKey,
+  discoverLlmModels,
+  getAuthStatus,
+  getDefaultBaseUrl,
+  getLlmConfig,
+  getOpenrouterDefaultModel,
+  restartLlmProxy,
+  saveApiKey,
+  setLlmProviderKey,
+  updateLlmConfig,
+} from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { ChatStateService } from '../../services/chat-state.service';
 import { LoggerService } from '../../services/logger.service';
@@ -687,7 +701,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
 
   private async loadOpenrouterDefaultModel(): Promise<void> {
     try {
-      const id = await this.tauri.invoke<string>('get_openrouter_default_model');
+      const id = await getOpenrouterDefaultModel<string>(this.tauri);
       this.openrouterDefaultModel.set(id);
       this.cdr.markForCheck();
     } catch {}
@@ -799,7 +813,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     try {
       const apiKey = entry.keyInput.trim() ? entry.keyInput.trim() : undefined;
-      const res = await this.tauri.invoke<DiscoverResult>('discover_llm_models', {
+      const res = await discoverLlmModels<DiscoverResult>(this.tauri, {
         args: { provider: 'openrouter', baseUrl: '', apiKey },
       });
       const models = res?.models ?? [];
@@ -905,7 +919,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     if (provider !== 'anthropic' && !this.defaultBaseUrlsByProvider[provider]) {
       try {
-        const freshDefault = await this.tauri.invoke<string | null>('get_default_base_url', {
+        const freshDefault = await getDefaultBaseUrl<string | null>(this.tauri, {
           provider,
         });
         if (freshDefault) {
@@ -960,7 +974,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       if (this.customHeadersTouched()) {
         args.customHeaders = nullIfEmpty(this.customHeaders());
       }
-      const result = await this.tauri.invoke<DiscoverResult>('discover_llm_models', {
+      const result = await discoverLlmModels<DiscoverResult>(this.tauri, {
         args,
       });
       const messagesOk = result.messages_endpoint_ok ?? null;
@@ -995,7 +1009,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     const project = this.activeProject();
     if (!project) return;
     try {
-      const status = await this.tauri.invoke<AuthStatusResponse>('get_auth_status', { project });
+      const status = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
       this.applyAuthStatusFor(project, status);
     } catch (e) {
       if (this.activeProject() === project && this.oauthSignIn() === 'pending') {
@@ -1032,7 +1046,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.anthropicApiKeySaved.set(false);
     this.errorOccurred.emit('');
     try {
-      const change = await this.tauri.invoke<ApiKeyChange>('save_api_key', {
+      const change = await saveApiKey<ApiKeyChange>(this.tauri, {
         project,
         apiKey,
       });
@@ -1056,7 +1070,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     if (!project) return;
     this.errorOccurred.emit('');
     try {
-      const change = await this.tauri.invoke<ApiKeyChange>('delete_api_key', { project });
+      const change = await deleteApiKey<ApiKeyChange>(this.tauri, { project });
       await this.applyAnthropicKeyChange(project, change);
     } catch (e: unknown) {
       this.errorOccurred.emit(e instanceof Error ? e.message : String(e));
@@ -1103,8 +1117,8 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   async anthropicLogout(project: string): Promise<void> {
     this.loggingOut.set(true);
     try {
-      await this.tauri.invoke<void>('anthropic_logout', { project });
-      await this.tauri.invoke<void>('clear_active_llm_provider', { project });
+      await anthropicLogout<void>(this.tauri, { project });
+      await clearActiveLlmProvider<void>(this.tauri, { project });
       if (this.projectState.isSettledOn(project)) this.projectState.forceUnconfigured();
       await this.loadAuthStatus();
       this.oauthWatcher.startPoll();
@@ -1406,14 +1420,14 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       const touchedExtras = this.extraProviders().filter((e) => e.keyTouched);
       let restageError: string | null = null;
       for (const extra of touchedExtras) {
-        const failed = await this.tauri.invoke<string | null>('set_llm_provider_key', {
+        const failed = await setLlmProviderKey<string | null>(this.tauri, {
           providerId: extra.id,
           key: nullIfEmpty(extra.keyInput),
           project,
         });
         restageError ??= failed ?? null;
       }
-      await this.tauri.invoke('update_llm_config', { update });
+      await updateLlmConfig(this.tauri, { update });
 
       const savedLocal = update.providers.find((p) => p.id === 'local');
       this.loadedLocalEntry = savedLocal ? { ...savedLocal } : null;
@@ -1477,7 +1491,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       return;
     }
     try {
-      await this.tauri.invoke('restart_llm_proxy', { project });
+      await restartLlmProxy(this.tauri, { project });
     } catch (e: unknown) {
       this.log.warn(
         `restart_llm_proxy failed, falling back to full restart: ${
@@ -1493,7 +1507,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     let rowPickedWhileLoading: ExtraProviderEdit | undefined;
     let loadedActiveRow: ExtraProviderEdit | undefined;
     try {
-      const config = await this.tauri.invoke<LlmConfigResponse>('get_llm_config', {
+      const config = await getLlmConfig<LlmConfigResponse>(this.tauri, {
         project: this.activeProject(),
       });
       rowPickedWhileLoading = this.extraProviders().find(
