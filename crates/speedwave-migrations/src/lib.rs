@@ -29,7 +29,6 @@ pub struct MigrationReport {
 }
 
 impl MigrationReport {
-    /// Names of the migrations that reported an error.
     fn failed(&self) -> Vec<&'static str> {
         self.failures.iter().map(|(name, _)| *name).collect()
     }
