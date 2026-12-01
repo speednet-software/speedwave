@@ -128,8 +128,6 @@ pub(crate) mod test_support {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Stdio};
 
-    /// Spawn a `bash -c` child whose stdout emits the given lines (one
-    /// per `printf '%s\n'`).
     #[cfg(unix)]
     pub(super) fn spawn_stdout_lines(lines: &[&str]) -> Child {
         let mut script = String::new();
@@ -146,8 +144,6 @@ pub(crate) mod test_support {
             .unwrap()
     }
 
-    /// Windows: `bash` resolves to System32's WSL bash.exe (CreateProcess searches
-    /// System32 before PATH), which exits instantly without a distro — use PowerShell.
     #[cfg(windows)]
     pub(super) fn spawn_stdout_lines(lines: &[&str]) -> Child {
         let mut script = String::new();
@@ -163,8 +159,6 @@ pub(crate) mod test_support {
             .unwrap()
     }
 
-    /// Minimal Node "fake worker": binds 127.0.0.1 on an OS-assigned port,
-    /// announces it on stdout as `{"port":N}`, then sleeps.
     const FAKE_WORKER_JS: &str = r#"
 const http = require('http');
 const srv = http.createServer((_, r) => { r.end('ok'); });
@@ -174,15 +168,12 @@ srv.listen(0, '127.0.0.1', () => {
 setTimeout(() => {}, 60000);
 "#;
 
-    /// Write [`FAKE_WORKER_JS`] to `<dir>/<name>` and return the full path.
-    /// Convenience for tests that pass a script path to `spawn_in`.
     pub(crate) fn write_fake_worker(dir: &Path, name: &str) -> PathBuf {
         let p = dir.join(name);
         std::fs::write(&p, FAKE_WORKER_JS).unwrap();
         p
     }
 
-    /// Block (up to ~1 s) until `is_node_process(pid)` reports true.
     pub(super) fn wait_for_node_comm(pid: u32) {
         for _ in 0..40 {
             if super::super::stale::is_node_process(pid) {

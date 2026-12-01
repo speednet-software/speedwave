@@ -105,8 +105,7 @@ pub const MIRROR_RELAY_GATEWAY_IP: &str = "10.200.0.1";
 
 pub(crate) const CONTAINER_USER_UNPRIVILEGED: &str = "1000:1000";
 
-/// (uid, gid) parsed from `CONTAINER_USER_UNPRIVILEGED` — SSOT for the compose
-/// `user:`, WSL drvfs `chown`, and any host-side mount owner (ADR-052).
+/// (uid, gid) parsed from `CONTAINER_USER_UNPRIVILEGED`.
 pub fn container_uid_gid() -> (u32, u32) {
     CONTAINER_USER_UNPRIVILEGED
         .split_once(':')
@@ -1141,8 +1140,7 @@ fn instance_basename_any_separator(data_dir: &std::path::Path) -> String {
     name.to_string()
 }
 
-/// Unix CLI filename from a data-dir path: `.speedwave`→`speedwave`, else `speedwave-<suffix>`
-/// (`derive_wsl_distro_name_from`'s rule), so a dev build never overwrites production. ADR-016.
+/// Unix CLI filename from a data-dir path.
 pub fn derive_cli_binary_name_from(data_dir: &std::path::Path) -> String {
     let basename = instance_basename_any_separator(data_dir);
     if basename == CLI_BINARY {

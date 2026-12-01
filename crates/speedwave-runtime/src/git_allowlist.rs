@@ -1,5 +1,3 @@
-//! Repository allowlist of the git transport.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;

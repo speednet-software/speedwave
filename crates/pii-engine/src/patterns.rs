@@ -1,6 +1,3 @@
-//! Checksum-validator name registry: maps a policy.json v3 rule's
-//! `validator` string to its compiled-in checksum function.
-
 use crate::validators::{validate_iban, validate_luhn, validate_nip, validate_pesel};
 
 /// Resolves a policy.json v3 `validator` name to its checksum function.

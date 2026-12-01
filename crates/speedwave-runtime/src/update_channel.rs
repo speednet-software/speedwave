@@ -1,6 +1,3 @@
-//! Update channel for `update-settings.json` and the release-tag lookup
-//! shared by the desktop updater and the CLI.
-
 use serde::{Deserialize, Serialize};
 
 /// Which GitHub release stream an installation follows.

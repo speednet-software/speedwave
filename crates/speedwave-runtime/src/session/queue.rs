@@ -1,5 +1,3 @@
-//! One-slot replace-semantics queued message per session (ADR-045).
-
 use std::sync::Arc;
 
 use dashmap::DashMap;

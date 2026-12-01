@@ -1,6 +1,3 @@
-//! Model id triad: `catalog_id` (provider-native) vs `wire_id`/`observed_id` (`ANTHROPIC_MODEL`
-//! shape). The wire prefix is always `entry_id`, matching `compose/proxy.rs`'s route `prefix`.
-
 use crate::config::LlmProviderKind;
 
 /// Builds the wire id from a catalog id: unchanged for Anthropic kinds, else

@@ -249,8 +249,7 @@ pub struct PluginManifest {
     /// `description`). Omitted → `None`; capped at [`consts::PLUGIN_INSTRUCTIONS_MAX_BYTES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// Deprecated, ignored by the compose emitter — all workers listen on `consts::PORT_WORKER`
-    /// (ADR-038). Kept `Option<u16>` for old signed manifests; non-zero warns at render time.
+    /// Deprecated, ignored by the compose emitter.
     #[serde(default, skip_serializing)]
     pub port: Option<u16>,
     /// Pre-built image tag, if the plugin ships one.
@@ -371,16 +370,11 @@ pub enum HostBridgeCollisionPolicy {
     EvictOlder,
 }
 
-/// Streaming progress event emitted while `install_plugin` runs. Phase strings are the public IPC
-/// contract (`plugin_install_status`); `error` is always sanitized.
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "snake_case")]
 pub struct PluginInstallProgress {
-    /// Current install phase.
     pub phase: String,
-    /// Human-readable progress message.
     pub message: String,
-    /// Sanitized error message if the phase failed.
     pub error: Option<String>,
 }
 

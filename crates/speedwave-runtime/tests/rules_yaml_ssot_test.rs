@@ -1,10 +1,4 @@
-//! `mcp-servers/policies/rules.yaml` is the single source of truth for the built-in
-//! PII rule library: the engine's compiled-in default policy
-//! (`speedwave_pii_engine::default_policy_json`, `crates/pii-engine/src/policy.rs`) and
-//! the resolver's library (`speedwave_runtime::api::pii_policy::rule_library`) each embed
-//! it independently via their own `include_str!` (ssot-registry.md). This test parses
-//! the file a third, wholly independent way and cross-checks all three views never
-//! drift apart.
+//! Cross-checks the three views of the built-in PII rule library against `rules.yaml`.
 
 #![expect(
     clippy::expect_used,

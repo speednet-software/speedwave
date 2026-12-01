@@ -1,6 +1,3 @@
-//! Live-CLI-session marker: a shared file lock the kernel releases on any
-//! process death, probed by Desktop's exit cleanup before VM teardown.
-
 use std::fs::File;
 use std::path::Path;
 

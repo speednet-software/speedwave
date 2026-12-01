@@ -135,8 +135,7 @@ impl LockedRuntime {
         })
     }
 
-    /// Recreates one built-in service alone (ADR-073 proxy hot-reload; project lock, no teardown);
-    /// a pre-isolation network left fails it with `super::NetworkMigrationPending`, stack as is.
+    /// Recreates one built-in service alone.
     pub fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
         with_acquired(project, || {
             self.refuse_during_engine_teardown()?;

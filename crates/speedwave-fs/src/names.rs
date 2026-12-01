@@ -1,5 +1,3 @@
-//! Rules for names that become path segments: project names and plugin slugs.
-
 use std::sync::OnceLock;
 
 /// Slug validation: lowercase letters, digits, hyphens. Starts with letter. Max 64 chars.

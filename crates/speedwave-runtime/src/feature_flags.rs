@@ -1,5 +1,3 @@
-//! Feature flags of the Desktop UI: the registry and the legacy-switch migration.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

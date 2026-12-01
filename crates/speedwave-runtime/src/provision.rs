@@ -1484,8 +1484,6 @@ install_service buildkit "/usr/local/bin/buildkitd --oci-worker=false --containe
     Ok(())
 }
 
-/// Reinstalls the in-distro nerdctl if it drifted from the pin (ADR-072). Warn-only,
-/// once-per-process; Desktop and CLI serialize on the cross-process lock, loser re-probes under it.
 #[cfg(target_os = "windows")]
 fn ensure_nerdctl_version() {
     use std::sync::Once;

@@ -1,5 +1,3 @@
-//! Mock-runtime builder for `LockedRuntime`. `ContainerRuntime` is `pub(crate)`, so this is
-//! the only legal way for downstream crates to build a mock. Gated behind `test-support`.
 #![expect(
     clippy::unwrap_used,
     reason = "test-support builder/mock: unwrap on locked test fixtures is sound"

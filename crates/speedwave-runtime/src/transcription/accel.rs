@@ -1,6 +1,3 @@
-//! Which whisper.cpp acceleration backends this binary was compiled with, the runtime GPU class,
-//! and the matching live/finalize models (ADR-056 Am. 11/12, ADR-085).
-
 use std::sync::OnceLock;
 
 use crate::transcription::model_catalog::{

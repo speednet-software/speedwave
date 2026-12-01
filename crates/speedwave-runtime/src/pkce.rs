@@ -1,5 +1,3 @@
-//! PKCE (RFC 7636) + CSRF `state` generation for the authorization_code flow.
-
 use base64::Engine;
 use rand::Rng;
 use sha2::{Digest, Sha256};

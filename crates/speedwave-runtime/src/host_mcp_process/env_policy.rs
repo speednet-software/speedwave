@@ -2,8 +2,6 @@ use std::process::Command;
 
 use crate::consts;
 
-/// Windows system env vars required for Node.js OpenSSL CSPRNG (BCryptGenRandom) init. Without
-/// these, `node.exe` aborts with "Assertion failed: ncrypto::CSPRNG(nullptr, 0)".
 #[cfg(target_os = "windows")]
 const WINDOWS_SYSTEM_ENV_VARS: &[&str] = &[
     "SystemRoot",
@@ -60,8 +58,6 @@ pub(crate) mod test_support {
     use super::EnvSource;
     use std::collections::HashMap;
 
-    /// Test-only [`EnvSource`] that returns canned values without reading `std::env`. Used by
-    /// every worker's env-policy tests so they don't race with each other or the host shell.
     pub(crate) struct FakeEnv {
         pub vars: HashMap<String, String>,
     }

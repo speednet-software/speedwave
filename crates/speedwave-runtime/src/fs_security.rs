@@ -1,6 +1,3 @@
-//! Host filesystem permission auto-fix for security-sensitive paths. Called before
-//! `SecurityCheck::run()` on all start paths to fix mode bits; `speedwave check` reports-only.
-
 use crate::consts;
 
 /// Fixes permissions under the default data directory (`~/.speedwave/`): dirs to `0o700`, files to

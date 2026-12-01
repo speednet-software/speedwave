@@ -1,5 +1,3 @@
-//! Container image build orchestration and SSOT image catalogue.
-
 use crate::bundle;
 use crate::config::ResolvedIntegrationsConfig;
 use crate::runtime::{EngineTearingDown, VmNotFound, VmStatusUnreadable};
@@ -557,8 +555,7 @@ pub fn write_resources_marker(resources_dir: &std::path::Path) -> anyhow::Result
     speedwave_fs::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
 }
 
-/// Containerd overlayfs snapshotter corruption that survived a prune attempt. Produced by
-/// `with_build_recovery` after prune+retry fails; callers downcast it to restart the engine.
+/// Containerd overlayfs snapshotter corruption that survived a prune attempt.
 #[derive(Debug)]
 pub struct SnapshotterRecoveryFailed {
     /// The underlying build error after prune-and-retry also failed.

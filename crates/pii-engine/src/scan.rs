@@ -869,11 +869,7 @@ pub fn unalias_text(text: &str, match_text: &str, alias: &str, case_sensitive: b
     substitute_preserving_case(text, alias, match_text, case_sensitive)
 }
 
-/// [`unalias_text`], but skipping any already-formed PII token span (the same
-/// `TOKEN_SPAN_RE` masking `mask_spans` uses for scan idempotency): a coincidental
-/// alias-shaped substring inside a token's base64 ciphertext is never touched (design
-/// doc §7.2 — the response path unmasks keywords before PII spans are detokenized, so
-/// the spans are still present as literal text when this runs).
+/// [`unalias_text`], skipping spans that are already PII tokens.
 pub fn unalias_text_preserving_tokens(
     text: &str,
     match_text: &str,
