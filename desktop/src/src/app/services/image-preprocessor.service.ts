@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import pica, { type Pica } from 'pica';
 import { TauriService } from './tauri.service';
+import { savePastedImage } from './tauri-commands.generated';
 import { FileAttachmentService } from './file-attachment.service';
 import {
   IMAGE_MEDIA_TYPES,
@@ -109,7 +110,7 @@ export class ImagePreprocessorService {
     const dims =
       knownDims ?? (await readImageDimensions(source).catch(() => ({ width: 0, height: 0 })));
     const bytes = new Uint8Array(await source.arrayBuffer());
-    const saved = await this.tauri.invoke<SavedPaste>('save_pasted_image', {
+    const saved = await savePastedImage<SavedPaste>(this.tauri, {
       project,
       mediaType,
       bytes: Array.from(bytes),

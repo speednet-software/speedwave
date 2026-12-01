@@ -1,5 +1,6 @@
 import { Injectable, OnDestroy, inject } from '@angular/core';
 import { TauriService } from './tauri.service';
+import { getHealth } from './tauri-commands.generated';
 import { ProjectStateService } from './project-state.service';
 import { LoggerService } from './logger.service';
 import { HealthStoreService } from './health-store.service';
@@ -41,7 +42,7 @@ export class SystemHealthService implements OnDestroy {
     const project = this.projectState.activeProject();
     if (!project) return;
     try {
-      const report = await this.tauri.invoke<HealthReport>('get_health', { project });
+      const report = await getHealth<HealthReport>(this.tauri, { project });
       if (!report || typeof report !== 'object' || !('vm' in report) || !('ide_bridge' in report)) {
         return;
       }

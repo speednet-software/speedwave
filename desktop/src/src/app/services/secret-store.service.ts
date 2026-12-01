@@ -9,6 +9,7 @@ import {
 import { errorText } from '../shared/error-text';
 import { LoggerService } from './logger.service';
 import { TauriService } from './tauri.service';
+import { getSecretStoreStatus, resetSecretStore } from './tauri-commands.generated';
 
 /** State of the encrypted secret store. */
 @Injectable({ providedIn: 'root' })
@@ -43,7 +44,7 @@ export class SecretStoreService {
   /** Reads the current status from the backend. */
   async refresh(): Promise<void> {
     try {
-      const status = await this.tauri.invoke<unknown>('get_secret_store_status');
+      const status = await getSecretStoreStatus<unknown>(this.tauri);
       if (isSecretStoreStatus(status)) this.statusState.set(status);
     } catch (e) {
       this.log.warn(`[SecretStore] get_secret_store_status failed: ${errorText(e)}`);
@@ -56,7 +57,7 @@ export class SecretStoreService {
     this.resettingState.set(true);
     this.resetErrorState.set(null);
     try {
-      const status = await this.tauri.invoke<unknown>('reset_secret_store', { confirmed: true });
+      const status = await resetSecretStore<unknown>(this.tauri, { confirmed: true });
       if (isSecretStoreStatus(status)) {
         this.statusState.set(status);
       } else {
