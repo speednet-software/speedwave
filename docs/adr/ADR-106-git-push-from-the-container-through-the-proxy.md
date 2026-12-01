@@ -29,6 +29,7 @@
 - The `claude` container still holds no service token. It holds the caller secret, which it already received for `/v1/*` in `ANTHROPIC_CUSTOM_HEADERS` on the proxy path.
 - The GitHub OAuth `repo` scope reaches every repository the user can access[^6], so the agent can push to any of them, not only the project's repository. This is the accepted cost of using one token, the integration's. Superseded for the git transport by the amendment of 2026-11-04 below.
 - A path-prefixed GitLab instance (`https://host/gitlab`) is served under its path since the amendment of 2026-12-01 (SPEED-1053). GitLab with a private CA and hosts without TLS are not supported. Git LFS is not supported.
+- A project whose saved GitLab address already carried a path (`https://host/projA` on a GitLab served at the host root) used to reach git at the host root and now reaches it under that path, so its git transport fails until the address is corrected; the Test button shows this.
 - The SPEED-320 assumption "token-free container, no git push bridge" is revoked.
 
 ## Alternatives rejected
