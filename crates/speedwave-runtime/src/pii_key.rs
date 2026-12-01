@@ -1,6 +1,3 @@
-//! Per-project PII tokenization key: a persistent 32-byte AES-SIV key generated once on
-//! first use, stored hex-encoded in the secret store (`SecretName::pii_key`).
-
 use std::path::{Path, PathBuf};
 
 use rand::TryRng;

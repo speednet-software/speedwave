@@ -1,6 +1,3 @@
-//! Shared log-file utilities — chmod-600 append handles, timestamped lines,
-//! size-bounded rotation. Used by Desktop's claude-session log and the mcp-os drain.
-
 use std::path::Path;
 
 /// Open a log file for appending with chmod 600 on Unix. `None` on error

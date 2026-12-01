@@ -1,6 +1,3 @@
-//! SSOT for writing the host-side OAuth state file (ADR-060). Shared by every
-//! OAuth flow (SharePoint, GitHub, plugins) so the on-disk shape stays identical.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -10,7 +7,6 @@ use speedwave_secret_store::{SecretName, SecretStore, SecretStoreError};
 /// descriptor SSOT by `identity_keys_match_oauth_state_provider_data_descriptors`.
 pub const IDENTITY_KEYS: &[&str] = &["clientId", "tenantId"];
 
-/// RFC 3339 UTC timestamp (millis) from unix epoch millis.
 fn iso8601_from_unix_ms(unix_ms: u64) -> String {
     let secs = (unix_ms / 1000) as i64;
     let ms = (unix_ms % 1000) as u32;

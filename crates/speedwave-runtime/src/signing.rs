@@ -1,5 +1,3 @@
-//! Ed25519 plugin signature verification (install gate + runtime invariant). See ADR-051.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -97,16 +95,12 @@ fn lock_cache() -> std::sync::MutexGuard<'static, HashMap<PathBuf, CacheEntry>> 
     })
 }
 
-/// Drops any cached verdict for `plugin_dir`. Call before removing the directory
-/// (canonicalize fails once the path is gone) and after install.
 pub(crate) fn invalidate_cache(plugin_dir: &Path) {
     if let Some(key) = cache_key(plugin_dir) {
         lock_cache().remove(&key);
     }
 }
 
-/// Verifies a plugin's Ed25519 signature, caching the verdict keyed by canonicalised path AND SHA-256 digest.
-/// Debug-only `SPEEDWAVE_ALLOW_UNSIGNED=1` skips verification.
 fn verify_plugin_signature_cached(plugin_dir: &Path) -> anyhow::Result<()> {
     if unsigned_bypass_active() {
         log::warn!("SPEEDWAVE_ALLOW_UNSIGNED set — skipping signature verification");
@@ -144,8 +138,6 @@ fn verify_plugin_signature_cached(plugin_dir: &Path) -> anyhow::Result<()> {
     verified
 }
 
-/// Verifies the Ed25519 signature of a plugin directory.
-/// Public entry point; delegates to [`verify_plugin_signature_cached`].
 pub(crate) fn verify_plugin_signature(plugin_dir: &Path) -> anyhow::Result<()> {
     verify_plugin_signature_cached(plugin_dir)
 }

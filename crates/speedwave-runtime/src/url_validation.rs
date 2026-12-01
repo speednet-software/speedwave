@@ -1,8 +1,3 @@
-//! SSOT for host-side SSRF URL validation (ADR-041 §SSRF policy).
-//! Shared by LLM discovery, Redmine, and plugin OAuth endpoint validation.
-
-/// Returns `true` if the given IP address is loopback, private, link-local,
-/// or otherwise reserved (not globally routable).
 fn is_private_or_reserved(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
@@ -32,8 +27,6 @@ fn is_private_or_reserved(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// SSOT loopback-host predicate: 127.0.0.0/8, `::1`, IPv6-mapped IPv4
-/// loopback, or the exact `localhost` domain (case-insensitive).
 pub(crate) fn is_loopback_host(host: &url::Host<&str>) -> bool {
     match host {
         url::Host::Ipv4(v4) => v4.is_loopback(),

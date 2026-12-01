@@ -1,6 +1,3 @@
-//! The keys of a project's Claude Code `settings.json` that Speedwave owns: the model pin and
-//! the legacy `effortLevel` takeover; every write is locked, atomic and keeps the other keys.
-
 use std::path::Path;
 
 use speedwave_fs::{

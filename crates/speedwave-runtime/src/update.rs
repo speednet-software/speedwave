@@ -1,5 +1,3 @@
-//! Self-update flow: download, verify, swap, and rollback of the app bundle.
-
 use crate::build;
 use crate::bundle;
 use crate::compose::{self, SecurityCheck};
@@ -8,7 +6,6 @@ use crate::consts;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Pre-update snapshot used to roll back a project on failure.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct UpdateSnapshot {
     /// Project the snapshot belongs to.

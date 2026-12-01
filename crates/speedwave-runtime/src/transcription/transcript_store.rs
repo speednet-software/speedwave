@@ -1,6 +1,3 @@
-//! Per-session state store + live event stream (snapshot + seq, like ADR-043's
-//! history_plus_stream). Mutators atomically: update session, bump seq, push event, persist.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,7 +27,6 @@ const CHANNEL_CAPACITY: usize = 4096;
 /// Capacity of the store-wide change channel; a lagging listener just re-reads the list.
 const CHANGES_CAPACITY: usize = 256;
 
-/// Failure reason of a session the app closed while it was recording or transcribing.
 const INTERRUPTED_REASON: &str =
     "interrupted: Speedwave closed before this recording was transcribed";
 

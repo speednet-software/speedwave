@@ -1,6 +1,3 @@
-//! Conversation state-tree shapes (ADR-042) mirrored by the Angular
-//! frontend (`models/state-tree.ts`).
-
 use serde::{Deserialize, Serialize};
 
 /// One-slot queued message waiting for the active turn to finish (ADR-045).

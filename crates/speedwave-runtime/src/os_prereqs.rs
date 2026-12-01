@@ -1,5 +1,3 @@
-//! Host OS prerequisite checks (virtualization, WSL2/Lima availability).
-
 use std::fmt;
 
 /// Compile-time enumeration of OS prerequisite rules.

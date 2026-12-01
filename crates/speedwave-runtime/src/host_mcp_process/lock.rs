@@ -1,5 +1,3 @@
-//! Unified lock-file schema for every host MCP worker manager: a single `lock.json` blob.
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};

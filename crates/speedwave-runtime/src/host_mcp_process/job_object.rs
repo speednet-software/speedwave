@@ -15,8 +15,6 @@ mod imp {
         JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
 
-    /// Owns a Job Object HANDLE. Dropping closes the job, terminating
-    /// every process in it (KILL_ON_JOB_CLOSE).
     pub(crate) struct JobHandle(HANDLE);
 
     // SAFETY: HANDLE is owned by this struct (created once, closed in Drop),

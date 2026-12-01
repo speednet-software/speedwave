@@ -1,6 +1,3 @@
-//! Per-project compose lock wrapper around `ContainerRuntime`. SSOT for "any VM-side compose.yml
-//! read or write is serialised per project". `HELD_LOCKS` thread-local lets `transaction()` nest.
-
 use super::ContainerRuntime;
 use crate::secrets_tmpfs::stage::CallerTokenSource;
 use std::cell::RefCell;
@@ -139,7 +136,7 @@ impl LockedRuntime {
     }
 
     /// Recreates one built-in service alone (ADR-073 proxy hot-reload; project lock, no teardown);
-    /// a pre-isolation network left fails it with [`super::NetworkMigrationPending`], stack as is.
+    /// a pre-isolation network left fails it with `super::NetworkMigrationPending`, stack as is.
     pub fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
         with_acquired(project, || {
             self.refuse_during_engine_teardown()?;

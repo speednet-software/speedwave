@@ -1,51 +1,33 @@
-//! LLM usage aggregation (ADR-073): reads the proxy usage JSONL for the
-//! Desktop dashboard, deduplicated by `response_id` (first-seen wins).
-
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// One line of the proxy usage JSONL. Unknown fields are ignored so the
-/// container image and the host can evolve independently.
 #[derive(Deserialize, Debug, Clone)]
 pub(crate) struct UsageRecord {
-    /// RFC3339-ish local timestamp written by the proxy.
     #[serde(default)]
     pub ts: String,
-    /// `success` | `failure`.
     #[serde(default)]
     pub status: String,
-    /// Model string as requested (`local/qwen3`, `claude-haiku-4-5`, …).
     #[serde(default)]
     pub model: Option<String>,
-    /// Provider response id (dedup key when present).
     #[serde(default)]
     pub response_id: Option<String>,
-    /// Active route kind (`anthropic_apikey`/`anthropic_oauth`/`openrouter`/`local`).
     #[serde(default)]
     pub provider_kind: String,
-    /// OpenRouter generation id (`gen-…`), used to fetch real cost.
     #[serde(default)]
     pub gen_id: Option<String>,
-    /// Cost in USD when the call could be priced (None — omitted in the MVP forwarder).
     #[serde(default)]
     pub cost_usd: Option<f64>,
-    /// Wall-clock latency of the request, milliseconds.
     #[serde(default)]
     pub latency_ms: Option<u64>,
-    /// Elapsed ms to the first output token; `None` when not streamed.
     #[serde(default)]
     pub ttft_ms: Option<u64>,
-    /// Input tokens.
     #[serde(default)]
     pub prompt_tokens: Option<u64>,
-    /// Output tokens.
     #[serde(default)]
     pub completion_tokens: Option<u64>,
-    /// Prompt-cache read tokens (Anthropic).
     #[serde(default)]
     pub cache_read: Option<u64>,
-    /// Prompt-cache write tokens (Anthropic).
     #[serde(default)]
     pub cache_write: Option<u64>,
 }
@@ -245,8 +227,6 @@ pub fn session_cost_for_window_in(
     total
 }
 
-/// Rotation threshold: past this size the live file is renamed to `.1`
-/// (replacing any previous `.1`); the proxy's `open(append)` reopens fresh.
 const USAGE_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Rotates `usage.jsonl` → `usage.jsonl.1` when it exceeds the threshold.
@@ -267,8 +247,6 @@ pub fn rotate_usage_if_large_in(data_dir: &Path, project: &str) {
     prune_cost_cache_in(data_dir, project);
 }
 
-/// Rewrites the sidecar to one line per `response_id` (last-write-wins),
-/// keeping only ids still in the usage window. Bounds growth; non-fatal on IO.
 fn prune_cost_cache_in(data_dir: &Path, project: &str) {
     if crate::validation::validate_project_name(project).is_err() {
         return;
@@ -294,8 +272,6 @@ fn prune_cost_cache_in(data_dir: &Path, project: &str) {
     }
 }
 
-/// Walks the project's usage JSONL (rotated first, then live), invoking `f` per
-/// record and returning the unparseable-line count. Sole owner of the layout.
 pub(crate) fn for_each_usage_record(
     data_dir: &Path,
     project: &str,

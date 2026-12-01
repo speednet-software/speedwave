@@ -1,6 +1,3 @@
-//! Scanning, tokenization, and fail-closed detokenization
-//! (TS counterpart: `mcp-servers/policies/src/tokenizer.ts`).
-
 use crate::payload::{decode_payload, encode_payload};
 use crate::policy::{is_valid_rule_id, CompiledKeyword, CompiledPolicy};
 use regex::Regex;
@@ -9,7 +6,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::LazyLock;
 
-/// Regex source matching any token span; shared by masking, detokenization, and (later) proxy/hub.
 pub(crate) const TOKEN_SPAN_RE: &str = r"\[[A-Z0-9_]+:TOKEN_[A-Za-z0-9_-]+\]";
 
 static TOKEN_SPAN_REGEX: LazyLock<Result<Regex, regex::Error>> =
@@ -221,7 +217,7 @@ fn span_prefix_scan(bytes: &[u8]) -> PrefixScan {
 }
 
 /// Byte offset of the earliest suffix of `text` that is a viable, still-incomplete prefix of a
-/// token span ([`TOKEN_SPAN_RE`] shape); `None` when no suffix could grow into one.
+/// token span (`TOKEN_SPAN_RE` shape); `None` when no suffix could grow into one.
 pub fn incomplete_token_span_start(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut pos = 0;
@@ -458,8 +454,6 @@ pub fn scan_text(
     })
 }
 
-/// [`scan_text`] followed by sealing the external spans that survived the rules, so a value
-/// claimed by a rule or an existing token is never sealed twice.
 pub(crate) fn scan_text_with_external(
     policy: &CompiledPolicy,
     key: &EngineKey,
@@ -876,7 +870,7 @@ pub fn unalias_text(text: &str, match_text: &str, alias: &str, case_sensitive: b
 }
 
 /// [`unalias_text`], but skipping any already-formed PII token span (the same
-/// `TOKEN_SPAN_RE` masking [`mask_spans`] uses for scan idempotency): a coincidental
+/// `TOKEN_SPAN_RE` masking `mask_spans` uses for scan idempotency): a coincidental
 /// alias-shaped substring inside a token's base64 ciphertext is never touched (design
 /// doc §7.2 — the response path unmasks keywords before PII spans are detokenized, so
 /// the spans are still present as literal text when this runs).

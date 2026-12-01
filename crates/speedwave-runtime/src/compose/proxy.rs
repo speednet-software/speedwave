@@ -170,8 +170,6 @@ pub(super) fn git_forges_in(
     forges
 }
 
-/// `SPW_KEY_<ID>` env name (hyphens → underscores, uppercased — like
-/// `plugin::derive_worker_env`). SSOT inverse: `containers/proxy/src/keys.rs::provider_id_from_env_name`.
 fn spw_key_env_name(provider_id: &str) -> String {
     format!(
         "SPW_KEY_{}",
@@ -179,8 +177,6 @@ fn spw_key_env_name(provider_id: &str) -> String {
     )
 }
 
-/// Header carrying the per-project caller secret; mirror of the proxy's
-/// `CALLER_AUTH_HEADER` in `containers/proxy/src/main.rs`.
 const PROXY_CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
 
 pub(super) fn caller_header_value(caller_token: &str) -> String {

@@ -1,6 +1,3 @@
-//! Process manager for the singleton mcp-os Node MCP worker. `McpOsProcess` is a type alias over
-//! [`crate::host_mcp_process::HostMcpProcess`] with `McpOsSpec` as the per-worker `WorkerSpec`.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;

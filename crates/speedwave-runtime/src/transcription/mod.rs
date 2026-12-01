@@ -1,7 +1,3 @@
-//! Host-side meeting transcription — SSOT layer (ADR-056). Capture + Whisper + model store;
-//! gated behind `audio-transcription` (CLI never enables it). Optional speaker diarization of
-//! the meeting channel in the offline pass (ADR-098).
-
 pub(crate) mod accel;
 pub(crate) mod audio;
 #[cfg(target_os = "macos")]
@@ -46,12 +42,10 @@ pub use transcript_store::{StoreError, TranscriptEvent, TranscriptStore};
 
 use std::path::PathBuf;
 
-/// `<data_dir>/transcripts/` (perms 0o700, files 0o600 — contains audio).
 pub(crate) fn transcripts_dir() -> PathBuf {
     crate::consts::data_dir().join(crate::consts::TRANSCRIPTS_SUBDIR)
 }
 
-/// `<data_dir>/models/` (whisper/).
 pub(crate) fn models_dir() -> PathBuf {
     crate::consts::data_dir().join(crate::consts::MODELS_SUBDIR)
 }

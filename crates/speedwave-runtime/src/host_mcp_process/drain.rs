@@ -1,6 +1,3 @@
-//! Stdout/stderr drain shared by every host MCP worker manager: reads the `{"port": N}` line,
-//! keeps draining both pipes, appends them to a per-worker audit log. Caller must join the handles.
-
 use std::io::BufRead;
 use std::path::Path;
 use std::process::Child;
@@ -33,8 +30,6 @@ pub(crate) fn classify_port_line(line: &str) -> PortAnnouncement {
     }
 }
 
-/// Spawn background threads to drain stdout/stderr, wait for the `{"port": N}` line on stdout,
-/// return the port plus join handles. `service_tag` prefixes the `log::debug`/`warn` and log rows.
 pub(crate) fn drain_and_read_port(
     child: &mut Child,
     log_path: &Path,

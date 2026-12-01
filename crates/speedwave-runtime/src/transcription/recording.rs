@@ -1,5 +1,3 @@
-//! Playback spans of a recording.
-
 use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,7 +5,6 @@ use std::time::Duration;
 use super::audio::SAMPLE_RATE_HZ;
 use super::transcriber::TranscriptSource;
 
-/// Message for a missing recording.
 const RECORDING_UNAVAILABLE: &str =
     "Recording file not found. It was moved or deleted, so lines can't be played.";
 

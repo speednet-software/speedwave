@@ -1,6 +1,3 @@
-//! A directory opened beneath a trusted root without following a symlink or junction, and held
-//! so the container cannot swap it for a link while the host writes in it (ADR-094 decision 9).
-
 use std::fs::File;
 use std::path::{Path, PathBuf};
 

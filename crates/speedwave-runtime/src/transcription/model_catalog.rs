@@ -1,6 +1,3 @@
-//! SSOT catalogue of the models downloaded on demand: Whisper (ADR-056), Silero VAD and the
-//! diarization model (ADR-098). Every URL is pinned to one Hugging Face commit per repository.
-
 use crate::transcription::accel::GpuClass;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,8 +130,6 @@ impl WhisperModelInfo {
     }
 }
 
-/// Curated Whisper catalogue (PL+EN multilingual; `.en` English-only models omitted).
-/// **Order matters** — the frontend renders this list as-is. Sizes/SHA256 from ADR-056 spike 0C.
 pub(crate) const WHISPER_MODELS: &[WhisperModelInfo] = &[
     WhisperModelInfo {
         key: "small",
@@ -253,18 +248,12 @@ pub fn whisper_model(key: &str) -> Option<&'static WhisperModelInfo> {
     WHISPER_MODELS.iter().find(|m| m.key == key)
 }
 
-/// The Silero VAD model gating decode windows against hallucinations (ADR-056 Amendment 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VadModelInfo {
-    /// Key the download is logged and capped under.
     pub key: &'static str,
-    /// The GGML filename on Hugging Face (whisper.cpp's official conversion).
     pub file: &'static str,
-    /// Download size in bytes (the SHA256 check is authoritative).
     pub approx_bytes: u64,
-    /// SHA256 of the file (lowercase hex). Verified on download.
     pub sha256: &'static str,
-    /// SPDX-ish licence string for the model weights.
     pub license: &'static str,
 }
 
@@ -280,8 +269,6 @@ impl VadModelInfo {
     }
 }
 
-/// The one VAD model this build uses. v5.1.2 is the version whisper.cpp ships
-/// its VAD support against; bump = edit this const.
 pub(crate) const VAD_MODEL: VadModelInfo = VadModelInfo {
     key: "silero-vad",
     file: "ggml-silero-v5.1.2.bin",

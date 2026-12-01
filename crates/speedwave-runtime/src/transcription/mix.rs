@@ -1,7 +1,3 @@
-//! Pairs two 16 kHz mono PCM streams (system + mic), shared by macOS/Windows (ADR-056 #15).
-//! Buffers by absolute index, pops aligned channel pairs once both catch up or on `finish()`;
-//! each source is boost-only levelled and clamped, never summed (Amendment 9).
-
 #[cfg(any(target_os = "windows", test))]
 use std::sync::Mutex;
 use std::time::Duration;
@@ -63,35 +59,26 @@ impl LevelBalancer {
 /// (e.g. a corrupt timestamp) is refused rather than driving an unbounded allocation.
 const MAX_BUFFERED_SAMPLES: usize = SAMPLE_RATE_HZ as usize * 60;
 
-/// How long since the last landed delivery (either side) before the mixed paths treat the
-/// capture as dead — never per call: one side still delivering means waiting, not stalled.
 pub(crate) const STALL_GIVE_UP: Duration = Duration::from_secs(2);
 
-/// How long a microphone-only capture goes without a delivery before giving up — longer than
-/// [`STALL_GIVE_UP`] (no second stream carries it). System-only capture keeps no deadline.
 pub(crate) const SINGLE_STREAM_GIVE_UP: Duration = Duration::from_secs(5);
 
-/// Liveness deadline for a capture with only one stream to lose. Owns the threshold and the
-/// message so both platform backends give up on the same terms.
 #[derive(Debug)]
 pub(crate) struct SingleStreamWatchdog {
     last_delivery: std::time::Instant,
 }
 
 impl SingleStreamWatchdog {
-    /// Starts the deadline now — capture is about to begin.
     pub(crate) fn new() -> Self {
         Self {
             last_delivery: std::time::Instant::now(),
         }
     }
 
-    /// Restarts the deadline: audio landed, so the device is alive.
     pub(crate) fn delivered(&mut self) {
         self.last_delivery = std::time::Instant::now();
     }
 
-    /// `Err` once nothing has landed for [`SINGLE_STREAM_GIVE_UP`].
     pub(crate) fn check(&self) -> Result<(), CaptureError> {
         if self.last_delivery.elapsed() >= SINGLE_STREAM_GIVE_UP {
             return Err(CaptureError::Failed(
@@ -108,8 +95,6 @@ impl Default for SingleStreamWatchdog {
     }
 }
 
-/// How long one bounded `next_chunk` blocks without a chunk before yielding an empty keepalive
-/// so the ingest loop re-checks `stop`. SSOT for every platform's recv/poll bound.
 pub(crate) const KEEPALIVE_AFTER: Duration = Duration::from_millis(100);
 
 /// One side lagging this far behind the other (5 s of samples) is treated as
@@ -120,7 +105,6 @@ const DEAD_GAP_SAMPLES: u64 = SAMPLE_RATE_HZ as u64 * 5;
 #[cfg(any(target_os = "windows", test))]
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// Roughly one `CHUNK_DURATION` of samples — the target size of an emitted chunk.
 pub(crate) const CHUNK_SAMPLES: usize = {
     let v = SAMPLE_RATE_HZ as u128 * CHUNK_DURATION.as_millis() / 1000;
     if v < 1 {
@@ -130,27 +114,18 @@ pub(crate) const CHUNK_SAMPLES: usize = {
     }
 };
 
-/// Which of the two streams a pushed buffer belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MixSource {
-    /// System loopback ("the other side").
     System,
-    /// Microphone ("your side").
     Mic,
 }
 
-/// One aligned pair of popped channels — named fields so a call site can never
-/// swap system and mic without the compiler noticing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PairedPcm {
-    /// System-loopback samples.
     pub system: Vec<f32>,
-    /// Microphone samples, index-aligned with `system`.
     pub mic: Vec<f32>,
 }
 
-/// A bounded buffer that mixes two 16 kHz mono streams keyed by absolute sample
-/// index. One per mixed capture; capped at `MAX_BUFFERED_SAMPLES` per side.
 pub(crate) struct MixBuffer {
     /// System samples not yet popped, starting at sample index `base`.
     sys: Vec<f32>,
@@ -197,7 +172,6 @@ fn stall_warning(side: MixSource) -> CaptureWarning {
 }
 
 impl MixBuffer {
-    /// New empty buffer.
     pub(crate) fn new() -> Self {
         Self {
             sys: Vec::new(),
@@ -221,8 +195,6 @@ impl MixBuffer {
         offset_ns.saturating_mul(SAMPLE_RATE_HZ as u64) / 1_000_000_000
     }
 
-    /// Pushes `samples` for `source`, starting at `offset_ns` from the recording start.
-    /// Placed by index; before `base` or past `MAX_BUFFERED_SAMPLES` is dropped (watermark bumped).
     pub(crate) fn push(&mut self, source: MixSource, offset_ns: u64, samples: &[f32]) {
         if samples.is_empty() {
             return;
@@ -309,13 +281,10 @@ impl MixBuffer {
         self.lagging = now_lagging;
     }
 
-    /// Drains health transitions queued since the last call.
     pub(crate) fn take_health(&mut self) -> Vec<CaptureHealth> {
         std::mem::take(&mut self.pending_health)
     }
 
-    /// Marks the input finished — subsequent `pop`s drain remaining samples
-    /// without waiting for the other side, and `pop` returns `None` when empty.
     pub(crate) fn finish(&mut self) {
         self.finished = true;
     }
@@ -334,8 +303,6 @@ impl MixBuffer {
         lo.max(hi.saturating_sub(DEAD_GAP_SAMPLES))
     }
 
-    /// Pops the next aligned pair of up to `max_samples`, or `None` under `min_samples` (unless
-    /// finished — then the remainder); both sides equal-length (zero-padded), clamped to ±1.
     pub(crate) fn pop_pair(&mut self, min_samples: usize, max_samples: usize) -> Option<PairedPcm> {
         debug_assert!(
             min_samples <= max_samples,
@@ -363,19 +330,15 @@ impl MixBuffer {
         Some(PairedPcm { system, mic })
     }
 
-    /// The current running offset in nanoseconds (start of the next chunk).
     pub(crate) fn offset_ns(&self) -> u64 {
         self.base.saturating_mul(1_000_000_000) / SAMPLE_RATE_HZ as u64
     }
 
-    /// Time since audio last landed on either side — the mixed streams' stall give-up clock.
     pub(crate) fn stalled_for(&self) -> Duration {
         self.last_delivery.elapsed()
     }
 }
 
-/// The shared `AudioStream::next_chunk` body for a mixed capture fed from background threads:
-/// a full chunk, a keepalive while alive-but-gated, `Ok(None)` on EOF, an error on stall.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn poll_paired_chunk(
     buf: &Mutex<MixBuffer>,

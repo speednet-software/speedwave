@@ -1,9 +1,6 @@
-//! Host timezone detection: returns an IANA name for the `TZ` env var injected into every container service.
-
 #[cfg(any(unix, test))]
 use std::path::Path;
 
-/// Returns the host IANA timezone name (e.g. `"Europe/Warsaw"`); warns and returns `"Etc/UTC"` on failure.
 pub(crate) fn detect_host_timezone() -> String {
     let detected = detect_platform();
     match detected {

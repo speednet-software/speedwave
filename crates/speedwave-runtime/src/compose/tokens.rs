@@ -5,8 +5,6 @@ pub(crate) fn resolve_tokens_dir_in(data_dir: &Path, project_name: &str) -> Path
     data_dir.join("tokens").join(project_name)
 }
 
-/// Proxy per-provider key namespace (ADR-073), reserved against plugin
-/// slugs in `consts::BUILT_IN_SERVICE_IDS`.
 pub(crate) const LLM_TOKEN_SERVICE: &str = "llm";
 
 #[cfg(test)]

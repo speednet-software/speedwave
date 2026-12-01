@@ -1,6 +1,3 @@
-//! Conversation state-tree types (ADR-042). [`state_tree`] is the SSOT for shapes mirrored by
-//! the Angular frontend and `chat_stream` wire types; the old JSON-Patch transport was retired.
-
 pub(crate) mod state_tree;
 mod turn_error;
 

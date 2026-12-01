@@ -278,27 +278,18 @@ impl WslRuntime {
     }
 }
 
-/// Parsed WSL UNC path: `\\wsl.localhost\<distro>\<rest>` and equivalent forms. Server and
-/// distro names are matched case-insensitively (Windows UNC and WSL distro names both are).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WslUncInfo {
-    /// Distro name as written by the user (preserves original casing for messages).
     pub distro: String,
-    /// Path inside the distro, leading slash stripped, backslashes normalized to `/`.
-    /// Empty string for bare-root paths (`\\wsl.localhost\Speedwave\`).
     pub rest: String,
 }
 
 impl WslUncInfo {
-    /// Returns `true` if `distro` matches Speedwave's own runtime distro
-    /// (case-insensitive).
     pub(crate) fn is_runtime_distro(&self) -> bool {
         self.distro.eq_ignore_ascii_case(consts::wsl_distro_name())
     }
 }
 
-/// Returns `true` if the path is the WSL distro root (`/` after translation).
-/// Normalises trailing separators, `.` and `..` segments before comparing.
 pub(crate) fn is_root_path(p: &Path) -> bool {
     use std::path::Component;
     let mut depth: i32 = 0;
@@ -336,8 +327,6 @@ fn is_wsl_server(server: &str) -> bool {
     server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")
 }
 
-/// Recognizes WSL UNC paths in all four forms Windows emits (`\\wsl.localhost\<distro>\<rest>`,
-/// `\\wsl$\<distro>\<rest>`, and `\\?\UNC\...` variants). `None` for network UNC/drive/Unix paths.
 pub(crate) fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
     let after_double_backslash = strip_unc_prefix(s)?;
 
@@ -362,8 +351,6 @@ pub(crate) fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
     })
 }
 
-/// Returns `true` if a path looks like a WSL UNC server prefix (`\\wsl.localhost\...`,
-/// `\\wsl$\...`, or canonicalized `\\?\UNC\...`), even when malformed (e.g. missing distro).
 #[cfg(any(target_os = "windows", test))]
 fn looks_like_wsl_unc_prefix(s: &str) -> bool {
     match strip_unc_prefix(s) {

@@ -1,6 +1,3 @@
-//! Host-side cost enrichment for the proxy usage JSONL (ADR-073): per-provider
-//! cost into an append-only `response_id` sidecar; the usage JSONL is never mutated.
-
 use crate::config::LlmProviderKind;
 use crate::usage::UsageRecord;
 use serde::{Deserialize, Serialize};
@@ -103,12 +100,8 @@ pub(crate) fn cost_cache_file_in(data_dir: &Path, project: &str) -> PathBuf {
         .join("cost-cache.jsonl")
 }
 
-/// Fetches OpenRouter's real cost (`GET /generation` `data.total_cost`, USD).
-/// Injected host-side so the runtime keeps no HTTP/SSRF surface; `None` on miss.
 type GenCostFetcher<'a> = dyn Fn(&str) -> Option<f64> + 'a;
 
-/// The id a usage record is keyed by: its `response_id`, or the OpenRouter
-/// `gen_id` when the backend sent no `message.id`. None when neither is present.
 pub(crate) fn effective_response_id(r: &UsageRecord) -> Option<String> {
     r.response_id
         .clone()

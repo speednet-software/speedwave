@@ -1,6 +1,3 @@
-//! SSOT registry of diagnostic sources. The `/logs` view and the diagnostics ZIP both derive their
-//! content from `DIAGNOSTIC_SOURCES`. Allowed divergence: a non-`displayable` source is ZIP-only.
-
 use std::path::{Path, PathBuf};
 
 use crate::consts;

@@ -1,5 +1,3 @@
-//! Config schema and the layered merge (defaults → repo → user). See ADR-011.
-
 use crate::defaults;
 use crate::git_allowlist::GitForgeService;
 use serde::{Deserialize, Serialize};
@@ -9,7 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// LLM config schema version. v2: provider list + active (ADR-073). v3:
-/// provenance quarantine ([`quarantine_foreign_anthropic_models`]).
+/// provenance quarantine (`quarantine_foreign_anthropic_models`).
 pub const LLM_SCHEMA_VERSION: u32 = 3;
 
 /// Canonical id of the built-in Anthropic provider entry; persisted in
@@ -759,7 +757,6 @@ impl ResolvedIntegrationsConfig {
     }
 }
 
-/// Repo-side `.speedwave.json` — restricted subset a cloned repo may set.
 #[derive(Serialize, Deserialize, Default, Debug)]
 struct ProjectRepoConfig {
     /// Claude overrides (repo may set `model` only; rest stripped on merge).
@@ -1048,7 +1045,7 @@ impl std::fmt::Debug for ManagedTelemetryConfig {
 }
 
 /// User-layer PII policy selection: the set of enabled policies plus user-defined
-/// definitions. Deserialization migrates the v1 shape; see [`PiiPolicyUserConfigShape`].
+/// definitions. Deserialization migrates the v1 shape; see `PiiPolicyUserConfigShape`.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(try_from = "PiiPolicyUserConfigShape")]
 pub struct PiiPolicyUserConfig {
@@ -1773,7 +1770,6 @@ pub fn resolve_project_config(
     )
 }
 
-/// [`resolve_project_config`] under an explicit data dir.
 fn resolve_project_config_in(
     data_dir: &Path,
     project_dir: &Path,
@@ -2103,7 +2099,6 @@ fn apply_integrations_layer(result: &mut ResolvedIntegrationsConfig, layer: &Int
     }
 }
 
-/// Loads the repo `.speedwave.json` for a project directory.
 fn load_repo_config(project_dir: &Path) -> anyhow::Result<ProjectRepoConfig> {
     let config_path = project_dir.join(".speedwave.json");
     let content = std::fs::read_to_string(&config_path)?;

@@ -101,7 +101,6 @@ pub fn host_addressing() -> anyhow::Result<HostAddressing> {
     Ok(addr)
 }
 
-/// Container-side gateway IP (compose `extra_hosts` target).
 pub(crate) fn host_gateway_ip() -> anyhow::Result<String> {
     Ok(host_addressing()?.gateway_ip)
 }
@@ -477,7 +476,6 @@ mod host_addressing_impls {
     }
 }
 
-/// Test double returning a fixed `HostAddressing`; shared by addressing + compose tests.
 #[cfg(any(test, feature = "test-support"))]
 struct FixedComputer(pub HostAddressing);
 #[cfg(any(test, feature = "test-support"))]

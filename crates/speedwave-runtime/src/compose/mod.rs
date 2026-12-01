@@ -1,5 +1,3 @@
-//! Compose rendering: generates per-project compose files from the template SSOT.
-
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts;
 use crate::defaults;
@@ -198,7 +196,6 @@ pub fn render_compose(
     )
 }
 
-/// Host-resolved inputs of one render, gathered by the [`render_compose`] shim.
 struct RenderInputs<'a> {
     /// Host bridge lock state.
     pub bridges: &'a HostBridgesInfo,
@@ -206,8 +203,6 @@ struct RenderInputs<'a> {
     pub bundle_manifest: &'a bundle::BundleManifest,
 }
 
-/// Env-free core of [`render_compose`]: paths derive from the explicit `data_dir`;
-/// the public shim resolves `data_dir()` and loads the bundle manifest.
 fn render_compose_in(
     data_dir: &Path,
     project_name: &str,
@@ -480,7 +475,6 @@ fn apply_container_resources(yaml: &str, claude: &crate::resources::ContainerRes
     out
 }
 
-/// Returns the path where the rendered compose file should be saved.
 pub(crate) fn compose_output_path(project: &str) -> anyhow::Result<PathBuf> {
     compose_output_path_in(consts::data_dir(), project)
 }
@@ -844,8 +838,6 @@ fn apply_oauth_compat_in(
     Ok(serde_yaml_ng::to_string(&doc)?)
 }
 
-/// Returns the unprivileged `user:` (UID:GID) for compose services. Both platforms
-/// run containerd as root in a VM, so UID 1000 maps 1:1 — no user-namespace remapping.
 pub(crate) fn container_user() -> &'static str {
     consts::CONTAINER_USER_UNPRIVILEGED
 }

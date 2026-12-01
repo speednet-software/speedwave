@@ -1,6 +1,3 @@
-//! Per-spawn instance marker for reaping a leaked in-container `claude`
-//! process (`nerdctl exec` drops SIGKILL): tag each spawn, kill by `/proc`.
-
 use std::time::Duration;
 
 use crate::consts;
@@ -32,8 +29,6 @@ const REAP_KILL_WAIT_TENTHS: u32 = 10;
 /// of the Lima guest plus the exec's usual round trips.
 const REAP_TRANSPORT_MARGIN: Duration = Duration::from_secs(20);
 
-/// How long [`reap_instance`] lets one reap exec run: the script's two waits plus
-/// [`REAP_TRANSPORT_MARGIN`].
 const REAP_DEADLINE: Duration =
     Duration::from_millis((REAP_EXIT_WAIT_TENTHS + REAP_KILL_WAIT_TENTHS) as u64 * 100)
         .saturating_add(REAP_TRANSPORT_MARGIN);
@@ -59,7 +54,7 @@ kill -KILL $left 2>/dev/null; settle \"$left\" {REAP_KILL_WAIT_TENTHS}; \
 }
 
 /// `sh -c <payload>` reaping the instance `id`; the payload is base64-wrapped
-/// ([`crate::runtime::wrap_base64_sh`]) so the `wsl.exe` interop re-parse expands nothing.
+/// (`crate::runtime::wrap_base64_sh`) so the `wsl.exe` interop re-parse expands nothing.
 pub fn kill_by_instance_command(id: &str) -> Vec<String> {
     let script = reap_script(id);
     vec![
@@ -71,7 +66,7 @@ pub fn kill_by_instance_command(id: &str) -> Vec<String> {
 
 static UNCONFIRMED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-/// Runs [`kill_by_instance_command`] for `id` in `container` within [`REAP_DEADLINE`]; an
+/// Runs [`kill_by_instance_command`] for `id` in `container` within `REAP_DEADLINE`; an
 /// instance it cannot confirm gone is kept for [`reap_unconfirmed`].
 pub fn reap_instance(
     runtime: &crate::runtime::LockedRuntime,

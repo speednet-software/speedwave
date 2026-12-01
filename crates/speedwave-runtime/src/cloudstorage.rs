@@ -1,5 +1,3 @@
-//! CloudStorage TCC detection, probe, classification, and upstream helper.
-
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
@@ -157,13 +155,10 @@ pub(crate) fn detect_cloudstorage_provider_windows(
     None
 }
 
-/// Returns `true` if the IO error represents a TCC/permission denial.
 fn is_permission_error(err: &std::io::Error) -> bool {
     matches!(err.kind(), ErrorKind::PermissionDenied)
 }
 
-/// Probes whether `path` is readable, bounded by `PROBE_TIMEOUT`. A permission error is returned as
-/// the TCC failure; other errors and timeouts return `Ok(())` for the caller to handle normally.
 fn check_path_readable_with_timeout(path: &Path) -> Result<(), std::io::Error> {
     let path_owned = path.to_path_buf();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -179,8 +174,6 @@ fn check_path_readable_with_timeout(path: &Path) -> Result<(), std::io::Error> {
     }
 }
 
-/// Checks whether a path under a detected CloudStorage provider is readable. `Ok(())` if not a
-/// CloudStorage path or readable; `Err(provider)` if CloudStorage detected and TCC EPERM observed.
 fn check_cloudstorage_readability(path: &Path) -> Result<(), CloudStorageProvider> {
     let Some(provider) = detect_cloudstorage_provider(path) else {
         return Ok(());

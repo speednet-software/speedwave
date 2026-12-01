@@ -1,7 +1,3 @@
-//! Parser and compiler for the `policy.json` v3 inter-component contract
-//! (host renders it, proxy and hub consume the compiled form). Rules are
-//! data: every category comes from the document, none are hardcoded here.
-
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use std::sync::LazyLock;
@@ -280,7 +276,6 @@ fn compile_keywords(keywords: Vec<KeywordV3>) -> Result<Vec<CompiledKeyword>, Po
     Ok(compiled)
 }
 
-/// Whether `id` has the shape of a policy rule id (and so of a token category).
 pub(crate) fn is_valid_rule_id(id: &str) -> bool {
     RULE_ID_RE.as_ref().is_ok_and(|re| re.is_match(id))
 }

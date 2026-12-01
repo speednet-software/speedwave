@@ -1,6 +1,3 @@
-//! macOS audio capture: spawns bundled `audio-capture-cli` (CoreAudio process taps, macOS 14.4+)
-//! and parses its framed stdout protocol (frozen — matches AudioCaptureCLI.swift, ADR-056/049).
-
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -20,11 +17,9 @@ use super::mix::{
 /// Name of the bundled CLI (resolved via `binary::command`).
 const CLI_NAME: &str = "audio-capture-cli";
 
-/// macOS capture backend. Stateless — each `start()` spawns a fresh CLI child.
 pub(crate) struct MacOsAudioCapture;
 
 impl MacOsAudioCapture {
-    /// Constructs the backend. Cheap; does not touch CoreAudio.
     pub(crate) fn new() -> Self {
         Self
     }

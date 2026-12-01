@@ -1,6 +1,3 @@
-//! Windows audio capture (ADR-056): system audio via the `wasapi` crate
-//! (cpal's loopback is unreliable — RustAudio/cpal#476), microphone via cpal.
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -75,11 +72,9 @@ impl DropCounter {
     }
 }
 
-/// Windows capture backend. Stateless; `start()` opens a fresh cpal stream.
 pub(super) struct WasapiAudioCapture;
 
 impl WasapiAudioCapture {
-    /// Constructs the backend.
     pub(super) fn new() -> Self {
         Self
     }

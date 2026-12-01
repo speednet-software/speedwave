@@ -1,6 +1,3 @@
-//! Collapses multi-line `ANTHROPIC_LOG=debug` blocks into single entries: [`Collator`] groups by
-//! braces, [`format_block`] summarises; same-`[log_id]` fragments merge; braced unknowns shrink to a size.
-
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -295,7 +292,6 @@ fn parse_response_fragment(line: &str) -> Option<ResponseFields> {
     })
 }
 
-/// Summarise a joined block; an unrecognised braced block is reduced to its size.
 fn format_block(block: &str) -> String {
     let log_id = extract_log_id(block);
 

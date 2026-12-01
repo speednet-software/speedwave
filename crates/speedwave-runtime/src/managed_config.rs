@@ -1,6 +1,3 @@
-//! MDM-deployed managed policy (read-only, fail-closed): a malformed
-//! `managed-config.json` is a hard error so a policy never silently vanishes.
-
 use crate::config::{ManagedAccessConfig, ManagedPiiPolicyConfig, ManagedTelemetryConfig};
 use std::path::{Path, PathBuf};
 
@@ -17,8 +14,6 @@ pub struct ManagedConfig {
     pub access: Option<ManagedAccessConfig>,
 }
 
-/// System-level managed-config path (macOS/Windows); `Ok(None)` on other platforms,
-/// `Err` when the Windows ProgramData cannot be resolved (fail-closed).
 fn managed_config_path() -> anyhow::Result<Option<PathBuf>> {
     let vendor = crate::consts::MANAGED_CONFIG_VENDOR_DIR;
     let file = crate::consts::MANAGED_CONFIG_FILE;

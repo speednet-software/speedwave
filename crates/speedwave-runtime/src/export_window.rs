@@ -1,5 +1,3 @@
-//! Time window of the diagnostics export.
-
 use std::borrow::Cow;
 use std::str::FromStr;
 
@@ -91,7 +89,6 @@ pub fn apply(text: &str, retention: Retention, since: DateTime<Utc>) -> Cow<'_, 
     }
 }
 
-/// Keeps stamped lines at or after `since`, and unstamped lines that follow a kept line.
 fn filter_lines(text: &str, shape: TimestampShape, since: DateTime<Utc>) -> String {
     let mut out = String::new();
     let mut keeping = false;
@@ -106,7 +103,6 @@ fn filter_lines(text: &str, shape: TimestampShape, since: DateTime<Utc>) -> Stri
     out
 }
 
-/// The last `max` bytes of `text`, cut at a line start.
 fn last_bytes(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;

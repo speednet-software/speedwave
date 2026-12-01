@@ -1,26 +1,18 @@
-//! VM provisioning primitives (Lima / WSL2 / nerdctl): SSOT for the Lima VM YAML builder +
-//! migration check, WSL2 distro import, nerdctl-full install, and `.wslconfig`/`wsl.conf` mergers.
-
 use crate::consts;
 #[cfg(any(target_os = "windows", test))]
 use std::path::PathBuf;
 
-/// Desired Lima VM memory as a Lima-compatible string (e.g. `"16GiB"`).
-/// Adaptive from [`crate::resources`]: host_ram / 2, clamped 4–32 GiB.
 #[cfg(any(target_os = "macos", test))]
 fn desired_lima_vm_memory() -> String {
     let gib = crate::resources::resolved_vm_memory_gib();
     format!("{gib}GiB")
 }
 
-/// Desired Lima VM vCPU count derived from host logical CPUs (macOS).
 #[cfg(any(target_os = "macos", test))]
 fn desired_lima_vm_cpus() -> u32 {
     crate::resources::desired_vm_cpus(crate::resources::host_logical_cpus())
 }
 
-/// Default Lima VM config: Apple Virtualization Framework (vz) with
-/// containerd + nerdctl; memory and CPU adaptive based on host RAM/cores.
 #[cfg(any(target_os = "macos", test))]
 fn lima_config() -> String {
     format!(
@@ -122,15 +114,12 @@ const LIMA_PROVISION_SENTINELS: [&str; 3] = [
     LIMA_HOSTNAME_PROVISION_SENTINEL,
 ];
 
-/// Returns `true` if the Lima config needs regenerating: either managed provision drop-in
-/// missing, or `memory`/`cpus` drifted. Unparseable = no-drift (never touch a hand-mangled file).
 #[cfg(target_os = "macos")]
 fn lima_vm_config_needs_update(config_content: &str) -> bool {
     let desired_gib = crate::resources::resolved_vm_memory_gib();
     lima_vm_config_needs_update_with(config_content, desired_gib, desired_lima_vm_cpus())
 }
 
-/// Testable variant: compares config content against explicit desired memory + cpus.
 #[cfg(any(target_os = "macos", test))]
 fn lima_vm_config_needs_update_with(
     config_content: &str,
@@ -166,8 +155,6 @@ fn carries_every_provision_sentinel(config_content: &str) -> bool {
         .all(|sentinel| config_content.contains(sentinel))
 }
 
-/// Rewrites only the managed `memory:`/`cpus:` values in an existing lima.yaml, preserving every
-/// other line (user mounts, disk size). `None` when a managed line is absent (caller falls back).
 #[cfg(any(target_os = "macos", test))]
 fn update_lima_managed_fields(
     content: &str,
@@ -601,8 +588,6 @@ fn heal_wslconfig_dacl(path: &std::path::Path) {
     }
 }
 
-/// Classifies a `.wslconfig` read: only `NotFound` maps to empty (fresh
-/// skeleton); any other failure (UTF-16, EACCES, EBUSY) bails.
 #[cfg(any(target_os = "windows", test))]
 fn read_existing_wslconfig(
     read: std::io::Result<String>,
@@ -619,8 +604,6 @@ fn read_existing_wslconfig(
     }
 }
 
-/// Pure transform: takes existing `.wslconfig` content (may be empty), returns a version with the
-/// three VPN-compat keys inserted/updated under `[wsl2]`; other sections preserved. Idempotent.
 #[cfg(any(target_os = "windows", test))]
 fn merge_wslconfig_vpn_keys(input: &str) -> String {
     const VPN_KEYS: &[(&str, &str)] = &[
@@ -710,7 +693,6 @@ fn verify_wsl_distro_origin() -> anyhow::Result<()> {
     verify_wsl_distro_origin_in(consts::data_dir())
 }
 
-/// Data-dir-explicit variant of [`verify_wsl_distro_origin`].
 #[cfg(any(target_os = "windows", test))]
 fn verify_wsl_distro_origin_in(data_dir: &std::path::Path) -> anyhow::Result<()> {
     let expected_vhdx = expected_wsl_vhdx_path_in(data_dir);
@@ -728,8 +710,6 @@ fn verify_wsl_distro_origin_in(data_dir: &std::path::Path) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Data-dir-explicit variant returning the expected WSL2 virtual-disk path:
-/// `<data_dir>/wsl/<distro>/ext4.vhdx`.
 #[cfg(any(target_os = "windows", test))]
 fn expected_wsl_vhdx_path_in(data_dir: &std::path::Path) -> PathBuf {
     data_dir
@@ -942,7 +922,6 @@ pub enum TerminateOnChange {
     IfIdle,
 }
 
-/// Pure terminate policy (testable without Windows); `has_running` only for `IfIdle`.
 #[cfg(any(target_os = "windows", test))]
 fn terminate_decision(terminate: TerminateOnChange, has_running: bool) -> bool {
     match terminate {
@@ -951,8 +930,6 @@ fn terminate_decision(terminate: TerminateOnChange, has_running: bool) -> bool {
     }
 }
 
-/// Unwraps a `read_wsl_conf` result, warning before degrading an `Err` (real
-/// spawn/IO failure) to empty rather than bailing (ADR-052).
 #[cfg(any(target_os = "windows", test))]
 fn wsl_conf_or_warn(read: anyhow::Result<String>, distro: &str, when: &str) -> String {
     match read {
@@ -1069,7 +1046,6 @@ fn wsl_distro_has_running_containers(distro: &str) -> bool {
     }
 }
 
-/// Interprets a `nerdctl ps -q` probe: running, idle, or (on containerd-down stderr) idle; else fail-safe busy.
 #[cfg(any(target_os = "windows", test))]
 fn running_containers_from_probe(success: bool, stdout: &str, stderr: &str) -> bool {
     if success {
@@ -1089,13 +1065,11 @@ fn running_containers_from_probe(success: bool, stdout: &str, stderr: &str) -> b
     }
 }
 
-/// `true` if `[automount].options` contains `uid={uid}` as a full token (anchored, not substring).
 #[cfg(any(target_os = "windows", test))]
 fn wsl_conf_automount_has_uid(content: &str, uid: u32) -> bool {
     automount_options_line(content).is_some_and(|opts| options_has_uid(opts, uid))
 }
 
-/// Value of the `options =` key in the first `[automount]` section (comments ignored); `None` if absent.
 #[cfg(any(target_os = "windows", test))]
 fn automount_options_line(content: &str) -> Option<&str> {
     let mut in_automount = false;
@@ -1119,14 +1093,12 @@ fn automount_options_line(content: &str) -> Option<&str> {
     None
 }
 
-/// `true` if a comma-separated options string contains `uid={uid}` as a whole token.
 #[cfg(any(target_os = "windows", test))]
 fn options_has_uid(options: &str, uid: u32) -> bool {
     let needle = format!("uid={uid}");
     options.split(',').any(|tok| tok.trim() == needle)
 }
 
-/// Sets `[automount].options` to `opts`, replacing only that key; all other keys/sections preserved. CRLF-aware, idempotent.
 #[cfg(any(target_os = "windows", test))]
 fn merge_wsl_conf_automount(input: &str, opts: &str) -> String {
     let nl = if input.contains("\r\n") { "\r\n" } else { "\n" };

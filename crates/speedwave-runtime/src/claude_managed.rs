@@ -1,23 +1,16 @@
-//! Per-project native `managed-settings.json`, generated from the MDM-locked keys
-//! and mounted `:ro` at `/etc/claude-code/` — the enforcement layer (ADR-076).
-
 use crate::config::ResolvedTelemetry;
 use std::path::{Path, PathBuf};
 
-/// `<data_dir>/claude-managed/<project>/`. Caller validates `project` as a safe component.
 fn claude_managed_dir(data_dir: &Path, project: &str) -> PathBuf {
     data_dir
         .join(crate::consts::CLAUDE_MANAGED_SUBDIR)
         .join(project)
 }
 
-/// The managed-settings.json path inside the per-project managed dir.
 pub(crate) fn managed_settings_path(data_dir: &Path, project: &str) -> PathBuf {
     claude_managed_dir(data_dir, project).join(crate::consts::MANAGED_SETTINGS_FILE)
 }
 
-/// Writes managed-settings.json carrying only the MDM-locked OTEL_* keys in an
-/// `env` block. Dir owner-only (0o700 / DACL), file 0o600 via speedwave_fs atomic write.
 pub(crate) fn write_managed_settings(
     data_dir: &Path,
     project: &str,

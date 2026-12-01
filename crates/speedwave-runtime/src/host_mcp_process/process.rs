@@ -1,6 +1,3 @@
-//! Generic [`HostMcpProcess<S>`] — SSOT spawn/stop/respawn/cleanup lifecycle shared by host MCP
-//! worker managers (mcp-os) via a [`WorkerSpec`] impl per manager.
-
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::JoinHandle;
@@ -27,7 +24,7 @@ pub trait WorkerSpec: Send + 'static {
         crate::consts::PER_PROJECT_LOCK_FILE
     }
 
-    /// Inject worker-specific env vars on top of the SSOT [`apply_child_env`] base policy;
+    /// Inject worker-specific env vars on top of the SSOT `apply_child_env` base policy;
     /// receives the spawn context so the impl can wire `<X>_AUTH_TOKEN`, `<X>_CONFIG_PATH`, etc.
     fn apply_env(&self, cmd: &mut Command, ctx: &SpawnContext);
 
@@ -287,8 +284,6 @@ impl<S: WorkerSpec> Drop for HostMcpProcess<S> {
 /// `resources::OOM_MESSAGE`'s exit-137 guidance — must never drift (`resources.rs` pins it).
 pub(crate) const KILL_STALE_LOG_MARKER: &str = "killing a LIVE worker";
 
-/// Kill a stale node process recorded by a previous spawn. SSOT — replaces three identical
-/// `kill_stale_node` shims that used to live in each worker module.
 fn kill_stale_node(pid: u32, service_tag: &str) {
     if !is_node_process(pid) {
         log::debug!("{service_tag}: stale PID {pid} is not a node process — skipping kill");

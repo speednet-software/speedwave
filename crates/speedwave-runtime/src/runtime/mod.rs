@@ -1,5 +1,3 @@
-//! Container runtime abstraction: `LockedRuntime` façade over Lima/WSL2 backends.
-
 use crate::binary;
 use crate::consts;
 use serde_json::Value;
@@ -231,25 +229,17 @@ pub(crate) fn vm_exec_run(
     })
 }
 
-/// Runs external commands; abstracted so tests can inject a fake.
 pub(crate) trait CommandRunner: Send + Sync {
-    /// Runs `cmd args`, returning trimmed stdout on success.
     fn run(&self, cmd: &str, args: &[&str]) -> anyhow::Result<String>;
 
-    /// Like `run`, but merges stdout+stderr (e.g. `nerdctl logs` writes to stderr).
-    /// Default delegates to `run()` so existing impls/mocks work unchanged.
     fn run_with_stderr(&self, cmd: &str, args: &[&str]) -> anyhow::Result<String> {
         self.run(cmd, args)
     }
 
-    /// Like `run`, but returns raw stdout bytes without UTF-8 conversion.
-    /// Needed for commands like `wsl.exe --list` that output UTF-16LE.
     fn run_raw_stdout(&self, cmd: &str, args: &[&str]) -> anyhow::Result<Vec<u8>> {
         self.run(cmd, args).map(|s| s.into_bytes())
     }
 
-    /// Like `run`, but gives up after `timeout`. The default ignores the deadline so test runners
-    /// never spawn a process; [`RealRunner`] bounds the real child and captures both streams.
     fn run_bounded(
         &self,
         cmd: &str,
@@ -259,8 +249,6 @@ pub(crate) trait CommandRunner: Send + Sync {
         self.run(cmd, args)
     }
 
-    /// Like `run_raw_stdout`, but gives up after `timeout`; the default ignores the deadline, as
-    /// [`CommandRunner::run_bounded`]'s does.
     fn run_raw_stdout_bounded(
         &self,
         cmd: &str,
@@ -270,8 +258,6 @@ pub(crate) trait CommandRunner: Send + Sync {
         self.run_raw_stdout(cmd, args)
     }
 
-    /// Like `run`, but kills on `timeout`, captures stderr (drained on a thread), treats non-zero
-    /// as `Err`.
     fn run_with_timeout(
         &self,
         cmd: &str,
@@ -281,8 +267,6 @@ pub(crate) trait CommandRunner: Send + Sync {
         run_until(cmd, args, timeout, &|| false).map(|_| ())
     }
 
-    /// Like `run_with_timeout`, but kills the command once `stop()` turns true: `Ok(false)` then,
-    /// `Ok(true)` when it succeeded. The default ignores `stop` and calls `run_with_timeout`.
     #[cfg(any(target_os = "macos", test))]
     fn run_with_timeout_until(
         &self,
@@ -354,7 +338,6 @@ fn run_until(
     }
 }
 
-/// Production [`CommandRunner`] that spawns real processes.
 pub(crate) struct RealRunner;
 
 /// Combines two output streams, returning whichever is non-empty (or both joined by newline).
@@ -487,8 +470,6 @@ impl CommandRunner for RealRunner {
     }
 }
 
-/// Parses `compose ps --format json`, handling both JSON array and NDJSON
-/// (nerdctl emits either depending on version).
 pub(crate) fn parse_compose_ps_json(output: &str) -> Vec<Value> {
     let trimmed = output.trim();
     if trimmed.is_empty() {
@@ -505,8 +486,6 @@ pub(crate) fn parse_compose_ps_json(output: &str) -> Vec<Value> {
     }
 }
 
-/// Parses a semver triple from `"nerdctl version 2.0.3"`, `"limactl version 1.2.3"`,
-/// or bare `"2.0.3"`. Returns `(major, minor, patch)` or `None`.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_version(version_output: &str) -> Option<(u32, u32, u32)> {
     let version_str = version_output
@@ -526,14 +505,10 @@ pub(crate) fn parse_version(version_output: &str) -> Option<(u32, u32, u32)> {
     }
 }
 
-/// Path to a project's compose file: `~/.speedwave/compose/<project>/compose.yml`.
-/// Delegates to the validating compose-path SSOT — invalid names are an error.
 pub(crate) fn compose_file_path(project: &str) -> anyhow::Result<String> {
     compose_file_path_in(consts::data_dir(), project)
 }
 
-/// `compose_file_path` resolved under an explicit data directory — the env-free
-/// core used by tests to avoid resolving the production `consts::data_dir()`.
 pub(crate) fn compose_file_path_in(
     data_dir: &std::path::Path,
     project: &str,

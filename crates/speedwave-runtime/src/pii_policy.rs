@@ -1,10 +1,3 @@
-//! PII policy config model: the built-in rule library, built-in templates, the
-//! resolved `policy.json` v3 contract, and save-time validation (TS counterpart:
-//! `mcp-servers/policies`). Rules are an open id set: the library
-//! (`mcp-servers/policies/rules.yaml`) defines what a rule id detects, and
-//! templates/user policies decide which ids are tokenized/logged and add their
-//! own additive rules and literal keyword substitutions.
-
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -290,10 +283,6 @@ pub fn pii_ner_enabled_for_project(project: &str) -> bool {
     )
 }
 
-/// Save-time gate, a superset of the TS load lint so a saved rule never gets silently dropped
-/// at load: length in [`PII_PATTERN_MIN_LEN`]..=`consts::PII_MAX_PATTERN_LENGTH` bytes, compiles under `regex`,
-/// does not match the empty string, no group-applied counted quantifier over
-/// [`PII_PATTERN_MAX_QUANTIFIER`], free of `(a+)+`-nesting.
 fn validate_value_pattern(pattern: &str) -> Result<(), String> {
     if pattern.len() < PII_PATTERN_MIN_LEN || pattern.len() > crate::consts::PII_MAX_PATTERN_LENGTH
     {
@@ -1048,7 +1037,6 @@ pub fn check_pii_policy_at_boot() -> Result<(), String> {
     Ok(())
 }
 
-/// `<data_dir>/policies/<project>/`. Caller validates `project` as a safe component.
 pub(crate) fn policy_config_dir_in(data_dir: &Path, project: &str) -> PathBuf {
     data_dir.join("policies").join(project)
 }
@@ -1058,7 +1046,6 @@ pub fn policy_config_path_in(data_dir: &Path, project: &str) -> PathBuf {
     policy_config_dir_in(data_dir, project).join("policy.json")
 }
 
-/// Writes the resolved PII policy as `policy.json`.
 pub(crate) fn write_policy_config_in(
     data_dir: &Path,
     project: &str,

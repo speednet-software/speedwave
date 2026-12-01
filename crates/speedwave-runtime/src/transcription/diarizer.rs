@@ -1,6 +1,3 @@
-//! Speaker diarization of the meeting channel (ADR-098): the `Diarizer` trait, the
-//! Nemotron-3 engine over the vendored whisper.cpp code, and attribution to segments.
-
 use std::cmp::Reverse;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;

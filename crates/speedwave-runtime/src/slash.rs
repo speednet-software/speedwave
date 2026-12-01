@@ -1,6 +1,3 @@
-//! Slash command discovery: parses the `system/init` line from `claude -p`
-//! for commands, plugins, and agents (cached per project, single-flight per project).
-
 use crate::consts;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -103,7 +100,7 @@ impl ProjectHandle {
 }
 
 /// Discovers slash commands for `project`'s active Claude session. Returns a
-/// cached result younger than [`CACHE_STALENESS`], else runs+caches discovery.
+/// cached result younger than `CACHE_STALENESS`, else runs+caches discovery.
 pub fn discover_slash_commands(
     runtime: &crate::runtime::LockedRuntime,
     project: &ProjectHandle,

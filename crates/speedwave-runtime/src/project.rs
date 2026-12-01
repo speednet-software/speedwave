@@ -1,5 +1,3 @@
-//! Per-project registration, data-dir layout, and isolation setup.
-
 use crate::{compose, config, runtime, validation};
 use std::path::Path;
 

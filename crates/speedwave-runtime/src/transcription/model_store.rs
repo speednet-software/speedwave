@@ -1,6 +1,3 @@
-//! On-demand download/verify/cache of models (ADR-056) under models/whisper/ and models/diarization/
-//! (0700/0600): .part temp, SHA256 check, atomic rename; redirects allowlisted, size-capped.
-
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -103,7 +100,6 @@ pub struct ModelStatusEntry {
     pub path: Option<PathBuf>,
 }
 
-/// A no-op progress callback for callers that don't care about progress.
 pub(crate) fn no_progress(_p: DownloadProgress) {}
 
 /// Accepted on-disk size window for a verified model of estimated size

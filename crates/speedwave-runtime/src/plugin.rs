@@ -1,5 +1,3 @@
-//! Plugin manifest schema, validation, and install/remove lifecycle.
-
 use crate::compose::container_user;
 use crate::consts;
 use crate::signing;
@@ -58,7 +56,7 @@ pub(crate) const ALLOWED_AUTH_FIELD_TYPES: &[&str] = &["text", "password", "text
 /// contract): a single anchored pattern plus an optional human-readable message.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct AuthFieldValidation {
-    /// Raw regex string from the manifest, always funnelled through [`compile_anchored_pattern`]
+    /// Raw regex string from the manifest, always funnelled through `compile_anchored_pattern`
     /// — see that fn for cap+compile invariants.
     pub pattern: String,
     /// Optional message shown when the value fails the pattern. When absent,
@@ -67,8 +65,6 @@ pub struct AuthFieldValidation {
     pub message: Option<String>,
 }
 
-/// Single gate for `auth_fields[].validation.pattern`: rejects empty/oversized, compiles anchored
-/// full-match (`^(?:pattern)$`); mirrors Desktop's `validationErrorFor` (JS/RE2 differ, ADR-015).
 fn compile_anchored_pattern(pattern: &str) -> Result<regex::Regex, String> {
     if pattern.is_empty() {
         return Err("has an empty validation.pattern (omit `validation` instead)".to_string());
@@ -253,7 +249,7 @@ pub struct PluginManifest {
     /// `description`). Omitted → `None`; capped at [`consts::PLUGIN_INSTRUCTIONS_MAX_BYTES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// Deprecated, ignored by the compose emitter — all workers listen on [`consts::PORT_WORKER`]
+    /// Deprecated, ignored by the compose emitter — all workers listen on `consts::PORT_WORKER`
     /// (ADR-038). Kept `Option<u16>` for old signed manifests; non-zero warns at render time.
     #[serde(default, skip_serializing)]
     pub port: Option<u16>,
@@ -410,7 +406,6 @@ pub struct PluginManifestSummary {
     pub has_service_id: bool,
 }
 
-/// Returns `~/.speedwave/plugins/`
 pub(crate) fn plugins_base_dir() -> anyhow::Result<PathBuf> {
     Ok(plugins_base_dir_in(consts::data_dir()))
 }
@@ -419,8 +414,6 @@ pub(crate) fn plugins_base_dir_in(data_dir: &Path) -> PathBuf {
     data_dir.join("plugins")
 }
 
-/// The claude-resources dir a plugin's `/speedwave/plugins/<slug>` mount must come from —
-/// shared by the renderer (`compose/plugins.rs`) and `SecurityCheck::check_claude_workspace_mount`.
 pub(crate) fn plugin_claude_resources_dir(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join("claude-resources")
 }
@@ -580,7 +573,6 @@ pub fn write_settings_file(
     write_settings_file_in(consts::data_dir(), project, service_id, settings)
 }
 
-/// `data_dir`-parameterised variant of [`write_settings_file`] for tests.
 fn write_settings_file_in(
     data_dir: &Path,
     project: &str,
@@ -817,12 +809,10 @@ fn write_oauth_seed_in(
     speedwave_fs::write_restricted_file(&path, &body)
 }
 
-/// Derives WORKER_{SID}_URL from a service_id. E.g. "example-plugin" → "WORKER_EXAMPLE_PLUGIN_URL"
 pub(crate) fn derive_worker_env(service_id: &str) -> String {
     format!("WORKER_{}_URL", service_id.to_uppercase().replace('-', "_"))
 }
 
-/// Derives compose service name from service_id. E.g. "example-plugin" → "mcp-example-plugin"
 pub(crate) fn derive_compose_name(service_id: &str) -> String {
     format!("mcp-{}", service_id)
 }
@@ -2512,8 +2502,6 @@ fn effective_plugin_image_tag(
     plugin_image_tag(manifest, digest_hex)
 }
 
-/// Generates a fully-resolved compose service definition for a plugin.
-/// Follows the `apply_llm_config()` pattern (format! + serde_yaml insert).
 pub(crate) fn generate_plugin_service(
     manifest: &PluginManifest,
     digest_hex: &str,

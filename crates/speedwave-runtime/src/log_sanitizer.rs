@@ -1,5 +1,3 @@
-//! SSOT for secret redaction — `sanitize()` masks tokens/keys/paths in logs.
-
 use std::sync::LazyLock;
 
 use regex::Regex;

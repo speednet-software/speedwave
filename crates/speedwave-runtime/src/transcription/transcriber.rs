@@ -1,6 +1,3 @@
-//! Whisper speech-to-text: the `Transcriber` trait and `WhisperCppTranscriber`
-//! (whisper.cpp via `whisper-rs`). Language is always forced, never auto-detected.
-
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

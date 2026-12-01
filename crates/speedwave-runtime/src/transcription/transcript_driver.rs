@@ -1,5 +1,3 @@
-//! Background task pumping AudioStream → Transcriber → TranscriptStore.
-
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

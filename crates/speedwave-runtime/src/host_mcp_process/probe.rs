@@ -1,6 +1,3 @@
-//! Liveness probes shared by every host MCP worker manager: `is_pid_alive` (cross-platform PID
-//! check) and `probe_tcp` (TCP connect with optional retry+backoff).
-
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -33,8 +30,6 @@ pub fn is_pid_alive(_pid: u32) -> bool {
     false
 }
 
-/// Probe `<bind_address>:port` over TCP with `attempts` tries and `backoff` between them.
-/// Returns true on first successful connect; `port == 0` or an unparseable address returns false.
 pub(crate) fn probe_tcp(bind_address: &str, port: u16, attempts: u32, backoff: Duration) -> bool {
     if port == 0 {
         return false;
@@ -59,8 +54,6 @@ pub(crate) fn probe_tcp(bind_address: &str, port: u16, attempts: u32, backoff: D
     false
 }
 
-/// Helper: resolve `compose::host_bind_address()` with a 127.0.0.1 fallback for
-/// diagnostics. Logs a warning so watchdogs can surface the underlying issue.
 pub(crate) fn host_bind_address_for_probe() -> String {
     match crate::compose::host_bind_address() {
         Ok(addr) => addr,

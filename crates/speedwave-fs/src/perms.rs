@@ -1,6 +1,3 @@
-//! Cross-platform owner-only file/directory permission utilities (chmod 0o600/0o700 Unix / DACL
-//! Windows). SSOT for runtime supervisors + Desktop layer.
-
 use std::io::Write;
 use std::path::Path;
 
