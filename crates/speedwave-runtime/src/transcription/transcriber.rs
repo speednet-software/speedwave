@@ -611,6 +611,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
+    use super::test_support::MockTranscriber;
     use super::*;
 
     impl WhisperCppTranscriber {

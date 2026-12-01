@@ -453,7 +453,7 @@ pub(crate) mod test_support {
     use super::*;
 
     pub(in crate::transcription) struct MockDiarizer {
-        n_speakers: u32,
+        pub(super) n_speakers: u32,
     }
 
     impl MockDiarizer {
@@ -494,6 +494,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
+    use super::test_support::MockDiarizer;
     use super::*;
 
     #[expect(
