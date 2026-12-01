@@ -46,7 +46,7 @@ impl fmt::Display for PrereqViolation {
 pub fn check_os_prereqs() -> Vec<PrereqViolation> {
     #[cfg(test)]
     {
-        pinned_prereqs()
+        test_support::pinned_prereqs()
     }
 
     #[cfg(all(not(test), target_os = "windows"))]
@@ -57,37 +57,6 @@ pub fn check_os_prereqs() -> Vec<PrereqViolation> {
     #[cfg(all(not(test), not(target_os = "windows")))]
     {
         Vec::new()
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static PINNED_PREREQS: std::cell::RefCell<Vec<PrereqViolation>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-fn pinned_prereqs() -> Vec<PrereqViolation> {
-    PINNED_PREREQS.with(|p| p.borrow().clone())
-}
-
-/// RAII pin making `check_os_prereqs()` return `violations` on this thread until dropped.
-/// Tests never probe the real host; without a pin the check reports no violations.
-#[cfg(test)]
-pub(crate) struct PinnedPrereqs;
-
-#[cfg(test)]
-impl PinnedPrereqs {
-    pub(crate) fn pin(violations: Vec<PrereqViolation>) -> Self {
-        PINNED_PREREQS.with(|p| *p.borrow_mut() = violations);
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for PinnedPrereqs {
-    fn drop(&mut self) {
-        PINNED_PREREQS.with(|p| p.borrow_mut().clear());
     }
 }
 
@@ -387,6 +356,35 @@ fn check_nested_virt() -> Vec<String> {
             )]
         }
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) struct PinnedPrereqs;
+
+    impl PinnedPrereqs {
+        pub(crate) fn pin(violations: Vec<PrereqViolation>) -> Self {
+            PINNED_PREREQS.with(|p| *p.borrow_mut() = violations);
+            Self
+        }
+    }
+
+    impl Drop for PinnedPrereqs {
+        fn drop(&mut self) {
+            PINNED_PREREQS.with(|p| p.borrow_mut().clear());
+        }
+    }
+
+    pub(super) fn pinned_prereqs() -> Vec<PrereqViolation> {
+        PINNED_PREREQS.with(|p| p.borrow().clone())
+    }
+
+    thread_local! {
+        static PINNED_PREREQS: std::cell::RefCell<Vec<PrereqViolation>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
 }
 

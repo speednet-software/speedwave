@@ -1,7 +1,5 @@
 //! Compose rendering: generates per-project compose files from the template SSOT.
 
-#[cfg(test)]
-use crate::config::LlmConfig;
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts;
 use crate::defaults;
@@ -43,17 +41,11 @@ pub use addressing::{
     pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing, AddressingGuard,
 };
 
-#[cfg(test)]
-use quoting::env_entry_needs_quoting;
 pub(crate) use quoting::harden_env_scalar_quoting;
 
-#[cfg(test)]
-use security_check::{extract_volume_for_target, get_services};
 pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation};
 
 pub(crate) use llm::apply_llm_config_in;
-#[cfg(test)]
-use llm::provider_display_label;
 pub use llm::{
     anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url,
     read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
@@ -74,8 +66,6 @@ pub(crate) use workers::{
     apply_worker_config,
 };
 pub use workers::{enabled_hub_service_ids, worker_os_url_state, RenderedUrlState};
-#[cfg(test)]
-use workers::{mcp_os_gateway_url, read_lock_port, remove_env_from};
 
 const COMPOSE_TEMPLATE: &str = include_str!("../../../../containers/compose.template.yml");
 
@@ -1064,7 +1054,13 @@ pub(crate) fn add_claude_env_var(doc: &mut serde_yaml_ng::Value, key: &str, valu
     reason = "test assertions may unwrap/expect freely"
 )]
 mod tests {
+    use super::llm::provider_display_label;
+    use super::quoting::env_entry_needs_quoting;
+    use super::security_check::{extract_volume_for_target, get_services};
+    use super::workers::remove_env_from;
+    use super::workers::test_support::{mcp_os_gateway_url, read_lock_port};
     use super::*;
+    use crate::config::LlmConfig;
     use strum::IntoEnumIterator;
 
     const SECURITY_RULE_COUNT: usize = 63;

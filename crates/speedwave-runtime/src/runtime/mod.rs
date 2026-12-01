@@ -1687,30 +1687,6 @@ pub(crate) fn resolved_term_env() -> String {
     format!("TERM={term}")
 }
 
-/// Test-only RAII guard: pins `TERM` to `value` and restores the prior value on
-/// drop — even on panic/unwind. Pair with `#[serial_test::serial(env_term)]`.
-#[cfg(test)]
-pub(crate) struct TermGuard(Option<String>);
-
-#[cfg(test)]
-impl TermGuard {
-    pub(crate) fn set(value: &str) -> Self {
-        let prev = std::env::var("TERM").ok();
-        std::env::set_var("TERM", value);
-        Self(prev)
-    }
-}
-
-#[cfg(test)]
-impl Drop for TermGuard {
-    fn drop(&mut self) {
-        match &self.0 {
-            Some(v) => std::env::set_var("TERM", v),
-            None => std::env::remove_var("TERM"),
-        }
-    }
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 pub(crate) mod test_support {
@@ -1848,6 +1824,25 @@ pub(crate) mod test_support {
             self.next_response(cmd, args, Some(timeout)).map(|_| ())
         }
     }
+
+    pub(crate) struct TermGuard(Option<String>);
+
+    impl TermGuard {
+        pub(crate) fn set(value: &str) -> Self {
+            let prev = std::env::var("TERM").ok();
+            std::env::set_var("TERM", value);
+            Self(prev)
+        }
+    }
+
+    impl Drop for TermGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("TERM", v),
+                None => std::env::remove_var("TERM"),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1858,10 +1853,83 @@ pub(crate) mod test_support {
 )]
 mod tests {
     use super::decode_payload;
+    use super::test_support::TermGuard;
     use super::*;
     use crate::runtime::mock_runtime::MockRuntimeBuilder;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+
+    struct NoopRuntime;
+
+    impl ContainerRuntime for NoopRuntime {
+        fn compose_up(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn compose_down(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn compose_ps(&self, _: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+            Ok(vec![])
+        }
+        fn container_exec(&self, _: &str, _: &[&str]) -> std::process::Command {
+            std::process::Command::new("true")
+        }
+        fn container_exec_piped(
+            &self,
+            _: &str,
+            _: &[&str],
+        ) -> anyhow::Result<std::process::Command> {
+            Ok(std::process::Command::new("true"))
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn ensure_ready(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn build_image(&self, _: &str, _: &str, _: &str, _: &[(&str, &str)]) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn container_logs(&self, _: &str, _: u32) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn compose_logs(&self, _: &str, _: u32) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn image_exists(&self, _: &str) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        fn compose_up_recreate(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn compose_up_service(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn ensure_internal_network(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn remove_network(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn network_exists(&self, _: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn compose_validate(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn system_prune(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn restart_container_engine(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn prepare_build_context(
+            &self,
+            build_root: &std::path::Path,
+        ) -> anyhow::Result<std::path::PathBuf> {
+            Ok(build_root.to_path_buf())
+        }
+    }
 
     /// Encodes text the way `wsl.exe` emits it by default (UTF-16LE, no BOM).
     fn utf16le(s: &str) -> Vec<u8> {
@@ -5001,77 +5069,5 @@ time="2026-09-23T01:10:08+02:00" level=fatal msg="error while starting existing 
         with_term(Some("dumb"), || {
             assert_eq!(resolved_term_env(), format!("TERM={FALLBACK_TERM}"));
         });
-    }
-}
-
-/// Test-only no-op runtime: every method succeeds and does nothing.
-/// Use as a base for mocks that only need to override one or two methods.
-#[cfg(test)]
-pub(crate) struct NoopRuntime;
-
-#[cfg(test)]
-impl ContainerRuntime for NoopRuntime {
-    fn compose_up(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn compose_down(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn compose_ps(&self, _: &str) -> anyhow::Result<Vec<serde_json::Value>> {
-        Ok(vec![])
-    }
-    fn container_exec(&self, _: &str, _: &[&str]) -> std::process::Command {
-        std::process::Command::new("true")
-    }
-    fn container_exec_piped(&self, _: &str, _: &[&str]) -> anyhow::Result<std::process::Command> {
-        Ok(std::process::Command::new("true"))
-    }
-    fn is_available(&self) -> bool {
-        true
-    }
-    fn ensure_ready(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn build_image(&self, _: &str, _: &str, _: &str, _: &[(&str, &str)]) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn container_logs(&self, _: &str, _: u32) -> anyhow::Result<String> {
-        Ok(String::new())
-    }
-    fn compose_logs(&self, _: &str, _: u32) -> anyhow::Result<String> {
-        Ok(String::new())
-    }
-    fn image_exists(&self, _: &str) -> anyhow::Result<bool> {
-        Ok(true)
-    }
-    fn compose_up_recreate(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn compose_up_service(&self, _: &str, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn ensure_internal_network(&self, _: &str, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn remove_network(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn network_exists(&self, _: &str) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-    fn compose_validate(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn system_prune(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn restart_container_engine(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn prepare_build_context(
-        &self,
-        build_root: &std::path::Path,
-    ) -> anyhow::Result<std::path::PathBuf> {
-        Ok(build_root.to_path_buf())
     }
 }

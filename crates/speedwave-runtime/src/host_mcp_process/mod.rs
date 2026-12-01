@@ -13,8 +13,6 @@ pub use drain::{drain_and_read_port, parse_port_line};
 pub use env_policy::{apply_child_env, CurrentProcessEnv, EnvSource, WINDOWS_SYSTEM_ENV_VARS};
 pub use lock::{read as read_lock, write as write_lock, LockFile, LockService};
 pub use probe::{is_pid_alive, probe_tcp};
-#[cfg(test)]
-pub(crate) use process::KILL_STALE_LOG_MARKER;
 pub use process::{HostMcpProcess, LivenessProbe, SpawnContext, WorkerSpec};
 pub use stale::{is_node_process, kill_process};
 

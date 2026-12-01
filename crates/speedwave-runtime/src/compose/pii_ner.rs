@@ -43,16 +43,6 @@ pub struct LiveNerService {
     token: String,
 }
 
-impl LiveNerService {
-    #[cfg(test)]
-    pub(super) fn test_new(port: u16, token: &str) -> Self {
-        Self {
-            port,
-            token: token.to_string(),
-        }
-    }
-}
-
 impl std::fmt::Debug for LiveNerService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveNerService")
@@ -177,6 +167,20 @@ pub fn ner_url_state(compose_yaml: &str, live_port: Option<u16>) -> RenderedUrlS
             RenderedUrlState::Current
         }
         _ => RenderedUrlState::Stale,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    impl LiveNerService {
+        pub(in crate::compose) fn test_new(port: u16, token: &str) -> Self {
+            Self {
+                port,
+                token: token.to_string(),
+            }
+        }
     }
 }
 

@@ -10,11 +10,6 @@ thread_local! {
     static HELD_LOCKS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
-#[cfg(test)]
-pub(super) fn held_locks_snapshot() -> HashSet<String> {
-    HELD_LOCKS.with(|s| s.borrow().clone())
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub(super) static LOCK_ACQUISITIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
@@ -472,6 +467,10 @@ mod tests {
     use crate::runtime::mock_runtime::MockRuntimeBuilder;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    fn held_locks_snapshot() -> HashSet<String> {
+        HELD_LOCKS.with(|s| s.borrow().clone())
+    }
 
     #[test]
     fn no_compose_stack_starts_once_the_engine_teardown_began() {

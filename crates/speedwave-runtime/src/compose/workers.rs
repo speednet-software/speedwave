@@ -389,16 +389,6 @@ pub(crate) fn apply_worker_config(
     Ok(serde_yaml_ng::to_string(&doc)?)
 }
 
-/// Read a worker's port from its `lock.json`. Test-only since the production
-/// paths now read the full lock to also gate on PID liveness.
-#[cfg(test)]
-pub(crate) fn read_lock_port(
-    lock_path: &std::path::Path,
-    service: crate::host_mcp_process::lock::LockService,
-) -> Option<u16> {
-    crate::host_mcp_process::lock::read(lock_path, service).map(|lock| lock.port)
-}
-
 /// Container-facing URL of a host-side worker: under WSL2 mirrored mode the container
 /// dials the guest relay port via `container_facing_port`, not the loopback bind (ADR-080).
 pub(crate) fn worker_gateway_url(port: u16) -> String {
@@ -451,10 +441,20 @@ pub(super) fn service_env_value(
         .map(str::to_string)
 }
 
-/// Test-only alias — implementation is `worker_gateway_url`.
 #[cfg(test)]
-pub(crate) fn mcp_os_gateway_url(port: u16) -> String {
-    worker_gateway_url(port)
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) fn read_lock_port(
+        lock_path: &std::path::Path,
+        service: crate::host_mcp_process::lock::LockService,
+    ) -> Option<u16> {
+        crate::host_mcp_process::lock::read(lock_path, service).map(|lock| lock.port)
+    }
+
+    pub(crate) fn mcp_os_gateway_url(port: u16) -> String {
+        worker_gateway_url(port)
+    }
 }
 
 #[cfg(test)]

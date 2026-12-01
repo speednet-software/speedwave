@@ -105,11 +105,6 @@ pub fn invalidate_cache(plugin_dir: &Path) {
     }
 }
 
-#[cfg(test)]
-fn invalidate_cache_all() {
-    lock_cache().clear();
-}
-
 /// Verifies a plugin's Ed25519 signature, caching the verdict keyed by canonicalised path AND SHA-256 digest.
 /// Debug-only `SPEEDWAVE_ALLOW_UNSIGNED=1` skips verification.
 pub fn verify_plugin_signature_cached(plugin_dir: &Path) -> anyhow::Result<()> {
@@ -153,24 +148,6 @@ pub fn verify_plugin_signature_cached(plugin_dir: &Path) -> anyhow::Result<()> {
 /// Public entry point; delegates to [`verify_plugin_signature_cached`].
 pub fn verify_plugin_signature(plugin_dir: &Path) -> anyhow::Result<()> {
     verify_plugin_signature_cached(plugin_dir)
-}
-
-/// Test-only verifier accepting a custom Ed25519 public key.
-#[cfg(test)]
-pub fn verify_plugin_signature_with_key(
-    plugin_dir: &Path,
-    public_key: &[u8; 32],
-) -> anyhow::Result<()> {
-    let sig_bytes = read_signature_file(plugin_dir)?;
-    let digest = compute_plugin_digest(plugin_dir)?;
-    let public_key = ed25519_dalek::VerifyingKey::from_bytes(public_key)
-        .map_err(|e| anyhow::anyhow!("Invalid public key: {e}"))?;
-    let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
-    use ed25519_dalek::Verifier;
-    public_key
-        .verify(&digest, &signature)
-        .map_err(|e| anyhow::anyhow!("verify failed: {e}"))?;
-    Ok(())
 }
 
 /// Hex digest of the plugin tree — the same bytes the Ed25519 signature
@@ -262,43 +239,10 @@ fn collect_files_recursive(
     Ok(())
 }
 
-/// Generates an Ed25519 keypair for testing (test-only).
-#[cfg(test)]
-pub fn generate_keypair() -> (Vec<u8>, Vec<u8>) {
-    use ed25519_dalek::SigningKey;
-    use rand::Rng;
-
-    let mut key_bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut key_bytes);
-    let signing_key = SigningKey::from_bytes(&key_bytes);
-    let verifying_key = signing_key.verifying_key();
-    (
-        signing_key.to_bytes().to_vec(),
-        verifying_key.to_bytes().to_vec(),
-    )
-}
-
-/// Signs a plugin directory with the given private key (test-only).
-/// Writes the SIGNATURE file.
-#[cfg(test)]
-pub fn sign_plugin(plugin_dir: &Path, private_key_bytes: &[u8]) -> anyhow::Result<()> {
-    use ed25519_dalek::{Signer, SigningKey};
-
-    let key_bytes: [u8; 32] = private_key_bytes
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("private key must be 32 bytes"))?;
-    let signing_key = SigningKey::from_bytes(&key_bytes);
-
-    let digest = compute_plugin_digest(plugin_dir)?;
-    let signature = signing_key.sign(&digest);
-    use base64::Engine;
-    let sig_b64 = base64::engine::general_purpose::STANDARD.encode(signature.to_bytes());
-    std::fs::write(plugin_dir.join("SIGNATURE"), sig_b64)?;
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) mod test_support {
+    use super::compute_plugin_digest;
+    use std::path::Path;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
     pub(crate) fn unsigned_env_lock() -> MutexGuard<'static, ()> {
@@ -325,6 +269,36 @@ pub(crate) mod test_support {
             std::env::remove_var("SPEEDWAVE_ALLOW_UNSIGNED");
         }
     }
+
+    pub(crate) fn generate_keypair() -> (Vec<u8>, Vec<u8>) {
+        use ed25519_dalek::SigningKey;
+        use rand::Rng;
+
+        let mut key_bytes = [0u8; 32];
+        rand::rng().fill_bytes(&mut key_bytes);
+        let signing_key = SigningKey::from_bytes(&key_bytes);
+        let verifying_key = signing_key.verifying_key();
+        (
+            signing_key.to_bytes().to_vec(),
+            verifying_key.to_bytes().to_vec(),
+        )
+    }
+
+    pub(crate) fn sign_plugin(plugin_dir: &Path, private_key_bytes: &[u8]) -> anyhow::Result<()> {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let key_bytes: [u8; 32] = private_key_bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("private key must be 32 bytes"))?;
+        let signing_key = SigningKey::from_bytes(&key_bytes);
+
+        let digest = compute_plugin_digest(plugin_dir)?;
+        let signature = signing_key.sign(&digest);
+        use base64::Engine;
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(signature.to_bytes());
+        std::fs::write(plugin_dir.join("SIGNATURE"), sig_b64)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -334,9 +308,29 @@ pub(crate) mod test_support {
     reason = "test code asserts via unwrap/expect"
 )]
 mod tests {
-    use super::test_support::unsigned_env_lock;
+    use super::test_support::{generate_keypair, sign_plugin, unsigned_env_lock};
     use super::*;
     use base64::Engine;
+
+    fn invalidate_cache_all() {
+        lock_cache().clear();
+    }
+
+    fn verify_plugin_signature_with_key(
+        plugin_dir: &Path,
+        public_key: &[u8; 32],
+    ) -> anyhow::Result<()> {
+        let sig_bytes = read_signature_file(plugin_dir)?;
+        let digest = compute_plugin_digest(plugin_dir)?;
+        let public_key = ed25519_dalek::VerifyingKey::from_bytes(public_key)
+            .map_err(|e| anyhow::anyhow!("Invalid public key: {e}"))?;
+        let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+        use ed25519_dalek::Verifier;
+        public_key
+            .verify(&digest, &signature)
+            .map_err(|e| anyhow::anyhow!("verify failed: {e}"))?;
+        Ok(())
+    }
 
     #[test]
     fn test_production_public_key_is_valid_ed25519_key() {

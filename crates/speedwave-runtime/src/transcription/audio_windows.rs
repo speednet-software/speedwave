@@ -584,15 +584,6 @@ enum ResamplerSink {
 }
 
 impl ResamplerSink {
-    /// A single-stream sink whose drop counter nobody watches — test-only.
-    #[cfg(test)]
-    fn channel(tx: SyncSender<AudioChunk>) -> Self {
-        Self::Channel {
-            tx,
-            dropped: DropCounter::default(),
-        }
-    }
-
     /// Delivers one completed chunk: `samples` start at `offset_ns` from start.
     fn deliver(&self, samples: Vec<f32>, offset_ns: u64) {
         match self {
@@ -654,13 +645,6 @@ impl Resampler {
             anchor: None,
             base_ns: 0,
         }
-    }
-
-    /// Anchors chunk offsets to wall clock so audio starting mid-recording lands at the right
-    /// session position (see `REANCHOR_GAP_NS`). Production anchors via `anchored_at`.
-    #[cfg(test)]
-    fn anchored(self) -> Self {
-        self.anchored_at(std::time::Instant::now())
     }
 
     /// Anchors to a caller-supplied epoch. Multiple resamplers sharing one `epoch` (e.g. the
@@ -886,6 +870,21 @@ impl Drop for MixedWasapiAudioStream {
 mod tests {
     use super::super::mix::PairedPcm;
     use super::*;
+
+    impl ResamplerSink {
+        fn channel(tx: SyncSender<AudioChunk>) -> Self {
+            Self::Channel {
+                tx,
+                dropped: DropCounter::default(),
+            }
+        }
+    }
+
+    impl Resampler {
+        fn anchored(self) -> Self {
+            self.anchored_at(std::time::Instant::now())
+        }
+    }
 
     #[test]
     fn decode_pcm_handles_float_and_int_formats() {

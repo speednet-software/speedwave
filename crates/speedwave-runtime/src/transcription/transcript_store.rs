@@ -621,25 +621,6 @@ impl TranscriptStore {
         Ok(Subscription { snapshot, events })
     }
 
-    /// Test fixture: moves the session to `Finalizing` when it is elsewhere and claims it.
-    #[cfg(test)]
-    pub(crate) fn claim_finalizing(&self, id: Uuid) -> OfflinePass {
-        if !matches!(
-            self.get(id).map(|s| s.status),
-            Ok(TranscriptStatus::Finalizing { .. })
-        ) {
-            let _ = self.set_status(id, TranscriptStatus::Finalizing { progress: 0.0 });
-        }
-        self.begin_offline_pass(id)
-            .unwrap_or_else(|e| panic!("cannot claim transcript {id}: {e}"))
-    }
-
-    /// Number of in-memory active sessions (for tests).
-    #[cfg(test)]
-    pub fn active_count(&self) -> usize {
-        self.sessions.len()
-    }
-
     /// Loads `id` into cache if needed; returns its `Entry`. Atomic against concurrent callers:
     /// the entry living in `sessions` is the one returned, so no subscriber holds an orphaned `tx`.
     fn activate(&self, id: Uuid) -> Result<EntryHandle, StoreError> {
@@ -1094,6 +1075,24 @@ fn restrict_dir_perms(dir: &Path) {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    impl TranscriptStore {
+        pub(in crate::transcription) fn claim_finalizing(&self, id: Uuid) -> OfflinePass {
+            if !matches!(
+                self.get(id).map(|s| s.status),
+                Ok(TranscriptStatus::Finalizing { .. })
+            ) {
+                let _ = self.set_status(id, TranscriptStatus::Finalizing { progress: 0.0 });
+            }
+            self.begin_offline_pass(id)
+                .unwrap_or_else(|e| panic!("cannot claim transcript {id}: {e}"))
+        }
+    }
+}
+
+#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     reason = "test code: unwrap on fixtures is the sanctioned boundary"
@@ -1103,6 +1102,12 @@ mod tests {
     use crate::transcription::audio::{AudioSource, AudioSourceInfo};
     use crate::transcription::transcriber::Language;
     use std::time::Duration;
+
+    impl TranscriptStore {
+        fn active_count(&self) -> usize {
+            self.sessions.len()
+        }
+    }
 
     fn mk_session(audio_path: &Path) -> TranscriptSession {
         TranscriptSession::new(

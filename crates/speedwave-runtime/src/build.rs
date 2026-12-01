@@ -224,16 +224,6 @@ pub fn enabled_images(integrations: &ResolvedIntegrationsConfig) -> Vec<&'static
         .collect()
 }
 
-/// `ImageDef` for a built-in MCP integration config key; test-only helper.
-#[cfg(test)]
-fn image_for_service_key(config_key: &str) -> Option<&'static ImageDef> {
-    if config_key == "hub" {
-        return None;
-    }
-    let target = format!("{MCP_IMAGE_PREFIX}{config_key}");
-    IMAGES.iter().find(|img| img.name == target)
-}
-
 /// Used when `std::thread::available_parallelism()` cannot determine CPU count. Conservative for
 /// nested-VM hosts where extra parallelism amplifies I/O contention (see ADR-032).
 const DEFAULT_BUILD_WORKER_FALLBACK: usize = 4;
@@ -452,12 +442,6 @@ pub fn resolve_mcp_os_script() -> Option<std::path::PathBuf> {
     )
 }
 
-#[cfg(test)]
-fn resolve_mcp_os_script_with_home(home: Option<PathBuf>) -> Option<std::path::PathBuf> {
-    let dev = repo_dev_path("mcp-servers/os/dist/index.js");
-    resolve_worker_script_inner("mcp-os", &["mcp-os", "os", "dist", "index.js"], home, dev)
-}
-
 /// Resolves the PII NER model artifact directory (`manifest.json`, weights, tokenizer; ADR-095):
 /// bundle, then the dev-tree output of `make prepare-pii-ner-model`, then the resources marker.
 pub fn resolve_pii_ner_artifact_dir() -> Option<PathBuf> {
@@ -489,20 +473,6 @@ fn repo_dev_path(rel: &str) -> Option<PathBuf> {
         .parent()
         .and_then(|p| p.parent())
         .map(|repo| repo.join(rel))
-}
-
-/// Test-only alias — implementation is `resolve_worker_script_inner`.
-#[cfg(test)]
-fn resolve_mcp_os_script_inner(
-    home: Option<PathBuf>,
-    dev_path: Option<PathBuf>,
-) -> Option<std::path::PathBuf> {
-    resolve_worker_script_inner(
-        "mcp-os",
-        &["mcp-os", "os", "dist", "index.js"],
-        home,
-        dev_path,
-    )
 }
 
 /// Resolve a host-side worker script: SPEEDWAVE_RESOURCES_DIR → repo source tree → marker.
@@ -598,18 +568,6 @@ pub fn write_resources_marker(resources_dir: &std::path::Path) -> anyhow::Result
     let marker_dir = crate::consts::data_dir();
     let marker = marker_dir.join(crate::consts::RESOURCES_MARKER);
     std::fs::create_dir_all(marker_dir)?;
-    speedwave_fs::perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
-}
-
-/// Internal implementation that accepts an explicit home directory for testability.
-#[cfg(test)]
-fn write_resources_marker_to(
-    resources_dir: &std::path::Path,
-    home: &std::path::Path,
-) -> anyhow::Result<()> {
-    let marker_dir = home.join(crate::consts::DATA_DIR);
-    let marker = marker_dir.join(crate::consts::RESOURCES_MARKER);
-    std::fs::create_dir_all(&marker_dir)?;
     speedwave_fs::perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
 }
 
@@ -1284,6 +1242,41 @@ fn condense_engine_error(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    fn image_for_service_key(config_key: &str) -> Option<&'static ImageDef> {
+        if config_key == "hub" {
+            return None;
+        }
+        let target = format!("{MCP_IMAGE_PREFIX}{config_key}");
+        IMAGES.iter().find(|img| img.name == target)
+    }
+
+    fn resolve_mcp_os_script_with_home(home: Option<PathBuf>) -> Option<std::path::PathBuf> {
+        let dev = repo_dev_path("mcp-servers/os/dist/index.js");
+        resolve_worker_script_inner("mcp-os", &["mcp-os", "os", "dist", "index.js"], home, dev)
+    }
+
+    fn resolve_mcp_os_script_inner(
+        home: Option<PathBuf>,
+        dev_path: Option<PathBuf>,
+    ) -> Option<std::path::PathBuf> {
+        resolve_worker_script_inner(
+            "mcp-os",
+            &["mcp-os", "os", "dist", "index.js"],
+            home,
+            dev_path,
+        )
+    }
+
+    fn write_resources_marker_to(
+        resources_dir: &std::path::Path,
+        home: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        let marker_dir = home.join(crate::consts::DATA_DIR);
+        let marker = marker_dir.join(crate::consts::RESOURCES_MARKER);
+        std::fs::create_dir_all(&marker_dir)?;
+        speedwave_fs::perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
+    }
+
     /// All built-in images as a slice — the pre-lazy-build "build everything" set.
     fn all_images() -> Vec<&'static ImageDef> {
         IMAGES.iter().collect()
@@ -1540,9 +1533,10 @@ mod tests {
                 img.name
             );
             for input in img.hash_inputs {
-                crate::bundle::resolve_hash_input_for_test(&repo_root(), input).unwrap_or_else(
-                    |e| panic!("{}: hash input does not resolve in the repo: {e}", img.name),
-                );
+                crate::bundle::test_support::resolve_hash_input_for_test(&repo_root(), input)
+                    .unwrap_or_else(|e| {
+                        panic!("{}: hash input does not resolve in the repo: {e}", img.name)
+                    });
             }
         }
     }

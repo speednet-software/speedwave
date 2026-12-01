@@ -556,45 +556,6 @@ fn save_bundle_state_to(state: &BundleState, path: &Path) -> anyhow::Result<()> 
     speedwave_fs::perms::write_restricted_file_atomic(path, &json)
 }
 
-#[cfg(test)]
-fn sync_claude_resources_to(build_root: &Path, home: &Path) -> anyhow::Result<()> {
-    let source = build_root.join("containers").join("claude-resources");
-    validate_claude_resources(&source)?;
-
-    let data_dir = home.join(consts::DATA_DIR);
-    std::fs::create_dir_all(&data_dir)?;
-
-    let target = data_dir.join("claude-resources");
-    let staging = data_dir.join(format!("claude-resources.tmp-{}", uuid::Uuid::new_v4()));
-    let backup = data_dir.join(format!("claude-resources.bak-{}", uuid::Uuid::new_v4()));
-
-    copy_dir_recursive(&source, &staging)?;
-    validate_claude_resources(&staging)?;
-
-    if target.exists() {
-        std::fs::rename(&target, &backup)?;
-    }
-
-    if let Err(err) = std::fs::rename(&staging, &target) {
-        if backup.exists() {
-            let _ = std::fs::rename(&backup, &target);
-        }
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(anyhow::Error::new(err));
-    }
-
-    if backup.exists() {
-        if let Err(e) = std::fs::remove_dir_all(&backup) {
-            log::warn!(
-                "sync_claude_resources: failed to remove backup dir {}: {e}",
-                backup.display()
-            );
-        }
-    }
-
-    Ok(())
-}
-
 fn validate_claude_resources(dir: &Path) -> anyhow::Result<()> {
     if !dir.is_dir() {
         anyhow::bail!("Claude resources directory not found at {}", dir.display());
@@ -682,15 +643,6 @@ pub fn hash_inputs_resolvable(build_root: &Path) -> bool {
         .iter()
         .flat_map(|img| img.hash_inputs.iter())
         .all(|input| resolve_hash_input(build_root, input).is_ok())
-}
-
-/// Test-only seam: `build.rs`'s catalog tests assert every declared input resolves.
-#[cfg(test)]
-pub(crate) fn resolve_hash_input_for_test(
-    build_root: &Path,
-    input: &str,
-) -> anyhow::Result<PathBuf> {
-    resolve_hash_input(build_root, input)
 }
 
 fn digest_paths(paths: &[(&str, &Path)]) -> anyhow::Result<String> {
@@ -898,6 +850,18 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) fn resolve_hash_input_for_test(
+        build_root: &Path,
+        input: &str,
+    ) -> anyhow::Result<PathBuf> {
+        resolve_hash_input(build_root, input)
+    }
+}
+
+#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -905,6 +869,44 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
 )]
 mod tests {
     use super::*;
+
+    fn sync_claude_resources_to(build_root: &Path, home: &Path) -> anyhow::Result<()> {
+        let source = build_root.join("containers").join("claude-resources");
+        validate_claude_resources(&source)?;
+
+        let data_dir = home.join(consts::DATA_DIR);
+        std::fs::create_dir_all(&data_dir)?;
+
+        let target = data_dir.join("claude-resources");
+        let staging = data_dir.join(format!("claude-resources.tmp-{}", uuid::Uuid::new_v4()));
+        let backup = data_dir.join(format!("claude-resources.bak-{}", uuid::Uuid::new_v4()));
+
+        copy_dir_recursive(&source, &staging)?;
+        validate_claude_resources(&staging)?;
+
+        if target.exists() {
+            std::fs::rename(&target, &backup)?;
+        }
+
+        if let Err(err) = std::fs::rename(&staging, &target) {
+            if backup.exists() {
+                let _ = std::fs::rename(&backup, &target);
+            }
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(anyhow::Error::new(err));
+        }
+
+        if backup.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&backup) {
+                log::warn!(
+                    "sync_claude_resources: failed to remove backup dir {}: {e}",
+                    backup.display()
+                );
+            }
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn resolve_hash_input_prefers_the_direct_path() {

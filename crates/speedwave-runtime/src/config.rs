@@ -2253,51 +2253,6 @@ fn merge_llm_repo(base: &mut LlmConfig, overlay: &LlmConfig) {
 }
 
 #[cfg(test)]
-fn resolve_project_config_in_for_test(
-    data_dir: &Path,
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-    resolve_project_config_in_with_managed(
-        data_dir,
-        project_dir,
-        user_config,
-        project_name,
-        None,
-        None,
-        None,
-    )
-}
-
-#[cfg(test)]
-fn resolve_project_config_for_test(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-    resolve_project_config_in_for_test(project_dir, project_dir, user_config, project_name)
-}
-
-#[cfg(test)]
-fn resolve_claude_config_for_test(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> ResolvedClaudeConfig {
-    resolve_project_config_for_test(project_dir, user_config, project_name).0
-}
-
-#[cfg(test)]
-fn resolve_integrations_for_test(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> ResolvedIntegrationsConfig {
-    resolve_project_config_for_test(project_dir, user_config, project_name).1
-}
-
-#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -2307,6 +2262,47 @@ mod tests {
     use super::*;
     use crate::feature_flags::Feature;
     use std::io::Write;
+
+    fn resolve_claude_config_for_test(
+        project_dir: &Path,
+        user_config: &SpeedwaveUserConfig,
+        project_name: &str,
+    ) -> ResolvedClaudeConfig {
+        resolve_project_config_for_test(project_dir, user_config, project_name).0
+    }
+
+    fn resolve_integrations_for_test(
+        project_dir: &Path,
+        user_config: &SpeedwaveUserConfig,
+        project_name: &str,
+    ) -> ResolvedIntegrationsConfig {
+        resolve_project_config_for_test(project_dir, user_config, project_name).1
+    }
+
+    fn resolve_project_config_for_test(
+        project_dir: &Path,
+        user_config: &SpeedwaveUserConfig,
+        project_name: &str,
+    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+        resolve_project_config_in_for_test(project_dir, project_dir, user_config, project_name)
+    }
+
+    fn resolve_project_config_in_for_test(
+        data_dir: &Path,
+        project_dir: &Path,
+        user_config: &SpeedwaveUserConfig,
+        project_name: &str,
+    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+        resolve_project_config_in_with_managed(
+            data_dir,
+            project_dir,
+            user_config,
+            project_name,
+            None,
+            None,
+            None,
+        )
+    }
 
     fn anthropic_entry() -> LlmProviderEntry {
         LlmProviderEntry {

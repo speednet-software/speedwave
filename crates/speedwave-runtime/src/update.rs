@@ -63,15 +63,6 @@ fn snapshot_path(project: &str) -> anyhow::Result<PathBuf> {
     Ok(snapshot_dir(project)?.join("snapshot.json"))
 }
 
-/// Testable variant: resolves snapshot path under an explicit data directory.
-#[cfg(test)]
-fn snapshot_path_in(data_dir: &std::path::Path, project: &str) -> PathBuf {
-    data_dir
-        .join("snapshots")
-        .join(project)
-        .join("snapshot.json")
-}
-
 /// Sets `0o700` permissions on `dir` and its parent (if any). Used by `save_snapshot()` and
 /// `save_snapshot_in()` to secure `snapshots/<project>/` and its parent `snapshots/` directory.
 #[cfg(unix)]
@@ -83,58 +74,6 @@ fn secure_snapshot_dirs(dir: &std::path::Path) -> anyhow::Result<()> {
         std::fs::set_permissions(parent, mode_700)?;
     }
     Ok(())
-}
-
-/// Testable variant: saves a snapshot reading compose from an explicit data directory.
-#[cfg(test)]
-fn save_snapshot_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<()> {
-    let compose_path = compose::compose_output_path_in(data_dir, project)?;
-    let compose_yml = match std::fs::read_to_string(&compose_path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            log::warn!(
-                "save_snapshot: no compose.yml at {} — rollback will be unavailable",
-                compose_path.display()
-            );
-            return Ok(());
-        }
-        Err(e) => {
-            return Err(anyhow::anyhow!(
-                "cannot read current compose file at {}: {}",
-                compose_path.display(),
-                e
-            ));
-        }
-    };
-
-    let dir = data_dir.join("snapshots").join(project);
-    std::fs::create_dir_all(&dir)?;
-
-    #[cfg(unix)]
-    {
-        secure_snapshot_dirs(&dir)?;
-    }
-
-    let snapshot = UpdateSnapshot {
-        project: project.to_string(),
-        compose_yml,
-        plugin_manifests: vec![],
-    };
-
-    let path = snapshot_path_in(data_dir, project);
-    let json = serde_json::to_string_pretty(&snapshot)?;
-    speedwave_fs::perms::write_restricted_file_atomic(&path, &json)?;
-    Ok(())
-}
-
-/// Testable variant: loads a snapshot from an explicit data directory.
-#[cfg(test)]
-fn load_snapshot_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<UpdateSnapshot> {
-    let path = snapshot_path_in(data_dir, project);
-    let data = std::fs::read_to_string(&path)
-        .map_err(|e| anyhow::anyhow!("no snapshot found for project '{}': {}", project, e))?;
-    let snapshot: UpdateSnapshot = serde_json::from_str(&data)?;
-    Ok(snapshot)
 }
 
 /// Saves a rollback snapshot of the project's compose state.
@@ -570,6 +509,64 @@ fn render_fresh_compose_for_rollback(
 )]
 mod tests {
     use super::*;
+
+    fn save_snapshot_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<()> {
+        let compose_path = compose::compose_output_path_in(data_dir, project)?;
+        let compose_yml = match std::fs::read_to_string(&compose_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::warn!(
+                    "save_snapshot: no compose.yml at {} — rollback will be unavailable",
+                    compose_path.display()
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(anyhow::anyhow!(
+                    "cannot read current compose file at {}: {}",
+                    compose_path.display(),
+                    e
+                ));
+            }
+        };
+
+        let dir = data_dir.join("snapshots").join(project);
+        std::fs::create_dir_all(&dir)?;
+
+        #[cfg(unix)]
+        {
+            secure_snapshot_dirs(&dir)?;
+        }
+
+        let snapshot = UpdateSnapshot {
+            project: project.to_string(),
+            compose_yml,
+            plugin_manifests: vec![],
+        };
+
+        let path = snapshot_path_in(data_dir, project);
+        let json = serde_json::to_string_pretty(&snapshot)?;
+        speedwave_fs::perms::write_restricted_file_atomic(&path, &json)?;
+        Ok(())
+    }
+
+    fn load_snapshot_in(
+        data_dir: &std::path::Path,
+        project: &str,
+    ) -> anyhow::Result<UpdateSnapshot> {
+        let path = snapshot_path_in(data_dir, project);
+        let data = std::fs::read_to_string(&path)
+            .map_err(|e| anyhow::anyhow!("no snapshot found for project '{}': {}", project, e))?;
+        let snapshot: UpdateSnapshot = serde_json::from_str(&data)?;
+        Ok(snapshot)
+    }
+
+    fn snapshot_path_in(data_dir: &std::path::Path, project: &str) -> PathBuf {
+        data_dir
+            .join("snapshots")
+            .join(project)
+            .join("snapshot.json")
+    }
 
     #[test]
     fn cli_update_syncs_resources_after_build_before_recreate() {

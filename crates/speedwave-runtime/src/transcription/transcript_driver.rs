@@ -1351,8 +1351,9 @@ mod tests {
     use crate::transcription::audio::{
         AudioCapture, AudioSource, AudioSourceInfo, CaptureError, FileAudioCapture,
     };
+    use crate::transcription::transcriber::test_support::MockTranscriber;
     use crate::transcription::transcriber::DecodeCancel;
-    use crate::transcription::transcriber::{Language, MockTranscriber};
+    use crate::transcription::transcriber::Language;
     use crate::transcription::transcript::TranscriptSession;
     use std::path::PathBuf;
 
@@ -4409,7 +4410,7 @@ mod tests {
             &store,
             id,
             vec![wav],
-            loader(crate::transcription::diarizer::MockDiarizer::new(2)),
+            loader(crate::transcription::diarizer::test_support::MockDiarizer::new(2)),
         )
         .unwrap();
 
@@ -4736,7 +4737,7 @@ mod tests {
             &store,
             id,
             vec![wav.clone()],
-            loader(crate::transcription::diarizer::MockDiarizer::new(2)),
+            loader(crate::transcription::diarizer::test_support::MockDiarizer::new(2)),
         )
         .unwrap();
         assert!(store.get(id).unwrap().models_used.diarization.is_some());

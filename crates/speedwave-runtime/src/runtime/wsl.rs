@@ -82,28 +82,6 @@ impl WslRuntime {
         }
     }
 
-    #[cfg(test)]
-    pub fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
-        Self {
-            runner,
-            retry_delay: std::time::Duration::from_secs(consts::WSL_SERVICE_START_DELAY_SECS),
-            restart_ready_delay: std::time::Duration::from_secs(
-                consts::CONTAINERD_RESTART_READY_DELAY_SECS,
-            ),
-            distro_name: consts::wsl_distro_name().to_string(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_distro_name(name: String, runner: Box<dyn CommandRunner>) -> Self {
-        Self {
-            runner,
-            retry_delay: std::time::Duration::ZERO,
-            restart_ready_delay: std::time::Duration::ZERO,
-            distro_name: name,
-        }
-    }
-
     fn distro(&self) -> &str {
         &self.distro_name
     }
@@ -238,14 +216,6 @@ impl WslRuntime {
         self.run_in_distro(&args, false)
             .map(|_| ())
             .map_err(super::explain_compose_up_deadline)
-    }
-
-    /// Sets retry delay and restart ready delay to zero for tests to avoid sleeping.
-    #[cfg(test)]
-    fn with_zero_delay(mut self) -> Self {
-        self.retry_delay = std::time::Duration::ZERO;
-        self.restart_ready_delay = std::time::Duration::ZERO;
-        self
     }
 
     /// Checks a service runs in the WSL distro; on failure starts it via systemctl
@@ -965,6 +935,34 @@ mod tests {
     use super::*;
     use crate::runtime::test_support::MockRunner;
 
+    impl WslRuntime {
+        fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
+            Self {
+                runner,
+                retry_delay: std::time::Duration::from_secs(consts::WSL_SERVICE_START_DELAY_SECS),
+                restart_ready_delay: std::time::Duration::from_secs(
+                    consts::CONTAINERD_RESTART_READY_DELAY_SECS,
+                ),
+                distro_name: consts::wsl_distro_name().to_string(),
+            }
+        }
+
+        fn with_distro_name(name: String, runner: Box<dyn CommandRunner>) -> Self {
+            Self {
+                runner,
+                retry_delay: std::time::Duration::ZERO,
+                restart_ready_delay: std::time::Duration::ZERO,
+                distro_name: name,
+            }
+        }
+
+        fn with_zero_delay(mut self) -> Self {
+            self.retry_delay = std::time::Duration::ZERO;
+            self.restart_ready_delay = std::time::Duration::ZERO;
+            self
+        }
+    }
+
     #[test]
     fn test_is_available_distro_exists() {
         let runner = MockRunner::new().with_response(
@@ -1157,13 +1155,14 @@ mod tests {
 
     #[test]
     fn ensure_ready_bails_on_an_os_prereq_violation_before_touching_the_distro() {
-        let _pin =
-            crate::os_prereqs::PinnedPrereqs::pin(vec![crate::os_prereqs::PrereqViolation {
+        let _pin = crate::os_prereqs::test_support::PinnedPrereqs::pin(vec![
+            crate::os_prereqs::PrereqViolation {
                 rule: crate::os_prereqs::PrereqRule::WslNotAvailable,
                 message: "wsl.exe --status reports that WSL2 cannot start on this machine"
                     .to_string(),
                 remediation: consts::WSL_NOT_AVAILABLE_MSG,
-            }]);
+            },
+        ]);
         let rt = WslRuntime::with_runner(Box::new(
             MockRunner::new().with_response("wsl.exe --list --quiet", "Speedwave\n"),
         ));
@@ -1176,13 +1175,14 @@ mod tests {
 
     #[test]
     fn ensure_ready_reads_an_unresponsive_wsl_as_an_unreadable_state() {
-        let _pin =
-            crate::os_prereqs::PinnedPrereqs::pin(vec![crate::os_prereqs::PrereqViolation {
+        let _pin = crate::os_prereqs::test_support::PinnedPrereqs::pin(vec![
+            crate::os_prereqs::PrereqViolation {
                 rule: crate::os_prereqs::PrereqRule::WslUnresponsive,
                 message: "wsl.exe --status did not answer: child process timed out after 10s"
                     .to_string(),
                 remediation: consts::WSL_UNRESPONSIVE_MSG,
-            }]);
+            },
+        ]);
         let rt = WslRuntime::with_runner(Box::new(
             MockRunner::new().with_response("wsl.exe --list --quiet", "Speedwave\n"),
         ));
@@ -1516,7 +1516,7 @@ mod tests {
             &["sh", "-c", r#"echo "hello \"world\"""#],
         ];
 
-        let _term_guard = crate::runtime::TermGuard::set("xterm-256color");
+        let _term_guard = crate::runtime::test_support::TermGuard::set("xterm-256color");
         let term_env = crate::runtime::resolved_term_env();
 
         for args in nasty_args {

@@ -340,20 +340,6 @@ impl WhisperCppTranscriber {
         Ok(())
     }
 
-    /// Loads catalogue model `key` from `whisper_dir`; `ModelMissing` if absent.
-    /// Test-only: production resolves the model path itself and calls `load`.
-    #[cfg(test)]
-    pub fn load_catalogue_model(key: &str, whisper_dir: &Path) -> Result<Self, TranscribeError> {
-        use crate::transcription::model_catalog::{whisper_model, WhisperModelInfo};
-        let info: &WhisperModelInfo =
-            whisper_model(key).ok_or_else(|| TranscribeError::ModelMissing(key.to_string()))?;
-        Self::load(
-            &whisper_dir.join(info.file),
-            key,
-            crate::transcription::accel::gpu_class(),
-        )
-    }
-
     /// Catalogue key / path this transcriber was loaded with.
     pub fn model_label(&self) -> &str {
         &self.model_label
@@ -573,56 +559,52 @@ pub(crate) unsafe extern "C" fn abort_when_cancelled(data: *mut std::ffi::c_void
     unsafe { &*data.cast::<AtomicBool>() }.load(Ordering::Acquire)
 }
 
-/// Deterministic fake transcriber for orchestration tests — one segment per
-/// `seg_secs` of audio with placeholder text. `#[cfg(test)]` only.
 #[cfg(test)]
-pub struct MockTranscriber {
-    /// Seconds of audio per emitted segment.
-    pub seg_secs: f32,
-    /// Text template; `{n}` → segment index.
-    pub text_template: String,
-}
+pub(crate) mod test_support {
+    use super::*;
 
-#[cfg(test)]
-impl MockTranscriber {
-    /// Creates a mock transcriber with default segment length and template.
-    pub fn new() -> Self {
-        Self {
-            seg_secs: 5.0,
-            text_template: "segment {n}".to_string(),
+    pub(in crate::transcription) struct MockTranscriber {
+        pub(in crate::transcription) seg_secs: f32,
+        pub(in crate::transcription) text_template: String,
+    }
+
+    impl MockTranscriber {
+        pub(in crate::transcription) fn new() -> Self {
+            Self {
+                seg_secs: 5.0,
+                text_template: "segment {n}".to_string(),
+            }
         }
     }
-}
 
-#[cfg(test)]
-impl Default for MockTranscriber {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(test)]
-impl Transcriber for MockTranscriber {
-    fn transcribe(
-        &mut self,
-        pcm: &[f32],
-        _opts: &TranscribeOptions,
-    ) -> Result<Vec<Segment>, TranscribeError> {
-        if pcm.is_empty() {
-            return Ok(Vec::new());
+    impl Default for MockTranscriber {
+        fn default() -> Self {
+            Self::new()
         }
-        let total = pcm.len() as f32 / 16_000.0;
-        let n = (total / self.seg_secs).ceil().max(1.0) as usize;
-        Ok((0..n)
-            .map(|i| Segment {
-                start: Duration::from_secs_f32(i as f32 * self.seg_secs),
-                end: Duration::from_secs_f32(((i + 1) as f32 * self.seg_secs).min(total)),
-                text: self.text_template.replace("{n}", &i.to_string()),
-                words: Vec::new(),
-                source: None,
-                speaker_id: None,
-            })
-            .collect())
+    }
+
+    impl Transcriber for MockTranscriber {
+        fn transcribe(
+            &mut self,
+            pcm: &[f32],
+            _opts: &TranscribeOptions,
+        ) -> Result<Vec<Segment>, TranscribeError> {
+            if pcm.is_empty() {
+                return Ok(Vec::new());
+            }
+            let total = pcm.len() as f32 / 16_000.0;
+            let n = (total / self.seg_secs).ceil().max(1.0) as usize;
+            Ok((0..n)
+                .map(|i| Segment {
+                    start: Duration::from_secs_f32(i as f32 * self.seg_secs),
+                    end: Duration::from_secs_f32(((i + 1) as f32 * self.seg_secs).min(total)),
+                    text: self.text_template.replace("{n}", &i.to_string()),
+                    words: Vec::new(),
+                    source: None,
+                    speaker_id: None,
+                })
+                .collect())
+        }
     }
 }
 
@@ -630,6 +612,19 @@ impl Transcriber for MockTranscriber {
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
     use super::*;
+
+    impl WhisperCppTranscriber {
+        fn load_catalogue_model(key: &str, whisper_dir: &Path) -> Result<Self, TranscribeError> {
+            use crate::transcription::model_catalog::{whisper_model, WhisperModelInfo};
+            let info: &WhisperModelInfo =
+                whisper_model(key).ok_or_else(|| TranscribeError::ModelMissing(key.to_string()))?;
+            Self::load(
+                &whisper_dir.join(info.file),
+                key,
+                crate::transcription::accel::gpu_class(),
+            )
+        }
+    }
 
     /// Gated like `transcription_pipeline_e2e`: set `STT_E2E_MODEL_FILE` to a downloaded GGML
     /// model (the catalog's `tiny` is enough) to run a real whisper.cpp decode.

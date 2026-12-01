@@ -261,15 +261,6 @@ impl FileAudioCapture {
         Self { default_path: None }
     }
 
-    /// A `FileAudioCapture` bound to `path` — `start()` ignores its `source` and replays this
-    /// file. Test-only: production passes the path per-call via `Microphone{device:Some(path)}`.
-    #[cfg(test)]
-    pub fn for_file(path: impl AsRef<Path>) -> Self {
-        Self {
-            default_path: Some(path.as_ref().to_path_buf()),
-        }
-    }
-
     fn resolve_path(&self, source: &AudioSource) -> Result<PathBuf, CaptureError> {
         if let Some(p) = &self.default_path {
             return Ok(p.clone());
@@ -623,6 +614,19 @@ fn resample_linear(src: &[f32], from: u32, to: u32) -> Vec<f32> {
         out.push(s0 + (s1 - s0) * frac);
     }
     out
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    impl FileAudioCapture {
+        pub(in crate::transcription) fn for_file(path: impl AsRef<Path>) -> Self {
+            Self {
+                default_path: Some(path.as_ref().to_path_buf()),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

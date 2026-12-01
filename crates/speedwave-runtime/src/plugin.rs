@@ -11,19 +11,6 @@ use std::path::{Path, PathBuf};
 pub use speedwave_fs::names::is_valid_slug;
 use speedwave_fs::names::validate_slug;
 
-/// Token-readiness verdict for a plugin. Test-only: Desktop computes readiness with
-/// `blocks_plugin_readiness` directly (`plugin_cmd.rs`); this crate only models it in tests.
-#[cfg(test)]
-#[derive(Debug, PartialEq)]
-enum TokenStatus {
-    /// All required secret fields have token files.
-    Configured,
-    /// Some or all required secret fields are missing token files.
-    NotConfigured { missing: Vec<String> },
-    /// Plugin has no auth fields requiring tokens.
-    NoTokensRequired,
-}
-
 /// RAII guard that removes a temporary directory on drop.
 struct TmpDirGuard(PathBuf);
 impl Drop for TmpDirGuard {
@@ -856,87 +843,6 @@ fn write_oauth_seed_in(
     speedwave_fs::perms::ensure_owner_only_dir(parent)?;
     let body = serde_json::to_string_pretty(seed)? + "\n";
     speedwave_fs::perms::write_restricted_file(&path, &body)
-}
-
-/// Testable version: constructs `<base>/.speedwave/tokens/<project>/<service_id>/`
-#[cfg(test)]
-fn token_dir_with_base(home: &Path, project: &str, service_id: &str) -> PathBuf {
-    home.join(consts::DATA_DIR)
-        .join("tokens")
-        .join(project)
-        .join(service_id)
-}
-
-#[cfg(test)]
-fn configure_plugin_tokens_with_base(
-    home: &Path,
-    project: &str,
-    service_id: &str,
-    is_secret: bool,
-    tokens: &HashMap<String, String>,
-) -> anyhow::Result<()> {
-    let fields: Vec<AuthFieldDef> = tokens
-        .keys()
-        .map(|key| test_field(key, is_secret))
-        .collect();
-    write_plugin_credentials_in(
-        &home.join(consts::DATA_DIR),
-        project,
-        service_id,
-        &fields,
-        tokens,
-    )
-}
-
-#[cfg(test)]
-fn get_plugin_token_status_in(
-    data_dir: &Path,
-    project: &str,
-    manifest: &PluginManifest,
-) -> TokenStatus {
-    let any_blocking = manifest
-        .auth_fields
-        .iter()
-        .any(|f| blocks_plugin_readiness(f) && !f.oauth_flow);
-    if !any_blocking {
-        return TokenStatus::NoTokensRequired;
-    }
-    let missing = missing_required_credentials_in(
-        data_dir,
-        project,
-        manifest.config_key(),
-        &manifest.auth_fields,
-    );
-    if missing.is_empty() {
-        TokenStatus::Configured
-    } else {
-        TokenStatus::NotConfigured { missing }
-    }
-}
-
-/// Testable variant — accepts explicit home dir (tests use fake_home pattern).
-#[cfg(test)]
-fn get_plugin_token_status_with_base(
-    home: &Path,
-    project: &str,
-    manifest: &PluginManifest,
-) -> TokenStatus {
-    get_plugin_token_status_in(&home.join(consts::DATA_DIR), project, manifest)
-}
-
-#[cfg(test)]
-fn test_field(key: &str, is_secret: bool) -> AuthFieldDef {
-    AuthFieldDef {
-        key: key.to_string(),
-        label: key.to_string(),
-        field_type: "text".to_string(),
-        placeholder: String::new(),
-        is_secret,
-        required: true,
-        description: None,
-        validation: None,
-        oauth_flow: false,
-    }
 }
 
 /// Derives WORKER_{SID}_URL from a service_id. E.g. "example-plugin" → "WORKER_EXAMPLE_PLUGIN_URL"
@@ -2907,6 +2813,87 @@ mod tests {
     use super::*;
     use crate::signing::test_support::{unsigned_env_lock, UnsignedBypassGuard};
 
+    #[derive(Debug, PartialEq)]
+    enum TokenStatus {
+        Configured,
+        NotConfigured { missing: Vec<String> },
+        NoTokensRequired,
+    }
+
+    fn token_dir_with_base(home: &Path, project: &str, service_id: &str) -> PathBuf {
+        home.join(consts::DATA_DIR)
+            .join("tokens")
+            .join(project)
+            .join(service_id)
+    }
+
+    fn configure_plugin_tokens_with_base(
+        home: &Path,
+        project: &str,
+        service_id: &str,
+        is_secret: bool,
+        tokens: &HashMap<String, String>,
+    ) -> anyhow::Result<()> {
+        let fields: Vec<AuthFieldDef> = tokens
+            .keys()
+            .map(|key| test_field(key, is_secret))
+            .collect();
+        write_plugin_credentials_in(
+            &home.join(consts::DATA_DIR),
+            project,
+            service_id,
+            &fields,
+            tokens,
+        )
+    }
+
+    fn test_field(key: &str, is_secret: bool) -> AuthFieldDef {
+        AuthFieldDef {
+            key: key.to_string(),
+            label: key.to_string(),
+            field_type: "text".to_string(),
+            placeholder: String::new(),
+            is_secret,
+            required: true,
+            description: None,
+            validation: None,
+            oauth_flow: false,
+        }
+    }
+
+    fn get_plugin_token_status_with_base(
+        home: &Path,
+        project: &str,
+        manifest: &PluginManifest,
+    ) -> TokenStatus {
+        get_plugin_token_status_in(&home.join(consts::DATA_DIR), project, manifest)
+    }
+
+    fn get_plugin_token_status_in(
+        data_dir: &Path,
+        project: &str,
+        manifest: &PluginManifest,
+    ) -> TokenStatus {
+        let any_blocking = manifest
+            .auth_fields
+            .iter()
+            .any(|f| blocks_plugin_readiness(f) && !f.oauth_flow);
+        if !any_blocking {
+            return TokenStatus::NoTokensRequired;
+        }
+        let missing = missing_required_credentials_in(
+            data_dir,
+            project,
+            manifest.config_key(),
+            &manifest.auth_fields,
+        );
+        if missing.is_empty() {
+            TokenStatus::Configured
+        } else {
+            TokenStatus::NotConfigured { missing }
+        }
+    }
+
     const FIXTURE_UUID: &str = "11111111-2222-3333-4444-555555555555";
 
     #[test]
@@ -4510,7 +4497,7 @@ mod tests {
     /// `MissingSignature`, but Ed25519 fails, so `InvalidSignature`. WITHOUT the unsigned bypass.
     #[test]
     fn test_list_for_ui_reports_invalid_signature() {
-        use crate::signing::{generate_keypair, sign_plugin};
+        use crate::signing::test_support::{generate_keypair, sign_plugin};
         let _g = unsigned_env_lock();
         std::env::remove_var("SPEEDWAVE_ALLOW_UNSIGNED");
         let tmp = tempfile::tempdir().unwrap();

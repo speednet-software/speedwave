@@ -141,14 +141,6 @@ pub fn desired_vm_cpus(host_cores: u32) -> u32 {
     (host_cores / 2).clamp(4, 8)
 }
 
-/// Memory the always-on containers (Claude + hub) request on a `vm_gib` VM: hard
-/// limit + RAM-backed tmpfs. Excludes toggleable workers and plugins. See ADR-068.
-#[cfg(test)]
-fn always_on_memory_mib(vm_gib: u32) -> u32 {
-    let one = |r: &ContainerResources| r.mem_mib + r.tmpfs_mib + r.shm_mib.unwrap_or(0);
-    one(&claude_resources(vm_gib)) + one(&HUB_RESOURCES)
-}
-
 /// Returns `true` if the exit status likely indicates an OOM kill: code 137 or
 /// signal 9. Heuristic only (also from host-side `kill -9`); see ADR-068.
 pub fn is_oom_exit(status: &ExitStatus) -> bool {
@@ -186,6 +178,11 @@ pub const OOM_MESSAGE: &str = "\
 )]
 mod tests {
     use super::*;
+
+    fn always_on_memory_mib(vm_gib: u32) -> u32 {
+        let one = |r: &ContainerResources| r.mem_mib + r.tmpfs_mib + r.shm_mib.unwrap_or(0);
+        one(&claude_resources(vm_gib)) + one(&HUB_RESOURCES)
+    }
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -460,9 +457,9 @@ mod tests {
             "must use non-definitive wording"
         );
         assert!(
-            OOM_MESSAGE.contains(crate::host_mcp_process::KILL_STALE_LOG_MARKER),
+            OOM_MESSAGE.contains(crate::host_mcp_process::process::KILL_STALE_LOG_MARKER),
             "OOM_MESSAGE grep hint must match the real kill log marker '{}'",
-            crate::host_mcp_process::KILL_STALE_LOG_MARKER
+            crate::host_mcp_process::process::KILL_STALE_LOG_MARKER
         );
     }
 

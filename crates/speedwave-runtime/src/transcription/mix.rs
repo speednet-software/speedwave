@@ -102,12 +102,6 @@ impl SingleStreamWatchdog {
     pub fn since_delivery(&self) -> Duration {
         self.last_delivery.elapsed()
     }
-
-    /// Winds the deadline back, so a test can reach it without sleeping.
-    #[cfg(test)]
-    pub fn rewind(&mut self, by: Duration) {
-        self.last_delivery -= by;
-    }
 }
 
 impl Default for SingleStreamWatchdog {
@@ -432,6 +426,17 @@ impl MixBuffer {
     /// the stream has cleanly ended.
     fn is_finished_and_empty(&self) -> bool {
         self.finished && self.sys.is_empty() && self.mic.is_empty()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    impl SingleStreamWatchdog {
+        pub(in crate::transcription) fn rewind(&mut self, by: Duration) {
+            self.last_delivery -= by;
+        }
     }
 }
 

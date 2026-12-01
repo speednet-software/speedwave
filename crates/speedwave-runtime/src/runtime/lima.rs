@@ -50,31 +50,6 @@ impl LimaRuntime {
         }
     }
 
-    #[cfg(test)]
-    pub fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
-        Self {
-            runner,
-            restart_ready_delay: std::time::Duration::from_secs(
-                consts::CONTAINERD_RESTART_READY_DELAY_SECS,
-            ),
-            vm_stop_poll_delay: std::time::Duration::from_secs(
-                consts::LIMA_VM_STOP_POLL_DELAY_SECS,
-            ),
-            vm_stop_timeout: None,
-            engine_teardown_started: || false,
-            start_gate: Box::leak(Box::new(VmStartGate::new())),
-            data_dir_override: None,
-        }
-    }
-
-    /// Redirects compose-path resolution to an explicit data dir instead of
-    /// `consts::data_dir()` — keeps disk-writing tests off the shared data dir.
-    #[cfg(test)]
-    fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
-        self.data_dir_override = Some(data_dir);
-        self
-    }
-
     /// Resolves a project's compose path under `data_dir_override` in tests,
     /// or the real `consts::data_dir()` in production.
     fn compose_file_path(&self, project: &str) -> anyhow::Result<String> {
@@ -83,33 +58,6 @@ impl LimaRuntime {
             return super::compose_file_path_in(dir, project);
         }
         super::compose_file_path(project)
-    }
-
-    /// Sets restart ready delay to zero for tests to avoid sleeping.
-    #[cfg(test)]
-    fn with_zero_restart_delay(mut self) -> Self {
-        self.restart_ready_delay = std::time::Duration::ZERO;
-        self
-    }
-
-    /// Sets the VM stop poll delay to zero for tests to avoid sleeping.
-    #[cfg(test)]
-    fn with_zero_vm_stop_poll_delay(mut self) -> Self {
-        self.vm_stop_poll_delay = std::time::Duration::ZERO;
-        self
-    }
-
-    /// Overrides the `Stopping`-arm deadline in `ensure_ready_inner`.
-    #[cfg(test)]
-    fn with_stop_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.vm_stop_timeout = Some(timeout);
-        self
-    }
-
-    #[cfg(test)]
-    fn with_engine_teardown_check(mut self, started: fn() -> bool) -> Self {
-        self.engine_teardown_started = started;
-        self
     }
 
     fn read_vm_listing(&self, format: &str) -> anyhow::Result<String> {
@@ -229,21 +177,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
-}
-
-/// Internal implementation that accepts an explicit home directory for testability.
-#[cfg(test)]
-fn prepare_build_context_with_home(build_root: &Path, home: &Path) -> anyhow::Result<PathBuf> {
-    if build_root.starts_with(home) {
-        return Ok(build_root.to_path_buf());
-    }
-
-    let cache = home.join(consts::DATA_DIR).join("build-cache");
-    if cache.exists() {
-        std::fs::remove_dir_all(&cache)?;
-    }
-    copy_dir_recursive(build_root, &cache)?;
-    Ok(cache)
 }
 
 /// Backoffs applied between `retry_on_eof` retry attempts.
@@ -1154,6 +1087,62 @@ mod tests {
     use crate::runtime::CommandRunner;
     use std::sync::{Arc, Mutex};
 
+    impl LimaRuntime {
+        fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
+            Self {
+                runner,
+                restart_ready_delay: std::time::Duration::from_secs(
+                    consts::CONTAINERD_RESTART_READY_DELAY_SECS,
+                ),
+                vm_stop_poll_delay: std::time::Duration::from_secs(
+                    consts::LIMA_VM_STOP_POLL_DELAY_SECS,
+                ),
+                vm_stop_timeout: None,
+                engine_teardown_started: || false,
+                start_gate: Box::leak(Box::new(VmStartGate::new())),
+                data_dir_override: None,
+            }
+        }
+
+        fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+            self.data_dir_override = Some(data_dir);
+            self
+        }
+
+        fn with_zero_restart_delay(mut self) -> Self {
+            self.restart_ready_delay = std::time::Duration::ZERO;
+            self
+        }
+
+        fn with_zero_vm_stop_poll_delay(mut self) -> Self {
+            self.vm_stop_poll_delay = std::time::Duration::ZERO;
+            self
+        }
+
+        fn with_stop_timeout(mut self, timeout: std::time::Duration) -> Self {
+            self.vm_stop_timeout = Some(timeout);
+            self
+        }
+
+        fn with_engine_teardown_check(mut self, started: fn() -> bool) -> Self {
+            self.engine_teardown_started = started;
+            self
+        }
+    }
+
+    fn prepare_build_context_with_home(build_root: &Path, home: &Path) -> anyhow::Result<PathBuf> {
+        if build_root.starts_with(home) {
+            return Ok(build_root.to_path_buf());
+        }
+
+        let cache = home.join(consts::DATA_DIR).join("build-cache");
+        if cache.exists() {
+            std::fs::remove_dir_all(&cache)?;
+        }
+        copy_dir_recursive(build_root, &cache)?;
+        Ok(cache)
+    }
+
     #[test]
     fn test_parse_version() {
         assert_eq!(
@@ -1461,7 +1450,7 @@ mod tests {
             &["sh", "-c", r#"echo "hello \"world\"""#],
         ];
 
-        let _term_guard = crate::runtime::TermGuard::set("xterm-256color");
+        let _term_guard = crate::runtime::test_support::TermGuard::set("xterm-256color");
         let term_env = crate::runtime::resolved_term_env();
 
         for args in nasty_args {
