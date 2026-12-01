@@ -586,12 +586,6 @@ fn get_oauth_field<'a>(
     value.and_then(|v| v.as_str())
 }
 
-#[cfg(test)]
-fn is_service_configured_with_home(home: &std::path::Path, project: &str, service: &str) -> bool {
-    let data_dir = home.join(speedwave_runtime::consts::DATA_DIR);
-    is_service_configured_in(&data_dir, project, service)
-}
-
 #[tauri::command]
 pub fn set_integration_enabled(
     project: String,
@@ -1517,6 +1511,15 @@ pub async fn restart_integration_containers(
 )]
 mod tests {
     use super::*;
+
+    fn is_service_configured_with_home(
+        home: &std::path::Path,
+        project: &str,
+        service: &str,
+    ) -> bool {
+        let data_dir = home.join(speedwave_runtime::consts::DATA_DIR);
+        is_service_configured_in(&data_dir, project, service)
+    }
 
     const SENTINEL: &str = "SENTINEL-997-integrations";
 

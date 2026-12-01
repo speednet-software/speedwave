@@ -31,17 +31,6 @@ pub(crate) enum ProgressStatus {
 }
 
 impl ProgressStatus {
-    /// Used by the TS-union guard test only.
-    #[cfg(test)]
-    pub(crate) const ALL: &'static [ProgressStatus] = &[
-        ProgressStatus::AwaitingRedirect,
-        ProgressStatus::Exchanging,
-        ProgressStatus::Success,
-        ProgressStatus::Error,
-        ProgressStatus::Cancelled,
-        ProgressStatus::Expired,
-    ];
-
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             ProgressStatus::AwaitingRedirect => "awaiting_redirect",
@@ -377,6 +366,17 @@ pub(crate) fn save_credential_file(
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    impl ProgressStatus {
+        const ALL: &'static [ProgressStatus] = &[
+            ProgressStatus::AwaitingRedirect,
+            ProgressStatus::Exchanging,
+            ProgressStatus::Success,
+            ProgressStatus::Error,
+            ProgressStatus::Cancelled,
+            ProgressStatus::Expired,
+        ];
+    }
 
     #[test]
     #[serial]

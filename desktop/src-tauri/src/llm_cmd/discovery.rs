@@ -3,10 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::http_util::read_body_limited;
-#[cfg(test)]
-use crate::http_util::MAX_RESPONSE_BODY_BYTES;
-#[cfg(test)]
-use crate::llm_cmd::build_llm_probe_client;
 use crate::llm_cmd::{
     build_llm_probe_client_with_auth, strip_bearer_prefix, DISCOVERY_TIMEOUT_SECS,
 };
@@ -839,7 +835,12 @@ pub async fn discover_llm_models(args: DiscoverLlmModelsArgs) -> Result<Discover
 #[expect(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::http_util::MAX_RESPONSE_BODY_BYTES;
     use std::sync::{Mutex, OnceLock};
+
+    fn build_llm_probe_client() -> Result<reqwest::Client, String> {
+        build_llm_probe_client_with_auth(None, None)
+    }
 
     fn model_ids(models: &[DiscoveredModel]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()

@@ -667,11 +667,6 @@ impl StreamParser {
         self.restore_session_snapshot(usage, seed.total_cost, seed.model, seed.context_usage);
     }
 
-    #[cfg(test)]
-    pub fn previous_session_usage(&self) -> TurnUsage {
-        self.previous_session_usage
-    }
-
     pub fn parse_line(
         &mut self,
         parsed: &serde_json::Value,
@@ -813,18 +808,6 @@ impl StreamParser {
         self.active_blocks.clear();
     }
 
-    #[cfg(test)]
-    pub fn new_session(&mut self) {
-        self.reset();
-        self.pending_assistant_uuid = None;
-        self.pending_response_ids.clear();
-        self.previous_session_usage = TurnUsage::default();
-        self.last_context_usage = None;
-        self.previous_session_cost = None;
-        self.model_tracker = crate::session_model::SessionModelTracker::default();
-        self.seen_unknown_types.clear();
-    }
-
     pub fn try_parse_control_request(parsed: &serde_json::Value) -> Option<ControlRequest> {
         if parsed["type"].as_str() != Some("control_request") {
             return None;
@@ -909,20 +892,6 @@ impl StreamParser {
             .iter()
             .filter_map(Self::parse_ask_user_question)
             .collect()
-    }
-
-    #[cfg(test)]
-    pub fn emit_ask_user_from_control_request(req: &ControlRequest) -> Option<StreamChunk> {
-        let questions = Self::parse_ask_user_questions(req);
-        if questions.is_empty() {
-            log::warn!("AskUserQuestion 'questions' array is empty after parsing");
-            return None;
-        }
-        Some(StreamChunk::AskUserQuestion {
-            tool_id: req.tool_use_id.clone(),
-            questions,
-            current_index: 0,
-        })
     }
 
     fn parse_stream_event(
@@ -1685,11 +1654,6 @@ impl ModelSettled {
         self.settled.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    #[cfg(test)]
-    fn command_awaits_reply(&self) -> bool {
-        self.typed_command.load(std::sync::atomic::Ordering::SeqCst) != NO_TYPED_COMMAND
-    }
-
     fn take_command_reply(&self) -> bool {
         self.typed_command
             .compare_exchange(
@@ -2316,12 +2280,6 @@ impl ChatSession {
     }
 
     pub(crate) fn first_turn_gate(&self) -> FirstTurnGate {
-        self.first_turn_gate.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn hold_first_turn(&mut self) -> FirstTurnGate {
-        self.first_turn_gate = FirstTurnGate::closed();
         self.first_turn_gate.clone()
     }
 
@@ -3079,31 +3037,6 @@ impl ChatSession {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_test_stdin_sink(&mut self, buf: Vec<u8>) {
-        self.shared_stdin = Some(Arc::new(Mutex::new(test_pipe_stdin(buf))));
-        self.child = Some(spawn_test_child());
-    }
-
-    #[cfg(test)]
-    fn set_test_stdin_capture(&mut self) -> std::thread::JoinHandle<Vec<u8>> {
-        let (stdin, capture) = test_capturing_stdin();
-        self.shared_stdin = Some(Arc::new(Mutex::new(stdin)));
-        self.child = Some(spawn_test_child());
-        capture
-    }
-
-    #[cfg(test)]
-    pub(crate) fn control_channel_for_test(&self) -> ControlChannel {
-        self.control.clone()
-    }
-
-    #[cfg(test)]
-    fn set_test_stdin_broken_pipe(&mut self) {
-        self.shared_stdin = Some(Arc::new(Mutex::new(test_broken_pipe_stdin())));
-        self.child = Some(spawn_test_child());
-    }
-
     pub fn submit_question_answer(
         &mut self,
         tool_use_id: &str,
@@ -3405,137 +3338,172 @@ fn write_and_emit_drained_message(
     true
 }
 
-#[cfg(all(test, unix))]
-#[expect(clippy::expect_used, reason = "test helper may expect freely")]
-fn test_stdin_pipe() -> (
-    impl std::io::Read + Send + 'static,
-    std::process::ChildStdin,
-) {
-    let (reader, writer) = std::io::pipe().expect("create test stdin pipe");
-    let stdin = std::process::ChildStdin::from(std::os::fd::OwnedFd::from(writer));
-    (reader, stdin)
-}
-
-#[cfg(all(test, windows))]
-#[expect(
-    unsafe_code,
-    reason = "ChildStdin needs an overlapped pipe handle, which std::io::pipe cannot create"
-)]
-fn test_stdin_pipe() -> (
-    impl std::io::Read + Send + 'static,
-    std::process::ChildStdin,
-) {
-    use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-        PIPE_ACCESS_INBOUND,
-    };
-    use windows_sys::Win32::System::Pipes::{
-        CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
-    };
-
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let name: Vec<u16> = format!(
-        r"\\.\pipe\speedwave-test-stdin-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
-    .encode_utf16()
-    .chain(std::iter::once(0))
-    .collect();
-    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; null security attributes are accepted by the API.
-    let read = unsafe {
-        CreateNamedPipeW(
-            name.as_ptr(),
-            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            4096,
-            4096,
-            0,
-            std::ptr::null(),
-        )
-    };
-    assert_ne!(read, INVALID_HANDLE_VALUE, "create test stdin pipe");
-    // SAFETY: `read` was just created, is valid and is owned by nobody else.
-    let reader = unsafe { OwnedHandle::from_raw_handle(read) };
-    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; null security attributes and template handle are accepted by the API.
-    let write = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_WRITE,
-            0,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
-            std::ptr::null_mut(),
-        )
-    };
-    assert_ne!(write, INVALID_HANDLE_VALUE, "open test stdin pipe writer");
-    // SAFETY: `write` was just created, is valid and is owned by nobody else.
-    let writer = unsafe { OwnedHandle::from_raw_handle(write) };
-    (
-        std::fs::File::from(reader),
-        std::process::ChildStdin::from(writer),
-    )
-}
-
 #[cfg(test)]
-fn test_pipe_stdin(buf: Vec<u8>) -> std::process::ChildStdin {
-    let (mut reader, stdin) = test_stdin_pipe();
-    std::thread::spawn(move || {
-        let mut drained = buf;
-        let _ = std::io::Read::read_to_end(&mut reader, &mut drained);
-    });
-    stdin
-}
+pub(crate) mod test_support {
+    use super::*;
 
-#[cfg(test)]
-fn test_capturing_stdin() -> (std::process::ChildStdin, std::thread::JoinHandle<Vec<u8>>) {
-    let (mut reader, stdin) = test_stdin_pipe();
-    let capture = std::thread::spawn(move || {
-        let mut written = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut reader, &mut written);
-        written
-    });
-    (stdin, capture)
-}
-
-#[cfg(test)]
-fn test_broken_pipe_stdin() -> std::process::ChildStdin {
-    for _ in 0..100 {
-        let (reader, mut stdin) = test_stdin_pipe();
-        drop(reader);
-        if stdin.write_all(b"\n").is_err() {
-            return stdin;
+    impl StreamParser {
+        pub(crate) fn previous_session_usage(&self) -> TurnUsage {
+            self.previous_session_usage
         }
     }
-    panic!("every test pipe stayed writable: a process spawned meanwhile kept its read end");
-}
 
-#[cfg(test)]
-#[expect(clippy::expect_used, reason = "test helper may expect freely")]
-fn spawn_test_child() -> Child {
+    impl ChatSession {
+        pub(crate) fn hold_first_turn(&mut self) -> FirstTurnGate {
+            self.first_turn_gate = FirstTurnGate::closed();
+            self.first_turn_gate.clone()
+        }
+
+        pub(crate) fn set_test_stdin_sink(&mut self, buf: Vec<u8>) {
+            self.shared_stdin = Some(Arc::new(Mutex::new(test_pipe_stdin(buf))));
+            self.child = Some(spawn_test_child());
+        }
+
+        pub(crate) fn control_channel_for_test(&self) -> ControlChannel {
+            self.control.clone()
+        }
+
+        pub(super) fn set_test_stdin_capture(&mut self) -> std::thread::JoinHandle<Vec<u8>> {
+            let (stdin, capture) = test_capturing_stdin();
+            self.shared_stdin = Some(Arc::new(Mutex::new(stdin)));
+            self.child = Some(spawn_test_child());
+            capture
+        }
+
+        pub(super) fn set_test_stdin_broken_pipe(&mut self) {
+            self.shared_stdin = Some(Arc::new(Mutex::new(test_broken_pipe_stdin())));
+            self.child = Some(spawn_test_child());
+        }
+    }
+
+    pub(super) fn test_pipe_stdin(buf: Vec<u8>) -> std::process::ChildStdin {
+        let (mut reader, stdin) = test_stdin_pipe();
+        std::thread::spawn(move || {
+            let mut drained = buf;
+            let _ = std::io::Read::read_to_end(&mut reader, &mut drained);
+        });
+        stdin
+    }
+
+    fn test_capturing_stdin() -> (std::process::ChildStdin, std::thread::JoinHandle<Vec<u8>>) {
+        let (mut reader, stdin) = test_stdin_pipe();
+        let capture = std::thread::spawn(move || {
+            let mut written = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut reader, &mut written);
+            written
+        });
+        (stdin, capture)
+    }
+
+    pub(super) fn test_broken_pipe_stdin() -> std::process::ChildStdin {
+        for _ in 0..100 {
+            let (reader, mut stdin) = test_stdin_pipe();
+            drop(reader);
+            if stdin.write_all(b"\n").is_err() {
+                return stdin;
+            }
+        }
+        panic!("every test pipe stayed writable: a process spawned meanwhile kept its read end");
+    }
+
     #[cfg(unix)]
-    let mut command = {
-        let mut c = std::process::Command::new("sh");
-        c.arg("-c").arg("read line");
-        c
-    };
+    #[expect(clippy::expect_used, reason = "test helper may expect freely")]
+    fn test_stdin_pipe() -> (
+        impl std::io::Read + Send + 'static,
+        std::process::ChildStdin,
+    ) {
+        let (reader, writer) = std::io::pipe().expect("create test stdin pipe");
+        let stdin = std::process::ChildStdin::from(std::os::fd::OwnedFd::from(writer));
+        (reader, stdin)
+    }
+
     #[cfg(windows)]
-    let mut command = {
-        let mut c = speedwave_runtime::binary::system_command("cmd");
-        c.arg("/C").arg("set /p line=");
-        c
-    };
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn test child")
+    #[expect(
+        unsafe_code,
+        reason = "ChildStdin needs an overlapped pipe handle, which std::io::pipe cannot create"
+    )]
+    fn test_stdin_pipe() -> (
+        impl std::io::Read + Send + 'static,
+        std::process::ChildStdin,
+    ) {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+            PIPE_ACCESS_INBOUND,
+        };
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name: Vec<u16> = format!(
+            r"\\.\pipe\speedwave-test-stdin-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; null security attributes are accepted by the API.
+        let read = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_ne!(read, INVALID_HANDLE_VALUE, "create test stdin pipe");
+        // SAFETY: `read` was just created, is valid and is owned by nobody else.
+        let reader = unsafe { OwnedHandle::from_raw_handle(read) };
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; null security attributes and template handle are accepted by the API.
+        let write = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(write, INVALID_HANDLE_VALUE, "open test stdin pipe writer");
+        // SAFETY: `write` was just created, is valid and is owned by nobody else.
+        let writer = unsafe { OwnedHandle::from_raw_handle(write) };
+        (
+            std::fs::File::from(reader),
+            std::process::ChildStdin::from(writer),
+        )
+    }
+
+    #[expect(clippy::expect_used, reason = "test helper may expect freely")]
+    pub(super) fn spawn_test_child() -> Child {
+        #[cfg(unix)]
+        let mut command = {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg("read line");
+            c
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut c = speedwave_runtime::binary::system_command("cmd");
+            c.arg("/C").arg("set /p line=");
+            c
+        };
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn test child")
+    }
 }
 
 #[cfg(test)]
@@ -3545,7 +3513,40 @@ fn spawn_test_child() -> Child {
     reason = "test assertions may unwrap/expect freely"
 )]
 mod tests {
+    use super::test_support::{spawn_test_child, test_broken_pipe_stdin, test_pipe_stdin};
     use super::*;
+
+    impl StreamParser {
+        fn new_session(&mut self) {
+            self.reset();
+            self.pending_assistant_uuid = None;
+            self.pending_response_ids.clear();
+            self.previous_session_usage = TurnUsage::default();
+            self.last_context_usage = None;
+            self.previous_session_cost = None;
+            self.model_tracker = crate::session_model::SessionModelTracker::default();
+            self.seen_unknown_types.clear();
+        }
+
+        fn emit_ask_user_from_control_request(req: &ControlRequest) -> Option<StreamChunk> {
+            let questions = Self::parse_ask_user_questions(req);
+            if questions.is_empty() {
+                log::warn!("AskUserQuestion 'questions' array is empty after parsing");
+                return None;
+            }
+            Some(StreamChunk::AskUserQuestion {
+                tool_id: req.tool_use_id.clone(),
+                questions,
+                current_index: 0,
+            })
+        }
+    }
+
+    impl ModelSettled {
+        fn command_awaits_reply(&self) -> bool {
+            self.typed_command.load(std::sync::atomic::Ordering::SeqCst) != NO_TYPED_COMMAND
+        }
+    }
 
     fn wait_for_exit(child: &mut Child, within: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + within;
@@ -4976,7 +4977,7 @@ mod tests {
     #[test]
     fn probe_session_info_stores_the_parsed_initialize_result() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let slot = Mutex::new(SessionInfoState::Pending);
         let stopping = std::sync::atomic::AtomicBool::new(false);
         let mut reported = None;
@@ -5035,7 +5036,7 @@ mod tests {
     #[test]
     fn the_probe_prepares_its_report_without_holding_the_info_lock() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let slot = Mutex::new(SessionInfoState::Pending);
         let stopping = std::sync::atomic::AtomicBool::new(false);
         let mut free_while_preparing = false;
@@ -5055,7 +5056,7 @@ mod tests {
     #[test]
     fn a_stop_during_the_probes_preparation_reports_nothing() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let slot = Mutex::new(SessionInfoState::Pending);
         let stopping = std::sync::atomic::AtomicBool::new(false);
         let mut reported = false;
@@ -5103,7 +5104,7 @@ mod tests {
     #[test]
     fn stopping_a_session_whose_info_is_ready_reports_it_unavailable() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let ready =
             control_channel::session_info_state_from(Ok(fixture["run_A"]["initialize"].clone()));
         assert!(matches!(ready, SessionInfoState::Ready { .. }));
@@ -5125,7 +5126,7 @@ mod tests {
     #[test]
     fn a_stop_during_the_probes_report_is_reported_after_it() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let (mut s, reported) = session_reporting_into(SessionInfoState::Pending);
         let slot = s.session_info.clone();
         let stopping = s.stopping.clone();
@@ -5189,7 +5190,7 @@ mod tests {
     #[test]
     fn a_process_that_ends_on_its_own_reports_its_info_unavailable_and_a_late_probe_nothing() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let (s, reported) = session_reporting_into(SessionInfoState::Pending);
         let emit = s.session_info_emitter.clone().expect("emitter");
 

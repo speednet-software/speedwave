@@ -15,29 +15,6 @@ pub struct SetupState {
 }
 
 impl SetupState {
-    #[cfg(test)]
-    pub fn current_step(&self) -> u8 {
-        if !self.runtime_ready {
-            return 0;
-        }
-        if !self.vm_ready {
-            return 1;
-        }
-        if !self.images_built {
-            return 2;
-        }
-        if self.project_created.is_none() {
-            return 3;
-        }
-        if !self.containers_started {
-            return 4;
-        }
-        if !self.cli_linked {
-            return 5;
-        }
-        6
-    }
-
     fn state_path() -> anyhow::Result<PathBuf> {
         Ok(consts::data_dir().join("setup_state.json"))
     }
@@ -117,9 +94,6 @@ pub fn check_runtime() -> anyhow::Result<RuntimeStatus> {
 fn limactl_command() -> std::process::Command {
     speedwave_runtime::binary::command("limactl")
 }
-
-#[cfg(test)]
-use runtime::decode_wsl_output;
 
 pub fn init_vm() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
@@ -1027,6 +1001,31 @@ mod tests {
     use speedwave_runtime::config::{
         ClaudeOverrides, LlmConfig, ProjectUserEntry, SpeedwaveUserConfig,
     };
+    use speedwave_runtime::runtime::decode_wsl_output;
+
+    impl SetupState {
+        fn current_step(&self) -> u8 {
+            if !self.runtime_ready {
+                return 0;
+            }
+            if !self.vm_ready {
+                return 1;
+            }
+            if !self.images_built {
+                return 2;
+            }
+            if self.project_created.is_none() {
+                return 3;
+            }
+            if !self.containers_started {
+                return 4;
+            }
+            if !self.cli_linked {
+                return 5;
+            }
+            6
+        }
+    }
 
     #[test]
     fn auth_status_argv_runs_the_claude_binary_offline_with_nonessential_traffic_off() {

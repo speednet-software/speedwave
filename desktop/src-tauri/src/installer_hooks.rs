@@ -585,7 +585,6 @@ mod tests {
         );
     }
 
-    #[cfg(test)]
     fn win32_argv(cmd: &str) -> Vec<String> {
         let mut args = Vec::new();
         let mut cur = String::new();

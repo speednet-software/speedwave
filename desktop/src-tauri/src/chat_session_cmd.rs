@@ -1270,7 +1270,8 @@ mod tests {
     #[test]
     fn context_usage_reaches_the_ui_with_only_the_rows_claude_code_marks_used() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture is valid JSON");
+            serde_json::from_str(control_channel::test_support::FIXTURE)
+                .expect("fixture is valid JSON");
         let captured = &fixture["run_A"]["get_context_usage/claude-opus-5"];
         let (_, entry) = registry_with("acme");
         let control = {

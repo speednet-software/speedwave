@@ -2,8 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::http_util::read_body_limited;
-#[cfg(test)]
-use crate::http_util::MAX_RESPONSE_BODY_BYTES;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RedmineUser {
@@ -388,6 +386,7 @@ async fn fetch_enum_endpoint<T: serde::de::DeserializeOwned>(
 #[expect(clippy::unwrap_used, reason = "test assertions use unwrap")]
 mod tests {
     use super::*;
+    use crate::http_util::MAX_RESPONSE_BODY_BYTES;
 
     #[test]
     fn validate_url_allows_https_redmine() {

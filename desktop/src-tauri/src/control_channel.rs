@@ -190,11 +190,6 @@ impl ControlChannel {
         waiters.by_id.clear();
     }
 
-    #[cfg(test)]
-    pub(crate) fn pending_ids(&self) -> Vec<String> {
-        self.lock_waiters().by_id.keys().cloned().collect()
-    }
-
     fn register(&self, subtype: &'static str) -> Result<PendingControl, ControlError> {
         let request_id = next_request_id(subtype);
         let (tx, rx) = mpsc::channel();
@@ -562,12 +557,18 @@ pub(crate) fn parse_context_usage(value: &serde_json::Value) -> Result<ContextUs
 }
 
 #[cfg(test)]
-pub(crate) const FIXTURE: &str =
-    include_str!("../tests/fixtures/cc-2.1.322-control-responses.sanitized.json");
+pub(crate) mod test_support {
+    use super::*;
 
-#[cfg(test)]
-const APPLY_EFFORT_FIXTURE: &str =
-    include_str!("../tests/fixtures/cc-2.1.322-apply-effort.sanitized.json");
+    impl ControlChannel {
+        pub(crate) fn pending_ids(&self) -> Vec<String> {
+            self.lock_waiters().by_id.keys().cloned().collect()
+        }
+    }
+
+    pub(crate) const FIXTURE: &str =
+        include_str!("../tests/fixtures/cc-2.1.322-control-responses.sanitized.json");
+}
 
 #[cfg(test)]
 #[expect(
@@ -576,7 +577,11 @@ const APPLY_EFFORT_FIXTURE: &str =
     reason = "test assertions may unwrap/expect freely"
 )]
 mod tests {
+    use super::test_support::FIXTURE;
     use super::*;
+
+    const APPLY_EFFORT_FIXTURE: &str =
+        include_str!("../tests/fixtures/cc-2.1.322-apply-effort.sanitized.json");
 
     fn fixture() -> &'static serde_json::Value {
         static PARSED: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();

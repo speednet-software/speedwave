@@ -33,13 +33,6 @@ fn compute_ide_state_diff(prev: &IdeScanState, current: &IdeScanState) -> Vec<St
     out
 }
 
-#[cfg(test)]
-pub(super) fn reset_ide_state_for_tests() {
-    *LAST_IDE_STATE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = IdeScanState::default();
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ContainerHealth {
     pub name: String,
@@ -143,13 +136,6 @@ fn is_lock_entry_alive(pid: u32, port: u16) -> bool {
 /// `speedwave_runtime::mcp_os_process::is_mcp_os_alive` (SSOT).
 pub(crate) fn is_mcp_os_alive() -> bool {
     speedwave_runtime::mcp_os_process::is_mcp_os_alive()
-}
-
-/// Testable inner implementation; takes `data_dir` so tests can point
-/// at a temporary directory. Thin wrapper over the runtime SSOT.
-#[cfg(test)]
-pub(crate) fn check_mcp_os_alive_in(data_dir: &std::path::Path) -> bool {
-    speedwave_runtime::mcp_os_process::is_mcp_os_alive_in(data_dir)
 }
 
 pub struct HealthMonitor;
@@ -440,11 +426,22 @@ impl HealthMonitor {
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
     use super::{
-        compute_ide_state_diff, parse_container_entries, reset_ide_state_for_tests,
-        ContainerHealth, DetectedIde, HealthMonitor, HealthReport, IdeBridgeHealth, IdeScanState,
-        McpOsHealth, VmHealth,
+        compute_ide_state_diff, parse_container_entries, ContainerHealth, DetectedIde,
+        HealthMonitor, HealthReport, IdeBridgeHealth, IdeScanState, McpOsHealth, VmHealth,
+        LAST_IDE_STATE,
     };
     use std::collections::BTreeSet;
+    use std::sync::PoisonError;
+
+    fn reset_ide_state_for_tests() {
+        *LAST_IDE_STATE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = IdeScanState::default();
+    }
+
+    fn check_mcp_os_alive_in(data_dir: &std::path::Path) -> bool {
+        speedwave_runtime::mcp_os_process::is_mcp_os_alive_in(data_dir)
+    }
 
     fn released_loopback_port() -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1228,7 +1225,7 @@ mod tests {
         write_mcp_os_lock(data_dir, std::process::id(), released_loopback_port());
 
         assert!(
-            !super::check_mcp_os_alive_in(data_dir),
+            !check_mcp_os_alive_in(data_dir),
             "PID alive + port not listening should return false"
         );
     }
@@ -1245,7 +1242,7 @@ mod tests {
         write_mcp_os_lock(data_dir, std::process::id(), port);
 
         assert!(
-            super::check_mcp_os_alive_in(data_dir),
+            check_mcp_os_alive_in(data_dir),
             "PID alive + port listening should return true"
         );
         drop(listener);
@@ -1259,7 +1256,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         write_mcp_os_lock(data_dir, 999_999_999, port);
         assert!(
-            !super::check_mcp_os_alive_in(data_dir),
+            !check_mcp_os_alive_in(data_dir),
             "dead PID in lock.json must report not-alive"
         );
         drop(listener);
@@ -1270,7 +1267,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
         assert!(
-            !super::check_mcp_os_alive_in(data_dir),
+            !check_mcp_os_alive_in(data_dir),
             "missing lock.json should return false"
         );
     }

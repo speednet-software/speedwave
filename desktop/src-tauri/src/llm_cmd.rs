@@ -21,13 +21,6 @@ pub(crate) use usage::{
 /// the UI falls back to free-text input.
 pub(crate) const DISCOVERY_TIMEOUT_SECS: u64 = 5;
 
-/// Builds an HTTP client without auth. Test-only convenience; production
-/// always goes through `build_llm_probe_client_with_auth`.
-#[cfg(test)]
-pub(crate) fn build_llm_probe_client() -> Result<reqwest::Client, String> {
-    build_llm_probe_client_with_auth(None, None)
-}
-
 /// Builds an HTTP client with optional Bearer auth and custom default headers.
 /// Rejects `Authorization` in `custom_headers`.
 pub(crate) fn build_llm_probe_client_with_auth(

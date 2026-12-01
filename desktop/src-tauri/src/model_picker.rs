@@ -340,7 +340,8 @@ pub(crate) fn list_model_picker(
 )]
 mod tests {
     use super::*;
-    use crate::control_channel::{parse_session_info, AccountInfo, FIXTURE};
+    use crate::control_channel::test_support::FIXTURE;
+    use crate::control_channel::{parse_session_info, AccountInfo};
 
     fn fixture_info(run: &str) -> SessionInfo {
         let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture");

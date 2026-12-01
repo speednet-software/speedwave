@@ -325,11 +325,6 @@ impl PiiNerService {
         self.port
     }
 
-    #[cfg(test)]
-    fn state(&self) -> Arc<ServiceState> {
-        Arc::clone(&self.state)
-    }
-
     /// Stops serving, tears the relay down and removes the lock; idempotent.
     pub(crate) fn stop(&mut self) -> anyhow::Result<()> {
         if let Some(tx) = self.shutdown_tx.take() {
@@ -469,6 +464,12 @@ mod tests {
     use http_body_util::BodyExt;
     use speedwave_pii_ner::Label;
     use tower::ServiceExt;
+
+    impl PiiNerService {
+        fn state(&self) -> Arc<ServiceState> {
+            Arc::clone(&self.state)
+        }
+    }
 
     struct FakeDetector;
 
