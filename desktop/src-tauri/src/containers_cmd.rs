@@ -198,14 +198,12 @@ fn clear_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
     }
 }
 
-const STALE_ATOMIC_WRITE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
-
 pub(crate) fn crashed_teardown_intents() -> Vec<String> {
     crashed_teardown_intents_in(speedwave_runtime::api::consts::data_dir())
 }
 
 fn crashed_teardown_intents_in(data_dir: &std::path::Path) -> Vec<String> {
-    speedwave_fs::sweep_stale_atomic_write_temp_files(data_dir, STALE_ATOMIC_WRITE_TEMP_AGE);
+    speedwave_fs::sweep_stale_atomic_write_temp_files(data_dir);
     let path = teardown_intents_path_in(data_dir);
     std::fs::read_to_string(&path)
         .map(|c| c.lines().map(str::to_string).collect())
@@ -5077,7 +5075,7 @@ mod tests {
         let stray = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(Result::ok)
-            .any(|e| e.file_name().to_string_lossy().starts_with("write-"));
+            .any(|e| speedwave_fs::is_atomic_write_temp_name(&e.file_name().to_string_lossy()));
         assert!(!stray, "no tempfile should remain after atomic rename");
         clear_teardown_intent_in(&data_dir, &project);
     }

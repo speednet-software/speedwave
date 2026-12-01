@@ -1,19 +1,13 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use rand::TryRng;
 use speedwave_crypto::Key;
 use zeroize::Zeroizing;
 
 use super::error::{io_failure, operation_failure, SecretStoreError};
-use super::layout::is_number;
-use super::STALE_TEMP_AGE;
 
 const KEY_LEN: usize = 32;
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Where the install key lives.
 pub(super) trait KeySource: Send + Sync {
@@ -45,7 +39,9 @@ impl KeySource for FileKeySource {
         };
         let text = std::str::from_utf8(&content).map_err(|_| SecretStoreError::KeyUnreadable)?;
         let key = Key::from_hex(text).map_err(|_| SecretStoreError::KeyUnreadable)?;
-        self.remove_stale_temp_keys(STALE_TEMP_AGE);
+        if let Some(parent) = self.path.parent() {
+            speedwave_fs::sweep_stale_atomic_write_temp_files(parent);
+        }
         Ok(Some(key))
     }
 
@@ -59,7 +55,7 @@ impl KeySource for FileKeySource {
             .try_fill_bytes(&mut *bytes)
             .map_err(|_| operation_failure("read OS entropy"))?;
 
-        let temp = self.temp_path();
+        let temp = speedwave_fs::atomic_write_temp_path(&self.path);
         let published =
             write_temp_key(&temp, &bytes).map(|()| std::fs::hard_link(&temp, &self.path));
         let _ = std::fs::remove_file(&temp);
@@ -74,51 +70,6 @@ impl KeySource for FileKeySource {
                 self.load()?.ok_or(SecretStoreError::KeyUnreadable)
             }
             Err(e) => Err(io_failure("publish key file", &e)),
-        }
-    }
-}
-
-impl FileKeySource {
-    fn temp_path(&self) -> PathBuf {
-        let file_name = self
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        self.path.with_file_name(format!(
-            ".{file_name}.tmp.{}.{sequence}",
-            std::process::id()
-        ))
-    }
-
-    fn remove_stale_temp_keys(&self, min_age: Duration) {
-        let (Some(parent), Some(file_name)) = (
-            self.path.parent(),
-            self.path.file_name().and_then(|name| name.to_str()),
-        ) else {
-            return;
-        };
-        let Ok(entries) = std::fs::read_dir(parent) else {
-            return;
-        };
-        let now = std::time::SystemTime::now();
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let is_stale = name
-                .to_str()
-                .is_some_and(|name| is_temp_key(name, file_name))
-                && entry.metadata().is_ok_and(|meta| {
-                    meta.is_file()
-                        && meta
-                            .modified()
-                            .ok()
-                            .and_then(|modified| now.duration_since(modified).ok())
-                            .is_some_and(|age| age >= min_age)
-                });
-            if is_stale {
-                let _ = std::fs::remove_file(entry.path());
-            }
         }
     }
 }
@@ -155,20 +106,6 @@ fn write_temp_key(temp: &Path, bytes: &[u8; KEY_LEN]) -> Result<(), SecretStoreE
     speedwave_fs::fsync_file_durable(&file).map_err(|e| io_failure("sync key file", &e))
 }
 
-fn is_temp_key(name: &str, key_file_name: &str) -> bool {
-    let Some(rest) = name
-        .strip_prefix('.')
-        .and_then(|rest| rest.strip_prefix(key_file_name))
-        .and_then(|rest| rest.strip_prefix(".tmp."))
-    else {
-        return false;
-    };
-    match rest.split_once('.') {
-        Some((pid, sequence)) => is_number(pid) && is_number(sequence),
-        None => false,
-    }
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -176,6 +113,7 @@ fn is_temp_key(name: &str, key_file_name: &str) -> bool {
 )]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn source(dir: &Path) -> FileKeySource {
         FileKeySource::new(dir.join("secret-store.key"))
@@ -368,46 +306,30 @@ mod tests {
     }
 
     #[test]
-    fn load_removes_old_temp_keys_and_keeps_fresh_and_unrelated_files() {
+    fn load_removes_old_temp_files_and_keeps_fresh_and_unrelated_files() {
         let tmp = tempfile::tempdir().unwrap();
         let src = source(tmp.path());
         src.create().unwrap();
         let old = tmp.path().join(".secret-store.key.tmp.1.0");
         let fresh = tmp.path().join(".secret-store.key.tmp.2.0");
-        let unrelated = tmp.path().join(".other.key.tmp.1.0");
+        let unrelated = tmp.path().join("other.key");
         for path in [&old, &fresh, &unrelated] {
             std::fs::write(path, "x").unwrap();
         }
         let two_hours_ago = std::time::SystemTime::now() - Duration::from_secs(7200);
-        std::fs::File::options()
-            .write(true)
-            .open(&old)
-            .unwrap()
-            .set_modified(two_hours_ago)
-            .unwrap();
+        for path in [&old, &unrelated] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(two_hours_ago)
+                .unwrap();
+        }
 
         src.load().unwrap().unwrap();
 
         assert!(!old.exists());
         assert!(fresh.exists());
         assert!(unrelated.exists());
-    }
-
-    #[test]
-    fn temp_key_names_are_matched_strictly() {
-        assert!(is_temp_key(
-            ".secret-store.key.tmp.4242.17",
-            "secret-store.key"
-        ));
-        for name in [
-            "secret-store.key",
-            ".secret-store.key.tmp.1",
-            ".secret-store.key.tmp.x.0",
-            ".secret-store.key.tmp.1.",
-            "secret-store.key.tmp.1.0",
-            ".secret-store.key.tmp.1.0.bak",
-        ] {
-            assert!(!is_temp_key(name, "secret-store.key"), "{name:?}");
-        }
     }
 }
