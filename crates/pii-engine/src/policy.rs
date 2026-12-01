@@ -281,7 +281,7 @@ fn compile_keywords(keywords: Vec<KeywordV3>) -> Result<Vec<CompiledKeyword>, Po
 }
 
 /// Whether `id` has the shape of a policy rule id (and so of a token category).
-pub fn is_valid_rule_id(id: &str) -> bool {
+pub(crate) fn is_valid_rule_id(id: &str) -> bool {
     RULE_ID_RE.as_ref().is_ok_and(|re| re.is_match(id))
 }
 

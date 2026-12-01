@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 /// Regex source matching any token span; shared by masking, detokenization, and (later) proxy/hub.
-pub const TOKEN_SPAN_RE: &str = r"\[[A-Z0-9_]+:TOKEN_[A-Za-z0-9_-]+\]";
+pub(crate) const TOKEN_SPAN_RE: &str = r"\[[A-Z0-9_]+:TOKEN_[A-Za-z0-9_-]+\]";
 
 static TOKEN_SPAN_REGEX: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(TOKEN_SPAN_RE));
@@ -460,7 +460,7 @@ pub fn scan_text(
 
 /// [`scan_text`] followed by sealing the external spans that survived the rules, so a value
 /// claimed by a rule or an existing token is never sealed twice.
-pub fn scan_text_with_external(
+pub(crate) fn scan_text_with_external(
     policy: &CompiledPolicy,
     key: &EngineKey,
     text: &str,
