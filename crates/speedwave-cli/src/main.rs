@@ -217,11 +217,6 @@ fn update_cache_path() -> PathBuf {
     consts::data_dir().join("update-check.json")
 }
 
-#[cfg(test)]
-fn update_cache_path_in(data_dir: &std::path::Path) -> PathBuf {
-    data_dir.join("update-check.json")
-}
-
 fn read_update_cache() -> Option<UpdateCheckCache> {
     let path = update_cache_path();
     let data = std::fs::read_to_string(path).ok()?;
@@ -440,6 +435,10 @@ fn emit(to_stderr: bool, args: std::fmt::Arguments<'_>) {
 )]
 mod tests {
     use super::*;
+
+    fn update_cache_path_in(data_dir: &std::path::Path) -> PathBuf {
+        data_dir.join("update-check.json")
+    }
 
     const FIXTURE_PUBKEY: &str = include_str!("../test-fixtures/release-signature/public-key.txt");
     const FIXTURE_OTHER_PUBKEY: &str =
