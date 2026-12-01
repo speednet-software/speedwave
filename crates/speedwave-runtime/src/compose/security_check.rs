@@ -2252,10 +2252,15 @@ impl SecurityCheck {
             ),
             ViolationKind::WrongMode { actual, expected } => (
                 format!("{location} has mode {actual:#05o}, expected {expected:#05o}"),
-                if is_dir {
-                    "Run: chmod to the expected mode on the directory shown above"
-                } else {
-                    "Run: chmod to the expected mode on the file shown above"
+                match (is_dir, *expected) {
+                    (true, speedwave_fs::perms::OWNER_ONLY_DIR_MODE) => {
+                        "Run: chmod 700 on the directory shown above"
+                    }
+                    (false, speedwave_fs::perms::OWNER_ONLY_FILE_MODE) => {
+                        "Run: chmod 600 on the file shown above"
+                    }
+                    (true, _) => "Run: chmod to the expected mode on the directory shown above",
+                    (false, _) => "Run: chmod to the expected mode on the file shown above",
                 },
             ),
         };
