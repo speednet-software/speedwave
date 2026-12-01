@@ -586,6 +586,7 @@ test-ci:
 	  _tests/ci/promotion-gate.bats \
 	  _tests/ci/dependabot-triage.bats \
 	  _tests/ci/install-wasm-bindgen.bats _tests/ci/install-wasm-pack.bats \
+	  _tests/ci/install-shellcheck.bats _tests/ci/install-swiftlint.bats _tests/ci/install-cargo-shear.bats \
 	  _tests/ci/ci-clean-cargo-target.bats \
 	  _tests/ci/sha256.bats _tests/ci/lock-office.bats
 	@echo "✅ CI workflow tests passed"
