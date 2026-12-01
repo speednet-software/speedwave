@@ -1,5 +1,3 @@
-//! Compares the burn port against the reference tflite outputs in `tests/fixtures/`.
-
 #![expect(
     clippy::expect_used,
     reason = "fixture and artifact setup; a failure here must abort the test"

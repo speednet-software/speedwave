@@ -1,5 +1,3 @@
-//! Detection pipeline: tokenize, window, run the classifier, decode BIOES, post-process.
-
 pub(crate) mod bioes;
 pub(crate) mod merge;
 pub(crate) mod snap;
@@ -28,7 +26,6 @@ use snap::snap_to_words;
 use tokenize::{Token, TokenizerWrapper};
 use windows::{encode_window, window_ranges, Window};
 
-/// A ready model on one backend.
 pub(crate) struct Detector<B: Backend> {
     model: BertTokenClassifier<B>,
     tokenizer: TokenizerWrapper,
@@ -40,7 +37,6 @@ pub(crate) struct Detector<B: Backend> {
     description: String,
 }
 
-/// Raw classifier output for one window, before BIOES decoding.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WindowPrediction {
     pub(crate) token_range: Range<usize>,
@@ -77,7 +73,6 @@ where
 }
 
 impl<B: Backend> Detector<B> {
-    /// Loads the artifact directory onto `device`.
     pub(crate) fn load(
         artifact_dir: &Path,
         device: B::Device,
@@ -322,7 +317,6 @@ pub(crate) mod test_support {
         "S-GIVEN_NAME",
     ];
 
-    /// Writes a complete tiny artifact (manifest, weights, tokenizer) into `dir`.
     #[expect(clippy::unwrap_used, reason = "test code")]
     pub(crate) fn write_tiny_artifact(dir: &Path) {
         let cfg = tiny_config(12, TINY_LABELS.len());
