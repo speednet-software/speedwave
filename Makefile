@@ -756,6 +756,10 @@ check-angular-lint: $(ANGULAR_NPM_INSTALL)
 
 check-unused: $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
 	$(NPX) knip --production
+	scripts/install-cargo-shear.sh
+	cargo shear --deny-warnings --locked
+	cargo shear --deny-warnings --locked desktop/src-tauri
+	cargo shear --deny-warnings --locked containers/proxy
 
 check-unused-swift:
 
