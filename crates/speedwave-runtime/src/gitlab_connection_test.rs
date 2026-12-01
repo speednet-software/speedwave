@@ -26,6 +26,8 @@ const SAVED_TOKEN_OVER_HTTP: &str = "Zapisany token nie jest wysyłany po http: 
 const GIT_NEEDS_HTTPS: &str =
     "Transport git wymaga adresu https://. Zmień adres GitLaba na https://.";
 const GIT_SUB_PATH_NOT_PLAIN: &str = "Transport git nie obsłuży podścieżki w adresie GitLaba: może mieć tylko litery, cyfry i znaki . _ ~ - (segment nie zaczyna się od kropki).";
+const ENTRY_OFF_ADDRESS: &str =
+    "Wpis nie pasuje do testowanego adresu GitLaba i nie został sprawdzony.";
 const NO_REPOSITORIES: &str = "Nie udało się przetestować git: brak repozytoriów na liście.";
 const WILDCARD_ENTRY: &str =
     "Nie udało się przetestować: wpis z gwiazdką nie wskazuje konkretnego repozytorium.";
@@ -204,8 +206,19 @@ async fn test_connection(
     let api = api_outcome(&client, &host_url, token.value()).await;
     let (git, repos) = match git_host {
         Ok(host) => {
-            let (entries, _) = enforced_entries(stored_repositories, &host);
-            git_outcome(&client, &host.base_url(), token.value(), &entries).await
+            let (entries, unmatched) = enforced_entries(stored_repositories, &host);
+            let unmatched: Vec<String> = unmatched
+                .into_iter()
+                .map(|index| stored_repositories[index].clone())
+                .collect();
+            git_outcome(
+                &client,
+                &host.base_url(),
+                token.value(),
+                &entries,
+                &unmatched,
+            )
+            .await
         }
         Err(refusal) => (Outcome::failed(git_refusal_message(refusal)), Vec::new()),
     };
@@ -289,17 +302,22 @@ async fn git_outcome(
     base_url: &str,
     token: &str,
     entries: &[String],
+    unmatched: &[String],
 ) -> (Outcome, Vec<RepoOutcome>) {
-    if entries.is_empty() {
+    if entries.is_empty() && unmatched.is_empty() {
         return (Outcome::failed(NO_REPOSITORIES), Vec::new());
     }
-    let mut repos = Vec::with_capacity(entries.len());
+    let mut repos = Vec::with_capacity(entries.len() + unmatched.len());
     for entry in entries {
         repos.push(RepoOutcome {
             entry: entry.clone(),
             outcome: repo_outcome(client, base_url, token, entry).await,
         });
     }
+    repos.extend(unmatched.iter().map(|entry| RepoOutcome {
+        entry: entry.clone(),
+        outcome: Outcome::failed(ENTRY_OFF_ADDRESS),
+    }));
     (Outcome::ok(), repos)
 }
 
@@ -776,6 +794,7 @@ mod tests {
             &format!("{}/gitlab", server.url()),
             TOKEN,
             &entries(&["grupa/repo"]),
+            &[],
         )
         .await;
 
@@ -804,6 +823,7 @@ mod tests {
             &server.url(),
             TOKEN,
             &entries(&["grupa/a", "grupa/b"]),
+            &[],
         )
         .await;
 
@@ -848,6 +868,7 @@ mod tests {
             &server.url(),
             TOKEN,
             &entries(&["grupa/zamkniete", "grupa/brak"]),
+            &[],
         )
         .await;
 
@@ -882,6 +903,7 @@ mod tests {
             &server.url(),
             TOKEN,
             &entries(&["grupa/stare", "grupa/awaria"]),
+            &[],
         )
         .await;
 
@@ -908,6 +930,7 @@ mod tests {
             &format!("http://127.0.0.1:{port}"),
             TOKEN,
             &entries(&["grupa/repo"]),
+            &[],
         )
         .await;
 
@@ -925,6 +948,7 @@ mod tests {
             "http://127.0.0.1:9",
             TOKEN,
             &entries(&["grupa/*"]),
+            &[],
         )
         .await;
 
@@ -941,8 +965,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stored_entry_that_does_not_match_the_address_is_listed_as_failed() {
+        let (git, repos) = git_outcome(
+            &client(),
+            "http://127.0.0.1:9",
+            TOKEN,
+            &[],
+            &entries(&["https://other.example.com/grupa/repo"]),
+        )
+        .await;
+
+        assert_eq!(git, Outcome::ok());
+        assert_eq!(
+            repos,
+            vec![RepoOutcome {
+                entry: "https://other.example.com/grupa/repo".to_string(),
+                outcome: Outcome::failed(
+                    "Wpis nie pasuje do testowanego adresu GitLaba i nie został sprawdzony."
+                )
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_test_lists_stored_entries_of_another_host_after_the_tested_ones() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let other = "https://other.example.com/grupa/stare";
+
+        let result = run(
+            &format!("https://127.0.0.1:{port}"),
+            typed(),
+            &entries(&[other, "grupa/repo"]),
+        )
+        .await;
+
+        assert_eq!(result.git, Outcome::ok());
+        let listed: Vec<&str> = result.repos.iter().map(|r| r.entry.as_str()).collect();
+        assert_eq!(listed, ["grupa/repo", other]);
+        assert!(result.repos[0]
+            .outcome
+            .error
+            .as_ref()
+            .unwrap()
+            .starts_with("Nie udało się połączyć"));
+        assert_eq!(
+            result.repos[1].outcome,
+            Outcome::failed(
+                "Wpis nie pasuje do testowanego adresu GitLaba i nie został sprawdzony."
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn an_empty_repository_list_is_a_git_error() {
-        let (git, repos) = git_outcome(&client(), "http://127.0.0.1:9", TOKEN, &[]).await;
+        let (git, repos) = git_outcome(&client(), "http://127.0.0.1:9", TOKEN, &[], &[]).await;
 
         assert_eq!(
             git,
