@@ -69,6 +69,8 @@
     "desktop/src/src/app/services/image-preprocessor.service.ts": ["exports"],
     "desktop/src/src/app/services/project-state.service.ts": ["exports", "types"],
     "desktop/src/src/app/services/recording-playback.service.ts": ["exports"],
+    // dług: generated command functions that no Angular code calls yet; SPEED-1092 migrates the calls and removes this entry
+    "desktop/src/src/app/services/tauri-commands.generated.ts": ["exports"],
     "desktop/src/src/app/services/theme.service.ts": ["exports"],
     "desktop/src/src/app/services/transcription.service.ts": ["exports"],
     "desktop/src/src/app/settings/llm-usage/llm-usage.component.ts": ["exports"],

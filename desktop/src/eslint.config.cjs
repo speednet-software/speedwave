@@ -6,7 +6,7 @@ const jsdoc = require("eslint-plugin-jsdoc");
 const eslintPluginPrettierRecommended = require("eslint-plugin-prettier/recommended");
 
 module.exports = tseslint.config(
-  { ignores: ["dist/", "node_modules/", ".angular/"] },
+  { ignores: ["dist/", "node_modules/", ".angular/", "src/app/services/tauri-commands.generated.ts"] },
 
   {
     files: ["**/*.ts"],
