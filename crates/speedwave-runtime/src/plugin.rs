@@ -8,8 +8,8 @@ use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub use speedwave_fs::names::is_valid_slug;
-use speedwave_fs::names::validate_slug;
+pub use speedwave_fs::is_valid_slug;
+use speedwave_fs::validate_slug;
 
 /// RAII guard that removes a temporary directory on drop.
 struct TmpDirGuard(PathBuf);
@@ -611,10 +611,10 @@ pub fn write_settings_file_in(
     settings: &serde_json::Value,
 ) -> anyhow::Result<()> {
     let dir = token_dir_in(data_dir, project, service_id);
-    speedwave_fs::perms::ensure_owner_only_dir(&dir)?;
+    speedwave_fs::ensure_owner_only_dir(&dir)?;
     let path = dir.join(consts::PLUGIN_SETTINGS_FILE);
     let body = serde_json::to_string_pretty(settings)? + "\n";
-    speedwave_fs::perms::write_restricted_file(&path, &body)?;
+    speedwave_fs::write_restricted_file(&path, &body)?;
     Ok(())
 }
 
@@ -685,10 +685,10 @@ pub fn write_plugin_credentials_in(
     if !plain.is_empty() {
         let token_dir = token_dir_in(data_dir, project, service_id);
         for dir in token_dir.ancestors().take(3) {
-            speedwave_fs::perms::ensure_owner_only_dir(dir)?;
+            speedwave_fs::ensure_owner_only_dir(dir)?;
         }
         for (key, value) in plain {
-            speedwave_fs::perms::write_restricted_file(&token_dir.join(key), value)?;
+            speedwave_fs::write_restricted_file(&token_dir.join(key), value)?;
         }
     }
     if !seed.is_empty() {
@@ -822,7 +822,7 @@ fn read_plain_seed(
     slug: &str,
 ) -> anyhow::Result<HashMap<String, String>> {
     let path = oauth_seed_file_in(data_dir, project, slug);
-    match speedwave_fs::perms::read_regular_file_no_follow(&path) {
+    match speedwave_fs::read_regular_file_no_follow(&path) {
         Ok(Some(text)) => serde_json::from_str(&text)
             .map_err(|_| anyhow::anyhow!("the OAuth seed of plugin '{slug}' is corrupt")),
         Ok(None) => Ok(HashMap::new()),
@@ -840,9 +840,9 @@ fn write_oauth_seed_in(
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("the OAuth seed has no parent directory"))?;
-    speedwave_fs::perms::ensure_owner_only_dir(parent)?;
+    speedwave_fs::ensure_owner_only_dir(parent)?;
     let body = serde_json::to_string_pretty(seed)? + "\n";
-    speedwave_fs::perms::write_restricted_file(&path, &body)
+    speedwave_fs::write_restricted_file(&path, &body)
 }
 
 /// Derives WORKER_{SID}_URL from a service_id. E.g. "example-plugin" → "WORKER_EXAMPLE_PLUGIN_URL"

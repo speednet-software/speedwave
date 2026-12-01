@@ -66,7 +66,7 @@ impl KeySource for FileKeySource {
         match published? {
             Ok(()) => {
                 if let Some(parent) = parent {
-                    speedwave_fs::perms::fsync_parent_dir(parent);
+                    speedwave_fs::fsync_parent_dir(parent);
                 }
                 Ok(Key::from_bytes(*bytes))
             }
@@ -146,14 +146,13 @@ fn write_temp_key(temp: &Path, bytes: &[u8; KEY_LEN]) -> Result<(), SecretStoreE
     let mut file = options
         .open(temp)
         .map_err(|e| io_failure("create key file", &e))?;
-    speedwave_fs::perms::set_owner_only(temp)
-        .map_err(|_| operation_failure("restrict key file"))?;
+    speedwave_fs::set_owner_only(temp).map_err(|_| operation_failure("restrict key file"))?;
     let hex = Zeroizing::new(speedwave_crypto::hex_encode(bytes));
     file.write_all(hex.as_bytes())
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all())
         .map_err(|e| io_failure("write key file", &e))?;
-    speedwave_fs::perms::fsync_file_durable(&file).map_err(|e| io_failure("sync key file", &e))
+    speedwave_fs::fsync_file_durable(&file).map_err(|e| io_failure("sync key file", &e))
 }
 
 fn is_temp_key(name: &str, key_file_name: &str) -> bool {

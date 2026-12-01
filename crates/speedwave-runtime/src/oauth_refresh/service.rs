@@ -10,7 +10,7 @@ use chrono::Utc;
 use super::provider::{ErrorCode, RefreshRequest, RefreshResponse};
 use super::store::{self, Paths};
 use super::{audit, schedule, RefreshOutcome};
-use speedwave_fs::perms;
+use speedwave_fs::with_file_lock_in;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) enum Hold {
@@ -142,7 +142,7 @@ where
         Ok(secrets) => secrets.lock_path(),
         Err(code) => return failed(&paths, project, service, code),
     };
-    match perms::with_file_lock_in(&lock, || Ok(refresh_locked(&paths, project, service, call))) {
+    match with_file_lock_in(&lock, || Ok(refresh_locked(&paths, project, service, call))) {
         Ok(outcome) => outcome,
         Err(_) => {
             log::warn!("could not take the token refresh lock for service {service}");

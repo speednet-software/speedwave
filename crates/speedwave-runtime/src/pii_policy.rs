@@ -1065,9 +1065,9 @@ pub fn write_policy_config_in(
     policy: &ResolvedPiiPolicy,
 ) -> anyhow::Result<()> {
     let dir = policy_config_dir_in(data_dir, project);
-    speedwave_fs::perms::ensure_owner_only_dir(&dir)?;
+    speedwave_fs::ensure_owner_only_dir(&dir)?;
     let content = serde_json::to_string_pretty(policy)?;
-    speedwave_fs::perms::write_restricted_file_atomic_if_changed(
+    speedwave_fs::write_restricted_file_atomic_if_changed(
         &policy_config_path_in(data_dir, project),
         &content,
     )?;

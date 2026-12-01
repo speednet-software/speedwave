@@ -279,7 +279,7 @@ impl TranscriptStore {
             remove_failed_import(&staging);
             return Err(e);
         }
-        speedwave_fs::perms::fsync_parent_dir(&self.root);
+        speedwave_fs::fsync_parent_dir(&self.root);
         self.register(session.clone());
         Ok(session)
     }
@@ -1069,7 +1069,7 @@ fn remove_failed_import(dir: &Path) {
 }
 
 fn restrict_dir_perms(dir: &Path) {
-    if let Err(e) = speedwave_fs::perms::set_owner_only_dir(dir) {
+    if let Err(e) = speedwave_fs::set_owner_only_dir(dir) {
         log::warn!("failed to restrict permissions on {}: {e}", dir.display());
     }
 }

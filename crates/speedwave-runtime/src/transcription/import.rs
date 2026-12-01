@@ -245,7 +245,7 @@ impl MonoWavWriter {
     fn finalize(self) -> Result<u32, ImportError> {
         let frames = self.inner.len();
         self.inner.finalize().map_err(write_error)?;
-        speedwave_fs::perms::fsync_file_durable(&self.fsync_handle).map_err(write_error)?;
+        speedwave_fs::fsync_file_durable(&self.fsync_handle).map_err(write_error)?;
         Ok(frames)
     }
 }

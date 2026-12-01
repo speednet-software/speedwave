@@ -144,7 +144,7 @@ impl SecretStore {
             format::seal_line(key, name, value)?
         };
         let dir = self.prepare_project_dir(name.project())?;
-        speedwave_fs::perms::write_restricted_file_atomic(&dir.join(name.file_name()), &line)
+        speedwave_fs::write_restricted_file_atomic(&dir.join(name.file_name()), &line)
             .map_err(|_| operation_failure("write secret"))
     }
 
@@ -159,7 +159,7 @@ impl SecretStore {
 
     /// Removes every secret and lock file of one service in a project.
     pub fn delete_service(&self, project: &str, service: &str) -> Result<(), SecretStoreError> {
-        if speedwave_fs::names::validate_project_name(project).is_err() {
+        if speedwave_fs::validate_project_name(project).is_err() {
             return Ok(());
         }
         let dir = self.secrets_dir.join(project);
@@ -207,7 +207,7 @@ impl SecretStore {
     /// Reads every secret of a project; a bad file lands in `unreadable` and never fails the call.
     pub fn read_project(&self, project: &str) -> Result<ProjectSecrets, SecretStoreError> {
         let mut secrets = ProjectSecrets::default();
-        if speedwave_fs::names::validate_project_name(project).is_err() {
+        if speedwave_fs::validate_project_name(project).is_err() {
             return Ok(secrets);
         }
         for file_name in self.enc_file_names(project)? {
@@ -278,9 +278,9 @@ impl SecretStore {
 
     fn prepare_project_dir(&self, project: &str) -> Result<PathBuf, SecretStoreError> {
         let dir = self.secrets_dir.join(project);
-        speedwave_fs::perms::ensure_owner_only_dir(&self.secrets_dir)
+        speedwave_fs::ensure_owner_only_dir(&self.secrets_dir)
             .map_err(|_| operation_failure("prepare secrets directory"))?;
-        speedwave_fs::perms::ensure_owner_only_dir(&dir)
+        speedwave_fs::ensure_owner_only_dir(&dir)
             .map_err(|_| operation_failure("prepare project directory"))?;
         Ok(dir)
     }
@@ -918,7 +918,7 @@ mod tests {
                 .join("slack.token.enc.lock")
         );
         assert!(lock.parent().unwrap().is_dir());
-        speedwave_fs::perms::with_file_lock_in(&lock, || Ok(())).unwrap();
+        speedwave_fs::with_file_lock_in(&lock, || Ok(())).unwrap();
         store.write(&secret, "v").unwrap();
         store.clean_layout().unwrap();
         assert!(lock.is_file());

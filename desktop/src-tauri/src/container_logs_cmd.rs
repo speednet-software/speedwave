@@ -4,7 +4,7 @@ use crate::types::check_project;
 /// Read a log file, take the last `tail` lines, and sanitize secrets.
 /// Returns an empty string if the file does not exist.
 fn read_tail_sanitized(path: &std::path::Path, tail: usize) -> Result<String, String> {
-    let content = match speedwave_fs::perms::read_regular_file_no_follow(path)? {
+    let content = match speedwave_fs::read_regular_file_no_follow(path)? {
         Some(c) => c,
         None => return Ok(String::new()),
     };

@@ -123,7 +123,7 @@ pub(crate) fn build_diagnostics_zip(
     ];
     for (maybe_path, key) in single_files {
         if let Some(path) = maybe_path {
-            match speedwave_fs::perms::read_regular_file_no_follow(path) {
+            match speedwave_fs::read_regular_file_no_follow(path) {
                 Ok(Some(content)) => {
                     let content = within_window(key, &content, since)?;
                     write_sanitized_entry(&mut zip, options, zip_entry(key), &content)?;

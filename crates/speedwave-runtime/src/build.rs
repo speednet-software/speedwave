@@ -568,7 +568,7 @@ pub fn write_resources_marker(resources_dir: &std::path::Path) -> anyhow::Result
     let marker_dir = crate::consts::data_dir();
     let marker = marker_dir.join(crate::consts::RESOURCES_MARKER);
     std::fs::create_dir_all(marker_dir)?;
-    speedwave_fs::perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
+    speedwave_fs::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
 }
 
 /// Containerd overlayfs snapshotter corruption that survived a prune attempt. Produced by
@@ -1274,7 +1274,7 @@ mod tests {
         let marker_dir = home.join(crate::consts::DATA_DIR);
         let marker = marker_dir.join(crate::consts::RESOURCES_MARKER);
         std::fs::create_dir_all(&marker_dir)?;
-        speedwave_fs::perms::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
+        speedwave_fs::write_shared_file_atomic(&marker, &resources_dir.to_string_lossy())
     }
 
     /// All built-in images as a slice — the pre-lazy-build "build everything" set.

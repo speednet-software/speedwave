@@ -127,7 +127,7 @@ fn save_update_settings_inner(settings: &UpdateSettings) -> Result<(), String> {
     let mut clamped = settings.clone();
     clamped.normalize();
     let json = serde_json::to_string_pretty(&clamped).map_err(|e| e.to_string())?;
-    speedwave_fs::perms::write_shared_file_atomic(&path, &json).map_err(|e| e.to_string())
+    speedwave_fs::write_shared_file_atomic(&path, &json).map_err(|e| e.to_string())
 }
 
 /// Returns `true` if the release body contains `[CRITICAL]` or `[SECURITY]` (case-insensitive).

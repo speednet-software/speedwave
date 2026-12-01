@@ -278,7 +278,7 @@ pub fn render_compose_in(
 
     let ide_lock_dir = data_dir.join("ide-bridge");
     std::fs::create_dir_all(&ide_lock_dir)?;
-    speedwave_fs::perms::set_owner_only_dir(&ide_lock_dir).map_err(|e| {
+    speedwave_fs::set_owner_only_dir(&ide_lock_dir).map_err(|e| {
         anyhow::anyhow!(
             "failed to set owner-only perms on {}: {e}",
             ide_lock_dir.display()
@@ -292,7 +292,7 @@ pub fn render_compose_in(
     } = proxy::project_proxy_config_in(data_dir, project_name, resolved_config, integrations)?;
     let proxy_usage_dir = data_dir.join("usage").join(project_name).join("proxy");
     std::fs::create_dir_all(&proxy_usage_dir)?;
-    speedwave_fs::perms::set_owner_only_dir(&proxy_usage_dir).map_err(|e| {
+    speedwave_fs::set_owner_only_dir(&proxy_usage_dir).map_err(|e| {
         anyhow::anyhow!(
             "failed to set owner-only perms on {}: {e}",
             proxy_usage_dir.display()
@@ -317,7 +317,7 @@ pub fn render_compose_in(
     );
 
     let audit_dir = crate::audit::audit_dir_in(data_dir, project_name);
-    speedwave_fs::perms::ensure_owner_only_dir(&audit_dir)?;
+    speedwave_fs::ensure_owner_only_dir(&audit_dir)?;
     yaml = yaml.replace("${AUDIT_DIR}", &to_engine_path(&audit_dir)?);
 
     yaml = yaml.replace("${HOST_GATEWAY}", &host_gateway_ip()?);
@@ -445,7 +445,7 @@ fn create_missing_levels_owner_only(data_dir: &Path, rel: &str) -> anyhow::Resul
     for seg in rel.split('/') {
         level.push(seg);
         if !level.exists() {
-            speedwave_fs::perms::ensure_owner_only_dir(&level)?;
+            speedwave_fs::ensure_owner_only_dir(&level)?;
         }
     }
     Ok(())
@@ -562,7 +562,7 @@ pub fn save_compose_in(data_dir: &Path, project: &str, yaml: &str) -> anyhow::Re
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating compose dir {}", parent.display()))?;
     }
-    speedwave_fs::perms::write_restricted_file_atomic(&path, yaml)
+    speedwave_fs::write_restricted_file_atomic(&path, yaml)
         .with_context(|| format!("writing {}", path.display()))?;
 
     let on_disk = read_back_compose(&path).map_err(|e| {
@@ -828,13 +828,13 @@ fn apply_oauth_compat_in(
 
     let oauth_root = data_dir.join(consts::OAUTH_SUBDIR);
     let state_dir = oauth_root.join(project);
-    speedwave_fs::perms::ensure_owner_only_dir(&oauth_root)?;
-    speedwave_fs::perms::ensure_owner_only_dir(&state_dir)?;
+    speedwave_fs::ensure_owner_only_dir(&oauth_root)?;
+    speedwave_fs::ensure_owner_only_dir(&state_dir)?;
     let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
     for service_id in service_ids {
         let compose_service = plugin::derive_compose_name(service_id);
         let bearer_file = state_dir.join(format!("bearer-{service_id}"));
-        speedwave_fs::perms::write_restricted_file(&bearer_file, consts::OAUTH_COMPAT_BEARER)?;
+        speedwave_fs::write_restricted_file(&bearer_file, consts::OAUTH_COMPAT_BEARER)?;
         inject_env_into(
             &mut doc,
             &compose_service,
@@ -12088,7 +12088,7 @@ services:
         let name =
             speedwave_secret_store::SecretName::integration("testproj", "slack", "access_token")
                 .unwrap();
-        speedwave_fs::perms::with_file_lock_in(&store.lock_path(&name), || Ok(())).unwrap();
+        speedwave_fs::with_file_lock_in(&store.lock_path(&name), || Ok(())).unwrap();
 
         let violations = SecurityCheck::check_file_security(data_dir, "testproj");
         assert!(

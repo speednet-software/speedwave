@@ -1,5 +1,15 @@
 //! File-system primitives shared by Speedwave crates: owner-only permissions and atomic writes,
 //! and the rules for names that become path segments.
 
-pub mod names;
-pub mod perms;
+mod names;
+mod perms;
+
+pub use names::{is_valid_slug, validate_project_name, validate_slug};
+#[cfg(any(test, feature = "test-support"))]
+pub use perms::make_unreadable_for_test;
+pub use perms::{
+    ensure_owner_only_dir, fsync_file_durable, fsync_parent_dir, read_regular_file_no_follow,
+    set_owner_only, set_owner_only_dir, sweep_stale_atomic_write_temp_files, with_file_lock_in,
+    write_restricted_file, write_restricted_file_atomic, write_restricted_file_atomic_if_changed,
+    write_shared_file_atomic, ATOMIC_WRITE_TEMP_PREFIX,
+};

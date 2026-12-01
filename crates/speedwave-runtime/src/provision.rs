@@ -568,7 +568,7 @@ pub fn ensure_wslconfig_vpn_compat() -> anyhow::Result<()> {
     let existing = read_existing_wslconfig(std::fs::read_to_string(&path), &path)?;
     let updated = merge_wslconfig_vpn_keys(&existing);
     if updated != existing {
-        speedwave_fs::perms::write_shared_file_atomic(&path, &updated)?;
+        speedwave_fs::write_shared_file_atomic(&path, &updated)?;
         log::info!("wrote VPN-compatible [wsl2] keys to {}", path.display());
         log::warn!(
             ".wslconfig changed — run `wsl --shutdown` from PowerShell to \

@@ -353,7 +353,7 @@ pub(crate) fn save_credential_file(
     }
     std::fs::create_dir_all(svc_dir).map_err(|e| e.to_string())?;
     let path = svc_dir.join(file_name);
-    speedwave_fs::perms::write_restricted_file(&path, value).map_err(|e| e.to_string())?;
+    speedwave_fs::write_restricted_file(&path, value).map_err(|e| e.to_string())?;
     Ok(())
 }
 

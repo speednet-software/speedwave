@@ -19,7 +19,9 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use speedwave_fs::perms;
+use speedwave_fs::{
+    ensure_owner_only_dir, set_owner_only, set_owner_only_dir, write_restricted_file,
+};
 use speedwave_runtime::consts;
 
 /// How clients authenticate the WebSocket upgrade request.
@@ -756,10 +758,10 @@ pub(crate) fn load_or_create_persistent_token(path: Option<&Path>) -> anyhow::Re
     }
     let token = uuid::Uuid::new_v4().to_string();
     if let Some(parent) = p.parent() {
-        perms::ensure_owner_only_dir(parent)
+        ensure_owner_only_dir(parent)
             .with_context(|| format!("ensure 0700 on {}", parent.display()))?;
     }
-    perms::write_restricted_file(p, &token)
+    write_restricted_file(p, &token)
         .with_context(|| format!("write persistent token to {}", p.display()))?;
     Ok(token)
 }
@@ -1348,7 +1350,7 @@ pub(crate) fn write_lock_file_atomic(
     let mut tmp = tempfile::NamedTempFile::with_prefix_in(".lock-", dir)
         .context("creating temp lock file")?;
 
-    perms::set_owner_only(tmp.path())
+    set_owner_only(tmp.path())
         .map_err(|e| anyhow::anyhow!("set_owner_only on temp lock file: {e}"))?;
 
     tmp.as_file_mut()
@@ -1362,8 +1364,7 @@ pub(crate) fn write_lock_file_atomic(
 
 pub(crate) fn ensure_lock_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {dir:?}"))?;
-    perms::set_owner_only_dir(dir)
-        .map_err(|e| anyhow::anyhow!("set_owner_only_dir on {dir:?}: {e}"))?;
+    set_owner_only_dir(dir).map_err(|e| anyhow::anyhow!("set_owner_only_dir on {dir:?}: {e}"))?;
     Ok(())
 }
 

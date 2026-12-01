@@ -2153,7 +2153,7 @@ pub fn save_user_config_to(config: &SpeedwaveUserConfig, path: &Path) -> anyhow:
         std::fs::create_dir_all(parent)?;
     }
     let content = serde_json::to_string_pretty(config)?;
-    speedwave_fs::perms::write_restricted_file_atomic(path, &content)
+    speedwave_fs::write_restricted_file_atomic(path, &content)
 }
 
 /// Runs `f` holding an exclusive lock on `<data_dir>/config.lock` (serialises
@@ -2162,7 +2162,7 @@ pub fn with_config_lock_in<F, T>(data_dir: &std::path::Path, f: F) -> anyhow::Re
 where
     F: FnOnce() -> anyhow::Result<T>,
 {
-    speedwave_fs::perms::with_file_lock_in(&data_dir.join("config.lock"), f)
+    speedwave_fs::with_file_lock_in(&data_dir.join("config.lock"), f)
 }
 
 /// Runs `f` holding an exclusive lock on `~/.speedwave/config.lock`.

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use serde_json::{Map, Value};
-use speedwave_fs::perms::write_restricted_file_atomic;
+use speedwave_fs::write_restricted_file_atomic;
 use speedwave_runtime::consts;
 use speedwave_runtime::plugin::PluginManifest;
 use speedwave_secret_store::SecretName;

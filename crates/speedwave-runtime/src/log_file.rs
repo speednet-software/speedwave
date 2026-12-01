@@ -184,7 +184,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("audit.log");
         std::fs::write(&p, "x").unwrap();
-        speedwave_fs::perms::make_unreadable_for_test(&p);
+        speedwave_fs::make_unreadable_for_test(&p);
         let mut f = open_log_file(&p);
         assert!(
             f.is_none(),

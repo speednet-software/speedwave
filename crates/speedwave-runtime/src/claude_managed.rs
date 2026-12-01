@@ -28,10 +28,7 @@ pub fn write_managed_settings(
     let env = crate::telemetry_env::locked_env_map(telemetry);
     let doc = serde_json::json!({ "env": env });
     let content = serde_json::to_string_pretty(&doc)?;
-    speedwave_fs::perms::write_restricted_file_atomic(
-        &managed_settings_path(data_dir, project),
-        &content,
-    )
+    speedwave_fs::write_restricted_file_atomic(&managed_settings_path(data_dir, project), &content)
 }
 
 /// Creates `dir` and every missing ancestor with owner-only permissions from the
@@ -54,11 +51,11 @@ fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
                 return Err(e.into());
             }
         }
-        speedwave_fs::perms::set_owner_only_dir(p).map_err(|e| {
+        speedwave_fs::set_owner_only_dir(p).map_err(|e| {
             anyhow::anyhow!("failed to restrict permissions on {}: {e}", p.display())
         })?;
     }
-    speedwave_fs::perms::set_owner_only_dir(dir)
+    speedwave_fs::set_owner_only_dir(dir)
         .map_err(|e| anyhow::anyhow!("failed to restrict permissions on {}: {e}", dir.display()))
 }
 

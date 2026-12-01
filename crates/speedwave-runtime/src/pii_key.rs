@@ -16,7 +16,7 @@ pub fn ensure_project_key_in(data_dir: &Path, project: &str) -> anyhow::Result<(
     if has_readable_key(&store, &name)? {
         return Ok(());
     }
-    speedwave_fs::perms::with_file_lock_in(&store.lock_path(&name), || {
+    speedwave_fs::with_file_lock_in(&store.lock_path(&name), || {
         if has_readable_key(&store, &name)? {
             return Ok(());
         }
@@ -134,7 +134,7 @@ mod tests {
         ensure_project_key_in(tmp.path(), "proj").unwrap();
         let stored = store_entry(tmp.path(), "proj");
         let legacy = legacy_key_file(tmp.path(), "proj");
-        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, "f".repeat(64)).unwrap();
 
         ensure_project_key_in(tmp.path(), "proj").unwrap();
@@ -146,7 +146,7 @@ mod tests {
     fn ensure_refuses_to_mint_a_key_while_a_legacy_plaintext_key_awaits_migration() {
         let tmp = tempfile::tempdir().unwrap();
         let legacy = legacy_key_file(tmp.path(), "proj");
-        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         let legacy_content = "ab".repeat(32);
         std::fs::write(&legacy, &legacy_content).unwrap();
 
@@ -279,7 +279,7 @@ mod tests {
         let path = tmp.path().join("secrets/proj/pii.key.enc");
         std::fs::write(&path, "garbage\n").unwrap();
         let legacy = legacy_key_file(tmp.path(), "proj");
-        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, "ab".repeat(32)).unwrap();
 
         let err = ensure_project_key_in(tmp.path(), "proj")

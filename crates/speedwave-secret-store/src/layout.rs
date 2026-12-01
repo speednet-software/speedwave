@@ -174,7 +174,7 @@ fn is_legacy_plaintext_file(name: &str) -> bool {
 
 fn is_live_atomic_write_temp(entry: &DirEntry, name: &str) -> bool {
     is_renamed_write_temp(name)
-        || (name.starts_with(speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX)
+        || (name.starts_with(speedwave_fs::ATOMIC_WRITE_TEMP_PREFIX)
             && !is_older_than(entry, STALE_TEMP_AGE))
 }
 
@@ -549,11 +549,9 @@ mod tests {
     fn remove_unexpected_keeps_the_temp_file_of_a_write_in_progress() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = project_dir(tmp.path());
-        let live = tempfile::NamedTempFile::with_prefix_in(
-            speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX,
-            &dir,
-        )
-        .unwrap();
+        let live =
+            tempfile::NamedTempFile::with_prefix_in(speedwave_fs::ATOMIC_WRITE_TEMP_PREFIX, &dir)
+                .unwrap();
         std::fs::write(dir.join("junk.txt"), "x").unwrap();
 
         let removed = remove_unexpected(&tmp.path().join("secrets")).unwrap();
@@ -567,10 +565,7 @@ mod tests {
     fn remove_unexpected_removes_a_write_temp_file_older_than_an_hour() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = project_dir(tmp.path());
-        let orphan = dir.join(format!(
-            "{}orphan",
-            speedwave_fs::perms::ATOMIC_WRITE_TEMP_PREFIX
-        ));
+        let orphan = dir.join(format!("{}orphan", speedwave_fs::ATOMIC_WRITE_TEMP_PREFIX));
         std::fs::write(&orphan, "x").unwrap();
         let two_hours_ago = SystemTime::now() - Duration::from_secs(7200);
         std::fs::File::options()

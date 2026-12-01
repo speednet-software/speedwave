@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use speedwave_fs::perms;
+use speedwave_fs::{
+    ensure_owner_only_dir, read_regular_file_no_follow, with_file_lock_in, write_shared_file_atomic,
+};
 
 /// The `model` pin of the project's `settings.json`, or `None` when unset or unreadable.
 pub fn get_model_pin(data_dir: &Path, project: &str) -> Option<String> {
@@ -19,7 +21,7 @@ pub fn get_model_picker(data_dir: &Path, project: &str) -> Option<serde_json::Va
 
 fn read_settings_key(data_dir: &Path, project: &str, key: &str) -> Option<serde_json::Value> {
     let path = settings_path(data_dir, project);
-    let contents = perms::read_regular_file_no_follow(&path).ok().flatten()?;
+    let contents = read_regular_file_no_follow(&path).ok().flatten()?;
     let mut value: serde_json::Value = serde_json::from_str(&contents).ok()?;
     value.get_mut(key).map(serde_json::Value::take)
 }
@@ -27,10 +29,8 @@ fn read_settings_key(data_dir: &Path, project: &str, key: &str) -> Option<serde_
 /// Removes the legacy `effortLevel` key and returns its string value, if any.
 pub fn take_legacy_effort_pin(data_dir: &Path, project: &str) -> Result<Option<String>, String> {
     let path = settings_path(data_dir, project);
-    perms::with_file_lock_in(&settings_lock_path(data_dir, project), || {
-        let Some(contents) =
-            perms::read_regular_file_no_follow(&path).map_err(anyhow::Error::msg)?
-        else {
+    with_file_lock_in(&settings_lock_path(data_dir, project), || {
+        let Some(contents) = read_regular_file_no_follow(&path).map_err(anyhow::Error::msg)? else {
             return Ok(None);
         };
         let mut value: serde_json::Value = serde_json::from_str(&contents)
@@ -43,7 +43,7 @@ pub fn take_legacy_effort_pin(data_dir: &Path, project: &str) -> Result<Option<S
         };
         let level = removed.as_str().map(str::to_string);
         let rendered = serde_json::to_string_pretty(&value)?;
-        perms::write_shared_file_atomic(&path, &rendered)?;
+        write_shared_file_atomic(&path, &rendered)?;
         Ok(level)
     })
     .map_err(|e| e.to_string())
@@ -135,13 +135,13 @@ fn edit_settings(
     if !create_if_missing && !path.exists() {
         return Ok(false);
     }
-    perms::with_file_lock_in(&settings_lock_path(data_dir, project), || {
+    with_file_lock_in(&settings_lock_path(data_dir, project), || {
         if create_if_missing {
             if let Some(parent) = path.parent() {
-                perms::ensure_owner_only_dir(parent)?;
+                ensure_owner_only_dir(parent)?;
             }
         }
-        let existing = perms::read_regular_file_no_follow(&path).map_err(anyhow::Error::msg)?;
+        let existing = read_regular_file_no_follow(&path).map_err(anyhow::Error::msg)?;
         let mut value: serde_json::Value = match existing {
             Some(contents) => serde_json::from_str(&contents)
                 .map_err(|e| anyhow::anyhow!("malformed settings.json: {e}"))?,
@@ -155,7 +155,7 @@ fn edit_settings(
             return Ok(false);
         }
         let rendered = serde_json::to_string_pretty(&value)?;
-        perms::write_shared_file_atomic(&path, &rendered)?;
+        write_shared_file_atomic(&path, &rendered)?;
         Ok(true)
     })
     .map_err(|e| e.to_string())

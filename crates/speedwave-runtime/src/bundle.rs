@@ -553,7 +553,7 @@ fn save_bundle_state_to(state: &BundleState, path: &Path) -> anyhow::Result<()> 
     }
 
     let json = serde_json::to_string_pretty(state)?;
-    speedwave_fs::perms::write_restricted_file_atomic(path, &json)
+    speedwave_fs::write_restricted_file_atomic(path, &json)
 }
 
 fn validate_claude_resources(dir: &Path) -> anyhow::Result<()> {
@@ -842,7 +842,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
             std::fs::copy(&src_path, &dst_path)?;
             let file = std::fs::File::open(&dst_path)
                 .map_err(|e| anyhow::anyhow!("open {} for fsync: {e}", dst_path.display()))?;
-            speedwave_fs::perms::fsync_file_durable(&file)
+            speedwave_fs::fsync_file_durable(&file)
                 .map_err(|e| anyhow::anyhow!("fsync {}: {e}", dst_path.display()))?;
         }
     }
@@ -1052,7 +1052,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let locked = tmp.path().join("locked.txt");
         std::fs::write(&locked, "x").unwrap();
-        speedwave_fs::perms::make_unreadable_for_test(&locked);
+        speedwave_fs::make_unreadable_for_test(&locked);
 
         let err = digest_paths(&[("p", tmp.path())]).unwrap_err();
 
@@ -1065,7 +1065,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let locked = tmp.path().join("locked.txt");
         std::fs::write(&locked, "x").unwrap();
-        speedwave_fs::perms::make_unreadable_for_test(&locked);
+        speedwave_fs::make_unreadable_for_test(&locked);
 
         let err = digest_paths(&[("p", &locked)]).unwrap_err();
 

@@ -59,7 +59,7 @@ impl SetupState {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        speedwave_fs::perms::write_shared_file_atomic(path, &json)
+        speedwave_fs::write_shared_file_atomic(path, &json)
     }
 
     pub fn is_complete(&self) -> bool {
@@ -549,9 +549,9 @@ fn heal_permissions_tree(path: &std::path::Path, depth: u32) {
     }
     let is_dir = metadata.is_dir();
     let _ = if is_dir {
-        speedwave_fs::perms::set_owner_only_dir(path)
+        speedwave_fs::set_owner_only_dir(path)
     } else {
-        speedwave_fs::perms::set_owner_only(path)
+        speedwave_fs::set_owner_only(path)
     };
     if depth == 0 || !is_dir {
         return;

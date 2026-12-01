@@ -68,7 +68,7 @@ pub fn write_oauth_state(
     let client_secret = provider_data.remove(CLIENT_SECRET_KEY);
     write_secrets(data_dir, project, service, params, client_secret.as_deref())?;
 
-    speedwave_fs::perms::ensure_owner_only_dir(parent).map_err(|e| e.to_string())?;
+    speedwave_fs::ensure_owner_only_dir(parent).map_err(|e| e.to_string())?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -100,7 +100,7 @@ pub fn write_oauth_state(
     let body = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
         .map_err(|e| e.to_string())?
         + "\n";
-    speedwave_fs::perms::write_restricted_file_atomic(&path, &body).map_err(|e| e.to_string())
+    speedwave_fs::write_restricted_file_atomic(&path, &body).map_err(|e| e.to_string())
 }
 
 fn write_secrets(

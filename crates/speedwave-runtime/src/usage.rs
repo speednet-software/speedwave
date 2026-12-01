@@ -300,7 +300,7 @@ pub fn prune_cost_cache_in(data_dir: &Path, project: &str) {
         .filter_map(|e| serde_json::to_string(e).ok())
         .map(|l| format!("{l}\n"))
         .collect();
-    if let Err(e) = speedwave_fs::perms::write_restricted_file_atomic(&path, &body) {
+    if let Err(e) = speedwave_fs::write_restricted_file_atomic(&path, &body) {
         log::warn!("cost-cache prune failed for {}: {e}", path.display());
     }
 }

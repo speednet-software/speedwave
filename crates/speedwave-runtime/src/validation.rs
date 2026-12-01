@@ -1,6 +1,6 @@
 //! Input validation for project names and other user-supplied identifiers.
 
-pub use speedwave_fs::names::validate_project_name;
+pub use speedwave_fs::validate_project_name;
 
 /// Rejects any control character (newline/CR/NUL/etc). A control char in a value
 /// spliced into an unquoted YAML/compose scalar can inject extra entries.

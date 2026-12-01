@@ -303,8 +303,7 @@ fn save_redmine_credentials(
     if has_config_fields {
         std::fs::create_dir_all(&svc_dir).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(&config_obj).map_err(|e| e.to_string())?;
-        speedwave_fs::perms::write_restricted_file(&config_path, &json)
-            .map_err(|e| e.to_string())?;
+        speedwave_fs::write_restricted_file(&config_path, &json).map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -341,7 +340,7 @@ fn write_plain_token_files(
     }
     std::fs::create_dir_all(svc_dir).map_err(|e| e.to_string())?;
     for (key, value) in files {
-        speedwave_fs::perms::write_restricted_file(&svc_dir.join(key), value)
+        speedwave_fs::write_restricted_file(&svc_dir.join(key), value)
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -1104,7 +1103,7 @@ fn merge_oauth_state_json_in(
     let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, service);
     let parent = path.parent().ok_or_else(|| "no parent".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    speedwave_fs::perms::set_owner_only_dir(parent)?;
+    speedwave_fs::set_owner_only_dir(parent)?;
     let mut state: serde_json::Value = read_existing_oauth_state(&path, provider)?;
     let obj = state
         .as_object_mut()
@@ -1127,7 +1126,7 @@ fn merge_oauth_state_json_in(
         }
     }
     let body = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())? + "\n";
-    speedwave_fs::perms::write_restricted_file(&path, &body).map_err(|e| e.to_string())
+    speedwave_fs::write_restricted_file(&path, &body).map_err(|e| e.to_string())
 }
 
 /// Corrupt JSON: warn + fresh skeleton (silent loss would orphan the user).
@@ -1204,7 +1203,7 @@ pub fn save_redmine_mappings(
     config_obj["mappings"] = serde_json::Value::Object(mappings.into_iter().collect());
 
     let json = serde_json::to_string_pretty(&config_obj).map_err(|e| e.to_string())?;
-    speedwave_fs::perms::write_restricted_file(&config_path, &json).map_err(|e| e.to_string())?;
+    speedwave_fs::write_restricted_file(&config_path, &json).map_err(|e| e.to_string())?;
     restage_container_secrets(&project);
 
     Ok(())
