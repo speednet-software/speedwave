@@ -10,11 +10,10 @@ pub(crate) use discovery::{
     __cmd__discover_llm_models, __tauri_command_name_discover_llm_models, discover_llm_models,
 };
 pub(crate) use usage::{
-    __cmd__get_conversation_cost, __cmd__get_llm_usage, __cmd__get_session_cost,
-    __cmd__get_usage_for_response, __tauri_command_name_get_conversation_cost,
-    __tauri_command_name_get_llm_usage, __tauri_command_name_get_session_cost,
+    __cmd__get_conversation_cost, __cmd__get_llm_usage, __cmd__get_usage_for_response,
+    __tauri_command_name_get_conversation_cost, __tauri_command_name_get_llm_usage,
     __tauri_command_name_get_usage_for_response, get_conversation_cost, get_llm_usage,
-    get_session_cost, get_usage_for_response,
+    get_usage_for_response,
 };
 
 /// Production timeout for the HTTP probe. A model still loading times out and

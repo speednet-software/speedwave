@@ -55,7 +55,6 @@ export type CommandName =
   | 'discover_llm_models'
   | 'get_llm_usage'
   | 'get_usage_for_response'
-  | 'get_session_cost'
   | 'get_conversation_cost'
   | 'save_api_key'
   | 'delete_api_key'
@@ -551,14 +550,6 @@ export function getUsageForResponse<T = unknown>(
   options?: CommandOptions
 ): Promise<T> {
   return tauri.invoke<T>('get_usage_for_response', args, options);
-}
-
-export function getSessionCost<T = unknown>(
-  tauri: TauriInvoker,
-  args?: CommandArgs,
-  options?: CommandOptions
-): Promise<T> {
-  return tauri.invoke<T>('get_session_cost', args, options);
 }
 
 export function getConversationCost<T = unknown>(

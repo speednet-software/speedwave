@@ -70,19 +70,6 @@ fn enrich_all_unpriced(data_dir: &std::path::Path, project: &str) {
     }
 }
 
-/// Summed session cost (USD) from the proxy cost sidecar (sole aggregator,
-/// invariant 6). `None` when nothing priced, never 0.0; enriches pending first.
-#[tauri::command]
-pub async fn get_session_cost(project: String) -> Option<f64> {
-    let data_dir = speedwave_runtime::api::consts::data_dir();
-    let dir = data_dir.as_path();
-    speedwave_runtime::api::usage::rotate_usage_if_large_in(dir, &project);
-    let priced = speedwave_runtime::api::usage_cost::read_cost_cache_in(dir, &project);
-    let window = speedwave_runtime::api::usage::scan_usage_window_in(dir, &project, &priced);
-    enrich_openrouter_gen_ids(dir, &project, window.pending_gen_ids).await;
-    speedwave_runtime::api::usage::session_cost_for_window_in(dir, &project, &window.ids)
-}
-
 /// Summed cost (USD) for the current conversation's `response_id`s — the chat
 /// footer total. `None` when none are priced (subscription/unknown), never 0.0.
 #[tauri::command]
