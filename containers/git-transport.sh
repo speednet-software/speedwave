@@ -22,6 +22,8 @@ hosts_raw="${SPEEDWAVE_GIT_HOSTS:-}"
 rm -f "$old_conf_file" 2>/dev/null || warn "could not remove $old_conf_file"
 git config --global --fixed-value --unset-all include.path "$old_include_path" 2>/dev/null
 
+host_pattern='^[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$'
+
 hosts=()
 if [ -n "$hosts_raw" ] && [ -n "${SPEEDWAVE_GIT_PROXY_URL%/}" ]; then
     if ! proxy_url="$(speedwave_git_proxy_url)"; then
@@ -30,7 +32,7 @@ if [ -n "$hosts_raw" ] && [ -n "${SPEEDWAVE_GIT_PROXY_URL%/}" ]; then
         IFS=',' read -r -a candidates <<< "$hosts_raw"
         for host in ${candidates[@]+"${candidates[@]}"}; do
             [ -n "$host" ] || continue
-            if [[ "$host" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            if [[ "$host" =~ $host_pattern ]]; then
                 hosts+=("$host")
             else
                 warn "skipping invalid host in SPEEDWAVE_GIT_HOSTS"
@@ -52,8 +54,9 @@ fi
 tmp="${conf_file}.tmp.$$"
 {
     for host in "${hosts[@]}"; do
-        printf '[url "%s/%s/"]\n' "$proxy_url" "$host"
-        printf '\tinsteadOf = git@%s:\n' "${host%%:*}"
+        authority="${host%%/*}"
+        printf '[url "%s/%s/"]\n' "$proxy_url" "$authority"
+        printf '\tinsteadOf = git@%s:\n' "${authority%%:*}"
         printf '\tinsteadOf = https://%s/\n' "$host"
     done
 } > "$tmp" 2>/dev/null && chmod 600 "$tmp" 2>/dev/null && mv -f "$tmp" "$conf_file" 2>/dev/null

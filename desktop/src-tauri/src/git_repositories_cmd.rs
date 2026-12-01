@@ -102,11 +102,11 @@ fn view_in(
         .map(|integrations| integrations.repositories_of(service))
         .unwrap_or_default();
     let repositories = host
-        .as_deref()
+        .as_ref()
         .map(|host| enforced_entries(stored, host).0)
         .unwrap_or_default();
     let suggestions = host
-        .as_deref()
+        .as_ref()
         .map(|host| suggestions_in(Path::new(&entry.dir), host, &repositories))
         .unwrap_or_default()
         .into_iter()
@@ -116,7 +116,7 @@ fn view_in(
         })
         .collect();
     Ok(GitRepositoriesView {
-        host,
+        host: host.map(|host| host.authority),
         repositories,
         suggestions,
     })
@@ -165,7 +165,7 @@ fn remove_in(
                 .repositories
                 .retain(|stored| {
                     stored != entry
-                        && host.as_deref().is_none_or(|host| {
+                        && host.as_ref().is_none_or(|host| {
                             normalise_entry(stored, host).as_deref() != Ok(entry)
                         })
                 });
