@@ -3907,8 +3907,13 @@ mod tests {
         let other_project = SecretName::integration("other", "svc", "api_key").unwrap();
         store.write(&other_service, "v").unwrap();
         store.write(&other_project, "v").unwrap();
-        let lock = store.lock_path(&SecretName::oauth_refresh_token("proj", "svc").unwrap());
-        std::fs::write(&lock, "").unwrap();
+        store
+            .with_lock(
+                &SecretName::oauth_refresh_token("proj", "svc").unwrap(),
+                |_| (),
+            )
+            .unwrap();
+        assert_eq!(lock_files_of(data_dir, "svc"), 1);
 
         remove_plugin_secrets_in(data_dir, "proj", "svc").unwrap();
         remove_plugin_secrets_in(data_dir, "proj", "svc").unwrap();
@@ -3917,9 +3922,30 @@ mod tests {
             let name = SecretName::integration("proj", "svc", field).unwrap();
             assert!(!store.exists(&name), "{field}");
         }
-        assert!(!lock.exists());
+        assert_eq!(lock_files_of(data_dir, "svc"), 0);
         assert!(store.exists(&other_service));
         assert!(store.exists(&other_project));
+    }
+
+    fn lock_files_of(data_dir: &Path, service: &str) -> usize {
+        let prefix = format!("{service}.");
+        let mut found = 0;
+        let mut pending = vec![data_dir.join("secrets")];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if name.starts_with(&prefix) && name.ends_with(".lock") {
+                    found += 1;
+                }
+            }
+        }
+        found
     }
 
     #[test]

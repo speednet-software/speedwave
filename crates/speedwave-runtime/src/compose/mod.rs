@@ -12071,7 +12071,7 @@ services:
         std::fs::write(&token_file, "secret").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "Expected no violations for correct permissions, got: {:?}",
@@ -12092,9 +12092,9 @@ services:
         let name =
             speedwave_secret_store::SecretName::integration("testproj", "slack", "access_token")
                 .unwrap();
-        speedwave_fs::perms::with_file_lock_in(&store.lock_path(&name), || Ok(())).unwrap();
+        store.with_lock(&name, |_| ()).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "store entries and their lock files must satisfy the permission check, got: {:?}",
@@ -12103,9 +12103,6 @@ services:
                 .map(|v| format!("{v}"))
                 .collect::<Vec<_>>()
         );
-        assert!(data_dir
-            .join("secrets/testproj/slack.access_token.enc.lock")
-            .is_file());
     }
 
     #[cfg(unix)]
@@ -12123,7 +12120,7 @@ services:
         std::fs::write(&token_file, "secret").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12151,7 +12148,7 @@ services:
         std::fs::write(&token_file, "secret").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o640)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12173,7 +12170,7 @@ services:
         std::fs::create_dir(&secrets_dir).unwrap();
         std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12188,7 +12185,7 @@ services:
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "Missing paths should be skipped, not reported as violations"
@@ -12204,11 +12201,12 @@ services:
         secure_mkdir(data_dir, &["secrets", "testproj"]);
         let secrets_dir = data_dir.join("secrets").join("testproj");
 
-        let target = tmp.path().join("outside-file");
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("outside-file");
         std::fs::write(&target, "data").unwrap();
         std::os::unix::fs::symlink(&target, secrets_dir.join("symlink-token")).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "Symlinks should be skipped, got: {:?}",
@@ -12234,7 +12232,7 @@ services:
         std::fs::write(&token_file, "key123").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert_eq!(
             violations
                 .iter()
@@ -12261,7 +12259,7 @@ services:
         std::fs::write(&state_file, "{}").unwrap();
         std::fs::set_permissions(&state_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12290,7 +12288,7 @@ services:
         std::fs::write(secrets_dir.join("token"), "secret").unwrap();
         std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12318,7 +12316,7 @@ services:
         std::fs::write(&lock_file, "{}").unwrap();
         std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert_eq!(
             violations
                 .iter()
@@ -12346,7 +12344,7 @@ services:
         std::fs::write(&snap_file, "{}").unwrap();
         std::fs::set_permissions(&snap_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert_eq!(
             violations
                 .iter()
@@ -12381,7 +12379,7 @@ services:
         std::fs::write(&audit, "x").unwrap();
         std::fs::set_permissions(&audit, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         let file_violations = violations
             .iter()
             .filter(|v| v.rule == SecurityRule::FileSecurityViolation)
@@ -12424,7 +12422,7 @@ services:
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "No violations expected for correctly-permed oauth tree; got: {violations:?}"
@@ -12446,7 +12444,7 @@ services:
         std::fs::write(&token_file, "key123").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "No violations expected when only tokens exist with correct permissions"
@@ -12470,8 +12468,7 @@ services:
 
         let real_uid = std::fs::metadata(&secrets_dir).unwrap().uid();
         let fake_uid = real_uid + 1;
-        let violations =
-            SecurityCheck::check_file_security_with_uid(data_dir, "testproj", fake_uid);
+        let violations = SecurityCheck::check_file_security_with_uid(data_dir, fake_uid);
         assert!(
             violations.iter().any(|v| {
                 v.rule == SecurityRule::FileSecurityViolation && v.message.contains("owned by uid")
@@ -12496,7 +12493,7 @@ services:
         std::fs::set_permissions(&token_service_dir, std::fs::Permissions::from_mode(0o755))
             .unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         let dir_violations: Vec<_> = violations
             .iter()
             .filter(|v| {

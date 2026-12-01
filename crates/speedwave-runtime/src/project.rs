@@ -15,7 +15,6 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
         "compose",
         "context",
         crate::consts::CLAUDE_HOME_SUBDIR,
-        "secrets",
         "policies",
         "proxy",
         "snapshots",
@@ -31,6 +30,9 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
                 );
             }
         }
+    }
+    if let Err(e) = speedwave_secret_store::remove_project_secrets(data_dir, project) {
+        log::warn!("cleanup_project_dirs: failed to remove the secrets of '{project}': {e}");
     }
 }
 
@@ -1079,7 +1081,6 @@ mod tests {
         .unwrap();
 
         for sub in &[
-            "secrets",
             "policies",
             "proxy",
             "snapshots",
@@ -1089,6 +1090,13 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("secret"), b"x").unwrap();
         }
+        let store = speedwave_secret_store::SecretStore::open(&data_dir).unwrap();
+        let alpha_secret =
+            speedwave_secret_store::SecretName::integration("alpha", "slack", "token").unwrap();
+        let beta_secret =
+            speedwave_secret_store::SecretName::integration("beta", "slack", "token").unwrap();
+        store.write(&alpha_secret, "x").unwrap();
+        store.write(&beta_secret, "x").unwrap();
 
         remove_project_with_data_dir("alpha", &data_dir).unwrap();
 
@@ -1100,7 +1108,6 @@ mod tests {
             "compose",
             "context",
             crate::consts::CLAUDE_HOME_SUBDIR,
-            "secrets",
             "policies",
             "proxy",
             "snapshots",
@@ -1111,6 +1118,8 @@ mod tests {
                 "subdir '{sub}/alpha' must be cleaned up"
             );
         }
+        assert!(!store.exists(&alpha_secret));
+        assert!(store.exists(&beta_secret));
         assert!(dir_a.exists(), "user's source tree must NOT be deleted");
     }
 

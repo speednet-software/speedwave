@@ -28,7 +28,7 @@ An **invalid policy is caught once, at boot.** Desktop and CLI call `config::che
 
 ## Non-negotiables when extending this
 
-- **Integrity is regenerate-on-render, not tamper-proof storage.** The host `managed-settings.json` under `<data_dir>/claude-managed/` is user-writable between renders; every start path re-renders and overwrites it from the current policy, and `fs_security::collect_security_paths` enforces `0o700`/`0o600` on it. State this plainly — never claim the on-disk file is unmodifiable.
+- **Integrity is regenerate-on-render, not tamper-proof storage.** The host `managed-settings.json` under `<data_dir>/claude-managed/` is user-writable between renders; every start path re-renders and overwrites it from the current policy, and `fs_security` repairs and checks `claude-managed/` (directories `0o700`, files `0o600`). State this plainly — never claim the on-disk file is unmodifiable.
 - **One writer for `/etc/claude-code/managed-settings.json`.** If a second feature needs that file (e.g. plugin policy), merge into a single generator producing one file and one mount — never two writers or two mounts.
 - **Secrets never reach the frontend.** A secret carried in a policy value (e.g. an OTLP auth header) is masked in the UI, returned only as a `has_*` boolean over IPC, and redacted by a `log_sanitizer` rule. A locked field is rejected server-side on update, not merely greyed in the UI.
 - **Every host→engine path goes through `engine_path::to_engine_path`** (drift-tested); never hand-build the mount source path.
