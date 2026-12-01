@@ -108,7 +108,7 @@ dev-config: guard-dev-instance
         test-e2e-desktop _e2e-macos _e2e-windows test-e2e-all test-e2e-audio setup-e2e-vms \
         test-e2e-plugin-tamper-release test-engine-contract test-e2e-update-dirty \
         check-clippy check-desktop-clippy check-proxy-clippy check-angular check-mcp check-fmt \
-        check-mcp-lint check-angular-lint check-all \
+        check-mcp-lint check-angular-lint check-unused check-unused-swift check-all \
         coverage coverage-rust coverage-mcp coverage-html \
         audit audit-rust audit-npm audit-root audit-mcp audit-playwright audit-desktop audit-e2e audit-office lock-office \
         fmt lint status \
@@ -753,6 +753,10 @@ check-mcp-lint: $(MCP_NPM_INSTALL)
 check-angular-lint: $(ANGULAR_NPM_INSTALL)
 	cd desktop/src && $(NPX) eslint 'src/**/*.ts'
 	@echo "✅ Angular ESLint passed"
+
+check-unused:
+
+check-unused-swift:
 
 audit: audit-rust audit-npm audit-office
 	@echo "\n✅ No known vulnerabilities without a valid exception"
