@@ -3132,6 +3132,7 @@ mod tests {
         let pii_engine = include_str!("../../pii-engine/Cargo.toml");
         let access_policy = include_str!("../../access-policy/Cargo.toml");
         let crypto = include_str!("../../speedwave-crypto/Cargo.toml");
+        let tauri_commands = include_str!("../../tauri-commands/Cargo.toml");
 
         let root_clippy = lint_table(root, "[workspace.lints.clippy]");
         assert!(
@@ -3156,6 +3157,7 @@ mod tests {
             ("pii-engine", pii_engine),
             ("access-policy", access_policy),
             ("speedwave-crypto", crypto),
+            ("tauri-commands", tauri_commands),
         ] {
             assert_eq!(
                 root_clippy,
@@ -3163,7 +3165,12 @@ mod tests {
                 "root [workspace.lints.clippy] must equal {name} [lints.clippy]"
             );
         }
-        for (name, src) in [("desktop", desktop), ("proxy", proxy), ("cli", cli)] {
+        for (name, src) in [
+            ("desktop", desktop),
+            ("proxy", proxy),
+            ("cli", cli),
+            ("tauri-commands", tauri_commands),
+        ] {
             assert_eq!(
                 binary_rust,
                 lint_table(src, "[lints.rust]"),
