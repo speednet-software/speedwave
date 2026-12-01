@@ -12,6 +12,10 @@ import { CommonModule } from '@angular/common';
 import { IntegrationStatusEntry } from '../../models/integration';
 import { SaveCredentialsEvent } from '../service-card/service-card.component';
 import { TauriService } from '../../services/tauri.service';
+import {
+  fetchRedmineEnumerations,
+  validateRedmineCredentials,
+} from '../../services/tauri-commands.generated';
 import { SpinIconComponent } from '../../shared/spin-icon.component';
 import { ToggleComponent } from '../../shared/toggle.component';
 
@@ -466,10 +470,10 @@ export class RedmineConfigComponent implements OnDestroy {
     this.cdr.markForCheck();
 
     try {
-      const result = await this.tauri.invoke<RedmineValidationResult>(
-        'validate_redmine_credentials',
-        { hostUrl: this.hostUrl, apiKey: this.apiKey }
-      );
+      const result = await validateRedmineCredentials<RedmineValidationResult>(this.tauri, {
+        hostUrl: this.hostUrl,
+        apiKey: this.apiKey,
+      });
       if (this.destroyed) return;
 
       if (result.valid) {
@@ -627,7 +631,7 @@ export class RedmineConfigComponent implements OnDestroy {
     this.cdr.markForCheck();
 
     try {
-      const result = await this.tauri.invoke<RedmineEnumerations>('fetch_redmine_enumerations', {
+      const result = await fetchRedmineEnumerations<RedmineEnumerations>(this.tauri, {
         hostUrl: this.hostUrl,
         apiKey: this.apiKey,
       });
