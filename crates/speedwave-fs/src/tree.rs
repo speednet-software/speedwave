@@ -12,6 +12,17 @@ pub struct TreePolicy {
     pub owner_uid: u32,
 }
 
+impl TreePolicy {
+    /// Owner-only modes (`perms::OWNER_ONLY_*`) for entries of `owner_uid`.
+    pub fn owner_only(owner_uid: u32) -> Self {
+        Self {
+            dir_mode: crate::perms::OWNER_ONLY_DIR_MODE,
+            file_mode: crate::perms::OWNER_ONLY_FILE_MODE,
+            owner_uid,
+        }
+    }
+}
+
 /// Outcome of [`ensure_tree`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct TreeReport {
@@ -51,9 +62,7 @@ pub enum ViolationKind {
     },
 }
 
-/// Sets the policy modes on `root` and everything below it, never following symlinks.
-///
-/// `root` is a directory or a regular file; a missing `root` gives an empty report.
+/// Sets the policy modes on `root` and below.
 pub fn ensure_tree(root: &Path, policy: &TreePolicy) -> anyhow::Result<TreeReport> {
     walk::repair(root, policy)
 }
@@ -72,7 +81,8 @@ mod walk {
     use anyhow::Context;
     use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
     use rustix::fs::{
-        fchmod, fstat, openat, statat, AtFlags, Dir, FileType, Mode, OFlags, RawMode, Stat, CWD,
+        chmodat, fchmod, fstat, openat, statat, AtFlags, Dir, FileType, Mode, OFlags, RawMode,
+        Stat, CWD,
     };
     use rustix::io::Errno;
     use rustix::path::Arg;
@@ -161,19 +171,21 @@ mod walk {
         if !entry.is_dir && !fix {
             return Ok(());
         }
-        let flags = if entry.is_dir {
-            OFlags::DIRECTORY
-        } else {
-            OFlags::NONBLOCK
-        };
-        let opened = match openat(
-            parent,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | flags,
-            Mode::empty(),
-        ) {
+        let opened = match open_entry(parent, name, entry.is_dir) {
             Ok(fd) => fd,
             Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => return Ok(()),
+            Err(Errno::ACCESS) if fix => {
+                if !repair_unopened(parent, name, &entry, walk)? || !entry.is_dir {
+                    return Ok(());
+                }
+                match open_entry(parent, name, true) {
+                    Ok(fd) => fd,
+                    Err(e) => {
+                        log::warn!("tree walk: cannot open {}: {e}", path.display());
+                        return Ok(());
+                    }
+                }
+            }
             Err(e) => {
                 log::warn!("tree walk: cannot open {}: {e}", path.display());
                 if let (true, Pass::Repair(report)) = (fix, &mut walk.pass) {
@@ -202,6 +214,59 @@ mod walk {
             visit_children(&opened, path, walk)?;
         }
         Ok(())
+    }
+
+    fn open_entry<P: Arg>(parent: BorrowedFd<'_>, name: P, is_dir: bool) -> Result<OwnedFd, Errno> {
+        let flags = if is_dir {
+            OFlags::DIRECTORY
+        } else {
+            OFlags::NONBLOCK | OFlags::NOCTTY
+        };
+        openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | flags,
+            Mode::empty(),
+        )
+    }
+
+    fn repair_unopened<P: Arg>(
+        parent: BorrowedFd<'_>,
+        name: P,
+        entry: &Entry<'_>,
+        walk: &mut Walk<'_>,
+    ) -> anyhow::Result<bool> {
+        let Pass::Repair(report) = &mut walk.pass else {
+            return Ok(false);
+        };
+        let target = wanted_mode(entry, walk.policy);
+        match chmodat(
+            parent,
+            name,
+            Mode::from_raw_mode(target as RawMode),
+            AtFlags::SYMLINK_NOFOLLOW,
+        ) {
+            Ok(()) => {
+                log::warn!(
+                    "fixed permissions on {}: {:#05o} -> {target:#05o}",
+                    entry.path.display(),
+                    entry.mode
+                );
+                report.fixed.push(entry.path.to_path_buf());
+                Ok(true)
+            }
+            Err(Errno::NOENT) => Ok(false),
+            Err(Errno::OPNOTSUPP) => {
+                log::warn!(
+                    "cannot fix permissions on {}: chmod without following links is not supported here",
+                    entry.path.display()
+                );
+                report.unfixable.push(entry.path.to_path_buf());
+                Ok(false)
+            }
+            Err(e) => Err(std::io::Error::from(e))
+                .with_context(|| format!("failed to fix permissions on {}", entry.path.display())),
+        }
     }
 
     fn visit_children(dir: &OwnedFd, path: &Path, walk: &mut Walk<'_>) -> anyhow::Result<()> {
@@ -487,22 +552,93 @@ mod walk {
             assert_eq!(get_mode(&root.join("f")), 0o644);
         }
 
+        #[cfg(target_os = "macos")]
         #[test]
-        fn ensure_reports_a_directory_it_cannot_open() {
+        fn ensure_repairs_a_directory_the_owner_cannot_open_and_descends() {
             let tmp = tempfile::tempdir().unwrap();
             if is_root(tmp.path()) {
                 return;
             }
             let root = tmp.path().join("root");
             let closed = root.join("closed");
-            make_dir(&closed, 0o000);
+            make_dir(&closed, 0o755);
+            write_file(&closed.join("inner"), 0o644);
+            set_mode(&closed, 0o300);
             set_mode(&root, 0o700);
-            let policy = policy_for(&root);
+
+            let report = ensure_tree(&root, &policy_for(&root)).unwrap();
+
+            assert_eq!(get_mode(&closed), 0o700);
+            assert_eq!(get_mode(&closed.join("inner")), 0o600);
+            assert!(report.fixed.contains(&closed));
+            assert!(report.unfixable.is_empty());
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn ensure_repairs_a_file_the_owner_cannot_read() {
+            let tmp = tempfile::tempdir().unwrap();
+            if is_root(tmp.path()) {
+                return;
+            }
+            let root = tmp.path().join("root");
+            make_dir(&root, 0o700);
+            let closed = root.join("closed");
+            write_file(&closed, 0o000);
+
+            let report = ensure_tree(&root, &policy_for(&root)).unwrap();
+
+            assert_eq!(get_mode(&closed), 0o600);
+            assert_eq!(report.fixed, vec![closed]);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn ensure_reports_an_unopenable_entry_where_chmod_cannot_avoid_symlinks() {
+            let tmp = tempfile::tempdir().unwrap();
+            if is_root(tmp.path()) {
+                return;
+            }
+            let root = tmp.path().join("root");
+            let closed_dir = root.join("closed-dir");
+            make_dir(&closed_dir, 0o300);
+            let closed_file = root.join("closed-file");
+            write_file(&closed_file, 0o000);
+            set_mode(&root, 0o700);
+
+            let report = ensure_tree(&root, &policy_for(&root)).unwrap();
+            set_mode(&closed_dir, 0o700);
+
+            let mut unfixable = report.unfixable.clone();
+            unfixable.sort();
+            assert_eq!(unfixable, vec![closed_dir.clone(), closed_file.clone()]);
+            assert_eq!(get_mode(&closed_file), 0o000);
+        }
+
+        #[test]
+        fn ensure_leaves_an_unreadable_entry_of_another_uid_alone() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("root");
+            make_dir(&root, 0o700);
+            let closed = root.join("closed");
+            write_file(&closed, 0o000);
+            let mut policy = policy_for(&root);
+            policy.owner_uid += 1;
 
             let report = ensure_tree(&root, &policy).unwrap();
-            set_mode(&closed, 0o700);
 
-            assert_eq!(report.unfixable, vec![closed]);
+            assert_eq!(get_mode(&closed), 0o000);
+            assert!(report.fixed.is_empty());
+            assert!(report.unfixable.contains(&closed));
+        }
+
+        #[test]
+        fn owner_only_policy_uses_the_owner_only_modes_of_perms() {
+            let policy = TreePolicy::owner_only(7);
+
+            assert_eq!(policy.dir_mode, crate::perms::OWNER_ONLY_DIR_MODE);
+            assert_eq!(policy.file_mode, crate::perms::OWNER_ONLY_FILE_MODE);
+            assert_eq!(policy.owner_uid, 7);
         }
 
         #[test]

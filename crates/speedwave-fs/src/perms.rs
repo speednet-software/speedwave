@@ -20,16 +20,22 @@ enum Access {
     Shared,
 }
 
+/// Mode of an owner-only file.
+pub const OWNER_ONLY_FILE_MODE: u32 = 0o600;
+
+/// Mode of an owner-only directory.
+pub const OWNER_ONLY_DIR_MODE: u32 = 0o700;
+
 /// Restrict file permissions to owner-only access: Unix `chmod 0o600`; Windows DACL with a single
 /// `GENERIC_ALL` ACE for the current user.
 pub fn set_owner_only(path: &Path) -> Result<(), String> {
-    set_owner_only_with_mode(path, 0o600, false)
+    set_owner_only_with_mode(path, OWNER_ONLY_FILE_MODE, false)
 }
 
 /// Restrict directory permissions to owner-only access: Unix `chmod 0o700`; Windows DACL with a
 /// single inheritable `GENERIC_ALL` ACE for the current user (contents stay owner-accessible).
 pub fn set_owner_only_dir(path: &Path) -> Result<(), String> {
-    set_owner_only_with_mode(path, 0o700, true)
+    set_owner_only_with_mode(path, OWNER_ONLY_DIR_MODE, true)
 }
 
 fn set_owner_only_with_mode(path: &Path, _mode: u32, _dir_inheritable: bool) -> Result<(), String> {
@@ -290,7 +296,7 @@ pub fn ensure_owner_only_dir(path: &Path) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(OWNER_ONLY_DIR_MODE))?;
     }
 
     #[cfg(windows)]
@@ -409,7 +415,7 @@ where
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        lock_file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        lock_file.set_permissions(std::fs::Permissions::from_mode(OWNER_ONLY_FILE_MODE))?;
     }
     lock_file
         .lock_exclusive()
@@ -493,7 +499,7 @@ fn create_temp_file(temp: &Path, access: Access) -> std::io::Result<std::fs::Fil
 #[cfg(unix)]
 fn unix_mode(access: Access) -> u32 {
     match access {
-        Access::OwnerOnly => 0o600,
+        Access::OwnerOnly => OWNER_ONLY_FILE_MODE,
         Access::Shared => 0o644,
     }
 }
