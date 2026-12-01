@@ -936,11 +936,17 @@ mod tests {
                 .find(func)
                 .unwrap_or_else(|| panic!("{func} must exist"));
             let body = &source[start..];
-            let end = ["\npub fn ", "\npub(crate) fn ", "\nfn "]
-                .iter()
-                .filter_map(|marker| body[1..].find(marker).map(|i| i + 1))
-                .min()
-                .unwrap_or(body.len());
+            let end = [
+                "\npub fn ",
+                "\npub(crate) fn ",
+                "\nfn ",
+                "\n    fn ",
+                "\n    #[test]",
+            ]
+            .iter()
+            .filter_map(|marker| body[1..].find(marker).map(|i| i + 1))
+            .min()
+            .unwrap_or(body.len());
             let body = &body[..end];
             assert!(
                 body.contains("write_restricted_file_atomic"),
