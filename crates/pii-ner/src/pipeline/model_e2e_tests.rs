@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::backend::{CpuBackend, Device};
+use crate::error::DetectError;
 use crate::label::Label;
 use crate::pipeline::{Detector, WindowPrediction};
 use crate::span::{DetectOptions, Span};
