@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use speedwave_crypto::Key;
+use speedwave_fs::tree::{check_tree, ensure_tree, TreePolicy, TreeReport, TreeViolation};
 use zeroize::Zeroizing;
 
 use super::error::{io_failure, operation_failure, unreadable_secret_message, SecretStoreError};
@@ -39,6 +40,26 @@ pub fn remove_project_secrets(data_dir: &Path, project: &str) -> std::io::Result
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+/// Applies `policy` to the secrets of every project and to the install key under `data_dir`.
+pub fn ensure_store_permissions(
+    data_dir: &Path,
+    policy: &TreePolicy,
+) -> anyhow::Result<TreeReport> {
+    let mut report = ensure_tree(&data_dir.join(SECRETS_DIR), policy)?;
+    let key = ensure_tree(&data_dir.join(KEY_FILE), policy)?;
+    report.fixed.extend(key.fixed);
+    report.unfixable.extend(key.unfixable);
+    Ok(report)
+}
+
+/// Lists what under `data_dir` differs from `policy` among the secrets of every project and the
+/// install key.
+pub fn check_store_permissions(data_dir: &Path, policy: &TreePolicy) -> Vec<TreeViolation> {
+    let mut violations = check_tree(&data_dir.join(SECRETS_DIR), policy);
+    violations.extend(check_tree(&data_dir.join(KEY_FILE), policy));
+    violations
 }
 
 /// User-facing messages of the secrets of `project` that cannot be read, one per integration.
@@ -352,6 +373,96 @@ mod tests {
 
     fn seed_key(root: &Path) {
         FileKeySource::new(key_path(root)).create().unwrap();
+    }
+
+    #[cfg(unix)]
+    mod permissions {
+        use super::*;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        fn policy(root: &Path) -> TreePolicy {
+            TreePolicy {
+                dir_mode: 0o700,
+                file_mode: 0o600,
+                owner_uid: std::fs::metadata(root).unwrap().uid(),
+            }
+        }
+
+        fn set_mode(path: &Path, mode: u32) {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        fn mode_of(path: &Path) -> u32 {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        }
+
+        fn loosened_store(root: &Path) -> SecretName {
+            let store = SecretStore::open(root).unwrap();
+            let secret = name("slack", "token");
+            store.write(&secret, "v").unwrap();
+            store.with_lock(&secret, |_| ()).unwrap();
+            set_mode(&root.join("secrets"), 0o755);
+            set_mode(&root.join("secrets/demo"), 0o755);
+            set_mode(&enc_path(root, &secret), 0o644);
+            set_mode(&key_path(root), 0o644);
+            secret
+        }
+
+        #[test]
+        fn ensure_repairs_the_secrets_tree_and_the_key_file() {
+            let tmp = tempfile::tempdir().unwrap();
+            let secret = loosened_store(tmp.path());
+
+            let report = ensure_store_permissions(tmp.path(), &policy(tmp.path())).unwrap();
+
+            assert_eq!(mode_of(&tmp.path().join("secrets")), 0o700);
+            assert_eq!(mode_of(&tmp.path().join("secrets/demo")), 0o700);
+            assert_eq!(mode_of(&enc_path(tmp.path(), &secret)), 0o600);
+            assert_eq!(mode_of(&key_path(tmp.path())), 0o600);
+            assert!(report.fixed.contains(&key_path(tmp.path())));
+            assert!(report.unfixable.is_empty());
+            assert!(check_store_permissions(tmp.path(), &policy(tmp.path())).is_empty());
+        }
+
+        #[test]
+        fn check_reports_without_changing_anything() {
+            let tmp = tempfile::tempdir().unwrap();
+            loosened_store(tmp.path());
+
+            let violations = check_store_permissions(tmp.path(), &policy(tmp.path()));
+
+            assert!(violations.iter().any(|v| v.path == key_path(tmp.path())));
+            assert!(violations
+                .iter()
+                .any(|v| v.path == tmp.path().join("secrets")));
+            assert_eq!(mode_of(&key_path(tmp.path())), 0o644);
+            assert_eq!(mode_of(&tmp.path().join("secrets")), 0o755);
+        }
+
+        #[test]
+        fn an_unreadable_key_file_is_still_repaired_and_nothing_is_created() {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(key_path(tmp.path()), "not a key").unwrap();
+            set_mode(&key_path(tmp.path()), 0o644);
+
+            ensure_store_permissions(tmp.path(), &policy(tmp.path())).unwrap();
+
+            assert_eq!(mode_of(&key_path(tmp.path())), 0o600);
+            assert!(!tmp.path().join("secrets").exists());
+        }
+
+        #[test]
+        fn an_empty_data_dir_gives_empty_results_and_stays_empty() {
+            let tmp = tempfile::tempdir().unwrap();
+            let policy = policy(tmp.path());
+
+            assert_eq!(
+                ensure_store_permissions(tmp.path(), &policy).unwrap(),
+                TreeReport::default()
+            );
+            assert!(check_store_permissions(tmp.path(), &policy).is_empty());
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+        }
     }
 
     #[test]

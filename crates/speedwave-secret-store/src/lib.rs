@@ -16,6 +16,6 @@ pub use recovery::{
 };
 pub use state::{secret_store_state, SecretStoreState};
 pub use store::{
-    remove_project_secrets, secret_exists_in, unreadable_integration_messages, ProjectSecrets,
-    SecretStore,
+    check_store_permissions, ensure_store_permissions, remove_project_secrets, secret_exists_in,
+    unreadable_integration_messages, ProjectSecrets, SecretStore,
 };
