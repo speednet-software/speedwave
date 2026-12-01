@@ -465,71 +465,6 @@ fn read_wav_as_mono_16k(path: &Path) -> Result<Vec<f32>, CaptureError> {
     Ok(resample_linear(&mono, rate, SAMPLE_RATE_HZ))
 }
 
-pub(crate) fn bytes_to_f32_samples(raw: &[u8]) -> Vec<f32> {
-    raw.chunks_exact(4)
-        .map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]]))
-        .collect()
-}
-
-pub(crate) fn drain_child_stderr(
-    child: &mut std::process::Child,
-    target: &'static str,
-) -> ChildStderr {
-    use std::io::BufRead;
-    let collected = ChildStderr::default();
-    if let Some(stderr) = child.stderr.take() {
-        let sink = collected.clone();
-        std::thread::spawn(move || {
-            let reader = std::io::BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                if line.to_ascii_lowercase().contains("denied") {
-                    log::warn!(target: "transcription::capture", "{target}: {line}");
-                } else {
-                    log::debug!(target: "transcription::capture", "{target}: {line}");
-                }
-                if let Ok(mut lines) = sink.lines.lock() {
-                    if lines.len() < MAX_STDERR_LINES {
-                        lines.push(line);
-                    }
-                }
-            }
-            sink.done.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
-    } else {
-        collected
-            .done
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-    collected
-}
-
-const MAX_STDERR_LINES: usize = 50;
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ChildStderr {
-    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl ChildStderr {
-    pub(crate) fn wait_snapshot(&self, timeout: Duration) -> String {
-        let deadline = std::time::Instant::now() + timeout;
-        while !self.done.load(std::sync::atomic::Ordering::SeqCst)
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        self.lines.lock().map(|l| l.join("; ")).unwrap_or_default()
-    }
-}
-
-pub(crate) fn kill_child_gracefully(child: &mut std::process::Child) {
-    if child.try_wait().ok().flatten().is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
 fn resample_linear(src: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || src.is_empty() {
         return src.to_vec();
@@ -1106,17 +1041,6 @@ mod tests {
 
         assert!(err.to_string().contains("open WAV"), "{err}");
         assert_eq!(buf, vec![0.5]);
-    }
-
-    #[test]
-    fn bytes_to_f32_decodes_le_and_drops_a_trailing_partial_sample() {
-        let mut raw = Vec::new();
-        raw.extend_from_slice(&1.0f32.to_le_bytes());
-        raw.extend_from_slice(&(-0.5f32).to_le_bytes());
-        raw.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
-        assert_eq!(bytes_to_f32_samples(&raw), vec![1.0, -0.5]);
-        assert!(bytes_to_f32_samples(&[]).is_empty());
-        assert!(bytes_to_f32_samples(&[1, 2, 3]).is_empty());
     }
 
     #[test]

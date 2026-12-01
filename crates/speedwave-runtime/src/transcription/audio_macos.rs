@@ -47,6 +47,26 @@ struct StreamHeader {
     _started_at_ns: u64,
 }
 
+const MAX_STDERR_LINES: usize = 50;
+
+#[derive(Clone, Debug, Default)]
+struct ChildStderr {
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ChildStderr {
+    fn wait_snapshot(&self, timeout: Duration) -> String {
+        let deadline = std::time::Instant::now() + timeout;
+        while !self.done.load(std::sync::atomic::Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.lines.lock().map(|l| l.join("; ")).unwrap_or_default()
+    }
+}
+
 impl AudioCapture for MacOsAudioCapture {
     fn capabilities(&self) -> CaptureCapabilities {
         CaptureCapabilities {
@@ -116,7 +136,7 @@ impl AudioCapture for MacOsAudioCapture {
             .stdout
             .take()
             .ok_or_else(|| CaptureError::Failed("capture CLI stdout not piped".to_string()))?;
-        let stderr = super::audio::drain_child_stderr(&mut child, CLI_NAME);
+        let stderr = drain_child_stderr(&mut child, CLI_NAME);
 
         let mut reader = BufReader::new(stdout);
         let mut header_line = String::new();
@@ -193,7 +213,7 @@ impl CliRawReader {
             .name("capture-cli-reader".to_string())
             .spawn(move || reader_thread(reader, &tx))
         {
-            super::audio::kill_child_gracefully(&mut child);
+            kill_child_gracefully(&mut child);
             return Err(CaptureError::Failed(format!(
                 "spawn capture reader thread: {e}"
             )));
@@ -300,16 +320,12 @@ fn read_frame_blocking(
             "capture stream ended mid-chunk payload".to_string(),
         ));
     }
-    Ok(Some((
-        stream_index,
-        offset_ns,
-        super::audio::bytes_to_f32_samples(&raw),
-    )))
+    Ok(Some((stream_index, offset_ns, bytes_to_f32_samples(&raw))))
 }
 
 impl Drop for CliRawReader {
     fn drop(&mut self) {
-        super::audio::kill_child_gracefully(&mut self.child);
+        kill_child_gracefully(&mut self.child);
     }
 }
 
@@ -482,6 +498,47 @@ fn source_to_cli_args(source: &AudioSource) -> Result<(String, String), CaptureE
             IMPORTED_FILE_NOT_CAPTURED.to_string(),
         )),
     }
+}
+
+fn drain_child_stderr(child: &mut std::process::Child, target: &'static str) -> ChildStderr {
+    let collected = ChildStderr::default();
+    if let Some(stderr) = child.stderr.take() {
+        let sink = collected.clone();
+        std::thread::spawn(move || {
+            let reader = std::io::BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if line.to_ascii_lowercase().contains("denied") {
+                    log::warn!(target: "transcription::capture", "{target}: {line}");
+                } else {
+                    log::debug!(target: "transcription::capture", "{target}: {line}");
+                }
+                if let Ok(mut lines) = sink.lines.lock() {
+                    if lines.len() < MAX_STDERR_LINES {
+                        lines.push(line);
+                    }
+                }
+            }
+            sink.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    } else {
+        collected
+            .done
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    collected
+}
+
+fn kill_child_gracefully(child: &mut std::process::Child) {
+    if child.try_wait().ok().flatten().is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn bytes_to_f32_samples(raw: &[u8]) -> Vec<f32> {
+    raw.chunks_exact(4)
+        .map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]]))
+        .collect()
 }
 
 #[cfg(test)]
@@ -885,6 +942,17 @@ mod tests {
     }
 
     #[test]
+    fn bytes_to_f32_decodes_le_and_drops_a_trailing_partial_sample() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1.0f32.to_le_bytes());
+        raw.extend_from_slice(&(-0.5f32).to_le_bytes());
+        raw.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        assert_eq!(bytes_to_f32_samples(&raw), vec![1.0, -0.5]);
+        assert!(bytes_to_f32_samples(&[]).is_empty());
+        assert!(bytes_to_f32_samples(&[1, 2, 3]).is_empty());
+    }
+
+    #[test]
     fn drain_child_stderr_collects_lines_for_error_details() {
         let mut child = std::process::Command::new("sh")
             .arg("-c")
@@ -892,7 +960,7 @@ mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let stderr = super::super::audio::drain_child_stderr(&mut child, "test-cli");
+        let stderr = drain_child_stderr(&mut child, "test-cli");
         let _ = child.wait();
         let detail = stderr.wait_snapshot(Duration::from_secs(2));
         assert!(detail.contains("permission denied"), "got: {detail:?}");
