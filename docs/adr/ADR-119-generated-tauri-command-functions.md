@@ -15,7 +15,7 @@
 3. **`@internal` marks a command only the e2e suite calls.** The directive is a doc comment line on the command function: `/// @internal <spec file>[, <spec file>]`. The generator rejects `@internal` without a spec name. It writes `/** @internal */` above the generated function, and Knip in production mode does not report an export with that tag[^1]. A command that Angular does not call and that has no `@internal` is reported by `make check-unused`. The three e2e commands carry the directive in `desktop/src-tauri/src/e2e_support.rs`; `grep -rn "@internal" desktop/src-tauri/src` is the register.
 4. **`#[cfg(feature = "e2e")]` entries are always generated.** The file must not depend on the operating system or on a cargo feature. Any other `cfg` on a handler entry is a generator error, so a new condition forces a decision.
 5. **`make generate-tauri-commands` writes the file (and formats it with prettier); `make check-tauri-commands` generates it and runs `git diff --exit-code` on it.** `make check-unused` depends on the check and on `make check-e2e-types`, which runs `tsc --noEmit` in `desktop/e2e`. `CommandName` is the type of the command argument of `invokeCommand` and `invokeOr`, so a name that is not in the list does not compile.
-6. **Commands not yet called through the generated functions are a baseline entry.** `knip.jsonc` lists the generated file under `ignoreIssues` with the reason "dług" (debt). SPEED-1092 moves the 223 `invoke` call sites to the functions and removes the entry.
+6. **Every call goes through the generated functions.** SPEED-1092 moved the 223 `invoke` call sites to them and removed the baseline entry of the file from `knip.jsonc`. The ESLint rule `no-restricted-syntax` in `desktop/src/eslint.config.cjs` fails a `tauri.invoke(...)` call in production code; specs and `src/app/testing/` are exempt. A call that picks one of several commands at run time chooses between the generated functions.
 
 ## Why not tauri-specta
 
@@ -30,7 +30,7 @@ The generator lives in `crates/` because the repository's tool and CI entry poin
 ## Consequences
 
 - A new command is in the generated file after `make generate-tauri-commands`; CI fails until the regenerated file is committed.
-- A command that Angular does not call fails `make check-unused` once the baseline entry is gone. Until SPEED-1092 lands, that entry hides every unused command in the file, including a new one.
+- A command that Angular does not call and that has no `@internal` fails `make check-unused`.
 - `@internal` is allowed only on a command that an e2e spec calls, and names the spec. Review enforces it; the generator checks only that a name is present.
 - A command re-exported from a nested module, a `cfg` other than `feature = "e2e"` and a path of more than one module level resolve or fail loudly: the generator reports the entry it cannot place.
 - The `desktop/e2e` workspace imports a type from `desktop/src`, so its `tsconfig.json` has `rootDir` `..`.
