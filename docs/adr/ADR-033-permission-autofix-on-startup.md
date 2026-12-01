@@ -24,11 +24,12 @@ We implement approach 2 (auto-fix) combined with creation-time fixes:
 
 A new `fs_security` module in `speedwave-runtime` provides `ensure_data_dir_permissions()` which is called before `SecurityCheck::run()` on all container start paths (CLI, Desktop, update, rollback). It:
 
-- Enumerates the same set of security-sensitive paths as `SecurityCheck` via a shared `collect_security_paths()` function (single source of truth)
-- For each existing path: if mode bits differ from expected (`0o700` dirs, `0o600` files), calls `set_permissions()` to fix them
+- Walks the `data_dir` tree recursively with `walk_data_dir()`, the one enumeration `SecurityCheck::check_file_security()` also uses (single source of truth); no directory list or knowledge of what lives where is hard-coded
+- For each directory and regular file: a directory must be `0o700`; a file loses its group and other bits (`mode & 0o077` must be 0) and keeps its owner bits, so executables under `bin/` or `nodejs/` keep their exec bit. A differing mode is fixed with `set_permissions()`
 - Logs each fix at `warn!` level (degraded condition that was auto-remediated)
-- Skips missing paths and symlinks (same safety logic as SecurityCheck)
-- Propagates errors — if `set_permissions()` fails (e.g., file owned by another user), startup fails with a clear error
+- Skips symlinks and does not descend into them (same safety logic as SecurityCheck); an unreadable directory is logged and skipped
+- Does not repair a path owned by another UID, which SecurityCheck reports
+- Propagates errors: if `set_permissions()` fails, startup fails with a clear error
 
 ### Diagnostic-only for `speedwave check`
 
@@ -40,7 +41,7 @@ Auto-fix corrects only mode bits (chmod). Ownership mismatches (UID) are not aut
 
 ### Security risk analysis
 
-Auto-applying `chmod 0o600`/`0o700` without explicit user consent is safe because:
+Auto-applying `chmod` (`0o700` on directories, removal of group and other bits on files) without explicit user consent is safe because:
 
 - It only **tightens** permissions (never loosens) — the target modes are strictly more restrictive than umask defaults
 - The affected paths are exclusively within `~/.speedwave/`, a directory owned by the current user
@@ -54,7 +55,7 @@ Auto-applying `chmod 0o600`/`0o700` without explicit user consent is safe becaus
 
 - Existing users upgrade seamlessly — no manual permission fixes required
 - SecurityCheck remains as defense-in-depth (catches issues autofix cannot handle, e.g., UID mismatches)
-- `collect_security_paths()` eliminates path enumeration duplication between autofix and SecurityCheck
+- `walk_data_dir()` eliminates path enumeration duplication between autofix and SecurityCheck
 - Creation-time fixes prevent the problem from recurring on new installations
 
 ### Negative
