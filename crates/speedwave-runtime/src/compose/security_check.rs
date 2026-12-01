@@ -2215,16 +2215,17 @@ impl SecurityCheck {
         data_dir: &std::path::Path,
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
-        let mut violations = Vec::new();
-        let walked = crate::fs_security::walk_data_dir(
-            data_dir,
-            |entry| violations.extend(Self::verify_entry(entry, expected_uid)),
-            |_| None,
-        );
-        if let Err(e) = walked {
-            log::warn!("check_file_security: {e}");
-        }
-        violations
+        use speedwave_fs::tree::check_tree;
+
+        let policy = crate::fs_security::owner_only_policy(expected_uid);
+        let mut found: Vec<_> = crate::fs_security::protected_roots(data_dir)
+            .iter()
+            .flat_map(|root| check_tree(root, &policy))
+            .collect();
+        found.extend(speedwave_secret_store::check_store_permissions(
+            data_dir, &policy,
+        ));
+        found.iter().map(Self::violation_of).collect()
     }
 
     #[cfg(not(unix))]
@@ -2233,60 +2234,34 @@ impl SecurityCheck {
     }
 
     #[cfg(unix)]
-    fn verify_entry(
-        entry: &crate::fs_security::Entry<'_>,
-        expected_uid: u32,
-    ) -> Vec<SecurityViolation> {
-        let (path, is_dir) = (entry.path, entry.is_dir);
-        let mut violations = Vec::new();
+    fn violation_of(violation: &speedwave_fs::tree::TreeViolation) -> SecurityViolation {
+        use speedwave_fs::tree::ViolationKind;
 
-        if entry.uid != expected_uid {
-            violations.push(SecurityViolation {
-                container: "host".into(),
-                rule: SecurityRule::FileSecurityViolation,
-                message: format!(
-                    "{} owned by uid {}, expected uid {}",
-                    path.display(),
-                    entry.uid,
-                    expected_uid
-                ),
-                remediation: if is_dir {
+        let path = violation.path.display();
+        let (message, remediation) = match (&violation.kind, violation.is_dir) {
+            (ViolationKind::WrongOwner { actual, expected }, is_dir) => (
+                format!("{path} owned by uid {actual}, expected uid {expected}"),
+                if is_dir {
                     "Run: chown -R $(id -u) on the directory shown above"
                 } else {
                     "Run: chown $(id -u) on the file shown above"
                 },
-            });
-        }
-
-        let mode = entry.mode;
-        let target = crate::fs_security::target_mode(is_dir, mode);
-        if mode != target {
-            violations.push(SecurityViolation {
-                container: "host".into(),
-                rule: SecurityRule::FileSecurityViolation,
-                message: if is_dir {
-                    format!(
-                        "{} has mode {:#05o}, expected {:#05o}",
-                        path.display(),
-                        mode,
-                        target
-                    )
-                } else {
-                    format!(
-                        "{} has mode {:#05o}, group and other access not allowed",
-                        path.display(),
-                        mode
-                    )
-                },
-                remediation: if is_dir {
+            ),
+            (ViolationKind::WrongMode { actual, expected }, is_dir) => (
+                format!("{path} has mode {actual:#05o}, expected {expected:#05o}"),
+                if is_dir {
                     "Run: chmod 700 on the directory shown above"
                 } else {
-                    "Run: chmod go-rwx on the file shown above"
+                    "Run: chmod 600 on the file shown above"
                 },
-            });
+            ),
+        };
+        SecurityViolation {
+            container: "host".into(),
+            rule: SecurityRule::FileSecurityViolation,
+            message,
+            remediation,
         }
-
-        violations
     }
 }
 

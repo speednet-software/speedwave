@@ -9,9 +9,10 @@ pub fn ensure_data_dir_permissions() -> anyhow::Result<()> {
 
 #[cfg(unix)]
 pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyhow::Result<()> {
+    use speedwave_fs::tree::{ensure_tree, TreeReport};
     use std::os::unix::fs::MetadataExt;
 
-    let expected_uid = match std::fs::metadata(data_dir) {
+    let owner_uid = match std::fs::metadata(data_dir) {
         Ok(meta) => meta.uid(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
@@ -22,17 +23,22 @@ pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyh
             return Ok(());
         }
     };
+    let policy = owner_only_policy(owner_uid);
 
-    let fixed = walk_data_dir(
-        data_dir,
-        |_| {},
-        |entry| {
-            let target = target_mode(entry.is_dir, entry.mode);
-            (entry.mode != target && entry.uid == expected_uid).then_some(target)
-        },
-    )?;
+    let mut report = TreeReport::default();
+    for root in protected_roots(data_dir) {
+        let part = ensure_tree(&root, &policy)?;
+        report.fixed.extend(part.fixed);
+        report.unfixable.extend(part.unfixable);
+    }
+    let store = speedwave_secret_store::ensure_store_permissions(data_dir, &policy)?;
+    report.fixed.extend(store.fixed);
+    report.unfixable.extend(store.unfixable);
 
-    if fixed == 0 {
+    for path in &report.unfixable {
+        log::warn!("cannot fix permissions on {}", path.display());
+    }
+    if report.fixed.is_empty() {
         log::info!("data dir permissions verified");
     }
 
@@ -46,187 +52,25 @@ pub(crate) fn ensure_data_dir_permissions_in(_data_dir: &std::path::Path) -> any
 }
 
 #[cfg(unix)]
-pub(crate) struct Entry<'a> {
-    pub(crate) path: &'a std::path::Path,
-    pub(crate) mode: u32,
-    pub(crate) uid: u32,
-    pub(crate) is_dir: bool,
-}
-
-#[cfg(unix)]
-pub(crate) fn walk_data_dir(
-    data_dir: &std::path::Path,
-    mut report: impl FnMut(&Entry<'_>),
-    mut fix: impl FnMut(&Entry<'_>) -> Option<u32>,
-) -> anyhow::Result<u32> {
-    use rustix::fs::{openat, Mode, OFlags, CWD};
-    use rustix::io::Errno;
-
-    let root = match openat(
-        CWD,
-        data_dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(0),
-        Err(e) => {
-            log::warn!("data dir walk: cannot open {}: {e}", data_dir.display());
-            return Ok(0);
-        }
-    };
-    let mut fixed = 0;
-    walk_dir(&root, data_dir, &mut report, &mut fix, &mut fixed)?;
-    Ok(fixed)
-}
-
-#[cfg(unix)]
-fn walk_dir(
-    dir: &rustix::fd::OwnedFd,
-    path: &std::path::Path,
-    report: &mut dyn FnMut(&Entry<'_>),
-    fix: &mut dyn FnMut(&Entry<'_>) -> Option<u32>,
-    fixed: &mut u32,
-) -> anyhow::Result<()> {
-    use rustix::fs::{statat, AtFlags, OFlags};
-    use rustix::io::Errno;
-    use std::os::unix::ffi::OsStrExt;
-
-    for name in entry_names(dir, path) {
-        let entry_path = path.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
-        let stat = match statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => stat,
-            Err(Errno::NOENT) => continue,
-            Err(e) => {
-                log::warn!("data dir walk: cannot read {}: {e}", entry_path.display());
-                continue;
-            }
-        };
-        let Some(entry) = entry_of(&entry_path, &stat) else {
-            continue;
-        };
-        report(&entry);
-        let flags = if entry.is_dir {
-            OFlags::DIRECTORY
-        } else if fix(&entry).is_some() {
-            OFlags::NONBLOCK
-        } else {
-            continue;
-        };
-        let Some(opened) = open_below(dir, &name, &entry_path, flags) else {
-            continue;
-        };
-        let Ok(stat) = rustix::fs::fstat(&opened) else {
-            continue;
-        };
-        let Some(current) = entry_of(&entry_path, &stat).filter(|now| now.is_dir == entry.is_dir)
-        else {
-            continue;
-        };
-        if let Some(target) = fix(&current) {
-            chmod_open(&opened, &entry_path, current.mode, target, fixed)?;
-        }
-        if current.is_dir {
-            walk_dir(&opened, &entry_path, report, fix, fixed)?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn entry_of<'a>(path: &'a std::path::Path, stat: &rustix::fs::Stat) -> Option<Entry<'a>> {
-    use rustix::fs::{FileType, RawMode};
-
-    let is_dir = match FileType::from_raw_mode(stat.st_mode as RawMode) {
-        FileType::Directory => true,
-        FileType::RegularFile => false,
-        _ => return None,
-    };
-    Some(Entry {
-        path,
-        mode: (u64::from(stat.st_mode) & 0o777) as u32,
-        uid: stat.st_uid,
-        is_dir,
-    })
-}
-
-#[cfg(unix)]
-fn entry_names(dir: &rustix::fd::OwnedFd, path: &std::path::Path) -> Vec<std::ffi::CString> {
-    let entries = match rustix::fs::Dir::read_from(dir) {
-        Ok(entries) => entries,
-        Err(e) => {
-            log::warn!("data dir walk: cannot read {}: {e}", path.display());
-            return Vec::new();
-        }
-    };
-    let mut names = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => names.push(entry.file_name().to_owned()),
-            Err(e) => {
-                log::warn!("data dir walk: cannot read {}: {e}", path.display());
-                break;
-            }
-        }
-    }
-    names.retain(|name| !matches!(name.to_bytes(), b"." | b".."));
-    names
-}
-
-#[cfg(unix)]
-fn open_below(
-    dir: &rustix::fd::OwnedFd,
-    name: &std::ffi::CStr,
-    path: &std::path::Path,
-    extra: rustix::fs::OFlags,
-) -> Option<rustix::fd::OwnedFd> {
-    use rustix::fs::{openat, Mode, OFlags};
-    use rustix::io::Errno;
-
-    match openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | extra,
-        Mode::empty(),
-    ) {
-        Ok(fd) => Some(fd),
-        Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => None,
-        Err(e) => {
-            log::warn!("data dir walk: cannot open {}: {e}", path.display());
-            None
-        }
+pub(crate) fn owner_only_policy(owner_uid: u32) -> speedwave_fs::tree::TreePolicy {
+    speedwave_fs::tree::TreePolicy {
+        dir_mode: 0o700,
+        file_mode: 0o600,
+        owner_uid,
     }
 }
 
 #[cfg(unix)]
-fn chmod_open(
-    fd: &rustix::fd::OwnedFd,
-    path: &std::path::Path,
-    mode: u32,
-    target: u32,
-    fixed: &mut u32,
-) -> anyhow::Result<()> {
-    use anyhow::Context;
-    use rustix::fs::{fchmod, Mode};
-
-    fchmod(fd, Mode::from_raw_mode(target as rustix::fs::RawMode))
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("failed to fix permissions on {}", path.display()))?;
-    log::warn!(
-        "fixed permissions on {}: {mode:#05o} -> {target:#05o}",
-        path.display()
-    );
-    *fixed += 1;
-    Ok(())
-}
-
-#[cfg(unix)]
-pub(crate) fn target_mode(is_dir: bool, mode: u32) -> u32 {
-    if is_dir {
-        0o700
-    } else {
-        mode & !0o077
-    }
+pub(crate) fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    vec![
+        data_dir.join("snapshots"),
+        data_dir.join("tokens"),
+        data_dir.join(consts::OAUTH_SUBDIR),
+        data_dir.join("ide-bridge"),
+        data_dir.join(consts::CLAUDE_MANAGED_SUBDIR),
+        data_dir.join(crate::bundle::BUNDLE_STATE_FILE),
+        data_dir.join(consts::MCP_OS_LOCK_FILE),
+    ]
 }
 
 #[cfg(all(test, unix))]
@@ -238,6 +82,15 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::path::Path;
+
+    const OUTSIDE_THE_SCOPE: [&str; 6] = [
+        "claude-home/proj/.claude/plugins/marketplaces",
+        "claude-resources/core/skills",
+        "lima/data",
+        "logs/proj",
+        "audit/proj",
+        "usage/proj",
+    ];
 
     #[test]
     fn test_ensure_correct_permissions_noop() {
@@ -268,20 +121,7 @@ mod tests {
 
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(violations[0].contains("secret-store.key"));
-        assert!(violations[0].contains("group and other access not allowed"));
-    }
-
-    #[test]
-    fn test_check_passes_a_file_with_owner_bits_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        create_test_tree(data_dir, true);
-        set_mode(&data_dir.join("bundle-state.json"), 0o700);
-        set_mode(&data_dir.join("secret-store.key"), 0o500);
-
-        let violations = violations_of(data_dir);
-
-        assert!(violations.is_empty(), "{violations:?}");
+        assert!(violations[0].contains("has mode 0o644, expected 0o600"));
     }
 
     #[test]
@@ -295,8 +135,11 @@ mod tests {
         for dir in [
             "secrets",
             "secrets/proj",
+            "snapshots",
             "tokens/proj/empty-service",
             "oauth/proj",
+            "claude-managed/proj",
+            "ide-bridge",
         ] {
             assert_eq!(get_mode(&data_dir.join(dir)), 0o700, "{dir}");
         }
@@ -304,8 +147,10 @@ mod tests {
             "secrets/proj/slack.token.enc",
             "tokens/proj/slack/token.txt",
             "bundle-state.json",
+            "mcp-os.lock.json",
             "secret-store.key",
             "ide-bridge/1234.lock",
+            "claude-managed/proj/managed-settings.json",
         ] {
             assert_eq!(get_mode(&data_dir.join(file)), 0o600, "{file}");
         }
@@ -317,57 +162,59 @@ mod tests {
     }
 
     #[test]
-    fn test_ensure_keeps_the_exec_bit_of_an_executable() {
+    fn test_ensure_fixes_a_deep_tree_below_a_root() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
-        std::fs::create_dir_all(data_dir.join("bin")).unwrap();
+        let deep = data_dir.join("oauth/proj/a/b/c");
+        std::fs::create_dir_all(&deep).unwrap();
+        let file = deep.join("leaf.txt");
+        std::fs::write(&file, "x").unwrap();
+        for dir in ["oauth", "oauth/proj", "oauth/proj/a", "oauth/proj/a/b"] {
+            set_mode(&data_dir.join(dir), 0o755);
+        }
+        set_mode(&deep, 0o755);
+        set_mode(&file, 0o664);
+
+        ensure_data_dir_permissions_in(data_dir).unwrap();
+
+        assert_eq!(get_mode(&deep), 0o700);
+        assert_eq!(get_mode(&file), 0o600);
+        assert!(violations_of(data_dir).is_empty());
+    }
+
+    #[test]
+    fn test_ensure_and_check_leave_container_and_vm_written_dirs_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        create_test_tree(data_dir, false);
+        for dir in OUTSIDE_THE_SCOPE {
+            std::fs::create_dir_all(data_dir.join(dir)).unwrap();
+            let file = data_dir.join(dir).join("written-by-container.json");
+            std::fs::write(&file, "x").unwrap();
+            set_mode(&file, 0o644);
+            set_mode(&data_dir.join(dir), 0o755);
+        }
         let tool = data_dir.join("bin/tool");
+        std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
         std::fs::write(&tool, "#!/bin/sh\n").unwrap();
         set_mode(&tool, 0o755);
 
         ensure_data_dir_permissions_in(data_dir).unwrap();
 
-        assert_eq!(get_mode(&tool), 0o700);
-        assert_eq!(get_mode(&data_dir.join("bin")), 0o700);
-    }
-
-    #[test]
-    fn test_ensure_never_changes_owner_bits() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        for (name, before, after) in [
-            ("a", 0o644, 0o600),
-            ("b", 0o755, 0o700),
-            ("c", 0o440, 0o400),
-        ] {
-            let file = data_dir.join(name);
-            std::fs::write(&file, "x").unwrap();
-            set_mode(&file, before);
-            ensure_data_dir_permissions_in(data_dir).unwrap();
-            assert_eq!(get_mode(&file), after, "{name}");
+        for dir in OUTSIDE_THE_SCOPE {
+            assert_eq!(get_mode(&data_dir.join(dir)), 0o755, "{dir}");
+            assert_eq!(
+                get_mode(&data_dir.join(dir).join("written-by-container.json")),
+                0o644,
+                "{dir}"
+            );
         }
-    }
-
-    #[test]
-    fn test_ensure_fixes_a_deep_tree() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        let deep = data_dir.join("a/b/c/d/e");
-        std::fs::create_dir_all(&deep).unwrap();
-        let file = deep.join("leaf.txt");
-        std::fs::write(&file, "x").unwrap();
-        for dir in ["a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/e"] {
-            set_mode(&data_dir.join(dir), 0o755);
-        }
-        set_mode(&file, 0o664);
-
-        ensure_data_dir_permissions_in(data_dir).unwrap();
-
-        for dir in ["a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/e"] {
-            assert_eq!(get_mode(&data_dir.join(dir)), 0o700, "{dir}");
-        }
-        assert_eq!(get_mode(&file), 0o600);
-        assert!(violations_of(data_dir).is_empty());
+        assert_eq!(get_mode(&tool), 0o755);
+        let violations = violations_of(data_dir);
+        assert!(
+            violations.is_empty(),
+            "only the own roots are checked, got: {violations:?}"
+        );
     }
 
     #[test]
@@ -377,11 +224,11 @@ mod tests {
     }
 
     #[test]
-    fn test_ensure_skips_symlinks_and_does_not_descend_into_them() {
+    fn test_ensure_skips_symlinked_roots_and_does_not_descend_into_them() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         let outside = tmp.path().join("outside");
-        std::fs::create_dir_all(data_dir.join("tokens/proj")).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::create_dir_all(outside.join("sub")).unwrap();
         set_mode(&outside, 0o755);
         set_mode(&outside.join("sub"), 0o755);
@@ -392,8 +239,9 @@ mod tests {
         std::fs::write(&loose_file, "x").unwrap();
         set_mode(&loose_file, 0o644);
         std::os::unix::fs::symlink(&outside, data_dir.join("secrets")).unwrap();
-        std::os::unix::fs::symlink(&outside, data_dir.join("tokens/proj/linked")).unwrap();
-        std::os::unix::fs::symlink(&loose_file, data_dir.join("tokens/proj/link.txt")).unwrap();
+        std::os::unix::fs::symlink(&outside, data_dir.join("tokens")).unwrap();
+        std::os::unix::fs::symlink(&loose_file, data_dir.join("bundle-state.json")).unwrap();
+        std::os::unix::fs::symlink(&loose_file, data_dir.join("secret-store.key")).unwrap();
 
         ensure_data_dir_permissions_in(&data_dir).unwrap();
 
@@ -401,86 +249,7 @@ mod tests {
         assert_eq!(get_mode(&outside.join("sub")), 0o755);
         assert_eq!(get_mode(&outside_file), 0o644);
         assert_eq!(get_mode(&loose_file), 0o644);
-        assert_eq!(get_mode(&data_dir.join("tokens/proj")), 0o700);
         assert!(violations_of(&data_dir).is_empty());
-    }
-
-    #[test]
-    fn test_walk_does_not_follow_a_directory_swapped_for_a_symlink() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().join("data");
-        let outside = tmp.path().join("outside");
-        std::fs::create_dir_all(data_dir.join("victim")).unwrap();
-        std::fs::create_dir_all(outside.join("sub")).unwrap();
-        set_mode(&outside.join("sub"), 0o755);
-        let outside_file = outside.join("inner.txt");
-        std::fs::write(&outside_file, "x").unwrap();
-        set_mode(&outside_file, 0o644);
-
-        let fixed = walk_data_dir(
-            &data_dir,
-            |entry| {
-                if entry.path.ends_with("victim") {
-                    std::fs::remove_dir(entry.path).unwrap();
-                    std::os::unix::fs::symlink(&outside, entry.path).unwrap();
-                }
-            },
-            |_| Some(0o700),
-        )
-        .unwrap();
-
-        assert_eq!(fixed, 0);
-        assert_eq!(get_mode(&outside), 0o755);
-        assert_eq!(get_mode(&outside.join("sub")), 0o755);
-        assert_eq!(get_mode(&outside_file), 0o644);
-    }
-
-    #[test]
-    fn test_walk_skips_an_entry_removed_before_the_fix() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        std::fs::create_dir_all(data_dir.join("gone-dir/inner")).unwrap();
-        std::fs::write(data_dir.join("gone-file"), "x").unwrap();
-        std::fs::write(data_dir.join("kept"), "x").unwrap();
-        set_mode(&data_dir.join("kept"), 0o644);
-
-        let fixed = walk_data_dir(
-            data_dir,
-            |entry| {
-                if entry.path.ends_with("gone-dir") {
-                    std::fs::remove_dir_all(entry.path).unwrap();
-                } else if entry.path.ends_with("gone-file") {
-                    std::fs::remove_file(entry.path).unwrap();
-                }
-            },
-            |_| Some(0o600),
-        )
-        .unwrap();
-
-        assert_eq!(fixed, 1);
-        assert_eq!(get_mode(&data_dir.join("kept")), 0o600);
-    }
-
-    #[test]
-    fn test_walk_takes_the_mode_from_the_opened_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        let swapped = data_dir.join("swapped");
-        std::fs::write(&swapped, "x").unwrap();
-        set_mode(&swapped, 0o644);
-
-        walk_data_dir(
-            data_dir,
-            |entry| {
-                std::fs::remove_file(entry.path).unwrap();
-                std::fs::write(entry.path, "y").unwrap();
-                set_mode(entry.path, 0o755);
-            },
-            |entry| Some(target_mode(entry.is_dir, entry.mode)),
-        )
-        .unwrap();
-
-        assert_eq!(get_mode(&swapped), 0o700);
     }
 
     #[test]
@@ -552,6 +321,8 @@ mod tests {
             "ide-bridge",
             "oauth",
             "oauth/proj",
+            "claude-managed",
+            "claude-managed/proj",
         ];
         for dir in dirs {
             let path = data_dir.join(dir);
@@ -569,6 +340,7 @@ mod tests {
             "mcp-os.lock.json",
             "oauth/proj/sharepoint.json",
             "oauth/proj/audit.log",
+            "claude-managed/proj/managed-settings.json",
         ];
         for file in files {
             let path = data_dir.join(file);

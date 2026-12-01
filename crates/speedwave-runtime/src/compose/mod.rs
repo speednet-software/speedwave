@@ -2829,7 +2829,6 @@ services:
             yaml.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072"),
             "window pin must be rendered for the gate to be exercised: {yaml}"
         );
-        crate::fs_security::ensure_data_dir_permissions_in(data_dir.path()).unwrap();
         let violations = SecurityCheck::run_with_data_dir(
             &yaml,
             "test-project",
@@ -4159,7 +4158,6 @@ services:
             &HostBridgesInfo::default(),
         )
         .unwrap();
-        crate::fs_security::ensure_data_dir_permissions_in(data_dir.path()).unwrap();
         let violations = SecurityCheck::run_with_data_dir(
             &yaml,
             "test-project",
@@ -4197,7 +4195,6 @@ services:
             &HostBridgesInfo::default(),
         )
         .unwrap();
-        crate::fs_security::ensure_data_dir_permissions_in(data_dir.path()).unwrap();
         let violations = SecurityCheck::run_with_data_dir(
             &yaml,
             "test-project",
@@ -13350,7 +13347,6 @@ services:
             yaml.contains(":/speedwave/plugins/presalefix:ro"),
             "regression surface not exercised — claude-resources mount missing"
         );
-        crate::fs_security::ensure_data_dir_permissions_in(tmp_data_dir.path()).unwrap();
         let violations = SecurityCheck::run_with_data_dir(
             &yaml,
             "test",
@@ -13369,7 +13365,6 @@ services:
             yaml.contains(":/speedwave/plugins/presalefix:ro"),
             "regression surface not exercised — claude-resources mount missing"
         );
-        crate::fs_security::ensure_data_dir_permissions_in(tmp_data_dir.path()).unwrap();
         let violations = SecurityCheck::run_with_data_dir(
             &yaml,
             "test",
@@ -13434,7 +13429,6 @@ services:
         let tmp_data_dir = tempfile::tempdir().unwrap();
         let (yaml, _) = render_presalefix_plugin_mount(tmp_data_dir.path(), None, false);
         assert!(yaml.contains("claude-resources:/speedwave/plugins/presalefix:ro"));
-        crate::fs_security::ensure_data_dir_permissions_in(tmp_data_dir.path()).unwrap();
         let baseline = SecurityCheck::run_with_data_dir(
             &yaml,
             "test",
@@ -13505,7 +13499,6 @@ services:
         let tmp_data_dir = tempfile::tempdir().unwrap();
         let (yaml, _) = render_presalefix_plugin_mount(tmp_data_dir.path(), None, false);
         assert!(yaml.contains(":/speedwave/plugins/presalefix:ro"));
-        crate::fs_security::ensure_data_dir_permissions_in(tmp_data_dir.path()).unwrap();
         let baseline = SecurityCheck::run_with_data_dir(
             &yaml,
             "test",
