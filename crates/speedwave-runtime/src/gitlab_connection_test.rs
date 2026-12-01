@@ -667,6 +667,29 @@ mod tests {
     }
 
     #[test]
+    fn the_result_serialises_to_the_shape_the_desktop_reads() {
+        let result = GitLabTestResult {
+            tested_host_url: "https://gitlab.example.com/projA".to_string(),
+            api: Outcome::failed("api"),
+            git: Outcome::ok(),
+            repos: vec![RepoOutcome {
+                entry: "grupa/repo".to_string(),
+                outcome: Outcome::ok(),
+            }],
+        };
+
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({
+                "tested_host_url": "https://gitlab.example.com/projA",
+                "api": { "ok": false, "error": "api" },
+                "git": { "ok": true, "error": null },
+                "repos": [{ "entry": "grupa/repo", "ok": true, "error": null }]
+            })
+        );
+    }
+
+    #[test]
     fn the_saved_token_is_read_from_the_secret_store() {
         let dir = tempfile::tempdir().unwrap();
         let name =
