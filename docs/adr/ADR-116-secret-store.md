@@ -64,7 +64,7 @@ Item 7 no longer holds for the caller token. The purpose `caller` and `proxy::ca
 
 ## Amendment (2026-11-29): the store is its own crate (SPEED-1062)
 
-The paths in this ADR that name `speedwave_runtime::secret_store` or `crates/speedwave-runtime/src/secret_store/` now point to `crates/speedwave-secret-store` (package `speedwave-secret-store`, imported as `speedwave_secret_store`); `fs_perms::...` is `speedwave_fs::perms::...` in `crates/speedwave-fs`. Only `builtin_secret_fields` and `is_builtin_secret_field` stay in `speedwave_runtime::secret_store`. Behaviour, format and file names are unchanged. See [ADR-117](ADR-117-secret-store-and-file-primitives-in-own-crates.md).
+The paths in this ADR that name `speedwave_runtime::secret_store` or `crates/speedwave-runtime/src/secret_store/` now point to `crates/speedwave-secret-store` (package `speedwave-secret-store`, imported as `speedwave_secret_store`); `fs_perms::...` is `speedwave_fs::perms::...` in `crates/speedwave-fs`. Only `builtin_secret_fields` and `is_builtin_secret_field` stay in `speedwave_runtime::api::secret_store`. Behaviour, format and file names are unchanged. See [ADR-117](ADR-117-secret-store-and-file-primitives-in-own-crates.md).
 
 ## Release note
 
