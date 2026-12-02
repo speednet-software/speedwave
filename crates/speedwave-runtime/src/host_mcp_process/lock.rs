@@ -1,10 +1,8 @@
-//! Unified lock-file schema for every host MCP worker manager: a single `lock.json` blob.
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use speedwave_fs::perms::write_restricted_file;
+use speedwave_fs::write_restricted_file;
 
 /// Service tag written into the lock file. Stable string per worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +77,7 @@ pub fn read(path: &Path, expected: LockService) -> Option<LockFile> {
 }
 
 /// Write `lock` to `path` with owner-only permissions, atomically via
-/// `speedwave_fs::perms::write_restricted_file`. A reader never sees a partial write.
+/// `speedwave_fs::write_restricted_file`.
 pub fn write(path: &Path, lock: &LockFile) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

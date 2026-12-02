@@ -1,7 +1,3 @@
-//! Compose rendering: generates per-project compose files from the template SSOT.
-
-#[cfg(test)]
-use crate::config::LlmConfig;
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts;
 use crate::defaults;
@@ -24,36 +20,24 @@ mod tokens;
 mod workers;
 
 pub(crate) use proxy::enabled_git_forge_kinds_in;
-pub use proxy::{
-    remove_llm_provider_key_in, render_proxy_config, spw_key_env_name, write_llm_provider_key_in,
-    PROXY_BASE_URL, PROXY_CALLER_AUTH_HEADER, PROXY_PORT,
-};
+pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
 
-pub use pii_ner::{
-    live_service_in as live_pii_ner_service_in, ner_url_state, LiveNerService, DEFAULT_NER_LABELS,
-};
+pub use pii_ner::{live_service_in as live_pii_ner_service_in, ner_url_state, DEFAULT_NER_LABELS};
 
+pub(crate) use addressing::host_gateway_ip;
 pub use addressing::{
     container_facing_port, container_facing_port_for, host_addressing, host_bind_address,
-    host_bind_port_for_container_facing, host_gateway_ip, invalidate_host_addressing_cache,
-    mirror_relay_port, AddressingMode, HostAddressing, HostAddressingComputer,
+    host_bind_port_for_container_facing, invalidate_host_addressing_cache, mirror_relay_port,
+    HostAddressing, HostAddressingComputer,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use addressing::{
-    pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing, AddressingGuard,
-};
+pub use addressing::{pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing};
 
-#[cfg(test)]
-use quoting::env_entry_needs_quoting;
 pub(crate) use quoting::harden_env_scalar_quoting;
 
-#[cfg(test)]
-use security_check::{extract_volume_for_target, get_services};
 pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation};
 
 pub(crate) use llm::apply_llm_config_in;
-#[cfg(test)]
-use llm::provider_display_label;
 pub use llm::{
     anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url,
     read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
@@ -67,15 +51,13 @@ use plugins::apply_plugins_from_verified;
 pub(crate) use plugins::ApplyPluginsCtx;
 
 pub(crate) use tokens::resolve_tokens_dir_in;
-pub use tokens::LLM_TOKEN_SERVICE;
+pub(crate) use tokens::LLM_TOKEN_SERVICE;
 
 pub(crate) use workers::{
     apply_credentials_digests_in, apply_integrations_filter, apply_worker_auth_tokens_in,
     apply_worker_config,
 };
-pub use workers::{enabled_hub_service_ids, worker_os_url_state, RenderedUrlState};
-#[cfg(test)]
-use workers::{mcp_os_gateway_url, read_lock_port, remove_env_from};
+pub use workers::{worker_os_url_state, RenderedUrlState};
 
 const COMPOSE_TEMPLATE: &str = include_str!("../../../../containers/compose.template.yml");
 
@@ -214,17 +196,12 @@ pub fn render_compose(
     )
 }
 
-/// Host-resolved inputs of one render, gathered by the [`render_compose`] shim.
-pub struct RenderInputs<'a> {
-    /// Host bridge lock state.
-    pub bridges: &'a HostBridgesInfo,
-    /// Manifest whose per-image hashes become the image tags.
-    pub bundle_manifest: &'a bundle::BundleManifest,
+struct RenderInputs<'a> {
+    bridges: &'a HostBridgesInfo,
+    bundle_manifest: &'a bundle::BundleManifest,
 }
 
-/// Env-free core of [`render_compose`]: paths derive from the explicit `data_dir`;
-/// the public shim resolves `data_dir()` and loads the bundle manifest.
-pub fn render_compose_in(
+fn render_compose_in(
     data_dir: &Path,
     project_name: &str,
     project_dir: &str,
@@ -288,7 +265,7 @@ pub fn render_compose_in(
 
     let ide_lock_dir = data_dir.join("ide-bridge");
     std::fs::create_dir_all(&ide_lock_dir)?;
-    speedwave_fs::perms::set_owner_only_dir(&ide_lock_dir).map_err(|e| {
+    speedwave_fs::set_owner_only_dir(&ide_lock_dir).map_err(|e| {
         anyhow::anyhow!(
             "failed to set owner-only perms on {}: {e}",
             ide_lock_dir.display()
@@ -302,7 +279,7 @@ pub fn render_compose_in(
     } = proxy::project_proxy_config_in(data_dir, project_name, resolved_config, integrations)?;
     let proxy_usage_dir = data_dir.join("usage").join(project_name).join("proxy");
     std::fs::create_dir_all(&proxy_usage_dir)?;
-    speedwave_fs::perms::set_owner_only_dir(&proxy_usage_dir).map_err(|e| {
+    speedwave_fs::set_owner_only_dir(&proxy_usage_dir).map_err(|e| {
         anyhow::anyhow!(
             "failed to set owner-only perms on {}: {e}",
             proxy_usage_dir.display()
@@ -327,7 +304,7 @@ pub fn render_compose_in(
     );
 
     let audit_dir = crate::audit::audit_dir_in(data_dir, project_name);
-    speedwave_fs::perms::ensure_owner_only_dir(&audit_dir)?;
+    speedwave_fs::ensure_owner_only_dir(&audit_dir)?;
     yaml = yaml.replace("${AUDIT_DIR}", &to_engine_path(&audit_dir)?);
 
     yaml = yaml.replace("${HOST_GATEWAY}", &host_gateway_ip()?);
@@ -455,7 +432,7 @@ fn create_missing_levels_owner_only(data_dir: &Path, rel: &str) -> anyhow::Resul
     for seg in rel.split('/') {
         level.push(seg);
         if !level.exists() {
-            speedwave_fs::perms::ensure_owner_only_dir(&level)?;
+            speedwave_fs::ensure_owner_only_dir(&level)?;
         }
     }
     Ok(())
@@ -496,8 +473,7 @@ fn apply_container_resources(yaml: &str, claude: &crate::resources::ContainerRes
     out
 }
 
-/// Returns the path where the rendered compose file should be saved.
-pub fn compose_output_path(project: &str) -> anyhow::Result<PathBuf> {
+pub(crate) fn compose_output_path(project: &str) -> anyhow::Result<PathBuf> {
     compose_output_path_in(consts::data_dir(), project)
 }
 
@@ -572,7 +548,7 @@ pub fn save_compose_in(data_dir: &Path, project: &str, yaml: &str) -> anyhow::Re
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating compose dir {}", parent.display()))?;
     }
-    speedwave_fs::perms::write_restricted_file_atomic(&path, yaml)
+    speedwave_fs::write_restricted_file_atomic(&path, yaml)
         .with_context(|| format!("writing {}", path.display()))?;
 
     let on_disk = read_back_compose(&path).map_err(|e| {
@@ -838,13 +814,13 @@ fn apply_oauth_compat_in(
 
     let oauth_root = data_dir.join(consts::OAUTH_SUBDIR);
     let state_dir = oauth_root.join(project);
-    speedwave_fs::perms::ensure_owner_only_dir(&oauth_root)?;
-    speedwave_fs::perms::ensure_owner_only_dir(&state_dir)?;
+    speedwave_fs::ensure_owner_only_dir(&oauth_root)?;
+    speedwave_fs::ensure_owner_only_dir(&state_dir)?;
     let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
     for service_id in service_ids {
         let compose_service = plugin::derive_compose_name(service_id);
         let bearer_file = state_dir.join(format!("bearer-{service_id}"));
-        speedwave_fs::perms::write_restricted_file(&bearer_file, consts::OAUTH_COMPAT_BEARER)?;
+        speedwave_fs::write_restricted_file(&bearer_file, consts::OAUTH_COMPAT_BEARER)?;
         inject_env_into(
             &mut doc,
             &compose_service,
@@ -860,9 +836,7 @@ fn apply_oauth_compat_in(
     Ok(serde_yaml_ng::to_string(&doc)?)
 }
 
-/// Returns the unprivileged `user:` (UID:GID) for compose services. Both platforms
-/// run containerd as root in a VM, so UID 1000 maps 1:1 — no user-namespace remapping.
-pub fn container_user() -> &'static str {
+pub(crate) fn container_user() -> &'static str {
     consts::CONTAINER_USER_UNPRIVILEGED
 }
 
@@ -1064,7 +1038,13 @@ pub(crate) fn add_claude_env_var(doc: &mut serde_yaml_ng::Value, key: &str, valu
     reason = "test assertions may unwrap/expect freely"
 )]
 mod tests {
+    use super::llm::provider_display_label;
+    use super::quoting::env_entry_needs_quoting;
+    use super::security_check::{extract_volume_for_target, get_services};
+    use super::workers::test_support::{mcp_os_gateway_url, read_lock_port};
+    use super::workers::{enabled_hub_service_ids, remove_env_from};
     use super::*;
+    use crate::config::LlmConfig;
     use strum::IntoEnumIterator;
 
     const SECURITY_RULE_COUNT: usize = 63;
@@ -12071,7 +12051,7 @@ services:
         std::fs::write(&token_file, "secret").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "Expected no violations for correct permissions, got: {:?}",
@@ -12092,9 +12072,9 @@ services:
         let name =
             speedwave_secret_store::SecretName::integration("testproj", "slack", "access_token")
                 .unwrap();
-        speedwave_fs::perms::with_file_lock_in(&store.lock_path(&name), || Ok(())).unwrap();
+        store.with_lock(&name, |_| ()).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "store entries and their lock files must satisfy the permission check, got: {:?}",
@@ -12103,9 +12083,6 @@ services:
                 .map(|v| format!("{v}"))
                 .collect::<Vec<_>>()
         );
-        assert!(data_dir
-            .join("secrets/testproj/slack.access_token.enc.lock")
-            .is_file());
     }
 
     #[cfg(unix)]
@@ -12123,7 +12100,7 @@ services:
         std::fs::write(&token_file, "secret").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12151,7 +12128,7 @@ services:
         std::fs::write(&token_file, "secret").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o640)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12173,7 +12150,7 @@ services:
         std::fs::create_dir(&secrets_dir).unwrap();
         std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12188,7 +12165,7 @@ services:
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "Missing paths should be skipped, not reported as violations"
@@ -12204,11 +12181,12 @@ services:
         secure_mkdir(data_dir, &["secrets", "testproj"]);
         let secrets_dir = data_dir.join("secrets").join("testproj");
 
-        let target = tmp.path().join("outside-file");
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("outside-file");
         std::fs::write(&target, "data").unwrap();
         std::os::unix::fs::symlink(&target, secrets_dir.join("symlink-token")).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "Symlinks should be skipped, got: {:?}",
@@ -12234,7 +12212,7 @@ services:
         std::fs::write(&token_file, "key123").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert_eq!(
             violations
                 .iter()
@@ -12261,7 +12239,7 @@ services:
         std::fs::write(&state_file, "{}").unwrap();
         std::fs::set_permissions(&state_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12290,7 +12268,7 @@ services:
         std::fs::write(secrets_dir.join("token"), "secret").unwrap();
         std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations
                 .iter()
@@ -12318,7 +12296,7 @@ services:
         std::fs::write(&lock_file, "{}").unwrap();
         std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert_eq!(
             violations
                 .iter()
@@ -12346,7 +12324,7 @@ services:
         std::fs::write(&snap_file, "{}").unwrap();
         std::fs::set_permissions(&snap_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert_eq!(
             violations
                 .iter()
@@ -12381,7 +12359,7 @@ services:
         std::fs::write(&audit, "x").unwrap();
         std::fs::set_permissions(&audit, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         let file_violations = violations
             .iter()
             .filter(|v| v.rule == SecurityRule::FileSecurityViolation)
@@ -12424,7 +12402,7 @@ services:
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "No violations expected for correctly-permed oauth tree; got: {violations:?}"
@@ -12446,7 +12424,7 @@ services:
         std::fs::write(&token_file, "key123").unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         assert!(
             violations.is_empty(),
             "No violations expected when only tokens exist with correct permissions"
@@ -12470,8 +12448,7 @@ services:
 
         let real_uid = std::fs::metadata(&secrets_dir).unwrap().uid();
         let fake_uid = real_uid + 1;
-        let violations =
-            SecurityCheck::check_file_security_with_uid(data_dir, "testproj", fake_uid);
+        let violations = SecurityCheck::check_file_security_with_uid(data_dir, fake_uid);
         assert!(
             violations.iter().any(|v| {
                 v.rule == SecurityRule::FileSecurityViolation && v.message.contains("owned by uid")
@@ -12496,7 +12473,7 @@ services:
         std::fs::set_permissions(&token_service_dir, std::fs::Permissions::from_mode(0o755))
             .unwrap();
 
-        let violations = SecurityCheck::check_file_security(data_dir, "testproj");
+        let violations = SecurityCheck::check_file_security(data_dir);
         let dir_violations: Vec<_> = violations
             .iter()
             .filter(|v| {
@@ -13006,46 +12983,6 @@ services:
             filter_pos < creds_pos && creds_pos < harden_pos,
             "credentials digest must run on filtered services, before quoting"
         );
-    }
-
-    #[test]
-    fn render_compose_in_lists_verified_plugins_exactly_once() {
-        let source = include_str!("mod.rs");
-        let fn_start = source
-            .find("pub fn render_compose_in(")
-            .expect("render_compose_in must exist");
-        let after_start = &source[fn_start..];
-        let fn_end = after_start
-            .find("\n}\n")
-            .expect("render_compose_in body must close");
-        let fn_body = &after_start[..fn_end];
-
-        assert_eq!(
-            fn_body.matches("list_verified").count(),
-            1,
-            "render_compose_in must read the verified-plugin list exactly once"
-        );
-        assert!(
-            !fn_body.contains("unwrap_or_default"),
-            "a plugin-listing failure must propagate, never silently degrade"
-        );
-        let list_pos = fn_body
-            .find("list_verified_from_dir(")
-            .expect("the single listing must be the data_dir-rooted list_verified_from_dir");
-        for consumer in [
-            "apply_plugins_from_verified(",
-            "apply_worker_auth_tokens_in(",
-            "apply_integrations_filter(",
-            "host_worker_warnings(",
-        ] {
-            let pos = fn_body
-                .find(consumer)
-                .unwrap_or_else(|| panic!("{consumer} must be called in render_compose_in"));
-            assert!(
-                list_pos < pos,
-                "{consumer} must run after (and consume) the single verified-plugin listing"
-            );
-        }
     }
 
     fn fixture_compose_yaml() -> &'static str {

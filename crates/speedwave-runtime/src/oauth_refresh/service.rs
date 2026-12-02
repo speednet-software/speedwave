@@ -10,7 +10,6 @@ use chrono::Utc;
 use super::provider::{ErrorCode, RefreshRequest, RefreshResponse};
 use super::store::{self, Paths};
 use super::{audit, schedule, RefreshOutcome};
-use speedwave_fs::perms;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) enum Hold {
@@ -28,7 +27,6 @@ pub(super) enum Hold {
 
 type Slots = HashMap<(String, String), Arc<Mutex<Hold>>>;
 
-/// Holds of every `(project, service)` of the process, shared by the start check and the refreshers.
 #[derive(Clone, Default)]
 pub(super) struct Holds(Arc<Mutex<Slots>>);
 
@@ -38,7 +36,6 @@ impl Holds {
         SHARED.get_or_init(Self::default).clone()
     }
 
-    /// The hold of one service; whoever locks it waits while another thread refreshes that service.
     pub(super) fn slot(&self, project: &str, service: &str) -> Arc<Mutex<Hold>> {
         Arc::clone(
             self.0
@@ -105,7 +102,7 @@ fn fingerprint(paths: &Paths) -> std::io::Result<Option<u64>> {
     let secrets = store::Secrets::open(paths)
         .map_err(|_| std::io::Error::other("the secret store cannot be opened"))?;
     let state = read_if_present(&paths.state)?;
-    let refresh_token = read_if_present(&secrets.refresh_file())?;
+    let refresh_token = secrets.refresh_token_bytes()?;
     if state.is_none() && refresh_token.is_none() {
         return Ok(None);
     }
@@ -138,11 +135,11 @@ where
     if !due {
         return RefreshOutcome::NotDue;
     }
-    let lock = match store::Secrets::open(&paths) {
-        Ok(secrets) => secrets.lock_path(),
+    let secrets = match store::Secrets::open(&paths) {
+        Ok(secrets) => secrets,
         Err(code) => return failed(&paths, project, service, code),
     };
-    match perms::with_file_lock_in(&lock, || Ok(refresh_locked(&paths, project, service, call))) {
+    match secrets.with_lock(|| refresh_locked(&paths, project, service, call)) {
         Ok(outcome) => outcome,
         Err(_) => {
             log::warn!("could not take the token refresh lock for service {service}");
@@ -391,7 +388,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path(), "proj", "slack");
         write_state(dir.path(), &paths, 1);
-        std::fs::remove_file(store::Secrets::open(&paths).unwrap().refresh_file()).unwrap();
+        speedwave_secret_store::SecretStore::open(dir.path())
+            .unwrap()
+            .delete(
+                &speedwave_secret_store::SecretName::oauth_refresh_token("proj", "slack").unwrap(),
+            )
+            .unwrap();
         let calls = AtomicUsize::new(0);
         let call = failing_with(ErrorCode::Network, &calls);
         assert_eq!(

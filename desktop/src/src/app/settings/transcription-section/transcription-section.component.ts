@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 
 import { TauriService } from '../../services/tauri.service';
+import { getPlatform } from '../../services/tauri-commands.generated';
 import { TranscriptionService } from '../../services/transcription.service';
 import type { MicPermissionStatus, RecommendedModelEntry } from '../../models/transcript';
 import { formatBytes } from '../../shared/format-bytes';
@@ -472,7 +473,7 @@ export class TranscriptionSectionComponent implements OnInit {
   /** Reads the platform + mic-consent state; non-fatal on failure. */
   private async refreshPermissions(): Promise<void> {
     try {
-      const platform = await this.tauri.invoke<string>('get_platform');
+      const platform = await getPlatform<string>(this.tauri);
       this.isMacos.set(platform === 'macos');
       if (platform === 'macos') {
         this.micStatus.set(await this.transcription.microphonePermissionStatus());

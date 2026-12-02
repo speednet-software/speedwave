@@ -1,11 +1,6 @@
-//! SSOT for host→engine path handling, enforced by the drift detector
-//! `tests/no_raw_engine_path.rs`.
-
 use std::path::Path;
 
-/// Converts a host path to the path seen by the container engine.
-/// Windows: `C:\Users\...` → `/mnt/c/Users/...`; macOS: unchanged (1:1 mount).
-pub fn to_engine_path(path: &Path) -> anyhow::Result<String> {
+pub(crate) fn to_engine_path(path: &Path) -> anyhow::Result<String> {
     #[cfg(target_os = "windows")]
     {
         let wsl = crate::runtime::wsl::windows_to_wsl_path(path)?;
@@ -17,8 +12,7 @@ pub fn to_engine_path(path: &Path) -> anyhow::Result<String> {
     }
 }
 
-/// Like [`to_engine_path`] but takes a `&str` (convenience for `project_dir`).
-pub fn str_to_engine_path(path: &str) -> anyhow::Result<String> {
+pub(crate) fn str_to_engine_path(path: &str) -> anyhow::Result<String> {
     to_engine_path(Path::new(path))
 }
 
@@ -38,9 +32,7 @@ pub fn strip_extended_length_prefix(path: &str) -> &str {
     }
 }
 
-/// Joins a relative `child` onto an already-engine-side `vm_root` with `/`
-/// (never `PathBuf::join`, which mangles a `/`-rooted WSL path on Windows).
-pub fn vm_path_join(vm_root: &str, child: &str) -> String {
+pub(crate) fn vm_path_join(vm_root: &str, child: &str) -> String {
     debug_assert!(
         !child.starts_with('/'),
         "vm_path_join child must be relative, got: {child}"

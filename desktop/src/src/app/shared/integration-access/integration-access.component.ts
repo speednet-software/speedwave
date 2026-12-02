@@ -11,6 +11,10 @@ import {
 import { Router } from '@angular/router';
 
 import { TauriService } from '../../services/tauri.service';
+import {
+  getIntegrationAccess,
+  setIntegrationAccessMode,
+} from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { AccessMode, IntegrationAccessView, READ_ONLY_SECTION_ID } from '../../models/access';
 import { BROWSER_SERVICE, isGitForge } from '../../models/integration';
@@ -124,7 +128,7 @@ export class IntegrationAccessComponent {
     this.busy.set(true);
     this.error.set('');
     try {
-      const next = await this.tauri.invoke<IntegrationAccessView>('set_integration_access_mode', {
+      const next = await setIntegrationAccessMode<IntegrationAccessView>(this.tauri, {
         project,
         service,
         mode,
@@ -141,7 +145,7 @@ export class IntegrationAccessComponent {
 
   private async load(project: string, service: string): Promise<void> {
     try {
-      const next = await this.tauri.invoke<IntegrationAccessView>('get_integration_access', {
+      const next = await getIntegrationAccess<IntegrationAccessView>(this.tauri, {
         project,
         service,
       });

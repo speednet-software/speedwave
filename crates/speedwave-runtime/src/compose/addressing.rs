@@ -1,13 +1,6 @@
-//! Host addressing SSOT: container-side gateway IP + host-side bind address, cached behind a
-//! pluggable computer (Lima static on macOS, WSL-detected on Windows). See ADR-067.
-
-/// How containers reach host listeners: dialing `gateway_ip` with the raw bind port
-/// (`Direct`), or via the ADR-080 guest relay with `relay_port_for`-translated ports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressingMode {
-    /// Containers dial `gateway_ip:<bind port>` unchanged (macOS Lima, Windows NAT).
     Direct,
-    /// WSL2 mirrored: containers dial the guest relay at `relay_port_for(bind)` (ADR-080).
     MirroredRelay,
 }
 
@@ -16,12 +9,8 @@ pub enum AddressingMode {
 /// Fields are private: the two constructors uphold the mode↔addresses invariant; read via accessors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostAddressing {
-    /// IP a container's `host.docker.internal` resolves to.
     gateway_ip: String,
-    /// Address the host process binds listeners on.
     bind_address: String,
-    /// Explicit mode — never inferred from `gateway_ip` (a user-pinned WSL NAT subnet
-    /// can legitimately equal the relay IP and must not trigger port translation).
     mode: AddressingMode,
 }
 
@@ -68,8 +57,6 @@ pub trait HostAddressingComputer: Send + Sync {
 
 static HOST_ADDRESSING: std::sync::RwLock<Option<HostAddressing>> = std::sync::RwLock::new(None);
 
-/// Bumped by every invalidation so an in-flight `compute()` can tell its result predates
-/// the flush. Never read outside `host_addressing`/`invalidate_host_addressing_cache`.
 static ADDRESSING_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static COMPUTER: std::sync::RwLock<Option<std::sync::Arc<dyn HostAddressingComputer>>> =
@@ -101,8 +88,7 @@ pub fn host_addressing() -> anyhow::Result<HostAddressing> {
     Ok(addr)
 }
 
-/// Container-side gateway IP (compose `extra_hosts` target).
-pub fn host_gateway_ip() -> anyhow::Result<String> {
+pub(crate) fn host_gateway_ip() -> anyhow::Result<String> {
     Ok(host_addressing()?.gateway_ip)
 }
 
@@ -111,7 +97,6 @@ pub fn host_bind_address() -> anyhow::Result<String> {
     Ok(host_addressing()?.bind_address)
 }
 
-/// De-duplicates the detection-failure warning across poll loops (reset on success).
 static RELAY_DETECT_WARNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -132,8 +117,6 @@ pub fn mirror_relay_port(bind_port: u16) -> Option<u16> {
     }
 }
 
-/// Fixed bijection bind → relay port over `1..=65535`: XOR `0x4000`, except the 3-cycle
-/// 16384→49152→32768→16384 routing around 16384's invalid XOR image of port 0.
 fn relay_port_for(bind_port: u16) -> u16 {
     match bind_port {
         0x4000 => 0xC000,
@@ -142,7 +125,6 @@ fn relay_port_for(bind_port: u16) -> u16 {
     }
 }
 
-/// Inverse of [`relay_port_for`] (the 3-cycle runs the other way: 16384→32768→49152→16384).
 fn relay_port_inverse(relay_port: u16) -> u16 {
     match relay_port {
         0xC000 => 0x4000,
@@ -237,8 +219,6 @@ fn install_computer(computer: Option<std::sync::Arc<dyn HostAddressingComputer>>
     invalidate_host_addressing_cache();
 }
 
-/// RAII pin from the `pin_*` helpers: restores the platform default on drop (panic-safe).
-/// Pair with `#[serial_test::serial(host_addressing)]`.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use = "dropping the guard immediately restores the default computer"]
 pub struct AddressingGuard(());
@@ -303,8 +283,6 @@ mod host_addressing_impls {
         }
     }
 
-    /// Splits the WSL gateway into the addressing pair: host-bindable → NAT (Direct,
-    /// both halves = gateway); non-bindable → mirrored relay mode. ADR-080.
     #[cfg(any(
         all(target_os = "windows", not(any(test, feature = "test-support"))),
         test
@@ -322,8 +300,6 @@ mod host_addressing_impls {
         }
     }
 
-    /// True if the host can bind a listener on `ip` (an ephemeral port) — tells a
-    /// host-local NAT gateway apart from a non-local mirrored-mode gateway.
     #[cfg(any(
         all(target_os = "windows", not(any(test, feature = "test-support"))),
         test
@@ -362,8 +338,6 @@ mod host_addressing_impls {
         })
     }
 
-    /// Extracts the first IPv4 gateway from `ip -4 route show default` output.
-    /// Rejects loopback / unspecified / link-local / multicast.
     #[cfg(any(
         all(target_os = "windows", not(any(test, feature = "test-support"))),
         test
@@ -477,9 +451,8 @@ mod host_addressing_impls {
     }
 }
 
-/// Test double returning a fixed `HostAddressing`; shared by addressing + compose tests.
 #[cfg(any(test, feature = "test-support"))]
-pub struct FixedComputer(pub HostAddressing);
+struct FixedComputer(HostAddressing);
 #[cfg(any(test, feature = "test-support"))]
 impl HostAddressingComputer for FixedComputer {
     fn compute(&self) -> anyhow::Result<HostAddressing> {
@@ -503,8 +476,6 @@ mod resolver_tests {
         }
     }
 
-    /// First `compute()` parks between the two barriers so the test can invalidate
-    /// mid-computation; later calls return immediately.
     struct BlockingComputer {
         addr: HostAddressing,
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,

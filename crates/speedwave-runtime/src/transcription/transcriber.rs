@@ -1,6 +1,3 @@
-//! Whisper speech-to-text: the `Transcriber` trait and `WhisperCppTranscriber`
-//! (whisper.cpp via `whisper-rs`). Language is always forced, never auto-detected.
-
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -82,15 +79,11 @@ impl PartialEq for DecodeCancel {
 
 impl Eq for DecodeCancel {}
 
-/// A word with its time span (populated only when `word_timestamps` is set).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Word {
-    /// Word text.
-    pub text: String,
-    /// Start offset from the start of the audio.
-    pub start: Duration,
-    /// End offset.
-    pub end: Duration,
+    pub(super) text: String,
+    pub(super) start: Duration,
+    pub(super) end: Duration,
 }
 
 /// Which captured channel a segment was decoded from. Deterministic channel
@@ -136,25 +129,14 @@ pub struct Segment {
     pub speaker_id: Option<u32>,
 }
 
-/// Transcriber errors.
 #[derive(Debug, thiserror::Error)]
 pub enum TranscribeError {
-    /// The Whisper model file couldn't be loaded.
     #[error("failed to load Whisper model {model}: {detail}")]
-    ModelLoad {
-        /// Catalogue key or path.
-        model: String,
-        /// Underlying error.
-        detail: String,
-    },
-    /// The model isn't downloaded — fetch it via `ModelStore` first. A valid
-    /// state (the UI prompts a download), not a bug.
+    ModelLoad { model: String, detail: String },
     #[error("Whisper model {0} is not downloaded")]
     ModelMissing(String),
-    /// Whisper inference failed.
     #[error("Whisper inference failed: {0}")]
     Inference(String),
-    /// Unusable input PCM.
     #[error("invalid audio for transcription: {0}")]
     InvalidAudio(String),
 }
@@ -180,18 +162,13 @@ pub trait Transcriber: Send {
     }
 }
 
-/// Tolerance when matching a decoded segment against VAD speech spans — VAD
-/// edges and Whisper timestamps disagree by up to a few hundred ms.
 const VAD_OVERLAP_TOLERANCE: Duration = Duration::from_millis(200);
 
-/// Standalone Silero VAD (whisper.cpp GGML build). Runs on the raw decode
-/// window, so Whisper timestamps are never remapped (ADR-056 Amendment 8).
 struct SileroVad {
     ctx: whisper_rs::WhisperVadContext,
 }
 
 impl SileroVad {
-    /// Loads the GGML Silero model at `model_path`.
     fn load(model_path: &Path) -> Result<Self, TranscribeError> {
         let path = model_path
             .to_str()
@@ -213,8 +190,6 @@ impl SileroVad {
         Ok(Self { ctx })
     }
 
-    /// Speech spans in `pcm` (16 kHz mono), window-relative. Whisper.cpp default
-    /// tuning: threshold 0.5, min speech 250 ms, min silence 100 ms, pad 30 ms.
     fn speech_spans(&mut self, pcm: &[f32]) -> Result<Vec<(Duration, Duration)>, TranscribeError> {
         let segments = self
             .ctx
@@ -231,27 +206,19 @@ impl SileroVad {
     }
 }
 
-/// `true` when `[start, end]` overlaps any VAD speech span, padded by
-/// [`VAD_OVERLAP_TOLERANCE`] on both edges.
 fn overlaps_speech(spans: &[(Duration, Duration)], start: Duration, end: Duration) -> bool {
     spans
         .iter()
         .any(|(s, e)| start < *e + VAD_OVERLAP_TOLERANCE && *s < end + VAD_OVERLAP_TOLERANCE)
 }
 
-/// The VAD gate's verdict on a span of the decode window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VadDecision {
-    /// The span overlaps speech, or no gate is active (degraded) — keep it.
     Keep,
-    /// VAD heard speech elsewhere but none under this span — drop it.
     Drop,
-    /// VAD heard no speech anywhere in the window — skip the decode entirely.
     SkipWindow,
 }
 
-/// Pure VAD gate: `spans` is the window's speech spans (`None` = the gate is
-/// unavailable this window and decoding degrades to the signal-only checks).
 fn vad_decision(spans: Option<&[(Duration, Duration)]>, span: (Duration, Duration)) -> VadDecision {
     match spans {
         None => VadDecision::Keep,
@@ -261,24 +228,16 @@ fn vad_decision(spans: Option<&[(Duration, Duration)]>, span: (Duration, Duratio
     }
 }
 
-/// One-shot latch for VAD-failure warnings: `true` (warn) only on the first
-/// failure; the latch stays tripped for the rest of the recording.
 fn vad_failure_should_warn(already_warned: &mut bool) -> bool {
     !std::mem::replace(already_warned, true)
 }
 
-/// Encoder positions of a full 30 s whisper window (the model maximum).
 const FULL_AUDIO_CTX: usize = 1500;
 
-/// Floor for a reduced encoder context: below this, positional embeddings are truncated so hard
-/// that quality collapses; degenerate windows still decode, just without the shortcut benefit.
 const MIN_AUDIO_CTX: usize = 128;
 
-/// Samples per encoder position at 16 kHz: a 10 ms mel hop (160 samples) then a stride-2 conv.
 const SAMPLES_PER_AUDIO_CTX: usize = 320;
 
-/// The reduced encoder context for a live window of `pcm_len` samples (small headroom for the
-/// mel/conv rounding). Live pass only — the offline pass keeps the full 30 s context.
 fn live_audio_ctx(pcm_len: usize) -> std::ffi::c_int {
     let positions = pcm_len.div_ceil(SAMPLES_PER_AUDIO_CTX) + 16;
     positions.clamp(MIN_AUDIO_CTX, FULL_AUDIO_CTX) as std::ffi::c_int
@@ -288,15 +247,10 @@ fn live_audio_ctx(pcm_len: usize) -> std::ffi::c_int {
 /// model; create one per recording.
 pub struct WhisperCppTranscriber {
     ctx: whisper_rs::WhisperContext,
-    /// Reused across windows: `whisper_init_state` allocates the KV caches and reserves the
-    /// compute graphs, which is pure waste per decode (`no_context` clears any carry-over).
     state: Option<whisper_rs::WhisperState>,
     vad: Option<SileroVad>,
-    /// One-shot latch so a persistently failing VAD warns once, not per window.
     vad_warned: bool,
     model_label: String,
-    /// Whisper thread count, resolved once at load (`accel::decode_threads()` — invariant
-    /// per process, so never recomputed per decode window).
     n_threads: i32,
 }
 
@@ -338,20 +292,6 @@ impl WhisperCppTranscriber {
     pub fn enable_vad(&mut self, vad_model_path: &Path) -> Result<(), TranscribeError> {
         self.vad = Some(SileroVad::load(vad_model_path)?);
         Ok(())
-    }
-
-    /// Loads catalogue model `key` from `whisper_dir`; `ModelMissing` if absent.
-    /// Test-only: production resolves the model path itself and calls `load`.
-    #[cfg(test)]
-    pub fn load_catalogue_model(key: &str, whisper_dir: &Path) -> Result<Self, TranscribeError> {
-        use crate::transcription::model_catalog::{whisper_model, WhisperModelInfo};
-        let info: &WhisperModelInfo =
-            whisper_model(key).ok_or_else(|| TranscribeError::ModelMissing(key.to_string()))?;
-        Self::load(
-            &whisper_dir.join(info.file),
-            key,
-            crate::transcription::accel::gpu_class(),
-        )
     }
 
     /// Catalogue key / path this transcriber was loaded with.
@@ -503,27 +443,18 @@ fn cs_to_duration(centiseconds: i64) -> Duration {
     Duration::from_millis(centiseconds.max(0) as u64 * 10)
 }
 
-/// RMS below this (−60 dBFS) is treated as silence and skips the decode. Only a
-/// true noise floor gates; quiet speech goes to Whisper's no-speech filter.
 const SILENCE_RMS: f32 = 0.001;
 
-/// Drop a segment whose no-speech probability exceeds this — whisper.cpp's own
-/// estimate that the span is not speech (the filler-on-silence signature).
 const NO_SPEECH_MAX: f32 = 0.6;
 
-/// A merely-elevated no-speech probability drops the segment only when the
-/// audio under it also sits below [`SPEECH_RMS_FLOOR`] (two signals agree).
 const NO_SPEECH_SUSPECT: f32 = 0.3;
 
-/// RMS below this (−45 dBFS) cannot be intelligible speech.
 const SPEECH_RMS_FLOOR: f32 = 0.0055;
 
-/// `true` if `pcm` is quiet enough to be silence (empty counts as silent).
 fn is_silent(pcm: &[f32]) -> bool {
     rms(pcm) < SILENCE_RMS
 }
 
-/// The window samples under a whisper segment (centisecond timestamps, 16 kHz).
 fn segment_pcm(pcm: &[f32], start_cs: i64, end_cs: i64) -> &[f32] {
     const SAMPLES_PER_CS: i64 = SAMPLE_RATE_HZ as i64 / 100;
     let a = (start_cs.max(0).saturating_mul(SAMPLES_PER_CS)).min(pcm.len() as i64) as usize;
@@ -531,13 +462,10 @@ fn segment_pcm(pcm: &[f32], start_cs: i64, end_cs: i64) -> &[f32] {
     &pcm[a..b.max(a)]
 }
 
-/// Signal-driven hallucination verdict for one decoded segment.
 fn is_hallucinated(no_speech: f32, seg_rms: f32) -> bool {
     no_speech > NO_SPEECH_MAX || (no_speech > NO_SPEECH_SUSPECT && seg_rms < SPEECH_RMS_FLOOR)
 }
 
-/// Runs `whisper_full` with `cancel` as whisper.cpp's abort hook (not whisper-rs 0.16's broken
-/// `set_abort_callback_safe`, ADR-056 Am. 21), so raising it stops the decode within one step.
 #[expect(
     unsafe_code,
     reason = "whisper.cpp abort-callback FFI boundary; every block has a SAFETY comment"
@@ -573,66 +501,74 @@ pub(crate) unsafe extern "C" fn abort_when_cancelled(data: *mut std::ffi::c_void
     unsafe { &*data.cast::<AtomicBool>() }.load(Ordering::Acquire)
 }
 
-/// Deterministic fake transcriber for orchestration tests — one segment per
-/// `seg_secs` of audio with placeholder text. `#[cfg(test)]` only.
 #[cfg(test)]
-pub struct MockTranscriber {
-    /// Seconds of audio per emitted segment.
-    pub seg_secs: f32,
-    /// Text template; `{n}` → segment index.
-    pub text_template: String,
-}
+pub(super) mod test_support {
+    use super::*;
 
-#[cfg(test)]
-impl MockTranscriber {
-    /// Creates a mock transcriber with default segment length and template.
-    pub fn new() -> Self {
-        Self {
-            seg_secs: 5.0,
-            text_template: "segment {n}".to_string(),
+    pub(in crate::transcription) struct MockTranscriber {
+        pub(in crate::transcription) seg_secs: f32,
+        pub(in crate::transcription) text_template: String,
+    }
+
+    impl MockTranscriber {
+        pub(in crate::transcription) fn new() -> Self {
+            Self {
+                seg_secs: 5.0,
+                text_template: "segment {n}".to_string(),
+            }
         }
     }
-}
 
-#[cfg(test)]
-impl Default for MockTranscriber {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(test)]
-impl Transcriber for MockTranscriber {
-    fn transcribe(
-        &mut self,
-        pcm: &[f32],
-        _opts: &TranscribeOptions,
-    ) -> Result<Vec<Segment>, TranscribeError> {
-        if pcm.is_empty() {
-            return Ok(Vec::new());
+    impl Default for MockTranscriber {
+        fn default() -> Self {
+            Self::new()
         }
-        let total = pcm.len() as f32 / 16_000.0;
-        let n = (total / self.seg_secs).ceil().max(1.0) as usize;
-        Ok((0..n)
-            .map(|i| Segment {
-                start: Duration::from_secs_f32(i as f32 * self.seg_secs),
-                end: Duration::from_secs_f32(((i + 1) as f32 * self.seg_secs).min(total)),
-                text: self.text_template.replace("{n}", &i.to_string()),
-                words: Vec::new(),
-                source: None,
-                speaker_id: None,
-            })
-            .collect())
+    }
+
+    impl Transcriber for MockTranscriber {
+        fn transcribe(
+            &mut self,
+            pcm: &[f32],
+            _opts: &TranscribeOptions,
+        ) -> Result<Vec<Segment>, TranscribeError> {
+            if pcm.is_empty() {
+                return Ok(Vec::new());
+            }
+            let total = pcm.len() as f32 / 16_000.0;
+            let n = (total / self.seg_secs).ceil().max(1.0) as usize;
+            Ok((0..n)
+                .map(|i| Segment {
+                    start: Duration::from_secs_f32(i as f32 * self.seg_secs),
+                    end: Duration::from_secs_f32(((i + 1) as f32 * self.seg_secs).min(total)),
+                    text: self.text_template.replace("{n}", &i.to_string()),
+                    words: Vec::new(),
+                    source: None,
+                    speaker_id: None,
+                })
+                .collect())
+        }
     }
 }
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
+    use super::test_support::MockTranscriber;
     use super::*;
 
-    /// Gated like `transcription_pipeline_e2e`: set `STT_E2E_MODEL_FILE` to a downloaded GGML
-    /// model (the catalog's `tiny` is enough) to run a real whisper.cpp decode.
+    impl WhisperCppTranscriber {
+        fn load_catalogue_model(key: &str, whisper_dir: &Path) -> Result<Self, TranscribeError> {
+            use crate::transcription::model_catalog::{whisper_model, WhisperModelInfo};
+            let info: &WhisperModelInfo =
+                whisper_model(key).ok_or_else(|| TranscribeError::ModelMissing(key.to_string()))?;
+            Self::load(
+                &whisper_dir.join(info.file),
+                key,
+                crate::transcription::accel::gpu_class(),
+            )
+        }
+    }
+
     #[test]
     fn a_real_decode_finishes_with_an_unraised_cancel_and_stops_with_a_raised_one() {
         let Some(model) = std::env::var_os("STT_E2E_MODEL_FILE") else {

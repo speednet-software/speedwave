@@ -24,6 +24,33 @@ import { recordingName } from '../meeting-transcription/recording-format';
 import { speakersOf, uniqueSpeakerNames } from '../meeting-transcription/speaker-names';
 import { ChatStateService } from './chat-state.service';
 import { TauriService } from './tauri.service';
+import {
+  deleteTranscript,
+  deleteTranscriptionModel,
+  downloadTranscriptionModel,
+  exportTranscript,
+  getTranscript,
+  getTranscriptMarkdown,
+  importTranscription,
+  listAudioSources,
+  listTranscriptionModels,
+  listTranscripts,
+  microphonePermissionStatus,
+  openAudioCapturePane,
+  openMicrophonePane,
+  pauseTranscription,
+  postponeTranscription,
+  recommendedTranscriptionModel,
+  renameSpeaker,
+  renameTranscript,
+  requestMicrophonePermission,
+  resumeTranscription,
+  revealTranscriptAudio,
+  startTranscription,
+  stopTranscription,
+  subscribeTranscript,
+  transcribeTranscript,
+} from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 
 /** Event name the Rust backend emits per model-download progress update. */
@@ -352,7 +379,7 @@ export class TranscriptionService {
 
   /** Audio sources the user can pick from (depends on host + capabilities). */
   listAudioSources(): Promise<AudioSourceInfo[]> {
-    return this.tauri.invoke<AudioSourceInfo[]>('list_audio_sources');
+    return listAudioSources<AudioSourceInfo[]>(this.tauri);
   }
 
   /**
@@ -362,7 +389,7 @@ export class TranscriptionService {
    * @param live - false = record-only (no live pass; transcript arrives after stop).
    */
   async startRecording(source: AudioSource, language: Language, live: boolean): Promise<StartAck> {
-    const ack = await this.tauri.invoke<StartAck>('start_transcription', {
+    const ack = await startTranscription<StartAck>(this.tauri, {
       params: { source, language, live },
     });
     return this.applyStartAck(ack, source, language, 0);
@@ -375,7 +402,7 @@ export class TranscriptionService {
    * @returns the new recording's id, or null when the file picker was closed.
    */
   importFile(language: Language): Promise<string | null> {
-    return this.tauri.invoke<string | null>('import_transcription', {
+    return importTranscription<string | null>(this.tauri, {
       language,
       speakerMode: this.speakerAttribution(),
     });
@@ -389,7 +416,7 @@ export class TranscriptionService {
    */
   async resumeRecording(sessionId: string, live: boolean): Promise<StartAck> {
     const recordedSecs = this.recordingsSignal().find((r) => r.id === sessionId)?.duration_secs;
-    const ack = await this.tauri.invoke<StartAck>('resume_transcription', { sessionId, live });
+    const ack = await resumeTranscription<StartAck>(this.tauri, { sessionId, live });
     return this.applyStartAck(
       ack,
       ack.snapshot.audio_source.source,
@@ -405,7 +432,7 @@ export class TranscriptionService {
    */
   async pauseRecording(sessionId: string): Promise<void> {
     try {
-      await this.tauri.invoke<void>('pause_transcription', { sessionId });
+      await pauseTranscription<void>(this.tauri, { sessionId });
     } finally {
       this.clearInProgressRecording(sessionId);
     }
@@ -431,7 +458,7 @@ export class TranscriptionService {
       await this.attachRecordingListener(ack.event_name, ack.snapshot);
     } catch (e) {
       try {
-        await this.tauri.invoke<void>('stop_transcription', {
+        await stopTranscription<void>(this.tauri, {
           sessionId: ack.session_id,
           speakerMode: this.speakerAttribution(),
         });
@@ -455,7 +482,7 @@ export class TranscriptionService {
    */
   async stopRecording(sessionId: string): Promise<void> {
     try {
-      await this.tauri.invoke<void>('stop_transcription', {
+      await stopTranscription<void>(this.tauri, {
         sessionId,
         speakerMode: this.speakerAttribution(),
       });
@@ -479,7 +506,7 @@ export class TranscriptionService {
    * @param sessionId - the session to attach to.
    */
   async subscribeToTranscript(sessionId: string): Promise<SubscribeAck> {
-    const ack = await this.tauri.invoke<SubscribeAck>('subscribe_transcript', { sessionId });
+    const ack = await subscribeTranscript<SubscribeAck>(this.tauri, { sessionId });
     this.activateSnapshot(ack.snapshot);
     await this.attachListener(ack.event_name);
     return ack;
@@ -520,9 +547,7 @@ export class TranscriptionService {
       do {
         this.recordingsStale = false;
         try {
-          this.recordingsSignal.set(
-            await this.tauri.invoke<TranscriptSummary[]>('list_transcripts')
-          );
+          this.recordingsSignal.set(await listTranscripts<TranscriptSummary[]>(this.tauri));
           this.recordingsErrorSignal.set('');
         } catch (e) {
           this.recordingsErrorSignal.set(e instanceof Error ? e.message : String(e));
@@ -540,7 +565,7 @@ export class TranscriptionService {
    * @returns the title the backend stored (normalised), or null when cleared.
    */
   async rename(sessionId: string, title: string): Promise<string | null> {
-    const stored = await this.tauri.invoke<string | null>('rename_transcript', {
+    const stored = await renameTranscript<string | null>(this.tauri, {
       sessionId,
       title,
     });
@@ -562,7 +587,7 @@ export class TranscriptionService {
    */
   async renameSpeaker(sessionId: string, speaker: number, name: string): Promise<string | null> {
     const transcript = this.activeSignal()?.final_segments;
-    const stored = await this.tauri.invoke<string | null>('rename_speaker', {
+    const stored = await renameSpeaker<string | null>(this.tauri, {
       sessionId,
       speaker,
       name,
@@ -583,7 +608,7 @@ export class TranscriptionService {
    * @param sessionId - the recording whose transcription to put off.
    */
   postpone(sessionId: string): Promise<void> {
-    return this.tauri.invoke<void>('postpone_transcription', { sessionId });
+    return postponeTranscription<void>(this.tauri, { sessionId });
   }
 
   /**
@@ -592,7 +617,7 @@ export class TranscriptionService {
    * @param sessionId - the recording to transcribe.
    */
   async transcribe(sessionId: string): Promise<void> {
-    await this.tauri.invoke<void>('transcribe_transcript', {
+    await transcribeTranscript<void>(this.tauri, {
       sessionId,
       speakerMode: this.speakerAttribution(),
     });
@@ -605,7 +630,7 @@ export class TranscriptionService {
    * @returns false when the user cancelled the save dialog.
    */
   exportMarkdown(sessionId: string): Promise<boolean> {
-    return this.tauri.invoke<boolean>('export_transcript', { sessionId });
+    return exportTranscript<boolean>(this.tauri, { sessionId });
   }
 
   /**
@@ -613,7 +638,7 @@ export class TranscriptionService {
    * @param sessionId - the recording to reveal.
    */
   revealAudio(sessionId: string): Promise<void> {
-    return this.tauri.invoke<void>('reveal_transcript_audio', { sessionId });
+    return revealTranscriptAudio<void>(this.tauri, { sessionId });
   }
 
   /**
@@ -621,7 +646,7 @@ export class TranscriptionService {
    * @param sessionId - the session to load.
    */
   get(sessionId: string): Promise<TranscriptSession> {
-    return this.tauri.invoke<TranscriptSession>('get_transcript', { sessionId });
+    return getTranscript<TranscriptSession>(this.tauri, { sessionId });
   }
 
   /**
@@ -629,7 +654,7 @@ export class TranscriptionService {
    * @param sessionId - the session to delete.
    */
   async delete(sessionId: string): Promise<void> {
-    await this.tauri.invoke<void>('delete_transcript', { sessionId });
+    await deleteTranscript<void>(this.tauri, { sessionId });
     this.recordingsSignal.update((list) => list.filter((r) => r.id !== sessionId));
     if (this.activeSignal()?.id !== sessionId) return;
     await this.detach();
@@ -641,7 +666,7 @@ export class TranscriptionService {
    * @param sessionId - the session to render.
    */
   getMarkdown(sessionId: string): Promise<string> {
-    return this.tauri.invoke<string>('get_transcript_markdown', { sessionId });
+    return getTranscriptMarkdown<string>(this.tauri, { sessionId });
   }
 
   /**
@@ -664,7 +689,7 @@ export class TranscriptionService {
 
   /** The single best model for this hardware + its download state. */
   recommendedModel(): Promise<RecommendedModelAck> {
-    return this.tauri.invoke<RecommendedModelAck>('recommended_transcription_model');
+    return recommendedTranscriptionModel<RecommendedModelAck>(this.tauri);
   }
 
   /**
@@ -680,7 +705,7 @@ export class TranscriptionService {
 
   /** Status of all Whisper models on disk. */
   listModels(): Promise<ModelsAck> {
-    return this.tauri.invoke<ModelsAck>('list_transcription_models');
+    return listTranscriptionModels<ModelsAck>(this.tauri);
   }
 
   /** Re-reads {@link modelReady}; a read error fails open so the gate never locks a working setup out. */
@@ -717,7 +742,7 @@ export class TranscriptionService {
     }
     try {
       await this.beginDownloadTracking(modelId);
-      await this.tauri.invoke<void>('download_transcription_model', { modelId });
+      await downloadTranscriptionModel<void>(this.tauri, { modelId });
       await this.refreshModelState();
     } finally {
       this.clearDownloadTracking();
@@ -792,7 +817,7 @@ export class TranscriptionService {
    * @param modelId - catalogue key.
    */
   async deleteModel(modelId: string): Promise<void> {
-    await this.tauri.invoke<void>('delete_transcription_model', { modelId });
+    await deleteTranscriptionModel<void>(this.tauri, { modelId });
     await this.refreshModelState();
   }
 
@@ -801,22 +826,22 @@ export class TranscriptionService {
    * prompt when undetermined, other platforms always report granted.
    */
   requestMicrophonePermission(): Promise<MicPermission> {
-    return this.tauri.invoke<MicPermission>('request_microphone_permission');
+    return requestMicrophonePermission<MicPermission>(this.tauri);
   }
 
   /** Mic-consent state for the Settings panel — never shows a prompt. */
   microphonePermissionStatus(): Promise<MicPermissionStatus> {
-    return this.tauri.invoke<MicPermissionStatus>('microphone_permission_status');
+    return microphonePermissionStatus<MicPermissionStatus>(this.tauri);
   }
 
   /** Opens the macOS System Settings → Privacy → Microphone pane (no-op elsewhere). */
   openMicrophonePrivacyPane(): Promise<void> {
-    return this.tauri.invoke<void>('open_microphone_pane');
+    return openMicrophonePane<void>(this.tauri);
   }
 
   /** Opens the macOS System Settings → Privacy → Audio Recording pane (no-op elsewhere). */
   openAudioCapturePrivacyPane(): Promise<void> {
-    return this.tauri.invoke<void>('open_audio_capture_pane');
+    return openAudioCapturePane<void>(this.tauri);
   }
 
   /**

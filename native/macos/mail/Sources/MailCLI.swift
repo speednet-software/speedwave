@@ -19,6 +19,7 @@ struct MailCLI {
     static let commandList =
         "check_permission, detect_clients, list_mailboxes, list_emails, get_email, search_emails, send_email, reply_to_email, forward_email, redirect_email, list_rules, check_mail, delete_emails, mark_emails_read, flag_emails, move_emails, copy_emails, archive_emails, create_mailbox, mark_emails_spam, mark_emails_not_spam, rename_mailbox, save_draft, list_signatures"
 
+    // swiftlint:disable:next unused_declaration
     static func main() {
         runCLI(
             cliName: "mail-cli",

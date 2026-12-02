@@ -136,7 +136,7 @@ pub(super) fn show(_app_id: &str, id: &str, title: &str, body: &str) -> Result<(
 }
 
 pub(super) fn open_system_settings(_app_id: &str) -> Result<(), String> {
-    speedwave_runtime::binary::system_command("open")
+    speedwave_runtime::api::binary::system_command("open")
         .arg(NOTIFICATIONS_PANE)
         .spawn()
         .map(|_| ())

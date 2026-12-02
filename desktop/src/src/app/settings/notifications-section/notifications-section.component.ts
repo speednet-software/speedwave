@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 
 import { TauriService } from '../../services/tauri.service';
+import { getPlatform } from '../../services/tauri-commands.generated';
 import { NotificationsService } from '../../services/notifications.service';
 import { WINDOW_FOCUSED_EVENT } from '../../services/window-focus.service';
 import type { NotificationPermission, NotificationPrefs } from '../../models/notifications';
@@ -171,7 +172,7 @@ export class NotificationsSectionComponent implements OnInit {
   /** Reads the settings and re-reads the permission whenever the window regains focus. */
   async ngOnInit(): Promise<void> {
     try {
-      this.platform.set(await this.tauri.invoke<string>('get_platform'));
+      this.platform.set(await getPlatform<string>(this.tauri));
     } catch {}
     await this.refresh();
     try {

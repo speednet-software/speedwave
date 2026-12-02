@@ -1,6 +1,3 @@
-//! Process manager for the singleton mcp-os Node MCP worker. `McpOsProcess` is a type alias over
-//! [`crate::host_mcp_process::HostMcpProcess`] with `McpOsSpec` as the per-worker `WorkerSpec`.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -9,7 +6,6 @@ use crate::consts;
 use crate::host_mcp_process::lock::{self, LockService};
 use crate::host_mcp_process::{HostMcpProcess, LivenessProbe, SpawnContext, WorkerSpec};
 
-/// `WorkerSpec` for the mcp-os singleton.
 #[derive(Clone, Copy, Debug)]
 pub struct McpOsSpec;
 
@@ -27,24 +23,18 @@ impl WorkerSpec for McpOsSpec {
         cmd.env("PORT", "0")
             .env("MCP_OS_AUTH_TOKEN", ctx.auth_token);
     }
-    /// Write the standalone token mount file *before* the generic spawn
-    /// writes `lock.json` (crash-safety order).
     fn pre_spawn(&self, ctx: &SpawnContext) -> anyhow::Result<()> {
         let token_mount_path = ctx.data_dir.join(consts::MCP_OS_AUTH_TOKEN_FILE);
-        speedwave_fs::perms::write_restricted_file(&token_mount_path, ctx.auth_token)
+        speedwave_fs::write_restricted_file(&token_mount_path, ctx.auth_token)
     }
     fn probe(&self) -> LivenessProbe {
         LivenessProbe::Custom(is_mcp_os_alive_static)
     }
-    /// Standalone token mount file written by [`McpOsSpec::pre_spawn`] — must be removed on Drop
-    /// alongside `lock.json` so the hub does not see a stale token.
     fn extra_cleanup_files(&self, ctx: &SpawnContext) -> Vec<PathBuf> {
         vec![ctx.data_dir.join(consts::MCP_OS_AUTH_TOKEN_FILE)]
     }
 }
 
-/// Static probe wrapper for [`LivenessProbe::Custom`]; the `fn` pointer
-/// cannot capture `data_dir`, so it reads `consts::data_dir()` directly.
 fn is_mcp_os_alive_static(_state_dir: &Path) -> bool {
     is_mcp_os_alive()
 }
@@ -59,8 +49,6 @@ impl McpOsProcess {
         Self::spawn_with_data_dir(script_path, consts::data_dir())
     }
 
-    /// Test-only entry point; lets tests redirect lock + audit log to
-    /// a temp directory without poking the global `data_dir()` OnceLock.
     pub(crate) fn spawn_with_data_dir(script_path: &str, data_dir: &Path) -> anyhow::Result<Self> {
         HostMcpProcess::spawn_with_spec(
             McpOsSpec,
@@ -127,12 +115,7 @@ mod tests {
         // SSOT-allow: test fixture spawn
         let mut cmd = Command::new("true");
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "uuid-token",
             data_dir: tmp.path(),
         };
@@ -159,12 +142,8 @@ mod tests {
     fn pre_spawn_writes_token_mount_before_lock_json() {
         let tmp = tempfile::tempdir().unwrap();
         let lock_path = tmp.path().join(consts::MCP_OS_LOCK_FILE);
-        let log_path = tmp.path().join("log");
         let token_path = tmp.path().join(consts::MCP_OS_AUTH_TOKEN_FILE);
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "fresh-token-uuid",
             data_dir: tmp.path(),
         };
@@ -186,13 +165,8 @@ mod tests {
     fn pre_spawn_token_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join(consts::MCP_OS_LOCK_FILE);
-        let log_path = tmp.path().join("log");
         let token_path = tmp.path().join(consts::MCP_OS_AUTH_TOKEN_FILE);
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };
@@ -241,8 +215,6 @@ mod tests {
         drop(listener);
     }
 
-    /// Regression: `respawn` must not let the dropped old instance delete
-    /// the replacement's freshly-written token mount.
     #[cfg(unix)]
     #[test]
     #[serial_test::parallel(host_addressing)]

@@ -1,25 +1,22 @@
 use crate::oauth_flow;
 use crate::types::check_project;
 use serde::Serialize;
-use speedwave_runtime::consts::{self, SlackFeature};
+use speedwave_runtime::api::consts::{self, SlackFeature};
 use std::path::Path;
 
-/// One row of the Slack card's feature list; mirrored by `SlackFeatureStatus` in `models/integration.ts`.
 #[derive(Serialize, Debug, PartialEq)]
 pub(crate) struct SlackFeatureStatus {
-    pub id: String,
-    pub label: String,
-    pub enabled: bool,
+    id: String,
+    label: String,
+    enabled: bool,
 }
 
-/// Features of the signed-in Slack grant; empty while Slack is not signed in.
 #[tauri::command]
 pub fn get_slack_features(project: String) -> Result<Vec<SlackFeatureStatus>, String> {
     check_project(&project)?;
     Ok(feature_statuses_in(consts::data_dir(), &project))
 }
 
-/// User scopes to request: base scopes, the features the current grant already has, and the feature being enabled.
 pub(crate) fn requested_scopes(granted: &[String], enabling: Option<&SlackFeature>) -> Vec<String> {
     let mut scopes: Vec<String> = consts::SLACK_OAUTH_BASE_SCOPES
         .iter()
@@ -34,9 +31,8 @@ pub(crate) fn requested_scopes(granted: &[String], enabling: Option<&SlackFeatur
     scopes
 }
 
-/// Scopes of the stored Slack grant, lowercased; `None` without a readable state file.
 pub(crate) fn granted_scopes_in(data_dir: &Path, project: &str) -> Option<Vec<String>> {
-    let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, "slack");
+    let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, "slack");
     let raw = std::fs::read_to_string(path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let granted = json.get("grantedScopes")?.as_array()?;
@@ -48,7 +44,6 @@ pub(crate) fn granted_scopes_in(data_dir: &Path, project: &str) -> Option<Vec<St
     )
 }
 
-/// Features whose scopes are all in `scopes`.
 pub(crate) fn features_in(scopes: &[String]) -> Vec<&'static SlackFeature> {
     consts::SLACK_FEATURES
         .iter()
@@ -56,8 +51,6 @@ pub(crate) fn features_in(scopes: &[String]) -> Vec<&'static SlackFeature> {
         .collect()
 }
 
-/// Message for a sign-in that requested `features` and that Slack refused or that never completed;
-/// the existing grant is untouched.
 pub(crate) fn refusal_message(features: &[&SlackFeature]) -> String {
     let names: Vec<String> = features.iter().map(|f| f.label.to_lowercase()).collect();
     format!(
@@ -115,7 +108,7 @@ mod tests {
     }
 
     fn write_state(data_dir: &Path, project: &str, body: &str) {
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, "slack");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, "slack");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
     }

@@ -6,7 +6,7 @@
     reason = "test code: expect on fixtures is the sanctioned boundary"
 )]
 
-use speedwave_runtime::defaults::{ModelPricing, ANTHROPIC_MODELS};
+use speedwave_runtime::api::defaults::{ModelPricing, ANTHROPIC_MODELS};
 
 fn assert_priced(model_id: &str, label: &str, p: &ModelPricing) {
     assert!(

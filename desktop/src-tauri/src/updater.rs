@@ -1,16 +1,14 @@
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::consts;
-use speedwave_runtime::update_channel::{self, deserialize_channel, UpdateChannel};
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::update_channel::{self, deserialize_channel, UpdateChannel};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
 
-/// Mutex to serialize load-modify-save cycles on update-settings.json.
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 
-/// Fixed update manifest URL. Mirrors `plugins.updater.endpoints` in tauri.conf.json.
 const UPDATE_ENDPOINT: &str =
     "https://github.com/speednet-software/speedwave/releases/latest/download/latest.json";
 
@@ -26,14 +24,10 @@ pub struct UpdateInfo {
     pub is_critical: bool,
 }
 
-/// Outcome of `check_for_update`. Both supported platforms (macOS .app,
-/// Windows installer) use Tauri's auto-updater directly.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UpdateCheckOutcome {
-    /// No new release available.
     UpToDate,
-    /// A newer release is available.
     UpdateAvailable(UpdateInfo),
 }
 
@@ -74,12 +68,10 @@ impl Default for UpdateSettings {
 }
 
 impl UpdateSettings {
-    /// Clamp check_interval_hours to 1..=168 (1 hour to 1 week).
     pub fn normalize(&mut self) {
         self.check_interval_hours = self.check_interval_hours.clamp(1, 168);
     }
 
-    /// The channel this installation follows; `stable` when none was ever chosen.
     pub fn effective_channel(&self) -> UpdateChannel {
         self.channel.unwrap_or_default()
     }
@@ -127,10 +119,9 @@ fn save_update_settings_inner(settings: &UpdateSettings) -> Result<(), String> {
     let mut clamped = settings.clone();
     clamped.normalize();
     let json = serde_json::to_string_pretty(&clamped).map_err(|e| e.to_string())?;
-    speedwave_fs::perms::write_shared_file_atomic(&path, &json).map_err(|e| e.to_string())
+    speedwave_fs::write_shared_file_atomic(&path, &json).map_err(|e| e.to_string())
 }
 
-/// Returns `true` if the release body contains `[CRITICAL]` or `[SECURITY]` (case-insensitive).
 fn detect_critical(body: &Option<String>) -> bool {
     body.as_deref().is_some_and(|b| {
         let upper = b.to_uppercase();
@@ -138,8 +129,6 @@ fn detect_critical(body: &Option<String>) -> bool {
     })
 }
 
-/// Resolves the update manifest URL for `channel`: the fixed stable endpoint,
-/// or the manifest built from the latest beta release's tag.
 async fn resolve_update_endpoint(channel: UpdateChannel) -> Result<String, String> {
     match channel {
         UpdateChannel::Stable => Ok(UPDATE_ENDPOINT.to_string()),
@@ -152,7 +141,6 @@ async fn resolve_update_endpoint(channel: UpdateChannel) -> Result<String, Strin
     }
 }
 
-/// Builds a Tauri Updater for `channel`. `version_comparator` allows upgrades only (remote > current), on either channel.
 async fn build_updater(
     app: &AppHandle,
     channel: UpdateChannel,
@@ -810,7 +798,6 @@ mod tests {
     }
 }
 
-/// Last auto-check state; the poll loop logs only when this changes.
 #[derive(PartialEq)]
 enum AutoCheckState {
     Disabled,

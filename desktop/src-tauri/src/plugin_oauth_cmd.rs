@@ -4,7 +4,7 @@ use crate::oauth_loopback::{
 };
 use crate::types::check_project;
 use serde::Deserialize;
-use speedwave_runtime::plugin::{OAuthAuthStyle, OAuthGrantType, PluginOAuthSpec};
+use speedwave_runtime::api::plugin::{OAuthAuthStyle, OAuthGrantType, PluginOAuthSpec};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -13,12 +13,10 @@ const PROGRESS_EVENT: &str = "plugin_oauth_progress";
 
 static FLOW_STATE: FlowRegistry = FlowRegistry::new(PROGRESS_EVENT);
 
-/// RFC 6749 §5.1 makes `expires_in` OPTIONAL; default to 1h when omitted.
 fn default_expires_in() -> u64 {
     3600
 }
 
-/// Token endpoint success payload (RFC 6749 §5.1).
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
@@ -30,18 +28,14 @@ struct TokenResponse {
     scope: Option<String>,
 }
 
-/// Token endpoint error payload (RFC 6749 §5.2). `error` only — description is
-/// not surfaced (may carry tenant/request detail).
 #[derive(Deserialize)]
 struct TokenErrorResponse {
     error: String,
 }
 
-/// Returned immediately when the flow starts; the outcome arrives via
-/// `plugin_oauth_progress` events keyed on `request_id`.
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct PluginOAuthResult {
-    pub request_id: String,
+    request_id: String,
 }
 
 #[tauri::command]
@@ -62,8 +56,8 @@ pub async fn start_plugin_oauth(
             oauth.grant_type.as_str()
         ));
     }
-    let seed = speedwave_runtime::plugin::read_oauth_seed_in(
-        speedwave_runtime::consts::data_dir(),
+    let seed = speedwave_runtime::api::plugin::read_oauth_seed_in(
+        speedwave_runtime::api::consts::data_dir(),
         &project,
         &slug,
         &manifest.auth_fields,
@@ -86,8 +80,8 @@ pub async fn start_plugin_oauth(
     let cancel = CancellationToken::new();
     let my_generation = FLOW_STATE.install(request_id.clone(), cancel.clone());
 
-    let pkce = speedwave_runtime::pkce::generate_pkce();
-    let state = speedwave_runtime::pkce::generate_state();
+    let pkce = speedwave_runtime::api::pkce::generate_pkce();
+    let state = speedwave_runtime::api::pkce::generate_state();
 
     let port = oauth.redirect_port.unwrap_or(0);
     let listeners = bind_callback_listeners(oauth.redirect_host, port)
@@ -194,7 +188,7 @@ pub async fn start_plugin_oauth(
             return;
         }
 
-        let data_dir = speedwave_runtime::consts::data_dir();
+        let data_dir = speedwave_runtime::api::consts::data_dir();
         let provider_data =
             build_provider_data(&oauth, &token_url, &client_id, client_secret.as_deref());
         if let Err(e) = persist_state(data_dir, &project, &slug, &oauth, provider_data, &token)
@@ -219,14 +213,12 @@ pub fn cancel_plugin_oauth() {
     FLOW_STATE.cancel();
 }
 
-/// Returns `(authorize_url, token_url)`: static manifest URLs, or per-instance ones resolved
-/// + SSRF-validated from the seed's base (ADR-069).
 fn resolve_endpoints(
     oauth: &PluginOAuthSpec,
     seed: &HashMap<String, String>,
 ) -> Result<(Option<String>, String), String> {
     if oauth.base_url_field.is_some() {
-        return speedwave_runtime::plugin::resolve_oauth_endpoints(oauth, seed)
+        return speedwave_runtime::api::plugin::resolve_oauth_endpoints(oauth, seed)
             .map_err(|e| e.to_string());
     }
     let token_url = oauth
@@ -236,8 +228,6 @@ fn resolve_endpoints(
     Ok((oauth.authorize_url.clone(), token_url))
 }
 
-/// Copies the per-instance base URL from the seed into the worker's `/tokens`
-/// mount so the worker can read its API base. The seed remains the SSOT.
 fn project_base_url_to_mount(
     data_dir: &std::path::Path,
     project: &str,
@@ -251,7 +241,7 @@ fn project_base_url_to_mount(
     let Some(value) = seed.get(field) else {
         return Ok(());
     };
-    let dir = speedwave_runtime::plugin::token_dir_in(data_dir, project, slug);
+    let dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, slug);
     oauth_flow::save_credential_file(&dir, field, value)
 }
 
@@ -324,11 +314,11 @@ fn persist_state(
         return Err(format!("access_token exceeds {max} bytes"));
     }
 
-    speedwave_runtime::oauth_persist::write_oauth_state(
+    speedwave_runtime::api::oauth_persist::write_oauth_state(
         data_dir,
         project,
         slug,
-        &speedwave_runtime::oauth_persist::OAuthStateParams {
+        &speedwave_runtime::api::oauth_persist::OAuthStateParams {
             provider: "generic",
             grant_type: Some("refresh_token"),
             provider_data,
@@ -388,7 +378,7 @@ mod tests {
             client_id_field: "client_id".to_string(),
             client_secret_field: Some("client_secret".to_string()),
             redirect_port: None,
-            redirect_host: speedwave_runtime::plugin::OAuthRedirectHost::Loopback,
+            redirect_host: speedwave_runtime::api::plugin::OAuthRedirectHost::Loopback,
         }
     }
 
@@ -451,8 +441,6 @@ mod tests {
         assert_eq!(spec().grant_type, OAuthGrantType::AuthorizationCode);
     }
 
-    /// One-shot stub token endpoint: replies `status` + JSON `body`, returns
-    /// the raw request (headers + body) for assertions.
     async fn stub_token_endpoint(
         status: u16,
         body: &'static str,
@@ -704,13 +692,13 @@ mod tests {
             Some(SENTINEL_CS)
         );
         assert!(
-            !speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "plug")
+            !speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "plug")
                 .join("access_token")
                 .exists()
         );
 
         let state: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(speedwave_runtime::plugin::oauth_state_file_in(
+            &std::fs::read_to_string(speedwave_runtime::api::plugin::oauth_state_file_in(
                 tmp.path(),
                 "proj",
                 "plug",
@@ -756,7 +744,8 @@ mod tests {
 
         project_base_url_to_mount(tmp.path(), "proj", "plug", &s, &seed).unwrap();
 
-        let file = speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "plug").join("base");
+        let file =
+            speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "plug").join("base");
         assert_eq!(
             std::fs::read_to_string(file).unwrap(),
             "https://glpi.example.com/api.php"

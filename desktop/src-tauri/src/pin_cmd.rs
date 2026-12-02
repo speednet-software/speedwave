@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::chat_registry::SharedChatSessions;
 use crate::types::check_project;
-use speedwave_runtime::{claude_settings, config};
+use speedwave_runtime::api::{claude_settings, config};
 
 fn resolve_project_name(project_id: &str) -> Result<String, String> {
     check_project(project_id)?;
@@ -42,7 +42,7 @@ pub(crate) fn ensure_effort_pin_migrated_in(
             return Ok(());
         }
         let Some(level) =
-            legacy.filter(|l| speedwave_runtime::defaults::EFFORT_LEVELS.contains(&l.as_str()))
+            legacy.filter(|l| speedwave_runtime::api::defaults::EFFORT_LEVELS.contains(&l.as_str()))
         else {
             return Ok(());
         };
@@ -56,7 +56,7 @@ pub(crate) fn ensure_effort_pin_migrated_in(
 }
 
 pub(crate) fn validate_effort_level(level: &str) -> Result<(), String> {
-    if speedwave_runtime::defaults::EFFORT_LEVELS.contains(&level) {
+    if speedwave_runtime::api::defaults::EFFORT_LEVELS.contains(&level) {
         Ok(())
     } else {
         Err(format!("unknown effort level: {level}"))
@@ -84,7 +84,7 @@ fn set_effort_pin_in(
 #[tauri::command]
 pub(crate) fn get_effort_pin(project_id: String) -> Result<Option<String>, String> {
     let project_name = resolve_project_name(&project_id)?;
-    let data_dir = speedwave_runtime::consts::data_dir();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
     ensure_effort_pin_migrated_in(data_dir, &project_name)?;
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
     Ok(user_config
@@ -95,21 +95,25 @@ pub(crate) fn get_effort_pin(project_id: String) -> Result<Option<String>, Strin
 #[tauri::command]
 pub(crate) fn set_effort_pin(project_id: String, level: String) -> Result<(), String> {
     let project_name = resolve_project_name(&project_id)?;
-    set_effort_pin_in(speedwave_runtime::consts::data_dir(), &project_name, &level)
+    set_effort_pin_in(
+        speedwave_runtime::api::consts::data_dir(),
+        &project_name,
+        &level,
+    )
 }
 
 #[tauri::command]
 pub(crate) fn get_model_hint(project_id: String) -> Result<Option<String>, String> {
     let project_name = resolve_project_name(&project_id)?;
     Ok(get_model_hint_in(
-        speedwave_runtime::consts::data_dir(),
+        speedwave_runtime::api::consts::data_dir(),
         &project_name,
     ))
 }
 
 fn get_model_hint_in(data_dir: &Path, project: &str) -> Option<String> {
     let pin = claude_settings::get_model_pin(data_dir, project)
-        .map(|pin| speedwave_runtime::defaults::resolve_model_alias(&pin))
+        .map(|pin| speedwave_runtime::api::defaults::resolve_model_alias(&pin))
         .filter(|model| model.starts_with("claude-"));
     pin.or_else(|| {
         crate::history::last_session_model_impl(data_dir, project, |m| m.starts_with("claude-"))
@@ -133,7 +137,7 @@ fn set_model_pin_inner(
 ) -> Result<(), String> {
     let project_name = resolve_project_name(project_id)?;
     claude_settings::set_model_pin(
-        speedwave_runtime::consts::data_dir(),
+        speedwave_runtime::api::consts::data_dir(),
         &project_name,
         model,
         &picker_wire_ids(registry, &project_name),
@@ -152,14 +156,14 @@ pub(crate) fn set_model_pin(
 #[tauri::command]
 pub(crate) fn clear_model_pin(project_id: String) -> Result<(), String> {
     let project_name = resolve_project_name(&project_id)?;
-    claude_settings::clear_model_pin(speedwave_runtime::consts::data_dir(), &project_name)
+    claude_settings::clear_model_pin(speedwave_runtime::api::consts::data_dir(), &project_name)
 }
 
 #[tauri::command]
 pub(crate) fn get_model_pin(project_id: String) -> Result<Option<String>, String> {
     let project_name = resolve_project_name(&project_id)?;
     Ok(claude_settings::get_model_pin(
-        speedwave_runtime::consts::data_dir(),
+        speedwave_runtime::api::consts::data_dir(),
         &project_name,
     ))
 }
@@ -168,7 +172,7 @@ pub(crate) fn get_model_pin(project_id: String) -> Result<Option<String>, String
 pub(crate) fn restore_model_pin(project_id: String, model: Option<String>) -> Result<(), String> {
     let project_name = resolve_project_name(&project_id)?;
     claude_settings::restore_model_pin(
-        speedwave_runtime::consts::data_dir(),
+        speedwave_runtime::api::consts::data_dir(),
         &project_name,
         model.as_deref(),
     )
@@ -185,7 +189,7 @@ mod tests {
 
     fn write_model_pin(data_dir: &Path, project: &str, model: &str) {
         let dir =
-            speedwave_runtime::claude_home::claude_home_dir(data_dir, project).join(".claude");
+            speedwave_runtime::api::claude_home::claude_home_dir(data_dir, project).join(".claude");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("settings.json"),
@@ -241,7 +245,7 @@ mod tests {
 
     #[test]
     fn model_hint_claude_filter_covers_every_catalog_id() {
-        for m in speedwave_runtime::defaults::ANTHROPIC_MODELS {
+        for m in speedwave_runtime::api::defaults::ANTHROPIC_MODELS {
             assert!(
                 m.id.starts_with("claude-"),
                 "get_model_hint's claude- filter would drop catalog id {}",
@@ -325,7 +329,7 @@ mod tests {
     fn set_effort_pin_in_round_trips_every_level() {
         let tmp = tempfile::tempdir().unwrap();
         user_config_with_project(tmp.path(), "proj");
-        for level in speedwave_runtime::defaults::EFFORT_LEVELS {
+        for level in speedwave_runtime::api::defaults::EFFORT_LEVELS {
             set_effort_pin_in(tmp.path(), "proj", level).unwrap();
             let cfg = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
             assert_eq!(
@@ -345,7 +349,7 @@ mod tests {
 
     #[test]
     fn effort_levels_are_exactly_the_ssot_list() {
-        for level in speedwave_runtime::defaults::EFFORT_LEVELS {
+        for level in speedwave_runtime::api::defaults::EFFORT_LEVELS {
             assert_eq!(validate_effort_level(level), Ok(()), "{level}");
         }
         for bad in ["", "turbo", "High", " low", "low\n", "auto", "ultracode"] {
@@ -436,9 +440,10 @@ mod tests {
     fn ensure_effort_pin_migrated_in_takes_over_legacy_effort_level_and_removes_the_key() {
         let tmp = tempfile::tempdir().unwrap();
         user_config_with_project(tmp.path(), "proj");
-        let settings_path = speedwave_runtime::claude_home::claude_home_dir(tmp.path(), "proj")
-            .join(".claude")
-            .join("settings.json");
+        let settings_path =
+            speedwave_runtime::api::claude_home::claude_home_dir(tmp.path(), "proj")
+                .join(".claude")
+                .join("settings.json");
         std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
         std::fs::write(&settings_path, r#"{"effortLevel":"xhigh"}"#).unwrap();
 
@@ -570,7 +575,7 @@ mod tests {
     }
 
     fn write_settings(data_dir: &Path, project: &str, contents: &str) -> std::path::PathBuf {
-        let path = speedwave_runtime::claude_home::claude_home_dir(data_dir, project)
+        let path = speedwave_runtime::api::claude_home::claude_home_dir(data_dir, project)
             .join(".claude")
             .join("settings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -612,9 +617,10 @@ mod tests {
     fn ensure_effort_pin_migrated_in_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         user_config_with_project(tmp.path(), "proj");
-        let settings_path = speedwave_runtime::claude_home::claude_home_dir(tmp.path(), "proj")
-            .join(".claude")
-            .join("settings.json");
+        let settings_path =
+            speedwave_runtime::api::claude_home::claude_home_dir(tmp.path(), "proj")
+                .join(".claude")
+                .join("settings.json");
         std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
         std::fs::write(&settings_path, r#"{"effortLevel":"low"}"#).unwrap();
 

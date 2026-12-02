@@ -1,8 +1,4 @@
-//! Prompt copy appended to Claude Code sessions via `--append-system-prompt`.
-
-/// Skill-recall nudge for local-LLM sessions: small open models rarely act on
-/// the skills list unprompted, so the contract is restated explicitly.
-pub fn local_llm_skills_nudge() -> &'static str {
+pub(crate) fn local_llm_skills_nudge() -> &'static str {
     "SKILL USAGE: Your context lists available skills, invokable with the Skill tool. \
      Before starting any non-trivial task, check that list for a matching skill and, \
      when one matches, invoke it before doing the work yourself. \

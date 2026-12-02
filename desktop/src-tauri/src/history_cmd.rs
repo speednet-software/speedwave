@@ -1,6 +1,3 @@
-//! Chat-history Tauri commands: read-only views of persisted conversations and CLAUDE.md.
-//! Validates the project, then delegates to the `history` module.
-
 use crate::history;
 use crate::types::check_project;
 
@@ -16,7 +13,7 @@ pub(crate) async fn list_conversations(
             e.to_string()
         })?;
         let policy = crate::pii_display::load_display_policy(
-            speedwave_runtime::consts::data_dir(),
+            speedwave_runtime::api::consts::data_dir(),
             &project,
         );
         crate::pii_display::detokenize_summaries(&mut summaries, &policy);
@@ -39,7 +36,7 @@ pub(crate) async fn get_conversation(
             e.to_string()
         })?;
         let policy = crate::pii_display::load_display_policy(
-            speedwave_runtime::consts::data_dir(),
+            speedwave_runtime::api::consts::data_dir(),
             &project,
         );
         crate::pii_display::detokenize_transcript(&mut transcript, &policy);

@@ -2,6 +2,30 @@ import { computed, signal, type Signal } from '@angular/core';
 import { warn as pluginLogWarn } from '@tauri-apps/plugin-log';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from './tauri.service';
+import {
+  applyChatEffort,
+  cancelQueuedMessage,
+  clearModelPin,
+  closeChatTab,
+  getConversation,
+  getConversationCost,
+  getEffortPin,
+  getLlmConfig,
+  getModelPin,
+  getUsageForResponse,
+  listProjects,
+  queueMessage,
+  restoreModelPin,
+  resumeConversation,
+  retryLastTurn,
+  sendMessage,
+  setEffortPin,
+  setModelPin,
+  startChat,
+  stopChat,
+  submitQuestionAnswer,
+  switchChatModel,
+} from './tauri-commands.generated';
 import { ProjectStateService } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
@@ -250,6 +274,27 @@ export interface ModelSelectionInput {
  */
 export const MAX_CHAT_TABS = 10;
 
+const CHUNK_ACCEPTED_OUTSIDE_TURN: Record<StreamChunk['chunk_type'], boolean> = {
+  Text: false,
+  Thinking: false,
+  ToolStart: false,
+  ToolInputDelta: false,
+  ToolInputComplete: false,
+  ToolResult: false,
+  AskUserQuestion: false,
+  Result: false,
+  Error: false,
+  SystemInit: true,
+  ControlChip: false,
+  RateLimit: true,
+  UserMessageCommit: false,
+  QueueDrained: true,
+  TurnStarted: true,
+  SubagentActivity: true,
+  TaskStatus: true,
+  WorkflowProgress: true,
+};
+
 /** Angular services and service-owned callbacks a `ChatSessionStore` needs. */
 export interface ChatStoreDeps {
   tauri: TauriService;
@@ -372,7 +417,7 @@ export class ChatSessionStore {
       let pin: string | null = null;
       try {
         pin =
-          (await this.deps.tauri.invoke<string | null>('get_model_pin', {
+          (await getModelPin<string | null>(this.deps.tauri, {
             projectId: pick.project ?? '',
           })) ?? null;
       } catch (e: unknown) {
@@ -381,7 +426,7 @@ export class ChatSessionStore {
       return { routed: false, model: this._tabModel(), pin };
     }
     try {
-      const config = await this.deps.tauri.invoke<LlmConfigResponse>('get_llm_config', {
+      const config = await getLlmConfig<LlmConfigResponse>(this.deps.tauri, {
         project: pick.project,
       });
       const entry = config.providers?.find((p) => p.id === pick.sel.providerId);
@@ -398,7 +443,7 @@ export class ChatSessionStore {
     if (!saved.routed) {
       this._tabModel.set(saved.model);
       try {
-        await this.deps.tauri.invoke('restore_model_pin', {
+        await restoreModelPin(this.deps.tauri, {
           projectId: pick.project ?? '',
           model: saved.pin,
         });
@@ -526,7 +571,7 @@ export class ChatSessionStore {
 
   private async saveEffortPin(project: string | null, level: string): Promise<PinSave> {
     try {
-      await this.deps.tauri.invoke('set_effort_pin', { projectId: project ?? '', level });
+      await setEffortPin(this.deps.tauri, { projectId: project ?? '', level });
       return { saved: true };
     } catch (error: unknown) {
       return { saved: false, error };
@@ -536,7 +581,7 @@ export class ChatSessionStore {
   private async applySavedPin(failed: EffortPick): Promise<void> {
     let pin: string | null;
     try {
-      pin = await this.deps.tauri.invoke<string | null>('get_effort_pin', {
+      pin = await getEffortPin<string | null>(this.deps.tauri, {
         projectId: failed.project ?? '',
       });
     } catch (e: unknown) {
@@ -574,7 +619,7 @@ export class ChatSessionStore {
     const generation = this._sessionGeneration;
     let applied = true;
     try {
-      await this.deps.tauri.invoke('apply_chat_effort', {
+      await applyChatEffort(this.deps.tauri, {
         project: effort.project,
         tabId: this.tabId,
         level: effort.level,
@@ -650,7 +695,7 @@ export class ChatSessionStore {
       const project = this.deps.projectState.activeProject();
       if (project) {
         try {
-          const pin = await this.deps.tauri.invoke<string | null>('get_model_pin', {
+          const pin = await getModelPin<string | null>(this.deps.tauri, {
             projectId: project,
           });
           if (this._tabModel() === null) this._tabModel.set(pin ?? DEFAULT_ALIAS);
@@ -706,9 +751,9 @@ export class ChatSessionStore {
   private async persistProjectDefault(pick: ModelPick): Promise<void> {
     const projectId = pick.project ?? '';
     if (pick.clearsPin) {
-      await this.deps.tauri.invoke('clear_model_pin', { projectId });
+      await clearModelPin(this.deps.tauri, { projectId });
     } else {
-      await this.deps.tauri.invoke('set_model_pin', { projectId, model: pick.wireId });
+      await setModelPin(this.deps.tauri, { projectId, model: pick.wireId });
     }
   }
 
@@ -758,7 +803,7 @@ export class ChatSessionStore {
     this._launchedFor = null;
     let answer: ModelSwitchOutcome;
     try {
-      answer = await this.deps.tauri.invoke<ModelSwitchOutcome>('switch_chat_model', {
+      answer = await switchChatModel<ModelSwitchOutcome>(this.deps.tauri, {
         project: pick.project ?? '',
         tabId: this.tabId,
         model: pick.wireId,
@@ -1219,7 +1264,7 @@ export class ChatSessionStore {
     if (model === DEFAULT_ALIAS) {
       this._tabModel.set(DEFAULT_ALIAS);
       try {
-        await this.deps.tauri.invoke('clear_model_pin', { projectId });
+        await clearModelPin(this.deps.tauri, { projectId });
       } catch (err: unknown) {
         this.deps.log.warn(
           `[chat-state] typed /model project default persist failed: ${String(err)}`
@@ -1228,7 +1273,7 @@ export class ChatSessionStore {
       return;
     }
     try {
-      await this.deps.tauri.invoke('restore_model_pin', { projectId, model });
+      await restoreModelPin(this.deps.tauri, { projectId, model });
       this._tabModel.set(model);
     } catch (err: unknown) {
       this.deps.log.warn(`[chat-state] typed /model rejected: ${String(err)}`);
@@ -1297,7 +1342,7 @@ export class ChatSessionStore {
       let outcome: StartOutcome = 'failed';
       try {
         if (this._modelWork.size > 0) await this.modelPicksSettled();
-        await this.deps.tauri.invoke('start_chat', {
+        await startChat(this.deps.tauri, {
           project,
           tabId: this.tabId,
           model: await this.resolveLaunchModel(),
@@ -1411,7 +1456,7 @@ export class ChatSessionStore {
     const sameProject = (): boolean => this.deps.projectState.isStillSettledOn(project, mark);
     try {
       await this.deps.ensureListeners();
-      await this.deps.tauri.invoke('send_message', invokeArgs);
+      await sendMessage(this.deps.tauri, invokeArgs);
     } catch (err) {
       const errStr = String(err);
       if (
@@ -1432,7 +1477,7 @@ export class ChatSessionStore {
             await this.resumeForSend(this._lastKnownSessionId, chatInput, false);
             return;
           }
-          const result = await this.deps.tauri.invoke<ProjectList>('list_projects');
+          const result = await listProjects<ProjectList>(this.deps.tauri);
           if (this._disposed) {
             this.isStreaming = false;
             this.notifyChange();
@@ -1462,7 +1507,7 @@ export class ChatSessionStore {
             this._deferredEffort.set(null);
             try {
               if (this._modelWork.size > 0) await this.modelPicksSettled();
-              await this.deps.tauri.invoke('start_chat', {
+              await startChat(this.deps.tauri, {
                 project: result.active_project,
                 tabId: this.tabId,
                 model: await this.resolveLaunchModel(),
@@ -1477,7 +1522,7 @@ export class ChatSessionStore {
             }
             if (!sameConversation()) return;
             this.takeStartSlot();
-            await this.deps.tauri.invoke('send_message', invokeArgs);
+            await sendMessage(this.deps.tauri, invokeArgs);
             return;
           }
           this.isStreaming = false;
@@ -1609,7 +1654,7 @@ export class ChatSessionStore {
     this.notifyChange();
 
     try {
-      await this.deps.tauri.invoke('submit_question_answer', {
+      await submitQuestionAnswer(this.deps.tauri, {
         toolUseId,
         questionIdx,
         answer: value,
@@ -1675,7 +1720,7 @@ export class ChatSessionStore {
     this.finalizeInterruptedTurn();
 
     try {
-      await this.deps.tauri.invoke('stop_chat', { tabId: this.tabId });
+      await stopChat(this.deps.tauri, { tabId: this.tabId });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('no active session')) {
@@ -1700,6 +1745,16 @@ export class ChatSessionStore {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Takes a chunk routed to this tab and drops it when the store cannot use it right now.
+   * @param chunk - The stream chunk addressed to this tab.
+   */
+  receiveChunk(chunk: StreamChunk): void {
+    if (this.sessionStartInFlightFromState()) return;
+    if (!this.isStreaming && !CHUNK_ACCEPTED_OUTSIDE_TURN[chunk.chunk_type]) return;
+    this.handleStreamChunk(chunk);
   }
 
   /**
@@ -1987,7 +2042,7 @@ export class ChatSessionStore {
 
   private async stopBackendSession(): Promise<void> {
     try {
-      await this.deps.tauri.invoke('close_chat_tab', { tabId: this.tabId });
+      await closeChatTab(this.deps.tauri, { tabId: this.tabId });
     } catch (err) {
       this.deps.log.warn(
         `[chat-state] stopping the session after auth failure failed: ${String(err)}`
@@ -2140,8 +2195,8 @@ export class ChatSessionStore {
       return prior;
     }
     try {
-      const displaced = await this.deps.tauri.invoke<{ text: string; queued_at: number } | null>(
-        'queue_message',
+      const displaced = await queueMessage<{ text: string; queued_at: number } | null>(
+        this.deps.tauri,
         { sessionId, text }
       );
       return displaced?.text ?? prior;
@@ -2157,7 +2212,7 @@ export class ChatSessionStore {
     const queued = this._pendingQueue;
     if (!queued) return;
     try {
-      await this.deps.tauri.invoke('queue_message', { sessionId, text: queued.text });
+      await queueMessage(this.deps.tauri, { sessionId, text: queued.text });
     } catch (err) {
       this.deps.log.warn(`[chat-state] flushDeferredQueue: backend invoke failed: ${String(err)}`);
     }
@@ -2177,7 +2232,7 @@ export class ChatSessionStore {
       return;
     }
     try {
-      await this.deps.tauri.invoke('cancel_queued_message', { sessionId });
+      await cancelQueuedMessage(this.deps.tauri, { sessionId });
     } catch (err) {
       this.deps.log.warn(`[chat-state] cancelQueuedMessage: backend invoke failed: ${String(err)}`);
     }
@@ -2243,7 +2298,7 @@ export class ChatSessionStore {
     this.notifyChange();
 
     try {
-      await this.deps.tauri.invoke('retry_last_turn', {
+      await retryLastTurn(this.deps.tauri, {
         sessionId,
         userUuid,
         tabId: this.tabId,
@@ -2370,19 +2425,20 @@ export class ChatSessionStore {
       }
 
       if (this._modelWork.size > 0) await this.modelPicksSettled();
-      await this.deps.tauri.invoke('resume_conversation', {
+      await resumeConversation(this.deps.tauri, {
         project,
         sessionId,
         tabId: this.tabId,
         model: await this.resolveLaunchModel(),
       });
       if (gen !== this._sessionGeneration || !sameProject()) return false;
-      const transcript = await this.deps.tauri
-        .invoke<ConversationTranscript>('get_conversation', { project, sessionId })
-        .catch((err) => {
-          this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
-          return null;
-        });
+      const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
+        project,
+        sessionId,
+      }).catch((err) => {
+        this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
+        return null;
+      });
       if (gen !== this._sessionGeneration || !sameProject()) return false;
       if (transcript) {
         this.loadMessages(toChatMessages(transcript));
@@ -2493,7 +2549,7 @@ export class ChatSessionStore {
     if (!project) return;
     const capturedTurn = this._turnId;
     try {
-      const u = await this.deps.tauri.invoke<ResponseUsage | null>('get_usage_for_response', {
+      const u = await getUsageForResponse<ResponseUsage | null>(this.deps.tauri, {
         project,
         responseId: assistantUuid,
       });
@@ -2503,13 +2559,10 @@ export class ChatSessionStore {
         const cur = this._sessionStats();
         if (cur) {
           const responseIds = this.conversationResponseIds(assistantUuid);
-          const conversationCost = await this.deps.tauri.invoke<number | null>(
-            'get_conversation_cost',
-            {
-              project,
-              responseIds,
-            }
-          );
+          const conversationCost = await getConversationCost<number | null>(this.deps.tauri, {
+            project,
+            responseIds,
+          });
           this._sessionStats.set({ ...cur, total_cost: conversationCost });
         }
         this.notifyChange();
@@ -2574,7 +2627,7 @@ export class ChatSessionStore {
   /** Re-reads `get_llm_config()` and updates the chat fallback-chain cache. */
   async refreshLlmConfigCache(): Promise<void> {
     try {
-      const config = await this.deps.tauri.invoke<LlmConfigResponse>('get_llm_config');
+      const config = await getLlmConfig<LlmConfigResponse>(this.deps.tauri);
       this._persistedContextTokens = config.context_tokens ?? null;
       this._currentProvider = config.provider;
       const kind = config.providers?.find((p) => p.id === config.active?.provider_id)?.kind ?? null;

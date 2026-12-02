@@ -1,10 +1,5 @@
-//! Guest-side relay for WSL2 mirrored networking: a host bridge binds loopback and a
-//! `socat` unit forwards its `mirror_relay_port` to it. No-op off Windows/mirrored. ADR-080.
+use speedwave_runtime::api::host_mcp_process::{HostMcpProcess, WorkerSpec};
 
-use speedwave_runtime::host_mcp_process::{HostMcpProcess, WorkerSpec};
-
-/// Ensures a guest-side relay for a host listener bound on `bind_port`, asynchronously
-/// (fire-and-forget thread — safe from the UI thread). Best-effort: failures are logged.
 pub fn ensure_relay_for_port(bind_port: u16) {
     #[cfg(all(target_os = "windows", not(test)))]
     imp::ensure_relay_for_port(bind_port);
@@ -14,8 +9,6 @@ pub fn ensure_relay_for_port(bind_port: u16) {
     let _ = bind_port;
 }
 
-/// Tears down the relay for `bind_port` (bounded, sync) regardless of detected mode (a
-/// flip must never orphan a unit), skipping a stopped distro — transient units died with it.
 pub fn remove_relay_for_port(bind_port: u16) {
     #[cfg(all(target_os = "windows", not(test)))]
     imp::remove_relay_for_port(bind_port);
@@ -25,8 +18,6 @@ pub fn remove_relay_for_port(bind_port: u16) {
     let _ = bind_port;
 }
 
-/// Async [`remove_relay_for_port`] for watchdog/respawn paths — teardown can block for
-/// tens of seconds and must not stall ticks or held locks. Exit paths stay synchronous.
 pub fn remove_relay_for_port_async(bind_port: u16) {
     #[cfg(all(target_os = "windows", not(test)))]
     imp::remove_relay_for_port_async(bind_port);
@@ -36,8 +27,6 @@ pub fn remove_relay_for_port_async(bind_port: u16) {
     let _ = bind_port;
 }
 
-/// Inner-worker surface the relay lifecycle rides on; `HostMcpProcess<S>` in
-/// production, a fake in tests.
 pub(crate) trait RelayWorkerInner {
     fn port(&self) -> u16;
     fn is_alive(&self) -> bool;
@@ -64,31 +53,24 @@ impl<S: WorkerSpec + Clone> RelayWorkerInner for HostMcpProcess<S> {
     }
 }
 
-/// Host worker whose ADR-080 relay lifecycle rides its own lifecycle: ensure on spawn,
-/// re-ensure on live probes, swap on respawn, teardown on stop (the HostBridge model).
 pub(crate) struct RelayedWorker<I: RelayWorkerInner> {
     inner: I,
 }
 
 impl<I: RelayWorkerInner> RelayedWorker<I> {
-    /// Wraps a freshly spawned worker, ensuring its guest relay.
     pub(crate) fn new(inner: I) -> Self {
         ensure_relay_for_port(inner.port());
         Self { inner }
     }
 
-    /// Port the worker is listening on.
     pub(crate) fn port(&self) -> u16 {
         self.inner.port()
     }
 
-    /// Re-ensures this worker's guest relay (idempotent, fire-and-forget).
     fn ensure_relay(&self) {
         ensure_relay_for_port(self.inner.port());
     }
 
-    /// Liveness probe; a live worker also re-ensures its relay — a WSL distro
-    /// restart wipes it while the host process survives (ADR-080).
     pub(crate) fn is_alive(&self) -> bool {
         let alive = self.inner.is_alive();
         if alive {
@@ -97,21 +79,16 @@ impl<I: RelayWorkerInner> RelayedWorker<I> {
         alive
     }
 
-    /// Stops the worker and tears its relay down synchronously — exit/teardown
-    /// paths, where a fire-and-forget thread would not outlive the process.
     pub(crate) fn stop(&mut self) -> anyhow::Result<()> {
         let result = self.inner.stop();
         remove_relay_for_port(self.inner.port());
         result
     }
 
-    /// Removes `lock.json` + spec extras (delegates to the wrapped worker).
     pub(crate) fn cleanup_files(&self) {
         self.inner.cleanup_files();
     }
 
-    /// Respawns the worker, swapping the relay: the old one is dropped only when the
-    /// port changed (an ephemeral-port reuse keeps it), the new one is always ensured.
     pub(crate) fn respawn(&mut self) -> anyhow::Result<u16> {
         let old_port = self.inner.port();
         let new_port = self.inner.respawn()?;
@@ -123,20 +100,16 @@ impl<I: RelayWorkerInner> RelayedWorker<I> {
     }
 }
 
-/// Relay of an in-process host listener: ensured on creation, re-ensured by the owner's
-/// watchdog, torn down synchronously on drop (rollback and stop alike).
 pub(crate) struct RelayedPort {
     port: u16,
 }
 
 impl RelayedPort {
-    /// Ensures the guest relay for a listener just bound on `port`.
     pub(crate) fn new(port: u16) -> Self {
         ensure_relay_for_port(port);
         Self { port }
     }
 
-    /// Re-ensures the relay; a WSL distro restart wipes it while the listener survives.
     pub(crate) fn ensure_relay(&self) {
         ensure_relay_for_port(self.port);
     }
@@ -148,8 +121,6 @@ impl Drop for RelayedPort {
     }
 }
 
-/// Records every relay op under `cfg(test)` so lifecycle tests (wrapper, HostBridge)
-/// can assert the exact ensure/remove sequence; keyed by port to stay parallel-safe.
 #[cfg(test)]
 pub(crate) mod recorder {
     use std::sync::Mutex;
@@ -170,7 +141,6 @@ pub(crate) mod recorder {
             .push((op, port));
     }
 
-    /// Ops recorded for `port`, in call order.
     pub(crate) fn calls_for_port(port: u16) -> Vec<RelayOp> {
         CALLS
             .lock()
@@ -182,8 +152,6 @@ pub(crate) mod recorder {
     }
 }
 
-/// Thread orchestration + `wsl.exe` execution. Everything decision-shaped lives
-/// in [`logic`] so tests cover it on every platform.
 #[cfg(all(target_os = "windows", not(test)))]
 mod imp {
     use super::logic;
@@ -192,11 +160,9 @@ mod imp {
     static ENSURE_INFLIGHT: logic::InflightSet = logic::InflightSet::new();
     static FAILED_RELAY_PORTS: logic::FailureStreaks = logic::FailureStreaks::new();
     static PORT_GENERATIONS: logic::PortGenerations = logic::PortGenerations::new();
-    /// Negatives cached ~10 s so a stopped/wedged WSL costs one probe, not one per port.
     static DISTRO_NEGATIVE_CACHE: logic::NegativeCache =
         logic::NegativeCache::new(Duration::from_secs(10));
 
-    /// Serializes all relay unit operations (sweep/create/teardown race otherwise).
     fn relay_ops_lock() -> std::sync::MutexGuard<'static, ()> {
         static RELAY_OPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
         RELAY_OPS
@@ -221,18 +187,18 @@ mod imp {
     }
 
     fn ensure_relay_blocking(bind_port: u16, queued_generation: u64) {
-        let Some(relay_port) = speedwave_runtime::compose::mirror_relay_port(bind_port) else {
+        let Some(relay_port) = speedwave_runtime::api::compose::mirror_relay_port(bind_port) else {
             return;
         };
         sweep_orphan_relay_units_once();
-        let upstream = match speedwave_runtime::compose::host_bind_address() {
+        let upstream = match speedwave_runtime::api::compose::host_bind_address() {
             Ok(addr) => addr,
             Err(e) => {
                 log::warn!("host_bind_address unavailable while ensuring relay for bind {bind_port} ({e}); assuming 127.0.0.1");
                 "127.0.0.1".to_string()
             }
         };
-        let gateway = speedwave_runtime::consts::MIRROR_RELAY_GATEWAY_IP;
+        let gateway = speedwave_runtime::api::consts::MIRROR_RELAY_GATEWAY_IP;
         let script = logic::relay_setup_script(
             logic::RelayRoute {
                 relay_port,
@@ -292,8 +258,6 @@ mod imp {
         }
     }
 
-    /// One-time stop of every `spw-mirror-relay-*` unit before the first create: a Desktop
-    /// crash leaves `Restart=on-failure` units forwarding to freed loopback ports (ADR-080).
     fn sweep_orphan_relay_units_once() {
         static SWEEP: std::sync::Once = std::sync::Once::new();
         SWEEP.call_once(|| {
@@ -305,19 +269,18 @@ mod imp {
         });
     }
 
-    /// True when the Speedwave distro runs; `--list --running` reports without booting one.
     fn distro_is_running() -> bool {
         if DISTRO_NEGATIVE_CACHE.is_negative(std::time::Instant::now()) {
             return false;
         }
-        let running = match speedwave_runtime::binary::run_wsl_bounded(
+        let running = match speedwave_runtime::api::binary::run_wsl_bounded(
             &["--list", "--running", "--quiet"],
             None,
             Duration::from_secs(15),
         ) {
             Ok(out) if out.status.success() => logic::running_list_names_distro(
-                &speedwave_runtime::runtime::decode_wsl_output(&out.stdout),
-                speedwave_runtime::consts::wsl_distro_name(),
+                &speedwave_runtime::api::runtime::decode_wsl_output(&out.stdout),
+                speedwave_runtime::api::consts::wsl_distro_name(),
             ),
             Ok(_) => false,
             Err(e) => {
@@ -329,13 +292,11 @@ mod imp {
         running
     }
 
-    /// Runs `script` as root in the distro via stdin `bash -s` — bare `bash -lc <script>`
-    /// splicing breaks on wsl.exe's default-shell reparse of the post-`--` line (ADR-080).
     fn run_in_distro_root(script: &str) -> anyhow::Result<String> {
-        let out = speedwave_runtime::binary::run_wsl_bounded(
+        let out = speedwave_runtime::api::binary::run_wsl_bounded(
             &[
                 "-d",
-                speedwave_runtime::consts::wsl_distro_name(),
+                speedwave_runtime::api::consts::wsl_distro_name(),
                 "-u",
                 "root",
                 "--",
@@ -349,23 +310,21 @@ mod imp {
             anyhow::bail!(
                 "wsl.exe relay command exited with {}: {}",
                 out.status,
-                speedwave_runtime::runtime::decode_wsl_output(&out.stderr).trim()
+                speedwave_runtime::api::runtime::decode_wsl_output(&out.stderr).trim()
             );
         }
-        Ok(speedwave_runtime::runtime::decode_wsl_output(&out.stdout))
+        Ok(speedwave_runtime::api::runtime::decode_wsl_output(
+            &out.stdout,
+        ))
     }
 }
 
-/// Decision state and script/classifier helpers shared by the Windows runtime
-/// (`imp`) and the cross-platform test suite.
 #[cfg(any(all(target_os = "windows", not(test)), test))]
 mod logic {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    /// Ports with an in-flight ensure: watchdogs re-tick every ~30 s and a wedged
-    /// wsl.exe must not stack unbounded threads behind the ops lock.
     pub(super) struct InflightSet(Mutex<BTreeSet<u16>>);
 
     impl InflightSet {
@@ -377,8 +336,6 @@ mod logic {
             self.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
-        /// Marks `port` in-flight, or `None` when an ensure is already running for it.
-        /// The guard clears the mark on every exit path, including a panic.
         pub(super) fn begin(&'static self, port: u16) -> Option<InflightGuard> {
             self.lock()
                 .insert(port)
@@ -386,7 +343,6 @@ mod logic {
         }
     }
 
-    /// Live in-flight mark for one port (see [`InflightSet::begin`]).
     pub(super) struct InflightGuard {
         set: &'static InflightSet,
         port: u16,
@@ -398,8 +354,6 @@ mod logic {
         }
     }
 
-    /// Ports whose last ensure failed — a crash-looping `socat` warns once per streak
-    /// (poll loops log on state change only), not every 30 s watchdog tick.
     pub(super) struct FailureStreaks(Mutex<BTreeSet<u16>>);
 
     impl FailureStreaks {
@@ -411,19 +365,15 @@ mod logic {
             self.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
-        /// Records a failure; true only for the first failure of a streak (warn now).
         pub(super) fn record_failure(&self, port: u16) -> bool {
             self.lock().insert(port)
         }
 
-        /// Records a success, ending the port's failure streak.
         pub(super) fn record_success(&self, port: u16) {
             self.lock().remove(&port);
         }
     }
 
-    /// Negative-probe cache: a negative outcome is trusted for `ttl`, any positive
-    /// outcome clears it immediately.
     pub(super) struct NegativeCache {
         until: Mutex<Option<Instant>>,
         ttl: Duration,
@@ -441,19 +391,15 @@ mod logic {
             self.until.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
-        /// True while a cached negative probe is still fresh at `now` (skip the probe).
         pub(super) fn is_negative(&self, now: Instant) -> bool {
             self.lock().is_some_and(|until| now < until)
         }
 
-        /// Records a probe outcome at `now`: negative arms the TTL, positive clears it.
         pub(super) fn record(&self, positive: bool, now: Instant) {
             *self.lock() = (!positive).then(|| now + self.ttl);
         }
     }
 
-    /// Per-port retirement generations: a remove bumps the port's generation so a
-    /// queued ensure can detect it raced a teardown and skip re-creating the unit.
     pub(super) struct PortGenerations(Mutex<BTreeMap<u16, u64>>);
 
     impl PortGenerations {
@@ -465,34 +411,25 @@ mod logic {
             self.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
-        /// Generation for `port` (0 = never retired).
         pub(super) fn snapshot(&self, port: u16) -> u64 {
             self.lock().get(&port).copied().unwrap_or(0)
         }
 
-        /// Retires `port` (bumps its generation); called by every remove.
         pub(super) fn retire(&self, port: u16) {
             *self.lock().entry(port).or_insert(0) += 1;
         }
     }
 
-    /// True when a queued ensure may still create the relay: no remove retired the
-    /// port between queueing (`queued_generation`) and execution (`current_generation`).
     pub(super) fn ensure_should_proceed(queued_generation: u64, current_generation: u64) -> bool {
         queued_generation == current_generation
     }
 
-    /// The one place the relay unit-name scheme is encoded — `relay_unit_name` and the
-    /// sweep glob both derive from it, so setup/teardown/sweep can never diverge.
     pub(super) const RELAY_UNIT_PREFIX: &str = "spw-mirror-relay-";
 
-    /// Printed by the setup script only when it started the unit AND saw socat active.
     pub(super) const RELAY_CREATED_MARKER: &str = "SPW_RELAY_CREATED";
 
-    /// Printed by the setup script when the unit started but socat never went active.
     pub(super) const RELAY_FAILED_MARKER: &str = "SPW_RELAY_FAILED";
 
-    /// What one setup-script run reported (see the marker consts).
     #[derive(Debug, PartialEq, Eq)]
     pub(super) enum RelayOutcome {
         Created,
@@ -500,8 +437,6 @@ mod logic {
         AlreadyActive,
     }
 
-    /// Maps setup-script stdout to its outcome; no marker means the early
-    /// `is-active && exit 0` path fired (relay already up).
     pub(super) fn classify_relay_output(stdout: &str) -> RelayOutcome {
         if stdout.contains(RELAY_CREATED_MARKER) {
             RelayOutcome::Created
@@ -512,13 +447,10 @@ mod logic {
         }
     }
 
-    /// Transient systemd unit name for a relay serving `bind_port`.
     fn relay_unit_name(bind_port: u16) -> String {
         format!("{RELAY_UNIT_PREFIX}{bind_port}")
     }
 
-    /// Stops every relay unit (orphan sweep); `--all` also catches `failed` crash-looped
-    /// units so their `Restart=on-failure` cycle ends.
     pub(super) fn relay_sweep_script() -> String {
         format!(
             "systemctl list-units --plain --no-legend --all \
@@ -527,17 +459,11 @@ mod logic {
         )
     }
 
-    /// Bind→relay port pair for one relay; named fields prevent transposing the two
-    /// same-typed ports (a swap would forward the wrong direction and still type-check).
     pub(super) struct RelayRoute {
-        /// Guest-side port socat listens on (`mirror_relay_port(bind_port)`).
         pub(super) relay_port: u16,
-        /// Host-side port the bridge bound; socat's forward target.
         pub(super) bind_port: u16,
     }
 
-    /// Adds the relay address to `lo` and starts `socat` as a transient systemd unit; prints
-    /// [`RELAY_CREATED_MARKER`] once verified active, [`RELAY_FAILED_MARKER`] otherwise.
     pub(super) fn relay_setup_script(
         route: RelayRoute,
         gateway_ip: &str,
@@ -571,7 +497,6 @@ mod logic {
         )
     }
 
-    /// True when a decoded `wsl --list --running --quiet` output names `distro`.
     pub(super) fn running_list_names_distro(decoded: &str, distro: &str) -> bool {
         decoded
             .lines()
@@ -644,8 +569,6 @@ mod tests {
         }
     }
 
-    /// The one relay-lifecycle guard (replaces the four per-call-site wiring tests):
-    /// ensure on spawn, re-ensure on live probe, swap on respawn, remove on stop.
     #[test]
     fn relayed_worker_drives_the_full_relay_lifecycle() {
         let mut inner = FakeInner::new(1001);

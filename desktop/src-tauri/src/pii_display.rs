@@ -24,15 +24,15 @@ impl DisplayPolicy {
 }
 
 pub(crate) fn load_display_key(data_dir: &Path, project: &str) -> Option<EngineKey> {
-    speedwave_runtime::pii_key::read_project_key_in(data_dir, project)
+    speedwave_runtime::api::pii_key::read_project_key_in(data_dir, project)
         .ok()
         .map(EngineKey::from_bytes)
 }
 
 pub(crate) fn load_display_policy(data_dir: &Path, project: &str) -> DisplayPolicy {
-    let keywords = std::fs::read_to_string(speedwave_runtime::pii_policy::policy_config_path_in(
-        data_dir, project,
-    ))
+    let keywords = std::fs::read_to_string(
+        speedwave_runtime::api::pii_policy::policy_config_path_in(data_dir, project),
+    )
     .ok()
     .and_then(|json| compile_policy_v3(&json).ok())
     .map(|policy| policy.keywords().to_vec())
@@ -126,9 +126,9 @@ mod tests {
     #[test]
     fn the_display_key_comes_from_the_secret_store_and_is_in_no_plaintext_file() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
         let key_bytes =
-            speedwave_runtime::pii_key::read_project_key_in(tmp.path(), "proj").unwrap();
+            speedwave_runtime::api::pii_key::read_project_key_in(tmp.path(), "proj").unwrap();
         let key_hex: String = key_bytes.iter().map(|b| format!("{b:02x}")).collect();
 
         assert!(load_display_key(tmp.path(), "proj").is_some());
@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn roundtrips_a_real_token_back_to_its_original_value() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
         let key = load_display_key(tmp.path(), "proj").expect("key must load");
 
         let tokenized = scan_text(&full_policy(), &key, "contact me at jan@example.com please")
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn plain_text_without_tokens_is_returned_unchanged_when_key_present() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
         let key = load_display_key(tmp.path(), "proj").expect("key must load");
         assert_eq!(
             detokenize_for_display(&key_policy(key), "just plain text"),
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn unresolvable_token_falls_back_to_the_original_tokenized_text() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
         let key = load_display_key(tmp.path(), "proj").expect("key must load");
         let text = "see [EMAIL:TOKEN_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA] there";
         assert_eq!(detokenize_for_display(&key_policy(key), text), text);
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn one_garbled_span_does_not_hide_a_valid_neighbor_token() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
         let key = load_display_key(tmp.path(), "proj").expect("key must load");
 
         let tokenized = scan_text(
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn empty_text_returns_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
         let key = load_display_key(tmp.path(), "proj").expect("key must load");
         assert_eq!(detokenize_for_display(&key_policy(key), ""), "");
     }
@@ -236,8 +236,8 @@ mod tests {
     #[test]
     fn a_wrong_project_key_cannot_decode_another_projects_token() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj-a").unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj-b").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj-a").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj-b").unwrap();
         let key_a = load_display_key(tmp.path(), "proj-a").expect("key must load");
         let key_b = load_display_key(tmp.path(), "proj-b").expect("key must load");
 
@@ -250,7 +250,7 @@ mod tests {
     }
 
     fn setup_key(tmp: &std::path::Path, project: &str) -> EngineKey {
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp, project).unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp, project).unwrap();
         load_display_key(tmp, project).expect("key must load")
     }
 
@@ -455,8 +455,9 @@ mod tests {
     #[test]
     fn load_display_policy_reads_keywords_from_the_rendered_policy_json() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
-        let policy_path = speedwave_runtime::pii_policy::policy_config_path_in(tmp.path(), "proj");
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        let policy_path =
+            speedwave_runtime::api::pii_policy::policy_config_path_in(tmp.path(), "proj");
         std::fs::create_dir_all(policy_path.parent().unwrap()).unwrap();
         std::fs::write(
             &policy_path,
@@ -475,7 +476,7 @@ mod tests {
     #[test]
     fn load_display_policy_without_policy_json_has_no_keywords() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
         let policy = load_display_policy(tmp.path(), "proj");
         assert_eq!(
             detokenize_for_display(&policy, "brandex stays"),

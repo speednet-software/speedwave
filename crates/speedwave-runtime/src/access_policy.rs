@@ -15,19 +15,16 @@ pub(crate) fn write_access_config_in(
     let path = access_config_path_in(data_dir, project);
     let content = speedwave_access_policy::to_access_file(access)
         .map_err(|e| anyhow::anyhow!("invalid access policy: {e}"))?;
-    speedwave_fs::perms::ensure_owner_only_dir(&crate::pii_policy::policy_config_dir_in(
+    speedwave_fs::ensure_owner_only_dir(&crate::pii_policy::policy_config_dir_in(
         data_dir, project,
     ))?;
-    speedwave_fs::perms::write_restricted_file_atomic_if_changed(&path, &content)?;
+    speedwave_fs::write_restricted_file_atomic_if_changed(&path, &content)?;
     Ok(())
 }
 
-/// State of the project-wide read-only switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOnlyState {
-    /// Read-only is on.
     pub enabled: bool,
-    /// The organization locks the switch.
     pub locked: bool,
 }
 
@@ -68,12 +65,9 @@ pub fn set_read_only(
     Ok(())
 }
 
-/// Access state of one integration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntegrationAccessState {
-    /// Mode stored for the integration.
     pub mode: AccessMode,
-    /// Project-wide read-only state.
     pub global: ReadOnlyState,
 }
 

@@ -13,6 +13,7 @@
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",
     "@commitlint/config-conventional": "^21",
+    "knip": "6.49.0",
     "prettier": "^3.10.1"
   }
 }

@@ -1,28 +1,14 @@
-//! Native Claude Code slash-command allowlist: which built-in commands the
-//! popover shows (`show: true`) versus hides but still classifies (`show:
-//! false`). Display filter only - hidden and unknown names still execute
-//! when typed manually (CLI parity, see the chat-slash-commands design).
-
 use crate::slash::SlashKind;
 
-/// One native Claude Code command known to Speedwave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NativeSlashCommand {
-    /// Command name exactly as Claude Code accepts it, without the leading slash.
-    pub name: &'static str,
-    /// Short user-facing one-liner. Empty string allowed only when `show` is `false`.
-    pub description: &'static str,
-    /// Badge classification for the popover.
-    pub badge: SlashKind,
-    /// Whether the popover displays this entry (a display filter only).
-    pub show: bool,
+pub(crate) struct NativeSlashCommand {
+    name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) badge: SlashKind,
+    pub(crate) show: bool,
 }
 
-/// The full native-command table. Visible entries (`show: true`) must all
-/// appear in the live pinned-CC `system/init` output (guarded by a
-/// discovery-side test once wired in a later task); this module only
-/// enforces internal shape invariants.
-pub const NATIVE_SLASH_COMMANDS: &[NativeSlashCommand] = &[
+const NATIVE_SLASH_COMMANDS: &[NativeSlashCommand] = &[
     NativeSlashCommand {
         name: "clear",
         description: "Clear the conversation",
@@ -181,10 +167,7 @@ pub const NATIVE_SLASH_COMMANDS: &[NativeSlashCommand] = &[
     },
 ];
 
-/// Looks up a native command by bare name (no leading slash). `None` when
-/// `name` is not a known native (unknown names are handled elsewhere via
-/// default-deny classification, not this lookup).
-pub fn native_command(name: &str) -> Option<&'static NativeSlashCommand> {
+pub(crate) fn native_command(name: &str) -> Option<&'static NativeSlashCommand> {
     NATIVE_SLASH_COMMANDS.iter().find(|c| c.name == name)
 }
 

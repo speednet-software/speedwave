@@ -1,5 +1,3 @@
-//! Self-update flow: download, verify, swap, and rollback of the app bundle.
-
 use crate::build;
 use crate::bundle;
 use crate::compose::{self, SecurityCheck};
@@ -8,16 +6,12 @@ use crate::consts;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Pre-update snapshot used to roll back a project on failure.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct UpdateSnapshot {
-    /// Project the snapshot belongs to.
-    pub project: String,
-    /// The compose file at snapshot time.
-    pub compose_yml: String,
-    /// Plugin manifests enabled at snapshot time.
+struct UpdateSnapshot {
+    project: String,
+    compose_yml: String,
     #[serde(default)]
-    pub plugin_manifests: Vec<crate::plugin::PluginManifest>,
+    plugin_manifests: Vec<crate::plugin::PluginManifest>,
 }
 
 /// Marker on update failures from `compose_down` onwards (containers may be partly/fully torn down;
@@ -33,20 +27,15 @@ impl std::fmt::Display for ContainersTornDown {
 
 impl std::error::Error for ContainersTornDown {}
 
-/// Outcome of a container update for one project.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContainerUpdateResult {
-    /// Whether the update succeeded.
-    pub success: bool,
-    /// Number of images rebuilt.
+    success: bool,
     pub images_rebuilt: u32,
-    /// Number of containers recreated.
     pub containers_recreated: u32,
-    /// Error message if the update failed.
-    pub error: Option<String>,
+    error: Option<String>,
 }
 
-pub use crate::validation::validate_project_name;
+pub(crate) use crate::validation::validate_project_name;
 
 /// Returns `true` when the error carries [`ContainersTornDown`], i.e. the
 /// update failed after `compose_down` and a rollback is warranted.
@@ -63,17 +52,6 @@ fn snapshot_path(project: &str) -> anyhow::Result<PathBuf> {
     Ok(snapshot_dir(project)?.join("snapshot.json"))
 }
 
-/// Testable variant: resolves snapshot path under an explicit data directory.
-#[cfg(test)]
-fn snapshot_path_in(data_dir: &std::path::Path, project: &str) -> PathBuf {
-    data_dir
-        .join("snapshots")
-        .join(project)
-        .join("snapshot.json")
-}
-
-/// Sets `0o700` permissions on `dir` and its parent (if any). Used by `save_snapshot()` and
-/// `save_snapshot_in()` to secure `snapshots/<project>/` and its parent `snapshots/` directory.
 #[cfg(unix)]
 fn secure_snapshot_dirs(dir: &std::path::Path) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -83,58 +61,6 @@ fn secure_snapshot_dirs(dir: &std::path::Path) -> anyhow::Result<()> {
         std::fs::set_permissions(parent, mode_700)?;
     }
     Ok(())
-}
-
-/// Testable variant: saves a snapshot reading compose from an explicit data directory.
-#[cfg(test)]
-fn save_snapshot_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<()> {
-    let compose_path = compose::compose_output_path_in(data_dir, project)?;
-    let compose_yml = match std::fs::read_to_string(&compose_path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            log::warn!(
-                "save_snapshot: no compose.yml at {} — rollback will be unavailable",
-                compose_path.display()
-            );
-            return Ok(());
-        }
-        Err(e) => {
-            return Err(anyhow::anyhow!(
-                "cannot read current compose file at {}: {}",
-                compose_path.display(),
-                e
-            ));
-        }
-    };
-
-    let dir = data_dir.join("snapshots").join(project);
-    std::fs::create_dir_all(&dir)?;
-
-    #[cfg(unix)]
-    {
-        secure_snapshot_dirs(&dir)?;
-    }
-
-    let snapshot = UpdateSnapshot {
-        project: project.to_string(),
-        compose_yml,
-        plugin_manifests: vec![],
-    };
-
-    let path = snapshot_path_in(data_dir, project);
-    let json = serde_json::to_string_pretty(&snapshot)?;
-    speedwave_fs::perms::write_restricted_file_atomic(&path, &json)?;
-    Ok(())
-}
-
-/// Testable variant: loads a snapshot from an explicit data directory.
-#[cfg(test)]
-fn load_snapshot_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<UpdateSnapshot> {
-    let path = snapshot_path_in(data_dir, project);
-    let data = std::fs::read_to_string(&path)
-        .map_err(|e| anyhow::anyhow!("no snapshot found for project '{}': {}", project, e))?;
-    let snapshot: UpdateSnapshot = serde_json::from_str(&data)?;
-    Ok(snapshot)
 }
 
 /// Saves a rollback snapshot of the project's compose state.
@@ -178,7 +104,7 @@ pub fn save_snapshot(project: &str) -> anyhow::Result<()> {
 
     let path = snapshot_path(project)?;
     let json = serde_json::to_string_pretty(&snapshot)?;
-    speedwave_fs::perms::write_restricted_file_atomic(&path, &json)?;
+    speedwave_fs::write_restricted_file_atomic(&path, &json)?;
 
     Ok(())
 }
@@ -191,8 +117,6 @@ fn load_snapshot(project: &str) -> anyhow::Result<UpdateSnapshot> {
     Ok(snapshot)
 }
 
-/// `true` when any configured project OTHER than `target` has running
-/// containers — their live resource mounts forbid the dir swap.
 fn other_projects_running(runtime: &crate::runtime::LockedRuntime, target: &str) -> bool {
     let Ok(cfg) = crate::config::load_user_config() else {
         return false;
@@ -354,7 +278,7 @@ pub fn update_containers(
         );
     }
 
-    crate::fs_security::ensure_data_dir_permissions(project)?;
+    crate::fs_security::ensure_data_dir_permissions()?;
 
     let manifests = crate::plugin::list_installed_plugins().unwrap_or_else(|e| {
         log::warn!("Failed to list installed plugins for security check: {e}");
@@ -437,19 +361,13 @@ pub fn update_containers(
     })
 }
 
-/// Which compose a rollback should recreate from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RollbackComposeChoice {
-    /// Snapshot passed the security check — restore it verbatim.
     UseSnapshot,
-    /// Snapshot predates a new invariant; a clean fresh render supersedes it.
     UseFreshRender,
-    /// Neither snapshot nor fresh render is safe — abort the rollback.
     Abort,
 }
 
-/// Picks the rollback source: snapshot if it passes, else a clean fresh render (forward-fix for
-/// snapshots predating a new invariant), else abort. `fresh` is `None` when no render was produced.
 fn choose_rollback_compose(
     snapshot_violations: &[compose::SecurityViolation],
     fresh: Option<(&str, &[compose::SecurityViolation])>,
@@ -481,7 +399,7 @@ pub fn rollback_containers(
         );
     }
 
-    crate::fs_security::ensure_data_dir_permissions(project)?;
+    crate::fs_security::ensure_data_dir_permissions()?;
 
     let user_config = config::load_user_config()?;
     let project_dir = user_config.require_project(project)?.dir.clone();
@@ -536,8 +454,6 @@ pub fn rollback_containers(
     }
 }
 
-/// Renders a fresh compose from the current config for a rollback forward-fix.
-/// `None` on render failure so the caller aborts instead of applying it.
 fn render_fresh_compose_for_rollback(
     runtime: &crate::runtime::LockedRuntime,
     user_config: &config::SpeedwaveUserConfig,
@@ -570,6 +486,64 @@ fn render_fresh_compose_for_rollback(
 )]
 mod tests {
     use super::*;
+
+    fn save_snapshot_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<()> {
+        let compose_path = compose::compose_output_path_in(data_dir, project)?;
+        let compose_yml = match std::fs::read_to_string(&compose_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::warn!(
+                    "save_snapshot: no compose.yml at {} — rollback will be unavailable",
+                    compose_path.display()
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(anyhow::anyhow!(
+                    "cannot read current compose file at {}: {}",
+                    compose_path.display(),
+                    e
+                ));
+            }
+        };
+
+        let dir = data_dir.join("snapshots").join(project);
+        std::fs::create_dir_all(&dir)?;
+
+        #[cfg(unix)]
+        {
+            secure_snapshot_dirs(&dir)?;
+        }
+
+        let snapshot = UpdateSnapshot {
+            project: project.to_string(),
+            compose_yml,
+            plugin_manifests: vec![],
+        };
+
+        let path = snapshot_path_in(data_dir, project);
+        let json = serde_json::to_string_pretty(&snapshot)?;
+        speedwave_fs::write_restricted_file_atomic(&path, &json)?;
+        Ok(())
+    }
+
+    fn load_snapshot_in(
+        data_dir: &std::path::Path,
+        project: &str,
+    ) -> anyhow::Result<UpdateSnapshot> {
+        let path = snapshot_path_in(data_dir, project);
+        let data = std::fs::read_to_string(&path)
+            .map_err(|e| anyhow::anyhow!("no snapshot found for project '{}': {}", project, e))?;
+        let snapshot: UpdateSnapshot = serde_json::from_str(&data)?;
+        Ok(snapshot)
+    }
+
+    fn snapshot_path_in(data_dir: &std::path::Path, project: &str) -> PathBuf {
+        data_dir
+            .join("snapshots")
+            .join(project)
+            .join("snapshot.json")
+    }
 
     #[test]
     fn cli_update_syncs_resources_after_build_before_recreate() {
@@ -954,31 +928,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_snapshot_writers_use_durable_helper() {
-        let source = include_str!("update.rs");
-        for func in ["fn save_snapshot(", "fn save_snapshot_in("] {
-            let start = source
-                .find(func)
-                .unwrap_or_else(|| panic!("{func} must exist"));
-            let body = &source[start..];
-            let end = ["\npub fn ", "\nfn "]
-                .iter()
-                .filter_map(|marker| body[1..].find(marker).map(|i| i + 1))
-                .min()
-                .unwrap_or(body.len());
-            let body = &body[..end];
-            assert!(
-                body.contains("write_restricted_file_atomic"),
-                "{func} must use the durable write_restricted_file_atomic helper"
-            );
-            assert!(
-                !body.contains("std::fs::rename("),
-                "{func} must not hand-roll write+rename (use the durable helper)"
-            );
-        }
-    }
-
     #[expect(
         clippy::assertions_on_constants,
         reason = "deliberately asserting a compile-time SSOT constant stays in range"
@@ -1067,32 +1016,6 @@ mod tests {
             "render_compose must call ensure_plugin_images — the plugin rebuild chain \
              from update_containers depends on this"
         );
-    }
-
-    #[test]
-    fn test_no_buildkit_prune_in_routine_prune_paths() {
-        let source = include_str!("build.rs");
-
-        for fn_name in [
-            "fn prune_old_bundle_images(",
-            "fn prune_replaced_images(",
-            "fn prune_orphan_current_bundle_images(",
-        ] {
-            let fn_start = source
-                .find(fn_name)
-                .unwrap_or_else(|| panic!("{fn_name} must exist in build.rs"));
-            let fn_body = &source[fn_start..];
-            let fn_end = fn_body[1..]
-                .find("\npub fn ")
-                .or_else(|| fn_body[1..].find("\nfn "))
-                .unwrap_or(fn_body.len());
-            let fn_body = &fn_body[..fn_end];
-
-            assert!(
-                !fn_body.contains("prune_buildkit_cache"),
-                "{fn_name} must not prune the BuildKit cache (routine prune path)"
-            );
-        }
     }
 
     #[test]

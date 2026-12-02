@@ -1,6 +1,3 @@
-//! Host-side worker + built-in MCP worker wiring: per-worker Bearer auth tokens, the integrations
-//! filter (drop disabled services + their hub env), and the URL to reach a host-side worker.
-
 use super::secret_payload::WorkerCredentials;
 use super::secret_slots::{
     enabled_builtin_workers, enabled_plugin_workers, worker_auth_mount, WORKER_AUTH_FILE,
@@ -38,7 +35,6 @@ pub(crate) fn apply_credentials_digests_in(
     )
 }
 
-/// Testable core of [`apply_credentials_digests_in`] with explicit roots.
 fn apply_credentials_digests(
     yaml: &str,
     project: &str,
@@ -95,9 +91,6 @@ fn worker_credentials(
     }
 }
 
-/// Machine-written files in a token dir that must NOT trigger recreate: `access_token` is rotated by
-/// every OAuth refresh, the Slack features file is rewritten by Desktop at every sign-in.
-/// Contract (ADR-060/071): add here any new machine-written file in the token mount.
 const VOLATILE_CREDENTIAL_FILES: &[&str] = &[
     "access_token",
     crate::consts::SLACK_FEATURES_FILE,
@@ -105,7 +98,6 @@ const VOLATILE_CREDENTIAL_FILES: &[&str] = &[
     crate::consts::OAUTH_SERVICE_NAME_FILE,
 ];
 
-/// `writeRestrictedSecret` pattern: `<name>.tmp.<pid>.<rand>` — exclude mid-rename files.
 pub(super) fn is_write_in_progress(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().contains(".tmp.")
 }
@@ -200,9 +192,7 @@ pub(super) fn derived_worker_bearer(
         .to_string())
 }
 
-/// SSOT for `apply_integrations_filter`'s `ENABLED_SERVICES`: enabled built-in MCP keys, `os` when
-/// any OS sub-integration is on, and plugin service IDs backed by an MCP manifest (never a slug).
-pub fn enabled_hub_service_ids(
+pub(crate) fn enabled_hub_service_ids(
     integrations: &ResolvedIntegrationsConfig,
     plugin_manifests: &[plugin::PluginManifest],
 ) -> Vec<String> {
@@ -228,8 +218,6 @@ pub fn enabled_hub_service_ids(
     ids
 }
 
-/// Filters compose services by integrations: removes disabled MCP containers + their hub
-/// WORKER_*_URL; injects ENABLED_SERVICES/DISABLED_OS_SERVICES (see [`enabled_hub_service_ids`]).
 pub(crate) fn apply_integrations_filter(
     yaml: &str,
     integrations: &ResolvedIntegrationsConfig,
@@ -305,8 +293,6 @@ pub(crate) fn apply_integrations_filter(
     Ok(serde_yaml_ng::to_string(&doc)?)
 }
 
-/// Removes an environment variable from an arbitrary service's `environment` sequence. No-op if
-/// the service or its `environment` sequence is absent — same posture as [`inject_env_into`].
 pub(crate) fn remove_env_from(doc: &mut serde_yaml_ng::Value, service: &str, env_name: &str) {
     let Some(services) = doc.get_mut("services") else {
         return;
@@ -389,18 +375,6 @@ pub(crate) fn apply_worker_config(
     Ok(serde_yaml_ng::to_string(&doc)?)
 }
 
-/// Read a worker's port from its `lock.json`. Test-only since the production
-/// paths now read the full lock to also gate on PID liveness.
-#[cfg(test)]
-pub(crate) fn read_lock_port(
-    lock_path: &std::path::Path,
-    service: crate::host_mcp_process::lock::LockService,
-) -> Option<u16> {
-    crate::host_mcp_process::lock::read(lock_path, service).map(|lock| lock.port)
-}
-
-/// Container-facing URL of a host-side worker: under WSL2 mirrored mode the container
-/// dials the guest relay port via `container_facing_port`, not the loopback bind (ADR-080).
 pub(crate) fn worker_gateway_url(port: u16) -> String {
     let port = super::container_facing_port(port);
     format!("http://{}:{port}", consts::HOST_GATEWAY_ALIAS)
@@ -451,10 +425,20 @@ pub(super) fn service_env_value(
         .map(str::to_string)
 }
 
-/// Test-only alias — implementation is `worker_gateway_url`.
 #[cfg(test)]
-pub(crate) fn mcp_os_gateway_url(port: u16) -> String {
-    worker_gateway_url(port)
+pub(super) mod test_support {
+    use super::*;
+
+    pub(crate) fn read_lock_port(
+        lock_path: &std::path::Path,
+        service: crate::host_mcp_process::lock::LockService,
+    ) -> Option<u16> {
+        crate::host_mcp_process::lock::read(lock_path, service).map(|lock| lock.port)
+    }
+
+    pub(crate) fn mcp_os_gateway_url(port: u16) -> String {
+        worker_gateway_url(port)
+    }
 }
 
 #[cfg(test)]
@@ -867,7 +851,6 @@ mod credentials_digest_tests {
 mod worker_os_url_state_tests {
     use super::*;
 
-    /// Minimal rendered-compose shape: the hub's `environment` sequence with `entries`.
     fn hub_compose(entries: &[&str]) -> String {
         let mut yaml = String::from("services:\n  mcp-hub:\n    image: hub\n    environment:\n");
         for entry in entries {

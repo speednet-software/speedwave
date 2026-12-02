@@ -1,5 +1,3 @@
-//! Config schema and the layered merge (defaults → repo → user). See ADR-011.
-
 use crate::defaults;
 use crate::git_allowlist::GitForgeService;
 use serde::{Deserialize, Serialize};
@@ -9,7 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// LLM config schema version. v2: provider list + active (ADR-073). v3:
-/// provenance quarantine ([`quarantine_foreign_anthropic_models`]).
+/// provenance quarantine (`quarantine_foreign_anthropic_models`).
 pub const LLM_SCHEMA_VERSION: u32 = 3;
 
 /// Canonical id of the built-in Anthropic provider entry; persisted in
@@ -437,15 +435,11 @@ pub struct IntegrationConfig {
     pub access: AccessMode,
 }
 
-/// Enable toggle and repository allowlist of a git forge integration (GitHub, GitLab).
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct GitForgeIntegrationConfig {
-    /// Whether the integration is enabled (`None` = inherit default).
-    pub enabled: Option<bool>,
-    /// Access mode of the integration.
+    pub(crate) enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "AccessMode::is_full")]
-    pub access: AccessMode,
-    /// Repositories the git transport may reach (`owner/repo`, `owner/*`), approved in Desktop.
+    pub(crate) access: AccessMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
 }
@@ -759,13 +753,10 @@ impl ResolvedIntegrationsConfig {
     }
 }
 
-/// Repo-side `.speedwave.json` — restricted subset a cloned repo may set.
 #[derive(Serialize, Deserialize, Default, Debug)]
-pub struct ProjectRepoConfig {
-    /// Claude overrides (repo may set `model` only; rest stripped on merge).
-    pub claude: Option<ClaudeOverrides>,
-    /// Integration toggles requested by the repo.
-    pub integrations: Option<IntegrationsConfig>,
+struct ProjectRepoConfig {
+    claude: Option<ClaudeOverrides>,
+    integrations: Option<IntegrationsConfig>,
 }
 
 /// One registered project in the user's `~/.speedwave/config.json`.
@@ -803,20 +794,15 @@ pub struct SelectedIde {
     pub port: u16,
 }
 
-/// UI preferences. Top-level user-only: a checked-in repo `.speedwave.json`
-/// is not allowed to set them.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(from = "UiPrefsWire")]
 pub struct UiPrefsConfig {
-    /// Feature flags by key; an unset flag is off.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub features: Option<crate::feature_flags::FeatureFlagsConfig>,
-    /// Native OS notifications for chat-session events (SPEED-522).
+    features: Option<crate::feature_flags::FeatureFlagsConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub notifications: Option<NotificationPrefsConfig>,
-    /// Keep the computer out of idle sleep while work runs (SPEED-917). Default = on.
+    notifications: Option<NotificationPrefsConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub keep_awake: Option<bool>,
+    keep_awake: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -841,17 +827,12 @@ impl From<UiPrefsWire> for UiPrefsConfig {
     }
 }
 
-/// Stored notification switches; an unset switch resolves to on.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 pub struct NotificationPrefsConfig {
-    /// Master switch for every notification.
-    pub enabled: Option<bool>,
-    /// A session finished its turn.
-    pub turn_finished: Option<bool>,
-    /// A session waits for the user's answer.
-    pub awaiting_input: Option<bool>,
-    /// A session stopped with an error.
-    pub session_error: Option<bool>,
+    enabled: Option<bool>,
+    turn_finished: Option<bool>,
+    awaiting_input: Option<bool>,
+    session_error: Option<bool>,
 }
 
 /// Resolved notification switches.
@@ -1048,7 +1029,7 @@ impl std::fmt::Debug for ManagedTelemetryConfig {
 }
 
 /// User-layer PII policy selection: the set of enabled policies plus user-defined
-/// definitions. Deserialization migrates the v1 shape; see [`PiiPolicyUserConfigShape`].
+/// definitions. Deserialization migrates the v1 shape; see `PiiPolicyUserConfigShape`.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(try_from = "PiiPolicyUserConfigShape")]
 pub struct PiiPolicyUserConfig {
@@ -1701,13 +1682,10 @@ impl SpeedwaveUserConfig {
     }
 }
 
-/// Repository allowlists of the git forge integrations, as stored in the user config.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GitRepositoryLists {
-    /// GitHub entries (`owner/repo`, `owner/*`).
-    pub github: Vec<String>,
-    /// GitLab entries (`group/sub/repo`, `group/*`).
-    pub gitlab: Vec<String>,
+    pub(crate) github: Vec<String>,
+    pub(crate) gitlab: Vec<String>,
 }
 
 impl GitRepositoryLists {
@@ -1773,8 +1751,7 @@ pub fn resolve_project_config(
     )
 }
 
-/// [`resolve_project_config`] under an explicit data dir.
-pub fn resolve_project_config_in(
+fn resolve_project_config_in(
     data_dir: &Path,
     project_dir: &Path,
     user_config: &SpeedwaveUserConfig,
@@ -2103,8 +2080,7 @@ fn apply_integrations_layer(result: &mut ResolvedIntegrationsConfig, layer: &Int
     }
 }
 
-/// Loads the repo `.speedwave.json` for a project directory.
-pub fn load_repo_config(project_dir: &Path) -> anyhow::Result<ProjectRepoConfig> {
+fn load_repo_config(project_dir: &Path) -> anyhow::Result<ProjectRepoConfig> {
     let config_path = project_dir.join(".speedwave.json");
     let content = std::fs::read_to_string(&config_path)?;
     let config: ProjectRepoConfig = serde_json::from_str(&content)?;
@@ -2153,7 +2129,7 @@ pub fn save_user_config_to(config: &SpeedwaveUserConfig, path: &Path) -> anyhow:
         std::fs::create_dir_all(parent)?;
     }
     let content = serde_json::to_string_pretty(config)?;
-    speedwave_fs::perms::write_restricted_file_atomic(path, &content)
+    speedwave_fs::write_restricted_file_atomic(path, &content)
 }
 
 /// Runs `f` holding an exclusive lock on `<data_dir>/config.lock` (serialises
@@ -2162,7 +2138,7 @@ pub fn with_config_lock_in<F, T>(data_dir: &std::path::Path, f: F) -> anyhow::Re
 where
     F: FnOnce() -> anyhow::Result<T>,
 {
-    speedwave_fs::perms::with_file_lock_in(&data_dir.join("config.lock"), f)
+    speedwave_fs::with_file_lock_in(&data_dir.join("config.lock"), f)
 }
 
 /// Runs `f` holding an exclusive lock on `~/.speedwave/config.lock`.
@@ -2253,51 +2229,6 @@ fn merge_llm_repo(base: &mut LlmConfig, overlay: &LlmConfig) {
 }
 
 #[cfg(test)]
-fn resolve_project_config_in_for_test(
-    data_dir: &Path,
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-    resolve_project_config_in_with_managed(
-        data_dir,
-        project_dir,
-        user_config,
-        project_name,
-        None,
-        None,
-        None,
-    )
-}
-
-#[cfg(test)]
-fn resolve_project_config_for_test(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-    resolve_project_config_in_for_test(project_dir, project_dir, user_config, project_name)
-}
-
-#[cfg(test)]
-fn resolve_claude_config_for_test(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> ResolvedClaudeConfig {
-    resolve_project_config_for_test(project_dir, user_config, project_name).0
-}
-
-#[cfg(test)]
-fn resolve_integrations_for_test(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> ResolvedIntegrationsConfig {
-    resolve_project_config_for_test(project_dir, user_config, project_name).1
-}
-
-#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -2307,6 +2238,47 @@ mod tests {
     use super::*;
     use crate::feature_flags::Feature;
     use std::io::Write;
+
+    fn resolve_claude_config_for_test(
+        project_dir: &Path,
+        user_config: &SpeedwaveUserConfig,
+        project_name: &str,
+    ) -> ResolvedClaudeConfig {
+        resolve_project_config_for_test(project_dir, user_config, project_name).0
+    }
+
+    fn resolve_integrations_for_test(
+        project_dir: &Path,
+        user_config: &SpeedwaveUserConfig,
+        project_name: &str,
+    ) -> ResolvedIntegrationsConfig {
+        resolve_project_config_for_test(project_dir, user_config, project_name).1
+    }
+
+    fn resolve_project_config_for_test(
+        project_dir: &Path,
+        user_config: &SpeedwaveUserConfig,
+        project_name: &str,
+    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+        resolve_project_config_in_for_test(project_dir, project_dir, user_config, project_name)
+    }
+
+    fn resolve_project_config_in_for_test(
+        data_dir: &Path,
+        project_dir: &Path,
+        user_config: &SpeedwaveUserConfig,
+        project_name: &str,
+    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+        resolve_project_config_in_with_managed(
+            data_dir,
+            project_dir,
+            user_config,
+            project_name,
+            None,
+            None,
+            None,
+        )
+    }
 
     fn anthropic_entry() -> LlmProviderEntry {
         LlmProviderEntry {

@@ -1,0 +1,168 @@
+{
+  "workspaces": {
+    ".": {
+      // false positive: the Makefile runs prettier through npx, which Knip does not read
+      "ignoreDependencies": ["prettier"],
+    },
+    "mcp-servers": {
+      // false positive: ESLint loads eslint.config.js, no code imports it
+      "ignore": ["eslint.config.js"],
+    },
+    "desktop/src": {
+      "project": ["**/*.ts!", "!src/app/testing/**", "!**/test-helpers.ts", "!**/test-setup.ts"],
+      // false positive: production mode drops devDependencies, where @angular/cli provides ng
+      "ignoreBinaries": ["ng"],
+      // false positive: the Makefile runs tauri through npx --prefix, which Knip does not read
+      "ignoreDependencies": ["@tauri-apps/cli"],
+    },
+    "desktop/e2e": {
+      "entry": ["specs/**/*.spec.ts!", "wdio.conf.ts!"],
+    },
+    "mcp-servers/*": {
+      "project": ["**/*.ts!", "!**/test-helpers.ts", "!**/*-test-helpers.ts", "!**/test-setup.ts"],
+      // false positive: mcp-servers/eslint.config.js imports the ESLint stack, but the file sits outside the package workspaces
+      "ignoreDependencies": [
+        "@eslint/js",
+        "eslint-config-prettier",
+        "eslint-plugin-jsdoc",
+        "eslint-plugin-prettier",
+        "globals",
+        "prettier",
+        "typescript-eslint",
+      ],
+      // false positive: the dev and lint scripts run ts-node and eslint, which npm workspaces hoist from the hub and the other packages
+      "ignoreBinaries": ["eslint", "ts-node"],
+    },
+    "mcp-servers/playwright": {
+      // false positive: Containerfile runs the @playwright/mcp binary, no TypeScript imports it
+      "ignoreDependencies": ["@playwright/mcp"],
+    },
+  },
+  "ignoreIssues": {
+    // debt: files with no importer in production code
+    "crates/pii-engine-wasm/smoke/smoke.mjs": ["files"],
+    "desktop/src/src/app/guards/auth-required.guard.ts": ["files"],
+    "mcp-servers/atlassian/src/domains/index.ts": ["files"],
+    // debt: desktop/e2e helper exports that no spec imports
+    "desktop/e2e/helpers/engine.ts": ["exports"],
+    "desktop/e2e/helpers/health.ts": ["types"],
+    "desktop/e2e/helpers/llm.ts": ["exports"],
+    "desktop/e2e/helpers/preflight.ts": ["exports", "types"],
+    // debt: desktop/src exports and types that no production code imports
+    "desktop/src/src/app/chat/agents/agents.ts": ["types"],
+    "desktop/src/src/app/chat/agents/workflows.ts": ["exports", "types"],
+    "desktop/src/src/app/chat/blocks/diff-view.component.ts": ["exports"],
+    "desktop/src/src/app/chat/composer/composer-attachments.ts": ["exports"],
+    "desktop/src/src/app/chat/conversations-sidebar/conversations-sidebar.component.ts": [
+      "exports",
+    ],
+    "desktop/src/src/app/chat/memory-panel/memory-panel.component.ts": ["exports"],
+    "desktop/src/src/app/chat/slash/slash.service.ts": ["exports", "types"],
+    "desktop/src/src/app/integrations/redmine-config/redmine-config.component.ts": [
+      "exports",
+      "types",
+    ],
+    "desktop/src/src/app/logs-view/logs-view.component.ts": ["exports"],
+    "desktop/src/src/app/meeting-transcription/speaker-names.ts": ["exports"],
+    "desktop/src/src/app/models/chat.ts": ["types"],
+    "desktop/src/src/app/models/claude-control.ts": ["types"],
+    "desktop/src/src/app/models/health.ts": ["types"],
+    "desktop/src/src/app/models/integration.ts": ["types"],
+    "desktop/src/src/app/models/llm.ts": ["exports", "types"],
+    "desktop/src/src/app/models/plan-limits.ts": ["exports", "types"],
+    "desktop/src/src/app/models/plugin.ts": ["exports", "types"],
+    "desktop/src/src/app/models/security-policy.ts": ["types"],
+    "desktop/src/src/app/models/slash.ts": ["types"],
+    "desktop/src/src/app/models/state-tree.ts": ["types"],
+    "desktop/src/src/app/models/telemetry.ts": ["types"],
+    "desktop/src/src/app/models/transcript.ts": ["types"],
+    "desktop/src/src/app/models/update.ts": ["types"],
+    "desktop/src/src/app/project-switcher/project-switcher.component.ts": ["exports"],
+    "desktop/src/src/app/services/chat-session-store.ts": ["exports", "types"],
+    "desktop/src/src/app/services/chat-state.service.ts": ["exports", "types"],
+    "desktop/src/src/app/services/file-attachment.service.ts": ["exports"],
+    "desktop/src/src/app/services/image-preprocessor.service.ts": ["exports"],
+    "desktop/src/src/app/services/project-state.service.ts": ["exports", "types"],
+    "desktop/src/src/app/services/recording-playback.service.ts": ["exports"],
+    "desktop/src/src/app/services/theme.service.ts": ["exports"],
+    "desktop/src/src/app/services/transcription.service.ts": ["exports"],
+    "desktop/src/src/app/settings/llm-usage/llm-usage.component.ts": ["exports"],
+    "desktop/src/src/app/shared/mermaid-renderer.service.ts": ["exports"],
+    "desktop/src/src/app/shared/tooltip.directive.ts": ["exports"],
+    "desktop/src/src/app/system-view/system-view.component.ts": ["exports"],
+    // debt: mcp-servers/atlassian exports and types that no production code imports
+    "mcp-servers/atlassian/src/adf.ts": ["exports"],
+    "mcp-servers/atlassian/src/auth.ts": ["exports"],
+    "mcp-servers/atlassian/src/domains/confluence-content.ts": ["exports"],
+    "mcp-servers/atlassian/src/domains/confluence-pages.ts": ["exports"],
+    "mcp-servers/atlassian/src/domains/confluence-spaces.ts": ["exports"],
+    "mcp-servers/atlassian/src/domains/jira-agile.ts": ["exports"],
+    "mcp-servers/atlassian/src/domains/jira-comments.ts": ["exports"],
+    "mcp-servers/atlassian/src/domains/jira-issues.ts": ["exports"],
+    "mcp-servers/atlassian/src/domains/jira-projects.ts": ["exports"],
+    "mcp-servers/atlassian/src/tools/index.ts": ["exports"],
+    // debt: mcp-servers/context7 exports and types that no production code imports
+    "mcp-servers/context7/src/tools/index.ts": ["exports"],
+    "mcp-servers/context7/src/tools/query_docs.ts": ["exports", "types"],
+    "mcp-servers/context7/src/tools/resolve_library_id.ts": ["exports", "types"],
+    // debt: mcp-servers/github exports and types that no production code imports
+    "mcp-servers/github/src/tool-names.ts": ["types"],
+    "mcp-servers/github/src/tools/index.ts": ["exports"],
+    // debt: mcp-servers/gitlab exports and types that no production code imports
+    "mcp-servers/gitlab/src/client.ts": ["types"],
+    "mcp-servers/gitlab/src/tools/index.ts": ["exports"],
+    // debt: mcp-servers/hub exports and types that no production code imports
+    "mcp-servers/hub/src/access-config.ts": ["exports", "types"],
+    "mcp-servers/hub/src/audit-pii.ts": ["types"],
+    "mcp-servers/hub/src/executor.ts": ["exports"],
+    "mcp-servers/hub/src/http-bridge.ts": ["exports", "types"],
+    "mcp-servers/hub/src/hub-types.ts": ["types"],
+    "mcp-servers/hub/src/meta-tools.ts": ["exports"],
+    "mcp-servers/hub/src/paginate.ts": ["exports"],
+    "mcp-servers/hub/src/search-tools.ts": ["exports"],
+    "mcp-servers/hub/src/tool-discovery.ts": ["exports"],
+    "mcp-servers/hub/src/tool-registry.ts": ["exports", "types"],
+    // debt: mcp-servers/office exports and types that no production code imports
+    "mcp-servers/office/src/config.ts": ["exports"],
+    "mcp-servers/office/src/engine/chart.ts": ["exports"],
+    "mcp-servers/office/src/path-policy.ts": ["exports"],
+    "mcp-servers/office/src/subprocess.ts": ["exports"],
+    "mcp-servers/office/src/tools/index.ts": ["exports"],
+    "mcp-servers/office/src/types.ts": ["types"],
+    // debt: mcp-servers/os exports and types that no production code imports
+    "mcp-servers/os/src/platform-runner.ts": ["exports", "types"],
+    "mcp-servers/os/src/tools/calendar-tools.ts": ["exports"],
+    "mcp-servers/os/src/tools/index.ts": ["exports", "types"],
+    "mcp-servers/os/src/tools/notes-tools.ts": ["exports"],
+    "mcp-servers/os/src/tools/reminder-tools.ts": ["exports"],
+    "mcp-servers/os/src/tools/validation.ts": ["exports", "types"],
+    // debt: mcp-servers/redmine exports and types that no production code imports
+    "mcp-servers/redmine/src/client.ts": ["exports"],
+    "mcp-servers/redmine/src/tools/helpers.ts": ["exports"],
+    "mcp-servers/redmine/src/tools/index.ts": ["exports"],
+    // debt: mcp-servers/shared exports and types that no production code imports
+    "mcp-servers/shared/src/sanitizer.ts": ["exports"],
+    "mcp-servers/shared/src/sse.ts": ["exports"],
+    "mcp-servers/shared/src/timeouts.ts": ["types"],
+    "mcp-servers/shared/src/types.ts": ["exports", "types"],
+    // debt: mcp-servers/sharepoint exports and types that no production code imports
+    "mcp-servers/sharepoint/src/client.ts": ["exports", "types"],
+    "mcp-servers/sharepoint/src/graph/pages-client.ts": ["exports"],
+    "mcp-servers/sharepoint/src/graph/site-client.ts": ["exports"],
+    "mcp-servers/sharepoint/src/path-utils.ts": ["exports"],
+    "mcp-servers/sharepoint/src/tools/file-tools.ts": ["exports"],
+    "mcp-servers/sharepoint/src/tools/index.ts": ["exports"],
+    "mcp-servers/sharepoint/src/tools/list-tools.ts": ["exports", "types"],
+    "mcp-servers/sharepoint/src/tools/page-tools.ts": ["exports", "types"],
+    "mcp-servers/sharepoint/src/tools/user-tools.ts": ["exports"],
+    // debt: mcp-servers/slack exports and types that no production code imports
+    "mcp-servers/slack/src/client.ts": ["exports", "types"],
+    "mcp-servers/slack/src/features.ts": ["exports"],
+    "mcp-servers/slack/src/tools/channel-tools.ts": ["exports"],
+    "mcp-servers/slack/src/tools/dm-tools.ts": ["exports"],
+    "mcp-servers/slack/src/tools/file-tools.ts": ["exports"],
+    "mcp-servers/slack/src/tools/index.ts": ["exports"],
+    "mcp-servers/slack/src/tools/user-tools.ts": ["exports"],
+    "mcp-servers/slack/src/user-directory.ts": ["exports"],
+  },
+}

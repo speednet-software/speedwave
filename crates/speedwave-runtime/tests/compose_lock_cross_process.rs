@@ -14,8 +14,6 @@ const CHILD_ENV: &str = "__SPEEDWAVE_COMPOSE_LOCK_CHILD";
 const ROOT_ENV: &str = "__SPEEDWAVE_COMPOSE_LOCK_ROOT";
 const HOLD_MS_ENV: &str = "__SPEEDWAVE_COMPOSE_LOCK_HOLD_MS";
 
-/// Holder acquires the lock, writes a sentinel, sleeps `HOLD_MS`; parent polls
-/// for the sentinel, then spawns the waiter and measures its blocking time.
 const READY_SENTINEL: &str = "ready.lock";
 const HOLD_MS: u64 = 800;
 const MIN_BLOCK_MS: u64 = 200;
@@ -84,7 +82,7 @@ fn second_process_blocks_until_first_releases() {
 }
 
 fn run_child_role(role: &str) {
-    use speedwave_runtime::runtime::with_project_compose_lock_in_for_test as with_project_compose_lock_in;
+    use speedwave_runtime::api::runtime::with_project_compose_lock_in_for_test as with_project_compose_lock_in;
     let root = std::env::var(ROOT_ENV).expect("ROOT_ENV must be set in child");
     let hold_ms: u64 = std::env::var(HOLD_MS_ENV)
         .ok()

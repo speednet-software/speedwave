@@ -37,8 +37,8 @@ pub(crate) fn attach_file(path: &Path) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    speedwave_runtime::log_file::truncate_if_oversized(path, CLI_LOG_MAX_BYTES);
-    if let Some(file) = speedwave_runtime::log_file::open_log_file(path) {
+    speedwave_runtime::api::log_file::truncate_if_oversized(path, CLI_LOG_MAX_BYTES);
+    if let Some(file) = speedwave_runtime::api::log_file::open_log_file(path) {
         global().set_file(Box::new(file));
     }
 }
@@ -122,8 +122,8 @@ impl Log for CliLogger {
 }
 
 fn format_line(record: &Record<'_>) -> String {
-    let sanitized = speedwave_runtime::log_sanitizer::sanitize(&record.args().to_string());
-    let ts = speedwave_runtime::log_ts::log_timestamp();
+    let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(&record.args().to_string());
+    let ts = speedwave_runtime::api::log_ts::log_timestamp();
     format!(
         "{ts} [{level}][{target}] {sanitized}\n",
         level = record.level(),
@@ -191,7 +191,7 @@ mod tests {
             let file_path = dir.path().join("cli.log");
             let terminal = SharedBuf::default();
             let logger = CliLogger::new(filter(spec), Box::new(terminal.clone()));
-            let file = speedwave_runtime::log_file::open_log_file(&file_path).unwrap();
+            let file = speedwave_runtime::api::log_file::open_log_file(&file_path).unwrap();
             logger.set_file(Box::new(file));
             Self {
                 logger,

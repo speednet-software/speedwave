@@ -1,6 +1,3 @@
-//! IDE Bridge — pairs Claude Code with a local IDE. Endpoint mode of
-//! [`HostBridge`]; see ADR-063 and the original IDE Bridge design.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -13,13 +10,9 @@ use super::host_bridge::{
     LockBodyContext, OriginPolicy, SubprotocolPolicy,
 };
 
-#[cfg(test)]
-pub(crate) use super::host_bridge::constant_time_eq;
 pub(crate) use super::host_bridge::AuthState;
 
-/// Header name Claude Code uses to authenticate with the IDE Bridge.
 pub(crate) const IDE_BRIDGE_AUTH_HEADER: &str = "x-claude-code-ide-authorization";
-/// Display name written into the IDE Bridge lock file.
 pub(crate) const IDE_BRIDGE_DISPLAY_NAME: &str = "Speedwave";
 
 #[derive(Serialize, Deserialize)]
@@ -38,7 +31,6 @@ pub struct IdeLockFile {
 
 #[derive(Deserialize, Debug)]
 pub struct JsonRpcRequest {
-    /// Protocol version — required by JSON-RPC 2.0 but unused after parsing.
     #[serde(rename = "jsonrpc")]
     _jsonrpc: String,
     pub method: String,
@@ -329,19 +321,13 @@ impl std::fmt::Debug for UpstreamIde {
     }
 }
 
-/// Callback invoked on IDE Bridge events (e.g. "connected", "stub_call").
-/// Parameters: `(event_kind, detail_message)`.
 pub type EventCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 pub struct IdeBridge {
-    /// `Some` in production (created via `new()`); `None` in test-only `new_with_paths()`,
-    /// which exercises lock-file helpers without a real listener.
     inner: Option<HostBridge>,
 
     _tcp_port: u16,
     lock_file_path: PathBuf,
-    /// `_`-prefix: only read inside `#[cfg(test)] fn write_lock_file`.
-    /// Mirrors the `_path`/`_query` pattern in `host_bridge::ConnectionContext`.
     _auth: Arc<Mutex<AuthState>>,
 
     upstream: Arc<Mutex<Option<UpstreamIde>>>,
@@ -385,21 +371,10 @@ impl IdeBridge {
         })
     }
 
-    #[cfg(test)]
-    pub fn upstream_info(&self) -> Option<(String, u16)> {
-        self.upstream
-            .lock()
-            .ok()?
-            .as_ref()
-            .map(|u| (u.ide_name.clone(), u.port))
-    }
-
     pub fn set_event_callback(&mut self, cb: EventCallback) {
         self.event_cb = Some(cb);
     }
 
-    /// Read the auth token from `~/.claude/ide/<port>.lock` and store the proxy target.
-    /// Existing WebSocket connections are signalled to reconnect and pick up the new upstream.
     pub fn set_upstream(&self, ide_name: String, port: u16) -> anyhow::Result<()> {
         let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("no home dir"))?;
         let lock_path = home
@@ -442,24 +417,6 @@ impl IdeBridge {
         let _ = self.upstream_changed_tx.send(());
     }
 
-    /// Test-only constructor for tests that write lock files directly
-    /// without a live listener. Does **not** spin up `HostBridge`.
-    #[cfg(test)]
-    pub(crate) fn new_with_paths(auth_token: &str, lock_file_path: PathBuf, tcp_port: u16) -> Self {
-        let (upstream_changed_tx, _) = tokio::sync::broadcast::channel(4);
-        Self {
-            inner: None,
-            _tcp_port: tcp_port,
-            lock_file_path,
-            _auth: Arc::new(Mutex::new(AuthState::new(auth_token.to_string()))),
-            upstream: Arc::new(Mutex::new(None)),
-            upstream_changed_tx,
-            event_cb: None,
-        }
-    }
-
-    /// Start the bridge: bind, write lock file, accept connections,
-    /// proxy to the configured upstream IDE (or use stubs).
     pub fn start(&mut self) -> anyhow::Result<()> {
         let inner = self.inner.as_mut().ok_or_else(|| {
             anyhow::anyhow!(
@@ -481,13 +438,6 @@ impl IdeBridge {
         });
 
         inner.start_endpoint(handler)
-    }
-
-    /// Test-only helper: write the lock file synchronously (production
-    /// path delegates this to HostBridge in `start()`).
-    #[cfg(test)]
-    pub(crate) fn write_lock_file(&self) -> anyhow::Result<()> {
-        write_lock_file_static(&self.lock_file_path, &self._auth)
     }
 
     pub fn stop(&mut self) -> anyhow::Result<()> {
@@ -539,7 +489,6 @@ async fn handle_authenticated_connection(
     emit_event(&event_cb, "disconnected", "Claude WebSocket closed");
 }
 
-/// Pump timing for the upstream proxy; tests inject short values.
 #[derive(Clone, Copy)]
 struct ProxyTiming {
     heartbeat_interval: std::time::Duration,
@@ -555,8 +504,6 @@ impl Default for ProxyTiming {
     }
 }
 
-/// Transparent bidirectional proxy: forwards every message between
-/// Claude and the real IDE.
 async fn proxy_to_upstream<S>(
     claude_ws: tokio_tungstenite::WebSocketStream<S>,
     up: UpstreamIde,
@@ -701,7 +648,6 @@ async fn proxy_to_upstream_with_timing<S>(
     log::info!(target: "ide_bridge", "proxy connection closed ({reason})");
 }
 
-/// Stub handler used when no upstream IDE is selected.
 async fn handle_with_stubs<S>(
     mut ws: tokio_tungstenite::WebSocketStream<S>,
     mut upstream_changed_rx: tokio::sync::broadcast::Receiver<()>,
@@ -749,171 +695,189 @@ async fn handle_with_stubs<S>(
 }
 
 #[cfg(test)]
-fn find_available_port() -> anyhow::Result<u16> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    Ok(port)
-}
-
-#[cfg(test)]
-fn write_lock_file_static(
-    path: &std::path::Path,
-    auth: &Arc<Mutex<AuthState>>,
-) -> anyhow::Result<()> {
-    let lock_dir = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("invalid lock file path"))?;
-    super::host_bridge::ensure_lock_dir(lock_dir)?;
-    let auth_guard = auth
-        .lock()
-        .map_err(|e| anyhow::anyhow!("auth mutex poisoned: {e}"))?;
-    let lock = build_ide_lock_file(auth_guard.token());
-    let body = serde_json::to_value(&lock)?;
-    super::host_bridge::write_lock_file_atomic(path, &body)
-}
-
-#[cfg(test)]
-fn build_ide_lock_file(auth_token: &str) -> IdeLockFile {
-    IdeLockFile {
-        pid: 1,
-        workspace_folders: vec!["/workspace".to_string()],
-        ide_name: IDE_BRIDGE_DISPLAY_NAME.to_string(),
-        transport: "ws".to_string(),
-        running_in_windows: cfg!(windows),
-        auth_token: auth_token.to_string(),
-    }
-}
-
-/// Test-only async accept loop equivalent to the pre-HostBridge code path. Several integration
-/// tests spin this up directly to exercise proxy/stub behaviour without HostBridge's lifecycle.
-#[cfg(test)]
-pub(crate) async fn run_websocket_on_tcp(
-    std_listener: std::net::TcpListener,
-    port: u16,
-    auth: Arc<Mutex<AuthState>>,
-    upstream: Arc<Mutex<Option<UpstreamIde>>>,
-    upstream_changed_tx: tokio::sync::broadcast::Sender<()>,
-    event_cb: Option<EventCallback>,
-    mut shutdown_rx: tokio::sync::broadcast::Receiver<()>,
-) {
-    if let Err(e) = std_listener.set_nonblocking(true) {
-        log::error!("failed to set non-blocking: {e}");
-        return;
-    }
-    let listener = match tokio::net::TcpListener::from_std(std_listener) {
-        Ok(l) => l,
-        Err(e) => {
-            log::error!("failed to convert TCP listener: {e}");
-            return;
-        }
-    };
-    log::info!("test bridge listening on TCP 127.0.0.1:{port}");
-    loop {
-        tokio::select! {
-            accept = listener.accept() => {
-                match accept {
-                    Ok((stream, _addr)) => {
-                        let auth = auth.clone();
-                        let upstream = upstream.clone();
-                        let upstream_changed_rx = upstream_changed_tx.subscribe();
-                        let event_cb = event_cb.clone();
-                        tokio::spawn(handle_test_connection(
-                            stream, auth, upstream, upstream_changed_rx, event_cb,
-                        ));
-                    }
-                    Err(e) => log::error!("TCP accept error: {e}"),
-                }
-            }
-            _ = shutdown_rx.recv() => break,
-        }
-    }
-}
-
-#[cfg(test)]
-async fn handle_test_connection<S>(
-    stream: S,
-    auth: Arc<Mutex<AuthState>>,
-    upstream: Arc<Mutex<Option<UpstreamIde>>>,
-    upstream_changed_rx: tokio::sync::broadcast::Receiver<()>,
-    event_cb: Option<EventCallback>,
-) where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
-
-    let auth_clone = auth.clone();
-    let ws_stream =
-        tokio_tungstenite::accept_hdr_async(stream, move |req: &Request, resp: Response| {
-            if req.headers().get("origin").is_some() {
-                return Err(http::Response::builder()
-                    .status(http::StatusCode::FORBIDDEN)
-                    .body(Some("Origin header not allowed".to_string()))
-                    .unwrap_or_else(|_| http::Response::new(Some("Forbidden".to_string()))));
-            }
-            let token = req
-                .headers()
-                .get(IDE_BRIDGE_AUTH_HEADER)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            let authorized = auth_clone
-                .lock()
-                .map(|a| a.validate(token))
-                .unwrap_or(false);
-            if authorized {
-                let mut resp = resp;
-                if req
-                    .headers()
-                    .get("sec-websocket-protocol")
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v.split(',').any(|p| p.trim() == "mcp"))
-                {
-                    resp.headers_mut().insert(
-                        "sec-websocket-protocol",
-                        http::HeaderValue::from_static("mcp"),
-                    );
-                }
-                Ok(resp)
-            } else {
-                Err(http::Response::builder()
-                    .status(http::StatusCode::UNAUTHORIZED)
-                    .body(Some("Unauthorized".to_string()))
-                    .unwrap_or_else(|_| http::Response::new(Some("Unauthorized".to_string()))))
-            }
-        })
-        .await;
-
-    let ws = match ws_stream {
-        Ok(ws) => ws,
-        Err(e) => {
-            log::warn!("WebSocket handshake failed: {e}");
-            emit_event(&event_cb, "auth_failed", &format!("handshake failed: {e}"));
-            return;
-        }
-    };
-
-    emit_event(&event_cb, "connected", "Claude WebSocket connected");
-
-    let upstream_opt = upstream.lock().ok().and_then(|g| g.clone());
-    if let Some(up) = upstream_opt {
-        proxy_to_upstream(ws, up, upstream_changed_rx, event_cb.clone()).await;
-    } else {
-        handle_with_stubs(ws, upstream_changed_rx, event_cb.clone()).await;
-    }
-
-    emit_event(&event_cb, "disconnected", "Claude WebSocket closed");
-}
-
-#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,
     reason = "test assertions may unwrap/expect freely"
 )]
 mod tests {
-    use super::{
-        dispatch_method, find_available_port, handle_jsonrpc_message, jsonrpc_error,
-        jsonrpc_parse_error, jsonrpc_success, AuthState, IdeBridge, IdeLockFile, JsonRpcRequest,
-    };
+    use super::*;
+    use crate::bridges::host_bridge::constant_time_eq;
+
+    impl IdeBridge {
+        fn upstream_info(&self) -> Option<(String, u16)> {
+            self.upstream
+                .lock()
+                .ok()?
+                .as_ref()
+                .map(|u| (u.ide_name.clone(), u.port))
+        }
+
+        fn new_with_paths(auth_token: &str, lock_file_path: PathBuf, tcp_port: u16) -> Self {
+            let (upstream_changed_tx, _) = tokio::sync::broadcast::channel(4);
+            Self {
+                inner: None,
+                _tcp_port: tcp_port,
+                lock_file_path,
+                _auth: Arc::new(Mutex::new(AuthState::new(auth_token.to_string()))),
+                upstream: Arc::new(Mutex::new(None)),
+                upstream_changed_tx,
+                event_cb: None,
+            }
+        }
+
+        fn write_lock_file(&self) -> anyhow::Result<()> {
+            write_lock_file_static(&self.lock_file_path, &self._auth)
+        }
+    }
+
+    async fn run_websocket_on_tcp(
+        std_listener: std::net::TcpListener,
+        port: u16,
+        auth: Arc<Mutex<AuthState>>,
+        upstream: Arc<Mutex<Option<UpstreamIde>>>,
+        upstream_changed_tx: tokio::sync::broadcast::Sender<()>,
+        event_cb: Option<EventCallback>,
+        mut shutdown_rx: tokio::sync::broadcast::Receiver<()>,
+    ) {
+        if let Err(e) = std_listener.set_nonblocking(true) {
+            log::error!("failed to set non-blocking: {e}");
+            return;
+        }
+        let listener = match tokio::net::TcpListener::from_std(std_listener) {
+            Ok(l) => l,
+            Err(e) => {
+                log::error!("failed to convert TCP listener: {e}");
+                return;
+            }
+        };
+        log::info!("test bridge listening on TCP 127.0.0.1:{port}");
+        loop {
+            tokio::select! {
+                accept = listener.accept() => {
+                    match accept {
+                        Ok((stream, _addr)) => {
+                            let auth = auth.clone();
+                            let upstream = upstream.clone();
+                            let upstream_changed_rx = upstream_changed_tx.subscribe();
+                            let event_cb = event_cb.clone();
+                            tokio::spawn(handle_test_connection(
+                                stream, auth, upstream, upstream_changed_rx, event_cb,
+                            ));
+                        }
+                        Err(e) => log::error!("TCP accept error: {e}"),
+                    }
+                }
+                _ = shutdown_rx.recv() => break,
+            }
+        }
+    }
+
+    async fn handle_test_connection<S>(
+        stream: S,
+        auth: Arc<Mutex<AuthState>>,
+        upstream: Arc<Mutex<Option<UpstreamIde>>>,
+        upstream_changed_rx: tokio::sync::broadcast::Receiver<()>,
+        event_cb: Option<EventCallback>,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+        let auth_clone = auth.clone();
+        let ws_stream =
+            tokio_tungstenite::accept_hdr_async(stream, move |req: &Request, resp: Response| {
+                if req.headers().get("origin").is_some() {
+                    return Err(http::Response::builder()
+                        .status(http::StatusCode::FORBIDDEN)
+                        .body(Some("Origin header not allowed".to_string()))
+                        .unwrap_or_else(|_| http::Response::new(Some("Forbidden".to_string()))));
+                }
+                let token = req
+                    .headers()
+                    .get(IDE_BRIDGE_AUTH_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let authorized = auth_clone
+                    .lock()
+                    .map(|a| a.validate(token))
+                    .unwrap_or(false);
+                if authorized {
+                    let mut resp = resp;
+                    if req
+                        .headers()
+                        .get("sec-websocket-protocol")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.split(',').any(|p| p.trim() == "mcp"))
+                    {
+                        resp.headers_mut().insert(
+                            "sec-websocket-protocol",
+                            http::HeaderValue::from_static("mcp"),
+                        );
+                    }
+                    Ok(resp)
+                } else {
+                    Err(http::Response::builder()
+                        .status(http::StatusCode::UNAUTHORIZED)
+                        .body(Some("Unauthorized".to_string()))
+                        .unwrap_or_else(|_| http::Response::new(Some("Unauthorized".to_string()))))
+                }
+            })
+            .await;
+
+        let ws = match ws_stream {
+            Ok(ws) => ws,
+            Err(e) => {
+                log::warn!("WebSocket handshake failed: {e}");
+                emit_event(&event_cb, "auth_failed", &format!("handshake failed: {e}"));
+                return;
+            }
+        };
+
+        emit_event(&event_cb, "connected", "Claude WebSocket connected");
+
+        let upstream_opt = upstream.lock().ok().and_then(|g| g.clone());
+        if let Some(up) = upstream_opt {
+            proxy_to_upstream(ws, up, upstream_changed_rx, event_cb.clone()).await;
+        } else {
+            handle_with_stubs(ws, upstream_changed_rx, event_cb.clone()).await;
+        }
+
+        emit_event(&event_cb, "disconnected", "Claude WebSocket closed");
+    }
+
+    fn find_available_port() -> anyhow::Result<u16> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        Ok(port)
+    }
+
+    fn write_lock_file_static(
+        path: &std::path::Path,
+        auth: &Arc<Mutex<AuthState>>,
+    ) -> anyhow::Result<()> {
+        let lock_dir = path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("invalid lock file path"))?;
+        crate::bridges::host_bridge::ensure_lock_dir(lock_dir)?;
+        let auth_guard = auth
+            .lock()
+            .map_err(|e| anyhow::anyhow!("auth mutex poisoned: {e}"))?;
+        let lock = build_ide_lock_file(auth_guard.token());
+        let body = serde_json::to_value(&lock)?;
+        crate::bridges::host_bridge::write_lock_file_atomic(path, &body)
+    }
+
+    fn build_ide_lock_file(auth_token: &str) -> IdeLockFile {
+        IdeLockFile {
+            pid: 1,
+            workspace_folders: vec!["/workspace".to_string()],
+            ide_name: IDE_BRIDGE_DISPLAY_NAME.to_string(),
+            transport: "ws".to_string(),
+            running_in_windows: cfg!(windows),
+            auth_token: auth_token.to_string(),
+        }
+    }
 
     #[test]
     fn test_find_available_port() {
@@ -1344,10 +1308,10 @@ mod tests {
 
     #[test]
     fn test_constant_time_eq() {
-        assert!(super::constant_time_eq("token-a", "token-a"));
-        assert!(!super::constant_time_eq("token-a", "token-b"));
-        assert!(!super::constant_time_eq("short", "longer-string"));
-        assert!(super::constant_time_eq("", ""));
+        assert!(constant_time_eq("token-a", "token-a"));
+        assert!(!constant_time_eq("token-a", "token-b"));
+        assert!(!constant_time_eq("short", "longer-string"));
+        assert!(constant_time_eq("", ""));
     }
 
     async fn start_test_bridge(
@@ -1363,7 +1327,7 @@ mod tests {
         let upstream = std::sync::Arc::new(std::sync::Mutex::new(None));
         let (tx, rx) = tokio::sync::broadcast::channel::<()>(1);
         let (upstream_changed_tx, _) = tokio::sync::broadcast::channel::<()>(4);
-        tokio::spawn(super::run_websocket_on_tcp(
+        tokio::spawn(run_websocket_on_tcp(
             listener,
             port,
             auth,
@@ -1521,8 +1485,6 @@ mod tests {
         }
     }
 
-    /// WebSocket-accept a mock-IDE connection, echoing the `mcp`
-    /// subprotocol the proxy requests (as a real IDE endpoint does).
     async fn accept_mock_ide(
         stream: tokio::net::TcpStream,
     ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
@@ -1541,7 +1503,6 @@ mod tests {
         .unwrap()
     }
 
-    /// Mock IDE that echoes every Text frame back to the proxy.
     async fn spawn_echo_ide() -> (u16, tokio::task::JoinHandle<()>) {
         use futures_util::{SinkExt, StreamExt};
 
@@ -1559,8 +1520,6 @@ mod tests {
         (port, handle)
     }
 
-    /// Mock IDE that answers the first Text frame, then holds the socket
-    /// open without ever reading again (half-open peer).
     async fn spawn_silent_after_first_reply_ide() -> (u16, tokio::task::JoinHandle<()>) {
         use futures_util::{SinkExt, StreamExt};
 
@@ -1608,7 +1567,6 @@ mod tests {
         (client_ws, upstream_changed_tx)
     }
 
-    /// Next Text frame from the proxy, skipping forwarded Ping/Pong frames.
     async fn next_text(
         ws: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
     ) -> Option<String> {
@@ -1623,7 +1581,6 @@ mod tests {
         None
     }
 
-    /// Wait until the claude side observes the connection closing.
     async fn wait_for_close(ws: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>) {
         use futures_util::StreamExt;
         use tokio_tungstenite::tungstenite::Message;

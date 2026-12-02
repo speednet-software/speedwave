@@ -1,6 +1,3 @@
-//! Per-spawn instance marker for reaping a leaked in-container `claude`
-//! process (`nerdctl exec` drops SIGKILL): tag each spawn, kill by `/proc`.
-
 use std::time::Duration;
 
 use crate::consts;
@@ -28,13 +25,9 @@ const REAP_EXIT_WAIT_TENTHS: u32 = 30;
 
 const REAP_KILL_WAIT_TENTHS: u32 = 10;
 
-/// Transport time one reap exec may spend outside the script's own waits: one stalled `sudo`
-/// of the Lima guest plus the exec's usual round trips.
 const REAP_TRANSPORT_MARGIN: Duration = Duration::from_secs(20);
 
-/// How long [`reap_instance`] lets one reap exec run: the script's two waits plus
-/// [`REAP_TRANSPORT_MARGIN`].
-pub const REAP_DEADLINE: Duration =
+const REAP_DEADLINE: Duration =
     Duration::from_millis((REAP_EXIT_WAIT_TENTHS + REAP_KILL_WAIT_TENTHS) as u64 * 100)
         .saturating_add(REAP_TRANSPORT_MARGIN);
 
@@ -59,7 +52,7 @@ kill -KILL $left 2>/dev/null; settle \"$left\" {REAP_KILL_WAIT_TENTHS}; \
 }
 
 /// `sh -c <payload>` reaping the instance `id`; the payload is base64-wrapped
-/// ([`crate::runtime::wrap_base64_sh`]) so the `wsl.exe` interop re-parse expands nothing.
+/// (`crate::runtime::wrap_base64_sh`) so the `wsl.exe` interop re-parse expands nothing.
 pub fn kill_by_instance_command(id: &str) -> Vec<String> {
     let script = reap_script(id);
     vec![
@@ -71,7 +64,7 @@ pub fn kill_by_instance_command(id: &str) -> Vec<String> {
 
 static UNCONFIRMED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-/// Runs [`kill_by_instance_command`] for `id` in `container` within [`REAP_DEADLINE`]; an
+/// Runs [`kill_by_instance_command`] for `id` in `container` within `REAP_DEADLINE`; an
 /// instance it cannot confirm gone is kept for [`reap_unconfirmed`].
 pub fn reap_instance(
     runtime: &crate::runtime::LockedRuntime,
@@ -195,7 +188,7 @@ mod tests {
         let cmd = kill_by_instance_command("abc-123");
         assert_eq!(cmd[0], "sh");
         assert_eq!(cmd[1], "-c");
-        let script = crate::runtime::decode_payload(&cmd[2]);
+        let script = crate::runtime::test_support::decode_payload(&cmd[2]);
         assert!(script.contains("SPW_SESSION_INSTANCE_ID=abc-123"));
         assert!(script.contains("/proc/[0-9]*"));
         assert!(script.contains("kill"));
@@ -204,7 +197,7 @@ mod tests {
     #[test]
     fn kill_command_waits_for_the_instance_to_exit_before_it_kills_what_is_left() {
         let cmd = kill_by_instance_command("abc-123");
-        let script = crate::runtime::decode_payload(&cmd[2]);
+        let script = crate::runtime::test_support::decode_payload(&cmd[2]);
         let term = script.find("kill -TERM $pids").expect("a TERM first");
         let wait = script
             .find(&format!("settle \"$pids\" {REAP_EXIT_WAIT_TENTHS};"))
@@ -661,7 +654,7 @@ mod tests {
     #[test]
     fn kill_command_does_not_match_a_different_instance() {
         let cmd = kill_by_instance_command("aaaa");
-        let script = crate::runtime::decode_payload(&cmd[2]);
+        let script = crate::runtime::test_support::decode_payload(&cmd[2]);
         assert!(!script.contains("SPW_SESSION_INSTANCE_ID=bbbb"));
     }
 
@@ -680,7 +673,7 @@ mod tests {
             !payload.contains('$') && !payload.contains('`') && !payload.contains('\\'),
             "the wrapped payload must carry no shell-expansion characters: {payload}"
         );
-        let decoded = crate::runtime::decode_payload(payload);
+        let decoded = crate::runtime::test_support::decode_payload(payload);
         assert_eq!(decoded, reap_script("abc-123"));
     }
 }

@@ -118,3 +118,7 @@ name = "ssot_enforcement"
 [[test]]
 name = "apply_transaction_behaviour"
 required-features = ["test-support"]
+
+[package.metadata.cargo-shear]
+# false positive: build.rs reads DEP_WHISPER_WHISPER_CPP_VERSION from whisper-rs-sys
+ignored = ["whisper-rs-sys"]

@@ -57,6 +57,9 @@ jobs:
       - name: Rust clippy
         run: make check-clippy
 
+      - name: Swift unused code check
+        run: make check-unused-swift
+
       - name: Desktop clippy
         working-directory: desktop/src-tauri
         env:

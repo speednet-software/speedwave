@@ -120,6 +120,8 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-115](ADR-115-container-secrets-in-a-vm-tmpfs.md)                  | Container secrets in a VM tmpfs: slots per container, written through stdin before every start, files instead of env        | Accepted                                                                           |
 | [ADR-116](ADR-116-secret-store.md)                                     | Secret store: encrypted per-secret files under `secrets/`, one install key, derived bearers, migration `secrets_at_rest`    | Accepted                                                                           |
 | [ADR-117](ADR-117-secret-store-and-file-primitives-in-own-crates.md)   | Secret store and file primitives in their own crates (`speedwave-secret-store`, `speedwave-fs`)                             | Accepted                                                                           |
+| [ADR-118](ADR-118-explicit-library-api-and-unreachable-pub.md)         | Explicit library API: private modules, `pub use` in `lib.rs`, `unreachable_pub`; the runtime API in `api`                  | Accepted                                                                           |
+| [ADR-119](ADR-119-generated-tauri-command-functions.md)                | Generated TypeScript functions for Tauri commands (`crates/tauri-commands`); `@internal`                                   | Accepted                                                                           |
 
 ## Creating a New ADR
 

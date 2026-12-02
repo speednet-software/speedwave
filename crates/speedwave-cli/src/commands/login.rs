@@ -1,7 +1,7 @@
-use speedwave_runtime::compose;
-use speedwave_runtime::config;
-use speedwave_runtime::consts;
-use speedwave_runtime::runtime::LockedRuntime;
+use speedwave_runtime::api::compose;
+use speedwave_runtime::api::config;
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::runtime::LockedRuntime;
 
 use super::session;
 use crate::project_command::ProjectContext;
@@ -37,7 +37,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     let started = session::bring_up(&project, &runtime)?;
 
     err!("{}", login_instructions());
-    let instance_id = speedwave_runtime::session::new_instance_id();
+    let instance_id = speedwave_runtime::api::session::new_instance_id();
     let cmd = session::stamped_exec_argv(
         &instance_id,
         build_login_exec_cmd(

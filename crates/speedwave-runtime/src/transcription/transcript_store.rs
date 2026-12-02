@@ -1,6 +1,3 @@
-//! Per-session state store + live event stream (snapshot + seq, like ADR-043's
-//! history_plus_stream). Mutators atomically: update session, bump seq, push event, persist.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,15 +20,11 @@ const IMPORT_RENAME_ATTEMPTS: u32 = 10;
 
 const IMPORT_RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Capacity of each session's `broadcast` channel — generous enough that a slow subscriber
-/// falls behind only after thousands of events; if it does, it re-subscribes via the snapshot.
 const CHANNEL_CAPACITY: usize = 4096;
 
-/// Capacity of the store-wide change channel; a lagging listener just re-reads the list.
 const CHANGES_CAPACITY: usize = 256;
 
-/// Failure reason of a session the app closed while it was recording or transcribing.
-pub const INTERRUPTED_REASON: &str =
+const INTERRUPTED_REASON: &str =
     "interrupted: Speedwave closed before this recording was transcribed";
 
 /// Live events on a transcript stream. Every event carries a `seq` (1-indexed, monotonic per
@@ -124,13 +117,9 @@ impl TranscriptEvent {
     }
 }
 
-/// What `subscribe()` returns: a current-state snapshot plus a stream of future events.
-/// Consumers replay the snapshot first, then apply events with `seq > snapshot.last_seq`.
 #[derive(Debug)]
 pub struct Subscription {
-    /// Current session state.
-    pub snapshot: TranscriptSession,
-    /// Stream of future events.
+    snapshot: TranscriptSession,
     pub events: broadcast::Receiver<TranscriptEvent>,
 }
 
@@ -154,8 +143,6 @@ pub enum StoreError {
     Import(#[from] ImportError),
 }
 
-/// One offline pass's claim on its session. The store accepts the pass's writes only while the
-/// session still holds this claim; putting the pass off or starting another one cancels it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfflinePass(DecodeCancel);
 
@@ -164,13 +151,11 @@ impl OfflinePass {
         Self(DecodeCancel::default())
     }
 
-    /// Whether the pass was put off, replaced or its session deleted.
     pub fn cancelled(&self) -> bool {
         self.0.is_cancelled()
     }
 
-    /// The flag Whisper polls, so a cancelled pass stops mid-decode.
-    pub fn decode_cancel(&self) -> DecodeCancel {
+    pub(super) fn decode_cancel(&self) -> DecodeCancel {
         self.0.clone()
     }
 
@@ -179,7 +164,6 @@ impl OfflinePass {
     }
 }
 
-/// Per-session: the live session struct + its broadcast channel.
 struct Entry {
     session: Arc<RwLock<TranscriptSession>>,
     tx: broadcast::Sender<TranscriptEvent>,
@@ -194,8 +178,6 @@ pub struct TranscriptStore {
     queued: parking_lot::Mutex<std::collections::HashSet<Uuid>>,
 }
 
-/// Drains the raised capture warnings into one recovery event each, starting at `next_seq` —
-/// the set retires through the stream, not just in the snapshot.
 fn drain_capture_warnings(s: &mut TranscriptSession, next_seq: u64) -> Vec<TranscriptEvent> {
     std::mem::take(&mut s.active_warnings)
         .into_iter()
@@ -279,7 +261,7 @@ impl TranscriptStore {
             remove_failed_import(&staging);
             return Err(e);
         }
-        speedwave_fs::perms::fsync_parent_dir(&self.root);
+        speedwave_fs::fsync_parent_dir(&self.root);
         self.register(session.clone());
         Ok(session)
     }
@@ -402,7 +384,6 @@ impl TranscriptStore {
         }
     }
 
-    /// Every session on disk (in-memory copy for active ones), newest first.
     fn sessions_on_disk(&self) -> Vec<TranscriptSession> {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return Vec::new();
@@ -621,27 +602,6 @@ impl TranscriptStore {
         Ok(Subscription { snapshot, events })
     }
 
-    /// Test fixture: moves the session to `Finalizing` when it is elsewhere and claims it.
-    #[cfg(test)]
-    pub(crate) fn claim_finalizing(&self, id: Uuid) -> OfflinePass {
-        if !matches!(
-            self.get(id).map(|s| s.status),
-            Ok(TranscriptStatus::Finalizing { .. })
-        ) {
-            let _ = self.set_status(id, TranscriptStatus::Finalizing { progress: 0.0 });
-        }
-        self.begin_offline_pass(id)
-            .unwrap_or_else(|e| panic!("cannot claim transcript {id}: {e}"))
-    }
-
-    /// Number of in-memory active sessions (for tests).
-    #[cfg(test)]
-    pub fn active_count(&self) -> usize {
-        self.sessions.len()
-    }
-
-    /// Loads `id` into cache if needed; returns its `Entry`. Atomic against concurrent callers:
-    /// the entry living in `sessions` is the one returned, so no subscriber holds an orphaned `tx`.
     fn activate(&self, id: Uuid) -> Result<EntryHandle, StoreError> {
         use dashmap::mapref::entry::Entry as MapEntry;
         match self.sessions.entry(id) {
@@ -670,8 +630,6 @@ impl TranscriptStore {
         }
     }
 
-    /// Helper: lock-mutate-persist-emit. Bumps `last_seq`, runs `mutate` with
-    /// the new seq (so it can attach it to the event), persists, and emits.
     fn with_session<F>(&self, id: Uuid, mutate: F) -> Result<(), StoreError>
     where
         F: FnOnce(&mut TranscriptSession, u64) -> TranscriptEvent,
@@ -680,8 +638,6 @@ impl TranscriptStore {
             .map(|_| ())
     }
 
-    /// Like [`Self::with_session`], but `mutate` (called with the next seq) returns every event
-    /// to emit for one lock + save — one fsync'd write for the whole batch.
     fn with_session_batch<F>(&self, id: Uuid, mutate: F) -> Result<Vec<TranscriptEvent>, StoreError>
     where
         F: FnOnce(&mut TranscriptSession, u64) -> Vec<TranscriptEvent>,
@@ -689,8 +645,6 @@ impl TranscriptStore {
         self.with_session_inner(id, true, mutate)
     }
 
-    /// Like [`Self::with_session`], but never touches disk — for `#[serde(skip)]` fields (e.g.
-    /// `live_draft`) where a save would persist nothing. Seq still bumps in-memory and broadcasts.
     fn with_session_no_save<F>(&self, id: Uuid, mutate: F) -> Result<(), StoreError>
     where
         F: FnOnce(&mut TranscriptSession, u64) -> TranscriptEvent,
@@ -699,7 +653,6 @@ impl TranscriptStore {
             .map(|_| ())
     }
 
-    /// Shared lock-mutate-persist-emit body; `save` toggles the disk write.
     fn with_session_inner<F>(
         &self,
         id: Uuid,
@@ -985,8 +938,6 @@ impl TranscriptStore {
         })
     }
 
-    /// Applies one offline-pass write only while the session is `Finalizing` and still holds
-    /// `pass`'s claim, checked under the session lock, so a put-off or replaced pass writes nothing.
     fn pass_write<F>(&self, id: Uuid, pass: &OfflinePass, mutate: F) -> Result<u64, StoreError>
     where
         F: FnOnce(&mut TranscriptSession, u64) -> Vec<TranscriptEvent>,
@@ -1002,9 +953,6 @@ impl TranscriptStore {
         )
     }
 
-    /// Runs `mutate` under the session lock when `allowed` accepts the session, then persists,
-    /// emits its events and notifies the list. Returns the last event's seq (0 when it emits none);
-    /// a refused session gets `refused()` and is left unchanged.
     fn guarded_batch<A, M>(
         &self,
         id: Uuid,
@@ -1088,8 +1036,26 @@ fn remove_failed_import(dir: &Path) {
 }
 
 fn restrict_dir_perms(dir: &Path) {
-    if let Err(e) = speedwave_fs::perms::set_owner_only_dir(dir) {
+    if let Err(e) = speedwave_fs::set_owner_only_dir(dir) {
         log::warn!("failed to restrict permissions on {}: {e}", dir.display());
+    }
+}
+
+#[cfg(test)]
+pub(super) mod test_support {
+    use super::*;
+
+    impl TranscriptStore {
+        pub(in crate::transcription) fn claim_finalizing(&self, id: Uuid) -> OfflinePass {
+            if !matches!(
+                self.get(id).map(|s| s.status),
+                Ok(TranscriptStatus::Finalizing { .. })
+            ) {
+                let _ = self.set_status(id, TranscriptStatus::Finalizing { progress: 0.0 });
+            }
+            self.begin_offline_pass(id)
+                .unwrap_or_else(|e| panic!("cannot claim transcript {id}: {e}"))
+        }
     }
 }
 
@@ -1103,6 +1069,12 @@ mod tests {
     use crate::transcription::audio::{AudioSource, AudioSourceInfo};
     use crate::transcription::transcriber::Language;
     use std::time::Duration;
+
+    impl TranscriptStore {
+        fn active_count(&self) -> usize {
+            self.sessions.len()
+        }
+    }
 
     fn mk_session(audio_path: &Path) -> TranscriptSession {
         TranscriptSession::new(
@@ -2820,8 +2792,6 @@ mod tests {
         ));
     }
 
-    /// Regression: a session persisted by an earlier run (on disk, never in this store's cache)
-    /// is still mutable — a cache-only lookup used to return NotFound for it.
     #[tokio::test]
     async fn mutators_work_on_a_disk_only_session() {
         let dir = tempfile::tempdir().unwrap();

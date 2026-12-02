@@ -185,7 +185,6 @@ export interface GitLabCommit {
  */
 export class GitLabClient {
   private gitlab: InstanceType<typeof Gitlab>;
-  private config: GitLabConfig;
   /** Connection status tracker. Updated by background test scheduled in init. */
   public readonly statusTracker = new ConnectionStatusTracker();
 
@@ -194,7 +193,6 @@ export class GitLabClient {
    * @param config - Client configuration containing authentication token and GitLab host URL.
    */
   constructor(config: GitLabConfig) {
-    this.config = config;
     this.gitlab = new Gitlab({
       token: config.token,
       host: config.host,

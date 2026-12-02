@@ -19,7 +19,6 @@ MAX_CONTENT = SEQ_LEN - 2
 WINDOW_STEP = MAX_CONTENT - 64
 LOW_SCORE = 0.3
 CONNECTORS = {"-", "'", "’"}
-NAME_FAMILY = {"GIVEN_NAME", "SURNAME"}
 
 DEFAULT_TEXTS = [
     "Jan Kowalski, PESEL 44051401359, mieszka przy ul. Długiej 5, 00-001 Warszawa, tel. 601 234 567, jan.kowalski@example.com.",
