@@ -2523,7 +2523,7 @@ mod tests {
     }
 
     #[test]
-    fn test_list_images_lists_repository_and_tag_and_drops_untagged() {
+    fn test_list_images_runs_nerdctl_images_with_repository_tag_format() {
         let (recorded, runner) = make_recording_runner();
         let rt = LimaRuntime::with_runner(runner);
         assert!(rt.list_images().unwrap().is_empty());

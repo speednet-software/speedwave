@@ -3133,7 +3133,7 @@ mod tests {
     }
 
     #[test]
-    fn with_build_recovery_disk_full_prunes_unused_and_buildkit_then_retries() {
+    fn with_build_recovery_disk_full_prunes_system_unused_and_buildkit_then_retries() {
         let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut calls = 0u32;
         let result = with_build_recovery(&rt, no_keep_tags, || {
