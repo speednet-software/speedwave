@@ -1,11 +1,9 @@
 pub(crate) const MAX_RESPONSE_BODY_BYTES: usize =
-    speedwave_runtime::consts::HTTP_MAX_RESPONSE_BODY_BYTES;
+    speedwave_runtime::api::consts::HTTP_MAX_RESPONSE_BODY_BYTES;
 
 pub(crate) const DEFAULT_REQUEST_TIMEOUT: std::time::Duration =
-    speedwave_runtime::consts::HTTP_REQUEST_TIMEOUT;
+    speedwave_runtime::api::consts::HTTP_REQUEST_TIMEOUT;
 
-/// Reads a body chunk-by-chunk, aborting past `MAX_RESPONSE_BODY_BYTES`.
-/// `label` identifies the failed HTTP operation in error messages.
 pub(crate) async fn read_body_limited(
     resp: reqwest::Response,
     label: &str,
@@ -42,8 +40,6 @@ pub(crate) async fn read_body_limited(
     Ok(buf)
 }
 
-/// Builds a `reqwest::Client` with the ADR-041 hardening baseline: no redirects,
-/// default timeout, Speedwave UA, plus caller-supplied default headers.
 pub(crate) fn build_hardened_client(
     default_headers: Option<reqwest::header::HeaderMap>,
 ) -> Result<reqwest::Client, String> {
@@ -59,8 +55,6 @@ pub(crate) fn build_hardened_client(
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
-/// `err` and every `source()` under it, joined with `: `; reqwest's own Display stops at
-/// "error sending request", which hides whether DNS, TCP or TLS failed.
 pub(crate) fn error_chain(err: &dyn std::error::Error) -> String {
     let mut chain = err.to_string();
     let mut source = err.source();
@@ -72,10 +66,8 @@ pub(crate) fn error_chain(err: &dyn std::error::Error) -> String {
     chain
 }
 
-/// Translates the container host alias to `127.0.0.1` (host-side only).
-/// Returns `None` for any host other than `HOST_GATEWAY_ALIAS`.
 pub(crate) fn rewrite_container_alias_to_loopback(host: &str) -> Option<&'static str> {
-    if host == speedwave_runtime::consts::HOST_GATEWAY_ALIAS {
+    if host == speedwave_runtime::api::consts::HOST_GATEWAY_ALIAS {
         Some("127.0.0.1")
     } else {
         None

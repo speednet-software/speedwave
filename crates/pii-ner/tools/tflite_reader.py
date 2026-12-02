@@ -10,7 +10,6 @@ FILE_IDENTIFIER = b"TFL3"
 
 TENSOR_FLOAT32 = 0
 TENSOR_INT32 = 2
-TENSOR_BOOL = 6
 TENSOR_INT8 = 9
 
 OP_ADD = 0
@@ -110,12 +109,6 @@ class Reader:
             raise FlatBufferError(f"read of {size} bytes at {pos} is out of bounds")
         return struct.unpack_from(fmt, self.buf, pos)[0]
 
-    def u8(self, pos: int) -> int:
-        return self._unpack("<B", pos)
-
-    def i8(self, pos: int) -> int:
-        return self._unpack("<b", pos)
-
     def u16(self, pos: int) -> int:
         return self._unpack("<H", pos)
 
@@ -124,12 +117,6 @@ class Reader:
 
     def u32(self, pos: int) -> int:
         return self._unpack("<I", pos)
-
-    def i64(self, pos: int) -> int:
-        return self._unpack("<q", pos)
-
-    def u64(self, pos: int) -> int:
-        return self._unpack("<Q", pos)
 
     def f32(self, pos: int) -> float:
         return self._unpack("<f", pos)
@@ -159,9 +146,6 @@ class Reader:
         if pos is None:
             return None
         return pos + self.u32(pos)
-
-    def vector_len(self, pos: int) -> int:
-        return self.u32(pos)
 
     def vector_scalars(self, pos: Optional[int], fmt: str) -> list:
         if pos is None:
@@ -214,13 +198,6 @@ class Tensor:
     dtype: int
     buffer: int
     quantization: Optional[Quantization]
-
-    @property
-    def element_count(self) -> int:
-        count = 1
-        for dim in self.shape:
-            count *= dim
-        return count
 
 
 @dataclass(frozen=True)

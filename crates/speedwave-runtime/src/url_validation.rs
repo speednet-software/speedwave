@@ -1,9 +1,4 @@
-//! SSOT for host-side SSRF URL validation (ADR-041 §SSRF policy).
-//! Shared by LLM discovery, Redmine, and plugin OAuth endpoint validation.
-
-/// Returns `true` if the given IP address is loopback, private, link-local,
-/// or otherwise reserved (not globally routable).
-pub fn is_private_or_reserved(ip: std::net::IpAddr) -> bool {
+fn is_private_or_reserved(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
             v4.is_loopback()
@@ -32,9 +27,7 @@ pub fn is_private_or_reserved(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// SSOT loopback-host predicate: 127.0.0.0/8, `::1`, IPv6-mapped IPv4
-/// loopback, or the exact `localhost` domain (case-insensitive).
-pub fn is_loopback_host(host: &url::Host<&str>) -> bool {
+pub(crate) fn is_loopback_host(host: &url::Host<&str>) -> bool {
     match host {
         url::Host::Ipv4(v4) => v4.is_loopback(),
         url::Host::Ipv6(v6) => {
@@ -72,8 +65,6 @@ pub fn is_private_on_premise(url: &url::Url, policy: PrivatePolicy) -> bool {
     is_on_premise_allowed(ip)
 }
 
-/// Shared preamble for both validators: reject backslashes (Windows path /
-/// scheme confusion), require http/https, reject embedded credentials.
 fn parse_http_url_no_creds(url: &str) -> Result<url::Url, String> {
     if url.contains('\\') {
         return Err("URL must not contain backslashes".to_string());
@@ -94,8 +85,6 @@ fn parse_http_url_no_creds(url: &str) -> Result<url::Url, String> {
     Ok(parsed)
 }
 
-/// On-premise allowlist for `AllowLoopback`: loopback, RFC 1918, CGNAT, IPv6 ULA.
-/// Link-local, TEST-NET, RFC 2544, and other reserved ranges stay blocked.
 fn is_on_premise_allowed(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
@@ -107,8 +96,6 @@ fn is_on_premise_allowed(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// Host classifier for both validators: `Some(reason)` when blocked under `policy`.
-/// localhost always blocked; `AllowLoopback` excuses only `is_on_premise_allowed`.
 fn host_block_reason(url: &url::Url, policy: PrivatePolicy) -> Option<String> {
     use std::net::IpAddr;
     let allow_loopback = matches!(policy, PrivatePolicy::AllowLoopback);

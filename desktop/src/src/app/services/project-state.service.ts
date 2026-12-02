@@ -1,5 +1,20 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
+import {
+  addProject,
+  checkContainersRunning,
+  getAuthStatus,
+  getBundleReconcileState,
+  getHealth,
+  invalidateSlashCache,
+  listProjects,
+  removeProject,
+  restartIntegrationContainers,
+  retryBundleReconcile,
+  runSystemCheck,
+  startContainers,
+  switchProject,
+} from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import type {
   BundleReconcileStatus,
@@ -239,13 +254,11 @@ export class ProjectStateService {
     this.initialized = true;
     await this.setupListeners();
     try {
-      const result = await this.tauri.invoke<ProjectList>('list_projects');
+      const result = await listProjects<ProjectList>(this.tauri);
       this.activeProject.set(result.active_project);
       this.projects = result.projects;
 
-      const bundleStatus = await this.tauri.invoke<BundleReconcileStatus>(
-        'get_bundle_reconcile_state'
-      );
+      const bundleStatus = await getBundleReconcileState<BundleReconcileStatus>(this.tauri);
       if (bundleStatus.in_progress) {
         this.status.set('rebuilding');
         this.notifyChange();
@@ -267,7 +280,7 @@ export class ProjectStateService {
   /** Re-fetch configured projects so cached metadata stays in sync after adds/renames/switches. */
   private async refreshProjectList(): Promise<void> {
     try {
-      const refreshed = await this.tauri.invoke<ProjectList>('list_projects');
+      const refreshed = await listProjects<ProjectList>(this.tauri);
       this.projects = refreshed.projects;
       this.notifyChange();
     } catch {}
@@ -277,7 +290,7 @@ export class ProjectStateService {
   private async resolveSwitchSucceededStatus(): Promise<void> {
     if (!this.activeProject()) return;
     try {
-      const auth = await this.tauri.invoke<AuthStatusResponse>('get_auth_status', {
+      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, {
         project: this.activeProject(),
       });
       this.status.set(authStatusToProjectStatus(auth));
@@ -330,7 +343,7 @@ export class ProjectStateService {
     this.error = '';
     this.notifyChange();
     try {
-      await this.tauri.invoke('run_system_check');
+      await runSystemCheck(this.tauri);
     } catch (err) {
       this.status.set('check_failed');
       this.error = String(err);
@@ -341,15 +354,15 @@ export class ProjectStateService {
     this.status.set('checking');
     this.notifyChange();
     try {
-      const running = await this.tauri.invoke<boolean>('check_containers_running', {
+      const running = await checkContainersRunning<boolean>(this.tauri, {
         project: this.activeProject(),
       });
       if (!running) {
         this.status.set('starting');
         this.notifyChange();
-        await this.tauri.invoke('start_containers', { project: this.activeProject() });
+        await startContainers(this.tauri, { project: this.activeProject() });
       }
-      const auth = await this.tauri.invoke<AuthStatusResponse>('get_auth_status', {
+      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, {
         project: this.activeProject(),
       });
       const next = authStatusToProjectStatus(auth);
@@ -400,7 +413,7 @@ export class ProjectStateService {
     let last: HealthReport | null = null;
     for (;;) {
       try {
-        const report = await this.tauri.invoke<HealthReport | undefined>('get_health', {
+        const report = await getHealth<HealthReport | undefined>(this.tauri, {
           project: this.activeProject(),
         });
         if (!report) return;
@@ -421,7 +434,7 @@ export class ProjectStateService {
     if (!project) return;
     const mark = this.settledMark(project);
     try {
-      const auth = await this.tauri.invoke<AuthStatusResponse>('get_auth_status', { project });
+      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
       if (!this.isStillSettledOn(project, mark)) return;
       const next = authStatusToProjectStatus(auth);
       if (next === 'ready') {
@@ -489,7 +502,7 @@ export class ProjectStateService {
     this.status.set('loading');
     this.notifyChange();
     try {
-      await this.tauri.invoke('retry_bundle_reconcile');
+      await retryBundleReconcile(this.tauri);
     } catch (err) {
       this.log.warn(`retry_bundle_reconcile failed: ${String(err)}`);
     }
@@ -499,7 +512,7 @@ export class ProjectStateService {
   /** Dismisses the error banner, checking containers first. */
   async dismissError(): Promise<void> {
     try {
-      const running = await this.tauri.invoke<boolean>('check_containers_running', {
+      const running = await checkContainersRunning<boolean>(this.tauri, {
         project: this.activeProject(),
       });
       if (running) {
@@ -636,11 +649,11 @@ export class ProjectStateService {
     let restartedOk = false;
     const requestsBefore = this.restartRequests;
     try {
-      await this.tauri.invoke('restart_integration_containers', { project, justEnabled });
+      await restartIntegrationContainers(this.tauri, { project, justEnabled });
       if (this.restartRequests === requestsBefore) this.needsRestart = false;
       restartedOk = true;
       try {
-        await this.tauri.invoke('invalidate_slash_cache', { projectId: project });
+        await invalidateSlashCache(this.tauri, { projectId: project });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         this.log.warn(`[ProjectStateService] invalidate_slash_cache failed: ${msg}`);
@@ -676,7 +689,7 @@ export class ProjectStateService {
    * @param name - The project name to switch to.
    */
   async switchProject(name: string): Promise<void> {
-    await this.tauri.invoke('switch_project', { name });
+    await switchProject(this.tauri, { name });
   }
 
   /**
@@ -685,7 +698,7 @@ export class ProjectStateService {
    * @param dir - The project directory path.
    */
   async addProject(name: string, dir: string): Promise<void> {
-    await this.tauri.invoke('add_project', { name, dir });
+    await addProject(this.tauri, { name, dir });
   }
 
   /**
@@ -693,7 +706,7 @@ export class ProjectStateService {
    * @param name - The project to remove.
    */
   async removeProject(name: string): Promise<void> {
-    await this.tauri.invoke('remove_project', { name });
+    await removeProject(this.tauri, { name });
     await this.refreshProjectList();
     this.notifySettled();
   }

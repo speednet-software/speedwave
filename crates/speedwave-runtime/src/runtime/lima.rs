@@ -4,22 +4,17 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub struct LimaRuntime {
+pub(crate) struct LimaRuntime {
     runner: Box<dyn CommandRunner>,
     restart_ready_delay: std::time::Duration,
     vm_stop_poll_delay: std::time::Duration,
-    /// Deadline for the `Stopping` arm of `ensure_ready_inner`.
-    /// `None` means use `LIMA_VM_STOP_TIMEOUT_SECS`.
     vm_stop_timeout: Option<std::time::Duration>,
     engine_teardown_started: fn() -> bool,
     start_gate: &'static VmStartGate,
-    /// `None` means use `consts::data_dir()`. Test-only override so compose-path
-    /// resolution never touches the shared data dir during a test run.
     #[cfg(test)]
     data_dir_override: Option<PathBuf>,
 }
 
-/// Returns the Lima-generated `ssh.config` path for the VM.
 fn ssh_config_path() -> anyhow::Result<PathBuf> {
     let lima_dir = crate::binary::lima_home()
         .ok_or_else(|| anyhow::anyhow!("cannot determine home directory for LIMA_HOME"))?;
@@ -33,7 +28,7 @@ impl Default for LimaRuntime {
 }
 
 impl LimaRuntime {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             runner: Box::new(RealRunner),
             restart_ready_delay: std::time::Duration::from_secs(
@@ -50,66 +45,12 @@ impl LimaRuntime {
         }
     }
 
-    #[cfg(test)]
-    pub fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
-        Self {
-            runner,
-            restart_ready_delay: std::time::Duration::from_secs(
-                consts::CONTAINERD_RESTART_READY_DELAY_SECS,
-            ),
-            vm_stop_poll_delay: std::time::Duration::from_secs(
-                consts::LIMA_VM_STOP_POLL_DELAY_SECS,
-            ),
-            vm_stop_timeout: None,
-            engine_teardown_started: || false,
-            start_gate: Box::leak(Box::new(VmStartGate::new())),
-            data_dir_override: None,
-        }
-    }
-
-    /// Redirects compose-path resolution to an explicit data dir instead of
-    /// `consts::data_dir()` — keeps disk-writing tests off the shared data dir.
-    #[cfg(test)]
-    fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
-        self.data_dir_override = Some(data_dir);
-        self
-    }
-
-    /// Resolves a project's compose path under `data_dir_override` in tests,
-    /// or the real `consts::data_dir()` in production.
     fn compose_file_path(&self, project: &str) -> anyhow::Result<String> {
         #[cfg(test)]
         if let Some(dir) = &self.data_dir_override {
             return super::compose_file_path_in(dir, project);
         }
         super::compose_file_path(project)
-    }
-
-    /// Sets restart ready delay to zero for tests to avoid sleeping.
-    #[cfg(test)]
-    fn with_zero_restart_delay(mut self) -> Self {
-        self.restart_ready_delay = std::time::Duration::ZERO;
-        self
-    }
-
-    /// Sets the VM stop poll delay to zero for tests to avoid sleeping.
-    #[cfg(test)]
-    fn with_zero_vm_stop_poll_delay(mut self) -> Self {
-        self.vm_stop_poll_delay = std::time::Duration::ZERO;
-        self
-    }
-
-    /// Overrides the `Stopping`-arm deadline in `ensure_ready_inner`.
-    #[cfg(test)]
-    fn with_stop_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.vm_stop_timeout = Some(timeout);
-        self
-    }
-
-    #[cfg(test)]
-    fn with_engine_teardown_check(mut self, started: fn() -> bool) -> Self {
-        self.engine_teardown_started = started;
-        self
     }
 
     fn read_vm_listing(&self, format: &str) -> anyhow::Result<String> {
@@ -154,8 +95,6 @@ impl LimaRuntime {
         super::parse_version(version_output)
     }
 
-    /// Flushes the stale CNI iptables chains / bridges in `targets` in the Lima VM
-    /// via `sudo`. Best-effort; see [`super::cni_cleanup_command`].
     fn cleanup_stale_cni(&self, targets: &super::CniTargets) -> anyhow::Result<()> {
         let vm = consts::lima_vm_name();
         let cmd = super::cni_cleanup_command(targets);
@@ -164,8 +103,6 @@ impl LimaRuntime {
             .map(|_| ())
     }
 
-    /// Releases the project's provably-dead name-store reservations named in `err`
-    /// (fail-closed, under the store flock); see [`super::name_store_heal_command_in`].
     fn cleanup_stale_name_store(&self, err: &anyhow::Error, project: &str) -> anyhow::Result<()> {
         let vm = consts::lima_vm_name();
         let cmd =
@@ -175,8 +112,6 @@ impl LimaRuntime {
             .map(|_| ())
     }
 
-    /// Ghost sweep for a project with no rendered compose.yml (down path);
-    /// see [`super::name_store_sweep_command_in`].
     fn sweep_stale_name_store(&self, project: &str) -> anyhow::Result<()> {
         let vm = consts::lima_vm_name();
         let cmd = super::name_store_sweep_command_in(
@@ -208,8 +143,6 @@ impl LimaRuntime {
     }
 }
 
-/// Recursively copies `src` into `dst`, creating directories as needed.
-/// Symlinked files are dereferenced; symlinked directories are skipped.
 fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
@@ -224,40 +157,21 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
         } else {
             std::fs::copy(&src_path, &dst_path)?;
             if let Ok(f) = std::fs::File::open(&dst_path) {
-                let _ = speedwave_fs::perms::fsync_file_durable(&f);
+                let _ = speedwave_fs::fsync_file_durable(&f);
             }
         }
     }
     Ok(())
 }
 
-/// Internal implementation that accepts an explicit home directory for testability.
-#[cfg(test)]
-fn prepare_build_context_with_home(build_root: &Path, home: &Path) -> anyhow::Result<PathBuf> {
-    if build_root.starts_with(home) {
-        return Ok(build_root.to_path_buf());
-    }
-
-    let cache = home.join(consts::DATA_DIR).join("build-cache");
-    if cache.exists() {
-        std::fs::remove_dir_all(&cache)?;
-    }
-    copy_dir_recursive(build_root, &cache)?;
-    Ok(cache)
-}
-
-/// Backoffs applied between `retry_on_eof` retry attempts.
 const RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::from_millis(200),
     std::time::Duration::from_millis(500),
     std::time::Duration::from_secs(1),
 ];
 
-/// Maximum number of attempts (initial call + retries) for `retry_on_eof`.
 const RETRY_MAX_ATTEMPTS: usize = 3;
 
-/// Returns `true` if the error string looks like an `EOF` from `limactl shell`
-/// (`level=fatal msg=EOF` or a trailing bare `EOF`).
 fn is_eof_error(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
     if msg.contains("fatal msg=EOF") {
@@ -267,14 +181,10 @@ fn is_eof_error(err: &anyhow::Error) -> bool {
     trimmed == "EOF" || trimmed.ends_with(": EOF") || trimmed.ends_with("\nEOF")
 }
 
-/// Runs `f` up to `RETRY_MAX_ATTEMPTS` times, retrying only on a transient
-/// `EOF` from `limactl shell`. Other errors propagate immediately.
 fn retry_on_eof<T>(label: &str, f: impl FnMut() -> anyhow::Result<T>) -> anyhow::Result<T> {
     retry_on_eof_with_delays(label, &RETRY_DELAYS, f)
 }
 
-/// Variant of `retry_on_eof` that takes the backoff schedule as a parameter,
-/// so tests can pass `Duration::ZERO` and run in milliseconds.
 fn retry_on_eof_with_delays<T>(
     label: &str,
     delays: &[std::time::Duration],
@@ -305,8 +215,6 @@ fn network_command_is_retryable(args: &[&str]) -> bool {
     matches!(args, ["network", "inspect" | "ls" | "rm", ..])
 }
 
-/// Lima-flavoured `compose down + cleanup` with `retry_on_eof` on each step.
-/// Cleanup runs even when compose-down fails; the compose-down error is returned.
 fn compose_down_and_cleanup_with_retry(
     runner: &dyn CommandRunner,
     cmd: &str,
@@ -327,8 +235,6 @@ fn compose_down_and_cleanup_with_retry(
     down_result
 }
 
-/// Lima-flavoured force-remove for project networks. `retry_on_eof` wrapper
-/// around `network rm`. No `--time=0` (networks have no graceful-stop window).
 fn force_remove_project_networks_with_retry(
     runner: &dyn CommandRunner,
     cmd: &str,
@@ -345,8 +251,6 @@ fn force_remove_project_networks_with_retry(
     });
 }
 
-/// Lima-flavoured force-remove. Each `rm -f` batch is wrapped in `retry_on_eof`;
-/// the last attempt appends `--time=0` to skip the graceful stop window.
 fn force_remove_project_containers_with_retry(
     runner: &dyn CommandRunner,
     cmd: &str,
@@ -1154,6 +1058,62 @@ mod tests {
     use crate::runtime::CommandRunner;
     use std::sync::{Arc, Mutex};
 
+    impl LimaRuntime {
+        fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
+            Self {
+                runner,
+                restart_ready_delay: std::time::Duration::from_secs(
+                    consts::CONTAINERD_RESTART_READY_DELAY_SECS,
+                ),
+                vm_stop_poll_delay: std::time::Duration::from_secs(
+                    consts::LIMA_VM_STOP_POLL_DELAY_SECS,
+                ),
+                vm_stop_timeout: None,
+                engine_teardown_started: || false,
+                start_gate: Box::leak(Box::new(VmStartGate::new())),
+                data_dir_override: None,
+            }
+        }
+
+        fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+            self.data_dir_override = Some(data_dir);
+            self
+        }
+
+        fn with_zero_restart_delay(mut self) -> Self {
+            self.restart_ready_delay = std::time::Duration::ZERO;
+            self
+        }
+
+        fn with_zero_vm_stop_poll_delay(mut self) -> Self {
+            self.vm_stop_poll_delay = std::time::Duration::ZERO;
+            self
+        }
+
+        fn with_stop_timeout(mut self, timeout: std::time::Duration) -> Self {
+            self.vm_stop_timeout = Some(timeout);
+            self
+        }
+
+        fn with_engine_teardown_check(mut self, started: fn() -> bool) -> Self {
+            self.engine_teardown_started = started;
+            self
+        }
+    }
+
+    fn prepare_build_context_with_home(build_root: &Path, home: &Path) -> anyhow::Result<PathBuf> {
+        if build_root.starts_with(home) {
+            return Ok(build_root.to_path_buf());
+        }
+
+        let cache = home.join(consts::DATA_DIR).join("build-cache");
+        if cache.exists() {
+            std::fs::remove_dir_all(&cache)?;
+        }
+        copy_dir_recursive(build_root, &cache)?;
+        Ok(cache)
+    }
+
     #[test]
     fn test_parse_version() {
         assert_eq!(
@@ -1168,7 +1128,6 @@ mod tests {
         assert_eq!(LimaRuntime::parse_version("garbage"), None);
     }
 
-    /// Backoff schedule used in retry tests — zero so the suite stays fast.
     const TEST_NO_DELAYS: [std::time::Duration; 3] = [
         std::time::Duration::ZERO,
         std::time::Duration::ZERO,
@@ -1279,8 +1238,6 @@ mod tests {
         crate::runtime::run_rm_force(&runner, "nerdctl", &[], &["a".to_string()], true).unwrap();
     }
 
-    /// End-to-end check that `force_remove_project_containers_with_retry` (a) retries on EOF,
-    /// (b) escalates to `--time=0` on the **last** attempt rather than giving up.
     #[test]
     fn test_force_remove_with_retry_escalates_to_time_zero_on_last_attempt() {
         struct ScriptedRunner {
@@ -1444,8 +1401,6 @@ mod tests {
         );
     }
 
-    /// Regression: args with shell metacharacters once broke remote bash.
-    /// Pipes the constructed `remote_cmd` into `bash -nc` per transport.
     #[test]
     #[serial_test::serial(env_term)]
     fn test_container_exec_remote_cmd_survives_shell_roundtrip() {
@@ -1461,7 +1416,7 @@ mod tests {
             &["sh", "-c", r#"echo "hello \"world\"""#],
         ];
 
-        let _term_guard = crate::runtime::TermGuard::set("xterm-256color");
+        let _term_guard = crate::runtime::test_support::TermGuard::set("xterm-256color");
         let term_env = crate::runtime::resolved_term_env();
 
         for args in nasty_args {
@@ -1575,8 +1530,6 @@ mod tests {
         );
     }
 
-    /// Creates a recording runner that reports the VM as "Running" for `require_running()` /
-    /// `is_available()` checks, while recording all other commands for inspection.
     fn make_recording_runner() -> (Arc<Mutex<Vec<String>>>, Box<dyn CommandRunner>) {
         let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -1667,7 +1620,7 @@ mod tests {
                 }
                 if joined.contains("base64 -d | sh") {
                     let sudo = if args.contains(&"sudo") { "sudo " } else { "" };
-                    let script = crate::runtime::decode_payload(args.last().unwrap());
+                    let script = crate::runtime::test_support::decode_payload(args.last().unwrap());
                     self.events
                         .lock()
                         .unwrap()
@@ -1994,8 +1947,6 @@ mod tests {
         );
     }
 
-    /// A Stopped VM returns `is_available() == false`, but `ensure_ready()` must succeed by
-    /// starting it. Callers need `ensure_ready()`, not `is_available()`, for operational.
     #[test]
     fn test_ensure_ready_stopped_vm_starts_it() {
         let runner = MockRunner::new()
@@ -2048,8 +1999,6 @@ mod tests {
         );
     }
 
-    /// Concurrent `ensure_ready()` calls must be serialized: the second thread
-    /// waits for the first to finish starting the VM, then sees "Running".
     #[test]
     fn test_ensure_ready_concurrent_calls_serialized() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2117,7 +2066,6 @@ mod tests {
         );
     }
 
-    /// Adapter that implements `CommandRunner` by delegating to an `Arc<T>`.
     struct ArcRunner<T: CommandRunner>(Arc<T>);
     impl<T: CommandRunner> CommandRunner for ArcRunner<T> {
         fn run(&self, cmd: &str, args: &[&str]) -> anyhow::Result<String> {
@@ -2136,8 +2084,6 @@ mod tests {
         }
     }
 
-    /// Helper: creates a MockRunner that already has `is_available()` responses
-    /// configured so `require_running()` succeeds.
     fn mock_runner_with_vm_running() -> MockRunner {
         MockRunner::new()
             .with_response("limactl --version", "limactl version 1.0.0")
@@ -2262,8 +2208,6 @@ mod tests {
         assert_eq!(msg, raw);
     }
 
-    /// ADR-073: single-service recreate targets exactly the named service, keeps
-    /// --force-recreate, and never removes orphans — the rest of the stack stays untouched.
     #[test]
     fn test_compose_up_service_targets_one_service() {
         let (recorded, runner) = make_recording_runner();
@@ -2284,7 +2228,6 @@ mod tests {
         );
     }
 
-    /// Unknown service names are rejected before reaching the engine argv.
     #[test]
     fn test_compose_up_service_rejects_unknown_service() {
         let (recorded, runner) = make_recording_runner();
@@ -3242,8 +3185,6 @@ mod tests {
         );
     }
 
-    /// A CommandRunner that returns a sequence of responses for a given key.
-    /// Once all responses are exhausted it returns the last one repeatedly.
     struct SequencedRunner {
         sequences: std::collections::HashMap<String, Arc<Mutex<Vec<String>>>>,
         fallback: std::collections::HashMap<String, anyhow::Result<String>>,

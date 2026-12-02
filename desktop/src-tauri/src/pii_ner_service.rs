@@ -1,6 +1,3 @@
-//! In-process HTTP service exposing the PII NER detector to the proxy (ADR-096): binds the
-//! host address, writes the `pii-ner` lock the compose renderer reads, answers `POST /v1/detect`.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
@@ -13,8 +10,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use speedwave_pii_ner::{Detect, DetectOptions, DevicePreference, Span};
-use speedwave_runtime::consts;
-use speedwave_runtime::host_mcp_process::lock::{self, LockFile, LockService};
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::host_mcp_process::lock::{self, LockFile, LockService};
 use tokio::sync::broadcast;
 
 use crate::bridges::host_bridge::{
@@ -27,13 +24,11 @@ const MAX_QUEUED_REQUESTS: usize = 32;
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
 const RETRY_AFTER_SECS: &str = "5";
 
-/// Seam over the model so the handler and lifecycle are testable without weights.
 trait SpanDetector: Send + Sync {
     fn detect_batch(&self, texts: &[&str]) -> Result<Vec<Vec<Span>>, String>;
     fn description(&self) -> String;
 }
 
-/// Where the model is in its lifetime; the endpoint answers 503 until `Ready`.
 enum DetectorState {
     Loading,
     Ready(Arc<dyn SpanDetector>),
@@ -87,10 +82,8 @@ struct DetectResponse {
     spans: Vec<Vec<Span>>,
 }
 
-/// Loader used in production: bundled artifact, GPU when the transcription probe saw one.
 type Loader = Box<dyn FnOnce() -> Result<Arc<dyn SpanDetector>, String> + Send>;
 
-/// Running service: listener thread, lock watchdog and the model loading in the background.
 pub(crate) struct PiiNerService {
     port: u16,
     lock_path: PathBuf,
@@ -117,8 +110,6 @@ pub(crate) fn set_global_pii_ner(handle: SharedPiiNer) {
     let _ = GLOBAL_PII_NER.set(handle);
 }
 
-/// Starts the detector when the active project wants it; never stops it. Call before
-/// rendering a compose so the proxy picks the live port up.
 pub(crate) fn start_if_active_wants() {
     apply_for_active_project(Transition::StartIfWanted);
 }
@@ -127,24 +118,25 @@ pub(crate) fn stop_unless_active_wants() {
     apply_for_active_project(Transition::StopUnlessWanted);
 }
 
-/// Starts or stops the detector to match the active project, outside a project switch.
 pub(crate) fn sync_with_active_project() {
     apply_for_active_project(Transition::Sync);
 }
 
-/// Stops the detector regardless of the active project.
 pub(crate) fn stop_service() {
     apply_to_global(false, Transition::StopUnlessWanted);
 }
 
 fn apply_for_active_project(transition: Transition) {
-    let wanted = speedwave_runtime::config::load_user_config()
+    let wanted = speedwave_runtime::api::config::load_user_config()
         .ok()
         .and_then(|cfg| {
             let project = cfg.active_project.clone()?;
             let has_llm =
                 crate::containers_cmd::project_llm_is_unconfigured_in(&cfg, &project) == Ok(false);
-            Some(has_llm && speedwave_runtime::pii_policy::pii_ner_enabled_for_project(&project))
+            Some(
+                has_llm
+                    && speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project(&project),
+            )
         })
         .unwrap_or(false);
     apply_to_global(wanted, transition);
@@ -198,7 +190,6 @@ fn apply_state(
 }
 
 impl PiiNerService {
-    /// Binds, writes the lock, starts serving 503 and loads the model on a helper thread.
     fn start(data_dir: &Path, loader: Loader) -> anyhow::Result<Self> {
         crate::firewall::ensure_firewall_rule();
         let lock_path = data_dir.join(consts::PII_NER_LOCK_FILE);
@@ -325,12 +316,6 @@ impl PiiNerService {
         self.port
     }
 
-    #[cfg(test)]
-    fn state(&self) -> Arc<ServiceState> {
-        Arc::clone(&self.state)
-    }
-
-    /// Stops serving, tears the relay down and removes the lock; idempotent.
     pub(crate) fn stop(&mut self) -> anyhow::Result<()> {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
@@ -363,10 +348,10 @@ impl Drop for PiiNerService {
 
 fn production_loader() -> Loader {
     Box::new(|| {
-        let dir = speedwave_runtime::build::resolve_pii_ner_artifact_dir()
+        let dir = speedwave_runtime::api::build::resolve_pii_ner_artifact_dir()
             .ok_or_else(|| "PII NER artifact directory not found".to_string())?;
-        let preference = match speedwave_runtime::transcription::accel::gpu_class() {
-            speedwave_runtime::transcription::accel::GpuClass::None => DevicePreference::Cpu,
+        let preference = match speedwave_runtime::api::transcription::accel::gpu_class() {
+            speedwave_runtime::api::transcription::accel::GpuClass::None => DevicePreference::Cpu,
             _ => DevicePreference::Auto,
         };
         let detector = speedwave_pii_ner::load_auto(&dir, preference).map_err(|e| e.to_string())?;
@@ -469,6 +454,12 @@ mod tests {
     use http_body_util::BodyExt;
     use speedwave_pii_ner::Label;
     use tower::ServiceExt;
+
+    impl PiiNerService {
+        fn state(&self) -> Arc<ServiceState> {
+            Arc::clone(&self.state)
+        }
+    }
 
     struct FakeDetector;
 
@@ -613,7 +604,7 @@ mod tests {
             std::fs::read_to_string(tmp.path().join(consts::PII_NER_AUTH_TOKEN_FILE)).unwrap();
         assert_eq!(lock.auth_token, token.trim());
         assert!(uuid::Uuid::parse_str(token.trim()).is_ok());
-        assert!(speedwave_runtime::compose::live_pii_ner_service_in(tmp.path()).is_some());
+        assert!(speedwave_runtime::api::compose::live_pii_ner_service_in(tmp.path()).is_some());
         let port = service.port();
         assert_eq!(
             calls_for_port(port).last(),
@@ -893,7 +884,7 @@ mod tests {
 
     #[test]
     fn default_ner_labels_are_model_labels() {
-        for label in speedwave_runtime::compose::DEFAULT_NER_LABELS {
+        for label in speedwave_runtime::api::compose::DEFAULT_NER_LABELS {
             assert!(label.parse::<Label>().is_ok(), "{label}");
         }
     }

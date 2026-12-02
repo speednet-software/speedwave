@@ -1,8 +1,8 @@
-use speedwave_runtime::compose::{self, SecurityExpectedPaths};
-use speedwave_runtime::config::{self, ResolvedClaudeConfig, ResolvedIntegrationsConfig};
-use speedwave_runtime::os_prereqs::{self, PrereqViolation};
-use speedwave_runtime::plugin::{self, PluginManifest};
-use speedwave_runtime::runtime::LockedRuntime;
+use speedwave_runtime::api::compose::{self, SecurityExpectedPaths};
+use speedwave_runtime::api::config::{self, ResolvedClaudeConfig, ResolvedIntegrationsConfig};
+use speedwave_runtime::api::os_prereqs::{self, PrereqViolation};
+use speedwave_runtime::api::plugin::{self, PluginManifest};
+use speedwave_runtime::api::runtime::LockedRuntime;
 
 use crate::project_command::ProjectContext;
 
@@ -19,10 +19,12 @@ pub(super) fn gather(
     project: &ProjectContext,
     runtime: &LockedRuntime,
 ) -> anyhow::Result<ComposeInputs> {
-    if let Err(e) = speedwave_runtime::cloudstorage::check_project_readable_or_err(&project.dir) {
+    if let Err(e) =
+        speedwave_runtime::api::cloudstorage::check_project_readable_or_err(&project.dir)
+    {
         err!(
             "{}",
-            speedwave_runtime::cloudstorage::TCC_USER_REMEDIATION_MESSAGE
+            speedwave_runtime::api::cloudstorage::TCC_USER_REMEDIATION_MESSAGE
         );
         err!("({e})");
         std::process::exit(1);

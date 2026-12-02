@@ -1,6 +1,3 @@
-//! Generic [`HostMcpProcess<S>`] — SSOT spawn/stop/respawn/cleanup lifecycle shared by host MCP
-//! worker managers (mcp-os) via a [`WorkerSpec`] impl per manager.
-
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::JoinHandle;
@@ -27,7 +24,7 @@ pub trait WorkerSpec: Send + 'static {
         crate::consts::PER_PROJECT_LOCK_FILE
     }
 
-    /// Inject worker-specific env vars on top of the SSOT [`apply_child_env`] base policy;
+    /// Inject worker-specific env vars on top of the SSOT `apply_child_env` base policy;
     /// receives the spawn context so the impl can wire `<X>_AUTH_TOKEN`, `<X>_CONFIG_PATH`, etc.
     fn apply_env(&self, cmd: &mut Command, ctx: &SpawnContext);
 
@@ -46,20 +43,10 @@ pub trait WorkerSpec: Send + 'static {
     }
 }
 
-/// Liveness probe variants.
 #[derive(Clone, Copy, Debug)]
 pub enum LivenessProbe {
-    /// Single TCP connect to `127.0.0.1:port`.
     TcpSingle,
-    /// `attempts` TCP connects with `backoff` between them.
-    TcpRetry {
-        /// Number of connect attempts.
-        attempts: u32,
-        /// Delay between attempts.
-        backoff: Duration,
-    },
-    /// Custom liveness check given the state dir. mcp_os delegates to
-    /// `is_mcp_os_alive_in` (reads lock.json itself).
+    TcpRetry { attempts: u32, backoff: Duration },
     Custom(fn(&Path) -> bool),
 }
 
@@ -79,19 +66,9 @@ impl LivenessProbe {
     }
 }
 
-/// Context passed to every [`WorkerSpec`] hook: freshly minted auth-token, state dir paths, and
-/// log file location — everything a hook needs without poking at globals.
 pub struct SpawnContext<'a> {
-    /// Per-worker state directory.
-    pub state_dir: &'a Path,
-    /// Path to the worker's lock file.
-    pub lock_path: &'a Path,
-    /// Path to the worker's log file.
-    pub log_path: &'a Path,
-    /// Freshly minted auth token for this run.
-    pub auth_token: &'a str,
-    /// Speedwave data directory.
-    pub data_dir: &'a Path,
+    pub(crate) auth_token: &'a str,
+    pub(crate) data_dir: &'a Path,
 }
 
 /// Generic host MCP worker process manager. The real manager (mcp_os) is a type alias
@@ -99,8 +76,6 @@ pub struct SpawnContext<'a> {
 pub struct HostMcpProcess<S: WorkerSpec> {
     pub(crate) spec: S,
     pub(crate) child: Option<Child>,
-    /// Job Object handle — load-bearing `Drop` side effect (kill-on-close). `_` prefix suppresses
-    /// dead_code; field MUST live as long as `child`. `None` off-Windows/attach failure; ADR-048.
     pub(crate) _job: Option<super::job_object::JobHandle>,
     pub(crate) drain_handles: Vec<JoinHandle<()>>,
     pub(crate) data_dir: PathBuf,
@@ -110,8 +85,6 @@ pub struct HostMcpProcess<S: WorkerSpec> {
     pub(crate) auth_token: String,
     pub(crate) port: u16,
     pub(crate) script_path: String,
-    /// Cleared by `respawn()` before `*self = new` so the dropped old
-    /// instance does not delete the replacement's on-disk artifacts.
     cleanup_on_drop: bool,
 }
 
@@ -138,9 +111,6 @@ impl<S: WorkerSpec> HostMcpProcess<S> {
 
         let auth_token = uuid::Uuid::new_v4().to_string();
         let ctx = SpawnContext {
-            state_dir: &state_dir,
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: &auth_token,
             data_dir,
         };
@@ -224,9 +194,6 @@ impl<S: WorkerSpec> HostMcpProcess<S> {
     pub fn cleanup_files(&self) {
         let _ = std::fs::remove_file(&self.lock_path);
         let ctx = SpawnContext {
-            state_dir: &self.state_dir,
-            lock_path: &self.lock_path,
-            log_path: &self.log_path,
             auth_token: &self.auth_token,
             data_dir: &self.data_dir,
         };
@@ -283,13 +250,9 @@ impl<S: WorkerSpec> Drop for HostMcpProcess<S> {
     }
 }
 
-/// The greppable phrase the live-worker-kill WARN line carries. SSOT shared with
-/// `resources::OOM_MESSAGE`'s exit-137 guidance — must never drift (`resources.rs` pins it).
 pub(crate) const KILL_STALE_LOG_MARKER: &str = "killing a LIVE worker";
 
-/// Kill a stale node process recorded by a previous spawn. SSOT — replaces three identical
-/// `kill_stale_node` shims that used to live in each worker module.
-pub fn kill_stale_node(pid: u32, service_tag: &str) {
+fn kill_stale_node(pid: u32, service_tag: &str) {
     if !is_node_process(pid) {
         log::debug!("{service_tag}: stale PID {pid} is not a node process — skipping kill");
         return;
@@ -306,20 +269,18 @@ pub fn kill_stale_node(pid: u32, service_tag: &str) {
     reason = "test fixture: lock().unwrap() on an infallible Mutex"
 )]
 pub(crate) mod test_support {
-    //! Fake `WorkerSpec` + helpers for testing the generic struct
-    //! without spawning real Node workers.
 
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    pub struct FakeSpec {
-        pub service: LockService,
-        pub tag: &'static str,
-        pub calls: Arc<Mutex<Vec<&'static str>>>,
+    pub(super) struct FakeSpec {
+        service: LockService,
+        tag: &'static str,
+        pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
     }
 
     impl FakeSpec {
-        pub fn new(service: LockService, tag: &'static str) -> Self {
+        pub(super) fn new(service: LockService, tag: &'static str) -> Self {
             Self {
                 service,
                 tag,
@@ -327,7 +288,7 @@ pub(crate) mod test_support {
             }
         }
 
-        pub fn calls(&self) -> Vec<&'static str> {
+        pub(super) fn calls(&self) -> Vec<&'static str> {
             self.calls.lock().unwrap().clone()
         }
     }
@@ -342,7 +303,6 @@ pub(crate) mod test_support {
         fn apply_env(&self, cmd: &mut Command, ctx: &SpawnContext) {
             self.calls.lock().unwrap().push("apply_env");
             cmd.env("FAKE_TOKEN", ctx.auth_token);
-            cmd.env("FAKE_STATE_DIR", ctx.state_dir);
         }
         fn pre_spawn(&self, _ctx: &SpawnContext) -> anyhow::Result<()> {
             self.calls.lock().unwrap().push("pre_spawn");
@@ -389,12 +349,7 @@ mod tests {
     #[test]
     fn worker_spec_default_extra_cleanup_files_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock.json");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };
@@ -405,12 +360,7 @@ mod tests {
     #[test]
     fn worker_spec_default_pre_spawn_is_ok() {
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock.json");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };
@@ -422,12 +372,7 @@ mod tests {
     fn fake_spec_records_hook_order() {
         let spec = FakeSpec::new(LockService::PiiNer, "fake");
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock.json");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };
@@ -452,20 +397,13 @@ mod tests {
         );
     }
 
-    /// FakeEnv proves apply_child_env composes with WorkerSpec::apply_env — base policy runs
-    /// first (env_clear + PATH/HOME), then the spec adds worker-specific vars on top.
     #[test]
     fn spec_apply_env_runs_on_top_of_base_policy() {
         let env = FakeEnv::empty().with("PATH", "/usr/bin").with("HOME", "/h");
         let mut cmd = Command::new("true");
         apply_child_env(&mut cmd, &env);
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock.json");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "abc",
             data_dir: tmp.path(),
         };
@@ -492,8 +430,6 @@ mod tests {
         );
     }
 
-    /// Pin spawn → attach → drain ordering — see ADR-048 §"PRE-INSTALL
-    /// orphan worker sweep". Reordering breaks error-path cleanup.
     #[test]
     fn attach_runs_before_drain_so_failure_cleanup_drops_job() {
         const SRC: &str = include_str!("process.rs");

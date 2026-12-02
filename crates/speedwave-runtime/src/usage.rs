@@ -1,82 +1,48 @@
-//! LLM usage aggregation (ADR-073): reads the proxy usage JSONL for the
-//! Desktop dashboard, deduplicated by `response_id` (first-seen wins).
-
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// One line of the proxy usage JSONL. Unknown fields are ignored so the
-/// container image and the host can evolve independently.
 #[derive(Deserialize, Debug, Clone)]
-pub struct UsageRecord {
-    /// RFC3339-ish local timestamp written by the proxy.
+pub(crate) struct UsageRecord {
     #[serde(default)]
-    pub ts: String,
-    /// `success` | `failure`.
+    ts: String,
     #[serde(default)]
-    pub status: String,
-    /// Model string as requested (`local/qwen3`, `claude-haiku-4-5`, …).
+    pub(crate) status: String,
     #[serde(default)]
-    pub model: Option<String>,
-    /// Provider response id (dedup key when present).
+    pub(crate) model: Option<String>,
     #[serde(default)]
-    pub response_id: Option<String>,
-    /// Active route kind (`anthropic_apikey`/`anthropic_oauth`/`openrouter`/`local`).
+    pub(crate) response_id: Option<String>,
     #[serde(default)]
-    pub provider_kind: String,
-    /// Active provider id (route prefix); empty on pre-enrichment lines.
+    pub(crate) provider_kind: String,
     #[serde(default)]
-    pub provider_id: String,
-    /// OpenRouter generation id (`gen-…`), used to fetch real cost.
+    pub(crate) gen_id: Option<String>,
     #[serde(default)]
-    pub gen_id: Option<String>,
-    /// Cost in USD when the call could be priced (None — omitted in the MVP forwarder).
+    cost_usd: Option<f64>,
     #[serde(default)]
-    pub cost_usd: Option<f64>,
-    /// Wall-clock latency of the request, milliseconds.
+    latency_ms: Option<u64>,
     #[serde(default)]
-    pub latency_ms: Option<u64>,
-    /// Elapsed ms to the first output token; `None` when not streamed.
+    ttft_ms: Option<u64>,
     #[serde(default)]
-    pub ttft_ms: Option<u64>,
-    /// Input tokens.
+    pub(crate) prompt_tokens: Option<u64>,
     #[serde(default)]
-    pub prompt_tokens: Option<u64>,
-    /// Output tokens.
+    pub(crate) completion_tokens: Option<u64>,
     #[serde(default)]
-    pub completion_tokens: Option<u64>,
-    /// Prompt-cache read tokens (Anthropic).
+    pub(crate) cache_read: Option<u64>,
     #[serde(default)]
-    pub cache_read: Option<u64>,
-    /// Prompt-cache write tokens (Anthropic).
-    #[serde(default)]
-    pub cache_write: Option<u64>,
+    pub(crate) cache_write: Option<u64>,
 }
 
-/// Aggregate for one (day, model) bucket. No `PartialEq`: the float
-/// `cost_usd` makes `==` an exact-float trap; tests compare fields.
 #[derive(Serialize, Debug, Clone, Default)]
 pub struct UsageBucket {
-    /// Total requests in the bucket.
-    pub requests: u64,
-    /// Requests whose usage line carried `status=failure`.
-    pub failures: u64,
-    /// Summed input tokens.
-    pub prompt_tokens: u64,
-    /// Summed output tokens.
-    pub completion_tokens: u64,
-    /// Summed prompt-cache read tokens.
-    pub cache_read: u64,
-    /// Summed prompt-cache write tokens.
-    pub cache_write: u64,
-    /// Summed cost over priced requests; `None` when none priced (never 0.0).
-    pub cost_usd: Option<f64>,
-    /// Throughput numerator: completion tokens from success records that also
-    /// carried a latency and a ttft. Paired with `decode_latency_ms_sum`.
-    pub throughput_completion_tokens: u64,
-    /// Throughput denominator: decode-phase ms (`latency_ms − ttft_ms`) over the
-    /// same success records that feed `throughput_completion_tokens`.
-    pub decode_latency_ms_sum: u64,
+    requests: u64,
+    failures: u64,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cost_usd: Option<f64>,
+    throughput_completion_tokens: u64,
+    decode_latency_ms_sum: u64,
 }
 
 /// Dashboard payload: day → model → bucket, plus grand totals.
@@ -157,13 +123,10 @@ pub fn get_usage_for_response_in(
     })
 }
 
-/// One scan of the usage window: in-window ids + pending OpenRouter gen-ids.
 #[derive(Default)]
 pub struct UsageWindow {
-    /// Every `effective_response_id` in the live + rotated files.
-    pub ids: std::collections::HashSet<String>,
-    /// Deduped `gen_id`s with no terminal cached cost yet.
-    pub pending_gen_ids: Vec<String>,
+    ids: std::collections::HashSet<String>,
+    pending_gen_ids: Vec<String>,
 }
 
 /// Derives both the in-window id set and the pending gen-ids in one scan, so
@@ -198,7 +161,6 @@ pub fn scan_usage_window_in(
     win
 }
 
-/// `effective_response_id`s present in the current usage window (live + `.1`).
 fn response_ids_in_window(data_dir: &Path, project: &str) -> std::collections::HashSet<String> {
     let mut ids = std::collections::HashSet::new();
     for_each_usage_record(data_dir, project, |rec| {
@@ -229,15 +191,7 @@ pub fn conversation_cost_in(
     total
 }
 
-/// Summed project cost (USD), restricted to the current usage window so it
-/// equals the dashboard total. `None` when nothing in-window is priced.
-pub fn session_cost_in(data_dir: &Path, project: &str) -> Option<f64> {
-    let in_window = response_ids_in_window(data_dir, project);
-    session_cost_for_window_in(data_dir, project, &in_window)
-}
-
-/// `session_cost_in` with a pre-computed window, so callers that already
-/// scanned the usage JSONL (`scan_usage_window_in`) skip a second pass.
+/// Summed project cost (USD) over a pre-computed window.
 pub fn session_cost_for_window_in(
     data_dir: &Path,
     project: &str,
@@ -256,9 +210,7 @@ pub fn session_cost_for_window_in(
     total
 }
 
-/// Rotation threshold: past this size the live file is renamed to `.1`
-/// (replacing any previous `.1`); the proxy's `open(append)` reopens fresh.
-pub const USAGE_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+const USAGE_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Rotates `usage.jsonl` → `usage.jsonl.1` when it exceeds the threshold.
 /// Call before reading; failures are non-fatal (rotation retries next time).
@@ -278,9 +230,7 @@ pub fn rotate_usage_if_large_in(data_dir: &Path, project: &str) {
     prune_cost_cache_in(data_dir, project);
 }
 
-/// Rewrites the sidecar to one line per `response_id` (last-write-wins),
-/// keeping only ids still in the usage window. Bounds growth; non-fatal on IO.
-pub fn prune_cost_cache_in(data_dir: &Path, project: &str) {
+fn prune_cost_cache_in(data_dir: &Path, project: &str) {
     if crate::validation::validate_project_name(project).is_err() {
         return;
     }
@@ -300,14 +250,12 @@ pub fn prune_cost_cache_in(data_dir: &Path, project: &str) {
         .filter_map(|e| serde_json::to_string(e).ok())
         .map(|l| format!("{l}\n"))
         .collect();
-    if let Err(e) = speedwave_fs::perms::write_restricted_file_atomic(&path, &body) {
+    if let Err(e) = speedwave_fs::write_restricted_file_atomic(&path, &body) {
         log::warn!("cost-cache prune failed for {}: {e}", path.display());
     }
 }
 
-/// Walks the project's usage JSONL (rotated first, then live), invoking `f` per
-/// record and returning the unparseable-line count. Sole owner of the layout.
-pub fn for_each_usage_record(
+pub(crate) fn for_each_usage_record(
     data_dir: &Path,
     project: &str,
     mut f: impl FnMut(UsageRecord),
@@ -339,8 +287,6 @@ pub fn for_each_usage_record(
     skipped
 }
 
-/// Sidecar cost for a record, joined by `effective_response_id` (gen_id when
-/// message.id is absent), else the record's inline cost (never lost).
 fn joined_cost(
     record: &UsageRecord,
     costs: &std::collections::HashMap<String, crate::usage_cost::CostEntry>,
@@ -392,7 +338,6 @@ pub fn read_usage_summary_in(data_dir: &Path, project: &str) -> UsageSummary {
     summary
 }
 
-/// Aggregates one record; `cost` is the sidecar-joined cost (`None` = unpriced).
 fn apply_record(bucket: &mut UsageBucket, r: &UsageRecord, cost: Option<f64>) {
     bucket.requests += 1;
     let is_failure = r.status == "failure";
@@ -422,6 +367,11 @@ fn apply_record(bucket: &mut UsageBucket, r: &UsageRecord, cost: Option<f64>) {
 )]
 mod tests {
     use super::*;
+
+    fn session_cost_in(data_dir: &Path, project: &str) -> Option<f64> {
+        let in_window = response_ids_in_window(data_dir, project);
+        session_cost_for_window_in(data_dir, project, &in_window)
+    }
 
     fn write_usage(dir: &Path, project: &str, lines: &[&str]) {
         let path = usage_file_in(dir, project);

@@ -1,5 +1,3 @@
-//! Per-recording session: status, segments, on-disk persistence.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -10,18 +8,14 @@ use uuid::Uuid;
 use crate::transcription::audio::{AudioSourceInfo, CaptureWarning};
 use crate::transcription::transcriber::{Language, Segment, TranscriptSource};
 
-/// On-disk filename for the persisted session.
-pub const TRANSCRIPT_JSON: &str = "transcript.json";
+pub(crate) const TRANSCRIPT_JSON: &str = "transcript.json";
 
-/// On-disk filename for the recorded audio.
-pub const AUDIO_WAV: &str = "audio.wav";
+pub(crate) const AUDIO_WAV: &str = "audio.wav";
 
-/// Longest title a user can give a recording, in characters.
-pub const TITLE_MAX_CHARS: usize = 120;
+const TITLE_MAX_CHARS: usize = 120;
 
 const SPEAKER_NAME_MAX_CHARS: usize = 40;
 
-/// Longest transcript preview the recordings list carries, in characters.
 const PREVIEW_MAX_CHARS: usize = 140;
 
 /// Lifecycle status of a recording.
@@ -50,28 +44,18 @@ pub enum TranscriptStatus {
     },
 }
 
-/// Which model was used for each pass.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelsUsed {
-    /// Whisper catalogue key used for the live pass; `None` = record-only (no live pass ran
-    /// for the current part — the UI keys record-only rendering on it, ADR-056 Am. 13).
     pub live: Option<String>,
-    /// Whisper catalogue key used for the higher-quality offline pass.
-    pub finalize: Option<String>,
-    /// Diarization model key when the offline pass that made the transcript told speakers
-    /// apart (ADR-098); `None` otherwise.
+    pub(super) finalize: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diarization: Option<String>,
+    pub(super) diarization: Option<String>,
 }
 
-/// What an offline pass that told speakers apart records: its diarization model and the
-/// seconds that took.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiarizationRecord {
-    /// Diarization model key.
-    pub model: String,
-    /// Seconds the diarization took.
-    pub secs: f64,
+    pub(super) model: String,
+    pub(super) secs: f64,
 }
 
 const SPEAKER_LABEL: &str = "Speaker";
@@ -128,20 +112,14 @@ pub struct TranscriptSession {
     /// never persisted and never part of `effective_segments`.
     #[serde(skip, default)]
     pub live_draft: String,
-    /// `models_used.live` as it was before the in-flight resume — consumed by
-    /// `rollback_resume` so the invariant lives in the store, not at call sites.
     #[serde(skip, default)]
     pub(crate) prior_live_model: Option<String>,
     #[serde(skip, default)]
     pub(crate) prior_active_warnings: Vec<CaptureWarning>,
-    /// Whether the in-flight resume reopened a paused session, so a rollback returns it there.
     #[serde(skip, default)]
     pub(crate) resumed_from_pause: bool,
-    /// `models_used.finalize` from before the passes since the last finished one (outer `None`:
-    /// nothing stashed), so putting a pass off restores the model of the transcript on screen.
     #[serde(skip, default)]
     pub(crate) prior_finalize_model: Option<Option<String>>,
-    /// The offline pass allowed to write this session; a postponed or replaced one writes nothing.
     #[serde(skip, default)]
     pub(crate) offline_pass: Option<super::transcript_store::OfflinePass>,
 }
@@ -352,8 +330,6 @@ impl TranscriptSession {
             .unwrap_or_else(|| format!("{SPEAKER_LABEL} {n}"))
     }
 
-    /// Why speaker `speaker` cannot be given the typed name now, if it cannot: the transcript is
-    /// still being made, lacks that speaker, or the name is one of the transcript's labels.
     pub(super) fn check_speaker_name(&self, speaker: u32, raw: &str) -> Result<(), String> {
         if !matches!(
             self.status,
@@ -376,8 +352,6 @@ impl TranscriptSession {
         }
     }
 
-    /// Names speaker `speaker` after [`Self::check_speaker_name`] allowed it; a blank name takes
-    /// the name away, and a name another speaker has takes that speaker's spelling.
     pub(super) fn name_speaker(&mut self, speaker: u32, raw: &str) -> Option<String> {
         let name = normalize_speaker_name(raw).map(|typed| {
             self.named_speakers
@@ -411,14 +385,12 @@ impl TranscriptSession {
         let final_path = dir.join(TRANSCRIPT_JSON);
         let body = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        speedwave_fs::perms::write_restricted_file_atomic(&final_path, &body)
+        speedwave_fs::write_restricted_file_atomic(&final_path, &body)
             .map_err(|e| std::io::Error::other(e.to_string()))
     }
 }
 
-/// Normalises a user-typed title: control characters dropped, whitespace runs collapsed, cut to
-/// [`TITLE_MAX_CHARS`]; `None` when nothing is left (the session goes back to its default name).
-pub fn normalize_title(raw: &str) -> Option<String> {
+pub(crate) fn normalize_title(raw: &str) -> Option<String> {
     normalize_text(raw, TITLE_MAX_CHARS)
 }
 
@@ -472,7 +444,6 @@ fn truncate_chars(text: &str, max: usize) -> String {
     cut
 }
 
-/// Time spent string `MM:SS.cs`.
 fn fmt_ts(d: std::time::Duration) -> String {
     let secs = d.as_secs();
     let cs = d.subsec_millis() / 10;
@@ -499,7 +470,6 @@ fn rfc3339_now() -> String {
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
 }
 
-/// Quick UNIX-seconds → calendar (Gregorian, UTC, post-1970, ignoring leap seconds).
 fn secs_to_ymd_hms(mut t: u64) -> (i32, u32, u32, u32, u32, u32) {
     let s = (t % 60) as u32;
     t /= 60;

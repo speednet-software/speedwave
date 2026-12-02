@@ -1,15 +1,11 @@
-//! Ed25519 plugin signature verification (install gate + runtime invariant). See ADR-051.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// Speednet Ed25519 public key for verifying plugin signatures, embedded at compile time.
 const SPEEDNET_SIGNING_PUBLIC_KEY: &[u8; 32] = b"\x13\x27\xf5\x88\xa1\xeb\xb6\x22\
 \xf2\x78\x08\xee\x7d\x86\x4a\xb2\xdf\xcd\xe4\xe6\x5b\x02\xdf\xee\x73\xf7\xe3\x77\
 \x92\x49\xe7\xc6";
 
-/// Reads and parses `SIGNATURE`, returning the raw 64-byte detached signature.
 fn read_signature_file(plugin_dir: &Path) -> anyhow::Result<[u8; 64]> {
     use base64::Engine;
     let sig_path = plugin_dir.join("SIGNATURE");
@@ -34,7 +30,6 @@ fn read_signature_file(plugin_dir: &Path) -> anyhow::Result<[u8; 64]> {
     Ok(out)
 }
 
-/// Returns true if the debug-only `SPEEDWAVE_ALLOW_UNSIGNED` bypass is active.
 #[cfg(debug_assertions)]
 fn unsigned_bypass_active() -> bool {
     std::env::var("SPEEDWAVE_ALLOW_UNSIGNED").is_ok()
@@ -45,7 +40,6 @@ fn unsigned_bypass_active() -> bool {
     false
 }
 
-/// Verifies a pre-computed Ed25519 digest against the SIGNATURE file in `plugin_dir`.
 fn verify_plugin_signature_with_digest(plugin_dir: &Path, digest: &[u8]) -> anyhow::Result<()> {
     let sig_bytes = read_signature_file(plugin_dir)?;
     let public_key = ed25519_dalek::VerifyingKey::from_bytes(SPEEDNET_SIGNING_PUBLIC_KEY)
@@ -60,8 +54,6 @@ fn verify_plugin_signature_with_digest(plugin_dir: &Path, digest: &[u8]) -> anyh
     Ok(())
 }
 
-/// Cache entry: content digest the verdict was computed for, plus the verdict
-/// (error stored as `String` since `anyhow::Error` is not `Clone`).
 struct CacheEntry {
     content_digest: [u8; 32],
     verified: Result<(), String>,
@@ -72,8 +64,6 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Resolves the cache key by canonicalising `plugin_dir`. Returns None if the
-/// path does not exist; logs and returns None if canonicalize otherwise fails.
 fn cache_key(plugin_dir: &Path) -> Option<PathBuf> {
     match plugin_dir.canonicalize() {
         Ok(p) => Some(p),
@@ -88,8 +78,6 @@ fn cache_key(plugin_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Locks the verdict cache, recovering from a poisoned mutex by taking the
-/// inner value and logging the poison.
 fn lock_cache() -> std::sync::MutexGuard<'static, HashMap<PathBuf, CacheEntry>> {
     cache().lock().unwrap_or_else(|poisoned| {
         log::error!("signing verdict cache mutex was poisoned; recovering inner value");
@@ -97,22 +85,13 @@ fn lock_cache() -> std::sync::MutexGuard<'static, HashMap<PathBuf, CacheEntry>> 
     })
 }
 
-/// Drops any cached verdict for `plugin_dir`. Call before removing the directory
-/// (canonicalize fails once the path is gone) and after install.
-pub fn invalidate_cache(plugin_dir: &Path) {
+pub(crate) fn invalidate_cache(plugin_dir: &Path) {
     if let Some(key) = cache_key(plugin_dir) {
         lock_cache().remove(&key);
     }
 }
 
-#[cfg(test)]
-fn invalidate_cache_all() {
-    lock_cache().clear();
-}
-
-/// Verifies a plugin's Ed25519 signature, caching the verdict keyed by canonicalised path AND SHA-256 digest.
-/// Debug-only `SPEEDWAVE_ALLOW_UNSIGNED=1` skips verification.
-pub fn verify_plugin_signature_cached(plugin_dir: &Path) -> anyhow::Result<()> {
+fn verify_plugin_signature_cached(plugin_dir: &Path) -> anyhow::Result<()> {
     if unsigned_bypass_active() {
         log::warn!("SPEEDWAVE_ALLOW_UNSIGNED set — skipping signature verification");
         return Ok(());
@@ -149,40 +128,16 @@ pub fn verify_plugin_signature_cached(plugin_dir: &Path) -> anyhow::Result<()> {
     verified
 }
 
-/// Verifies the Ed25519 signature of a plugin directory.
-/// Public entry point; delegates to [`verify_plugin_signature_cached`].
-pub fn verify_plugin_signature(plugin_dir: &Path) -> anyhow::Result<()> {
+pub(crate) fn verify_plugin_signature(plugin_dir: &Path) -> anyhow::Result<()> {
     verify_plugin_signature_cached(plugin_dir)
 }
 
-/// Test-only verifier accepting a custom Ed25519 public key.
-#[cfg(test)]
-pub fn verify_plugin_signature_with_key(
-    plugin_dir: &Path,
-    public_key: &[u8; 32],
-) -> anyhow::Result<()> {
-    let sig_bytes = read_signature_file(plugin_dir)?;
-    let digest = compute_plugin_digest(plugin_dir)?;
-    let public_key = ed25519_dalek::VerifyingKey::from_bytes(public_key)
-        .map_err(|e| anyhow::anyhow!("Invalid public key: {e}"))?;
-    let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
-    use ed25519_dalek::Verifier;
-    public_key
-        .verify(&digest, &signature)
-        .map_err(|e| anyhow::anyhow!("verify failed: {e}"))?;
-    Ok(())
-}
-
-/// Hex digest of the plugin tree — the same bytes the Ed25519 signature
-/// covers. Content-addressed plugin image tags derive from it (ADR-072).
 pub(crate) fn plugin_tree_digest_hex(plugin_dir: &Path) -> anyhow::Result<String> {
     Ok(speedwave_crypto::hex_encode(&compute_plugin_digest(
         plugin_dir,
     )?))
 }
 
-/// Computes a deterministic SHA-256 digest of all files in the plugin directory,
-/// excluding the SIGNATURE file. Files are sorted by relative path for determinism.
 fn compute_plugin_digest(plugin_dir: &Path) -> anyhow::Result<Vec<u8>> {
     use sha2::{Digest, Sha256};
 
@@ -223,8 +178,6 @@ fn compute_plugin_digest(plugin_dir: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(hasher.finalize().to_vec())
 }
 
-/// Only the top-level `SIGNATURE` (the detached signature) is excluded from the
-/// digest; a `SIGNATURE`-named file nested deeper is unsigned content and rejected.
 fn collect_files_recursive(
     root: &Path,
     dir: &Path,
@@ -262,43 +215,10 @@ fn collect_files_recursive(
     Ok(())
 }
 
-/// Generates an Ed25519 keypair for testing (test-only).
-#[cfg(test)]
-pub fn generate_keypair() -> (Vec<u8>, Vec<u8>) {
-    use ed25519_dalek::SigningKey;
-    use rand::Rng;
-
-    let mut key_bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut key_bytes);
-    let signing_key = SigningKey::from_bytes(&key_bytes);
-    let verifying_key = signing_key.verifying_key();
-    (
-        signing_key.to_bytes().to_vec(),
-        verifying_key.to_bytes().to_vec(),
-    )
-}
-
-/// Signs a plugin directory with the given private key (test-only).
-/// Writes the SIGNATURE file.
-#[cfg(test)]
-pub fn sign_plugin(plugin_dir: &Path, private_key_bytes: &[u8]) -> anyhow::Result<()> {
-    use ed25519_dalek::{Signer, SigningKey};
-
-    let key_bytes: [u8; 32] = private_key_bytes
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("private key must be 32 bytes"))?;
-    let signing_key = SigningKey::from_bytes(&key_bytes);
-
-    let digest = compute_plugin_digest(plugin_dir)?;
-    let signature = signing_key.sign(&digest);
-    use base64::Engine;
-    let sig_b64 = base64::engine::general_purpose::STANDARD.encode(signature.to_bytes());
-    std::fs::write(plugin_dir.join("SIGNATURE"), sig_b64)?;
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) mod test_support {
+    use super::compute_plugin_digest;
+    use std::path::Path;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
     pub(crate) fn unsigned_env_lock() -> MutexGuard<'static, ()> {
@@ -325,6 +245,36 @@ pub(crate) mod test_support {
             std::env::remove_var("SPEEDWAVE_ALLOW_UNSIGNED");
         }
     }
+
+    pub(crate) fn generate_keypair() -> (Vec<u8>, Vec<u8>) {
+        use ed25519_dalek::SigningKey;
+        use rand::Rng;
+
+        let mut key_bytes = [0u8; 32];
+        rand::rng().fill_bytes(&mut key_bytes);
+        let signing_key = SigningKey::from_bytes(&key_bytes);
+        let verifying_key = signing_key.verifying_key();
+        (
+            signing_key.to_bytes().to_vec(),
+            verifying_key.to_bytes().to_vec(),
+        )
+    }
+
+    pub(crate) fn sign_plugin(plugin_dir: &Path, private_key_bytes: &[u8]) -> anyhow::Result<()> {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let key_bytes: [u8; 32] = private_key_bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("private key must be 32 bytes"))?;
+        let signing_key = SigningKey::from_bytes(&key_bytes);
+
+        let digest = compute_plugin_digest(plugin_dir)?;
+        let signature = signing_key.sign(&digest);
+        use base64::Engine;
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(signature.to_bytes());
+        std::fs::write(plugin_dir.join("SIGNATURE"), sig_b64)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -334,9 +284,29 @@ pub(crate) mod test_support {
     reason = "test code asserts via unwrap/expect"
 )]
 mod tests {
-    use super::test_support::unsigned_env_lock;
+    use super::test_support::{generate_keypair, sign_plugin, unsigned_env_lock};
     use super::*;
     use base64::Engine;
+
+    fn invalidate_cache_all() {
+        lock_cache().clear();
+    }
+
+    fn verify_plugin_signature_with_key(
+        plugin_dir: &Path,
+        public_key: &[u8; 32],
+    ) -> anyhow::Result<()> {
+        let sig_bytes = read_signature_file(plugin_dir)?;
+        let digest = compute_plugin_digest(plugin_dir)?;
+        let public_key = ed25519_dalek::VerifyingKey::from_bytes(public_key)
+            .map_err(|e| anyhow::anyhow!("Invalid public key: {e}"))?;
+        let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+        use ed25519_dalek::Verifier;
+        public_key
+            .verify(&digest, &signature)
+            .map_err(|e| anyhow::anyhow!("verify failed: {e}"))?;
+        Ok(())
+    }
 
     #[test]
     fn test_production_public_key_is_valid_ed25519_key() {
@@ -485,7 +455,6 @@ mod tests {
         assert_ne!(d1, d2, "Digest must change when file content changes");
     }
 
-    /// Verifies that in debug builds, SPEEDWAVE_ALLOW_UNSIGNED is NOT set by default.
     #[test]
     fn test_allow_unsigned_not_set_by_default() {
         let _guard = unsigned_env_lock();
@@ -557,8 +526,6 @@ mod tests {
         );
     }
 
-    /// Depth 1 (directly under a subdirectory) is already "nested": only the root-level
-    /// SIGNATURE is the detached signature, even when no root SIGNATURE exists.
     #[test]
     fn test_compute_digest_rejects_nested_signature_at_depth_one_without_root_sig() {
         let tmp = tempfile::tempdir().unwrap();
@@ -575,8 +542,6 @@ mod tests {
         );
     }
 
-    /// Pins that `CHANGELOG.md` (surfaced verbatim in the Desktop UI) is covered by the digest:
-    /// excluding it would let a local tamper of the rendered changelog survive verification.
     #[test]
     fn test_compute_digest_includes_changelog_md() {
         let tmp = tempfile::tempdir().unwrap();
@@ -593,7 +558,6 @@ mod tests {
         assert_ne!(d2, d3, "modifying CHANGELOG.md must change the digest");
     }
 
-    /// A symlink anywhere inside the plugin tree must abort digest computation.
     #[cfg(unix)]
     #[test]
     fn test_compute_digest_rejects_file_symlink() {
@@ -609,7 +573,6 @@ mod tests {
         );
     }
 
-    /// Same invariant for directory symlinks.
     #[cfg(unix)]
     #[test]
     fn test_compute_digest_rejects_dir_symlink() {
@@ -625,7 +588,6 @@ mod tests {
         );
     }
 
-    /// "X.ts" must sort before "X/…" (byte '.' < '/') to match the Python sign script.
     #[test]
     fn test_sort_file_before_same_prefix_directory() {
         use sha2::{Digest, Sha256};
@@ -657,8 +619,6 @@ mod tests {
         );
     }
 
-    /// The hashed relative path must always use forward slashes, regardless of
-    /// host OS separator (matches the sign script's `as_posix()`).
     #[test]
     fn test_compute_digest_uses_posix_separators_for_nested_paths() {
         use sha2::{Digest, Sha256};
@@ -689,7 +649,6 @@ mod tests {
         );
     }
 
-    /// A plugin file whose name is not valid UTF-8 must abort digest computation.
     #[cfg(unix)]
     #[test]
     fn test_compute_digest_rejects_non_utf8_filename() {
@@ -711,7 +670,6 @@ mod tests {
         );
     }
 
-    /// Helper: signs `dir` with a freshly-generated keypair, returns the public key.
     fn sign_with_fresh_key(dir: &Path) -> [u8; 32] {
         let (priv_key, pub_key) = generate_keypair();
         sign_plugin(dir, &priv_key).unwrap();

@@ -1,6 +1,3 @@
-//! The project's paste directory, `<project>/<DATA_DIR>/pastes/`, written by Desktop chat and the
-//! CLI clipboard watcher and read by the claude container (ADR-065, ADR-094).
-
 use crate::consts::DATA_DIR;
 use crate::pinned_dir::PinnedDir;
 use std::io::Write;

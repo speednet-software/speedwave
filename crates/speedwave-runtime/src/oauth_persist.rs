@@ -1,6 +1,3 @@
-//! SSOT for writing the host-side OAuth state file (ADR-060). Shared by every
-//! OAuth flow (SharePoint, GitHub, plugins) so the on-disk shape stays identical.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -10,8 +7,7 @@ use speedwave_secret_store::{SecretName, SecretStore, SecretStoreError};
 /// descriptor SSOT by `identity_keys_match_oauth_state_provider_data_descriptors`.
 pub const IDENTITY_KEYS: &[&str] = &["clientId", "tenantId"];
 
-/// RFC 3339 UTC timestamp (millis) from unix epoch millis.
-pub fn iso8601_from_unix_ms(unix_ms: u64) -> String {
+fn iso8601_from_unix_ms(unix_ms: u64) -> String {
     let secs = (unix_ms / 1000) as i64;
     let ms = (unix_ms % 1000) as u32;
     chrono::DateTime::<chrono::Utc>::from_timestamp(secs, ms * 1_000_000)
@@ -41,8 +37,6 @@ pub struct OAuthStateParams<'a> {
     pub expires_in: u64,
 }
 
-/// Upper bound on a token lifetime (10 years in seconds) — anything larger is a
-/// malformed/hostile response; clamping keeps `now_ms + expires_in*1000` in range.
 const MAX_EXPIRES_IN_SECS: u64 = 10 * 365 * 24 * 60 * 60;
 
 const CLIENT_SECRET_KEY: &str = "clientSecret";
@@ -68,7 +62,7 @@ pub fn write_oauth_state(
     let client_secret = provider_data.remove(CLIENT_SECRET_KEY);
     write_secrets(data_dir, project, service, params, client_secret.as_deref())?;
 
-    speedwave_fs::perms::ensure_owner_only_dir(parent).map_err(|e| e.to_string())?;
+    speedwave_fs::ensure_owner_only_dir(parent).map_err(|e| e.to_string())?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -100,7 +94,7 @@ pub fn write_oauth_state(
     let body = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
         .map_err(|e| e.to_string())?
         + "\n";
-    speedwave_fs::perms::write_restricted_file_atomic(&path, &body).map_err(|e| e.to_string())
+    speedwave_fs::write_restricted_file_atomic(&path, &body).map_err(|e| e.to_string())
 }
 
 fn write_secrets(

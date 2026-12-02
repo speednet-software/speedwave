@@ -2215,7 +2215,7 @@ impl SecurityCheck {
         data_dir: &std::path::Path,
         expected_uid: u32,
     ) -> Vec<SecurityViolation> {
-        use speedwave_fs::tree::{check_tree, TreePolicy};
+        use speedwave_fs::{check_tree, TreePolicy};
 
         let policy = TreePolicy::owner_only(expected_uid);
         let tree = crate::fs_security::protected_roots(data_dir)
@@ -2237,9 +2237,9 @@ impl SecurityCheck {
     fn violation_of(
         location: &str,
         is_dir: bool,
-        kind: &speedwave_fs::tree::ViolationKind,
+        kind: &speedwave_fs::ViolationKind,
     ) -> SecurityViolation {
-        use speedwave_fs::tree::ViolationKind;
+        use speedwave_fs::ViolationKind;
 
         let (message, remediation) = match kind {
             ViolationKind::WrongOwner { actual, expected } => (
@@ -2253,10 +2253,10 @@ impl SecurityCheck {
             ViolationKind::WrongMode { actual, expected } => (
                 format!("{location} has mode {actual:#05o}, expected {expected:#05o}"),
                 match (is_dir, *expected) {
-                    (true, speedwave_fs::perms::OWNER_ONLY_DIR_MODE) => {
+                    (true, speedwave_fs::OWNER_ONLY_DIR_MODE) => {
                         "Run: chmod 700 on the directory shown above"
                     }
-                    (false, speedwave_fs::perms::OWNER_ONLY_FILE_MODE) => {
+                    (false, speedwave_fs::OWNER_ONLY_FILE_MODE) => {
                         "Run: chmod 600 on the file shown above"
                     }
                     (true, _) => "Run: chmod to the expected mode on the directory shown above",

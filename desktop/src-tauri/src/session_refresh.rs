@@ -3,8 +3,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use speedwave_runtime::oauth_refresh::{self, RefreshOutcome, ServiceRefresh, SessionRefresher};
-use speedwave_runtime::runtime::LockedRuntime;
+use speedwave_runtime::api::oauth_refresh::{
+    self, RefreshOutcome, ServiceRefresh, SessionRefresher,
+};
+use speedwave_runtime::api::runtime::LockedRuntime;
 
 use crate::notifications;
 
@@ -159,14 +161,14 @@ fn reconcile<H>(
 }
 
 fn observe_projects() -> Option<Vec<(String, Containers)>> {
-    let cfg = match speedwave_runtime::config::load_user_config() {
+    let cfg = match speedwave_runtime::api::config::load_user_config() {
         Ok(cfg) => cfg,
         Err(e) => {
             log::warn!("token refresh sync skipped: user config unreadable: {e:#}");
             return None;
         }
     };
-    let rt = speedwave_runtime::runtime::detect_runtime();
+    let rt = speedwave_runtime::api::runtime::detect_runtime();
     let available = rt.is_available();
     Some(
         cfg.projects
@@ -177,7 +179,7 @@ fn observe_projects() -> Option<Vec<(String, Containers)>> {
 }
 
 fn containers_of(rt: &LockedRuntime, available: bool, project: &str) -> Containers {
-    if !available || !speedwave_runtime::runtime::project_has_compose_file(project) {
+    if !available || !speedwave_runtime::api::runtime::project_has_compose_file(project) {
         return Containers::Stopped;
     }
     match rt.compose_ps(project) {

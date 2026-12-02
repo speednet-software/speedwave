@@ -1,24 +1,18 @@
-//! Host OS prerequisite checks (virtualization, WSL2/Lima availability).
-
 use std::fmt;
 
-/// Compile-time enumeration of OS prerequisite rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrereqRule {
-    /// Windows: `wsl.exe` is missing or failed outright — installing WSL2 can fix it.
-    WslNotAvailable,
-    /// Windows: `wsl.exe` answered but reports WSL2 cannot start — installing again cannot fix it.
-    WslCannotStart,
-    /// Windows: `wsl.exe --status` ran but did not answer — WSL is wedged, not missing.
-    WslUnresponsive,
+    NotAvailable,
+    CannotStart,
+    Unresponsive,
 }
 
 impl fmt::Display for PrereqRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::WslNotAvailable => f.write_str("WSL_NOT_AVAILABLE"),
-            Self::WslCannotStart => f.write_str("WSL_CANNOT_START"),
-            Self::WslUnresponsive => f.write_str("WSL_UNRESPONSIVE"),
+            Self::NotAvailable => f.write_str("WSL_NOT_AVAILABLE"),
+            Self::CannotStart => f.write_str("WSL_CANNOT_START"),
+            Self::Unresponsive => f.write_str("WSL_UNRESPONSIVE"),
         }
     }
 }
@@ -46,7 +40,7 @@ impl fmt::Display for PrereqViolation {
 pub fn check_os_prereqs() -> Vec<PrereqViolation> {
     #[cfg(test)]
     {
-        pinned_prereqs()
+        test_support::pinned_prereqs()
     }
 
     #[cfg(all(not(test), target_os = "windows"))]
@@ -57,37 +51,6 @@ pub fn check_os_prereqs() -> Vec<PrereqViolation> {
     #[cfg(all(not(test), not(target_os = "windows")))]
     {
         Vec::new()
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static PINNED_PREREQS: std::cell::RefCell<Vec<PrereqViolation>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-fn pinned_prereqs() -> Vec<PrereqViolation> {
-    PINNED_PREREQS.with(|p| p.borrow().clone())
-}
-
-/// RAII pin making `check_os_prereqs()` return `violations` on this thread until dropped.
-/// Tests never probe the real host; without a pin the check reports no violations.
-#[cfg(test)]
-pub(crate) struct PinnedPrereqs;
-
-#[cfg(test)]
-impl PinnedPrereqs {
-    pub(crate) fn pin(violations: Vec<PrereqViolation>) -> Self {
-        PINNED_PREREQS.with(|p| *p.borrow_mut() = violations);
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for PinnedPrereqs {
-    fn drop(&mut self) {
-        PINNED_PREREQS.with(|p| p.borrow_mut().clear());
     }
 }
 
@@ -115,15 +78,11 @@ fn wsl_status_reports_failure(body: &str) -> bool {
 #[cfg(any(target_os = "windows", test))]
 const PENDING_TRANSACTION_FILE: &str = "pending.xml";
 
-/// Windows servicing-store state, which decides whether enabling a feature can work at all.
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServicingState {
-    /// Nothing outstanding — a feature install can proceed.
     Clean,
-    /// A restart is queued; it will apply the staged change.
     RebootPending,
-    /// A transaction never completed; restarting does not clear it and installs cannot land.
     TransactionStuck,
 }
 
@@ -164,7 +123,7 @@ fn windows_reboot_pending() -> bool {
 fn classify_wsl_status(exit_code: i32, body: &str) -> Option<(PrereqRule, String)> {
     if wsl_status_reports_failure(body) {
         return Some((
-            PrereqRule::WslCannotStart,
+            PrereqRule::CannotStart,
             format!(
                 "wsl.exe --status reports that WSL2 cannot start on this machine:\n{}",
                 body.trim()
@@ -175,7 +134,7 @@ fn classify_wsl_status(exit_code: i32, body: &str) -> Option<(PrereqRule, String
         return None;
     }
     Some((
-        PrereqRule::WslNotAvailable,
+        PrereqRule::NotAvailable,
         format!("wsl.exe --status exited with code {exit_code}"),
     ))
 }
@@ -222,19 +181,18 @@ pub(crate) fn check_wsl_with(
 ) -> Vec<PrereqViolation> {
     let classified = match status {
         Ok((exit_code, body)) => classify_wsl_status(exit_code, &body),
-        Err(e) if e.downcast_ref::<std::io::Error>().is_some() => Some((
-            PrereqRule::WslNotAvailable,
-            format!("WSL2 check failed: {e}"),
-        )),
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some() => {
+            Some((PrereqRule::NotAvailable, format!("WSL2 check failed: {e}")))
+        }
         Err(e) => Some((
-            PrereqRule::WslUnresponsive,
+            PrereqRule::Unresponsive,
             format!("wsl.exe --status did not answer: {e}"),
         )),
     };
     let Some((rule, message)) = classified else {
         return Vec::new();
     };
-    let remediation = if rule == PrereqRule::WslUnresponsive {
+    let remediation = if rule == PrereqRule::Unresponsive {
         crate::consts::WSL_UNRESPONSIVE_MSG
     } else {
         crate::consts::WSL_NOT_AVAILABLE_MSG
@@ -283,8 +241,6 @@ pub fn check_os_warnings() -> Vec<String> {
     warnings
 }
 
-/// Warns when the Windows build is older than 22H2 (build 22621), where
-/// `.wslconfig` `networkingMode=mirrored` is silently ignored.
 #[cfg(target_os = "windows")]
 fn check_wsl_mirrored_mode_supported() -> Vec<String> {
     let build = match windows_build_number() {
@@ -337,8 +293,6 @@ fn check_low_memory_with(host_ram_gib: u32) -> Vec<String> {
     }
 }
 
-/// Parses JSON from `Get-CimInstance Win32_ComputerSystem` and extracts `Model`/`Manufacturer`.
-/// Returns `None` for malformed, missing, or non-string fields.
 #[cfg(any(target_os = "windows", test))]
 fn parse_vm_info(json: &str) -> Option<(String, String)> {
     let val: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -350,8 +304,6 @@ fn parse_vm_info(json: &str) -> Option<(String, String)> {
     Some((model, manufacturer))
 }
 
-/// Returns `true` if the WMI Model/Manufacturer strings indicate a virtual machine.
-/// Case-insensitive matching against VMware/VirtualBox/Hyper-V/QEMU markers.
 #[cfg(any(target_os = "windows", test))]
 fn is_virtual_machine(model: &str, manufacturer: &str) -> bool {
     let model_lower = model.to_ascii_lowercase();
@@ -391,6 +343,35 @@ fn check_nested_virt() -> Vec<String> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    thread_local! {
+        static PINNED_PREREQS: std::cell::RefCell<Vec<PrereqViolation>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) struct PinnedPrereqs;
+
+    impl PinnedPrereqs {
+        pub(crate) fn pin(violations: Vec<PrereqViolation>) -> Self {
+            PINNED_PREREQS.with(|p| *p.borrow_mut() = violations);
+            Self
+        }
+    }
+
+    impl Drop for PinnedPrereqs {
+        fn drop(&mut self) {
+            PINNED_PREREQS.with(|p| p.borrow_mut().clear());
+        }
+    }
+
+    pub(super) fn pinned_prereqs() -> Vec<PrereqViolation> {
+        PINNED_PREREQS.with(|p| p.borrow().clone())
+    }
+}
+
+#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -402,15 +383,15 @@ mod tests {
 
     #[test]
     fn test_prereq_rule_wsl_not_available_display() {
-        assert_eq!(PrereqRule::WslNotAvailable.to_string(), "WSL_NOT_AVAILABLE");
-        assert_eq!(PrereqRule::WslCannotStart.to_string(), "WSL_CANNOT_START");
-        assert_eq!(PrereqRule::WslUnresponsive.to_string(), "WSL_UNRESPONSIVE");
+        assert_eq!(PrereqRule::NotAvailable.to_string(), "WSL_NOT_AVAILABLE");
+        assert_eq!(PrereqRule::CannotStart.to_string(), "WSL_CANNOT_START");
+        assert_eq!(PrereqRule::Unresponsive.to_string(), "WSL_UNRESPONSIVE");
     }
 
     #[test]
     fn test_prereq_violation_display() {
         let violation = PrereqViolation {
-            rule: PrereqRule::WslNotAvailable,
+            rule: PrereqRule::NotAvailable,
             message: "test message".to_string(),
             remediation: "test remediation",
         };
@@ -643,7 +624,7 @@ mod tests {
             Ok((0, WSL_STATUS_VMP_OFF_PL.to_string())),
         );
         assert_eq!(violations.len(), 1);
-        assert_eq!(violations[0].rule, PrereqRule::WslCannotStart);
+        assert_eq!(violations[0].rule, PrereqRule::CannotStart);
         assert_eq!(violations[0].remediation, consts::WSL_NOT_AVAILABLE_MSG);
         assert!(
             !violations[0].message.contains("also looks disabled"),
@@ -726,8 +707,8 @@ mod tests {
         let not_available = classify_wsl_status(1, "")
             .expect("a non-zero exit is a violation")
             .0;
-        assert_eq!(cannot_start, PrereqRule::WslCannotStart);
-        assert_eq!(not_available, PrereqRule::WslNotAvailable);
+        assert_eq!(cannot_start, PrereqRule::CannotStart);
+        assert_eq!(not_available, PrereqRule::NotAvailable);
         assert_ne!(
             cannot_start, not_available,
             "provision decides install-vs-report on this rule, so the two states \
@@ -785,7 +766,7 @@ mod tests {
         assert_eq!(violations.len(), 1);
         assert_eq!(
             violations[0].rule,
-            PrereqRule::WslNotAvailable,
+            PrereqRule::NotAvailable,
             "a spawn failure means wsl.exe is missing, which the installer can fix"
         );
     }
@@ -801,7 +782,7 @@ mod tests {
         assert_eq!(violations.len(), 1);
         assert_eq!(
             violations[0].rule,
-            PrereqRule::WslUnresponsive,
+            PrereqRule::Unresponsive,
             "a wsl.exe that ran and never answered is wedged, which installing cannot fix"
         );
         assert!(

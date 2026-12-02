@@ -1,6 +1,3 @@
-//! Slash command discovery: parses the `system/init` line from `claude -p`
-//! for commands, plugins, and agents (cached per project, single-flight per project).
-
 use crate::consts;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -18,13 +15,9 @@ const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 const FRONTMATTER_READ_LIMIT: u64 = 64 * 1024;
 
-/// Indicates whether the discovery result came from Claude Code itself
-/// (`Init`) or discovery could not run (`Unavailable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiscoverySource {
-    /// Discovered from the `system/init` event emitted by `claude -p`.
     Init,
-    /// Discovery timed out or the container was down; no commands to show.
     Unavailable,
 }
 
@@ -103,7 +96,7 @@ impl ProjectHandle {
 }
 
 /// Discovers slash commands for `project`'s active Claude session. Returns a
-/// cached result younger than [`CACHE_STALENESS`], else runs+caches discovery.
+/// cached result younger than `CACHE_STALENESS`, else runs+caches discovery.
 pub fn discover_slash_commands(
     runtime: &crate::runtime::LockedRuntime,
     project: &ProjectHandle,
@@ -358,15 +351,6 @@ fn cache_get(project_name: &str) -> Option<SlashDiscovery> {
     }
 }
 
-#[cfg(test)]
-fn backdate_cache_entry(project_name: &str, age: Duration) {
-    if let Ok(mut state) = cache().lock() {
-        if let Some(entry) = state.entries.get_mut(project_name) {
-            entry.stored_at -= age;
-        }
-    }
-}
-
 fn cache_put(project_name: &str, generation: Option<u64>, discovery: SlashDiscovery) {
     let Some(generation) = generation else {
         return;
@@ -465,14 +449,6 @@ fn parse_init_value(value: &serde_json::Value, require_commands: bool) -> Option
         plugins,
         agents,
     })
-}
-
-#[cfg(test)]
-fn run_discovery(
-    runtime: &crate::runtime::LockedRuntime,
-    container: &str,
-) -> anyhow::Result<RawDiscovery> {
-    run_discovery_with_timeout(runtime, container, DISCOVERY_TIMEOUT)
 }
 
 enum ReaderEvent {
@@ -591,18 +567,13 @@ fn run_discovery_with_timeout(
     }
 }
 
-#[cfg(test)]
-fn background_joins_completed() -> &'static std::sync::atomic::AtomicUsize {
-    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    &COUNT
-}
-
 fn spawn_background_joiner(reader: std::thread::JoinHandle<()>, container: String) {
     std::thread::spawn(move || {
         let _ = reader.join();
         log::debug!("discovery reap: background-joined reader thread for '{container}'");
         #[cfg(test)]
-        background_joins_completed().fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        test_support::background_joins_completed()
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     });
 }
 
@@ -950,6 +921,15 @@ fn claude_container_name(project: &str) -> String {
 }
 
 #[cfg(test)]
+mod test_support {
+
+    pub(super) fn background_joins_completed() -> &'static std::sync::atomic::AtomicUsize {
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        &COUNT
+    }
+}
+
+#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -958,6 +938,21 @@ fn claude_container_name(project: &str) -> String {
 mod tests {
     use super::*;
     use crate::runtime::mock_runtime::{MockHandles, MockRuntimeBuilder};
+
+    fn backdate_cache_entry(project_name: &str, age: Duration) {
+        if let Ok(mut state) = cache().lock() {
+            if let Some(entry) = state.entries.get_mut(project_name) {
+                entry.stored_at -= age;
+            }
+        }
+    }
+
+    fn run_discovery(
+        runtime: &crate::runtime::LockedRuntime,
+        container: &str,
+    ) -> anyhow::Result<RawDiscovery> {
+        run_discovery_with_timeout(runtime, container, DISCOVERY_TIMEOUT)
+    }
 
     #[test]
     fn is_bare_slash_matches_lone_slash_with_surrounding_whitespace() {
@@ -1588,7 +1583,7 @@ mod tests {
         let reap_argv = &calls[1].argv;
         assert_eq!(reap_argv[0], "sh");
         assert_eq!(reap_argv[1], "-c");
-        let reap_script = crate::runtime::decode_payload(&reap_argv[2]);
+        let reap_script = crate::runtime::test_support::decode_payload(&reap_argv[2]);
         assert!(
             reap_script.contains("SPW_SESSION_INSTANCE_ID"),
             "reap must target the marker: {reap_script}"
@@ -1619,7 +1614,8 @@ mod tests {
 
     #[test]
     fn abandoned_reader_thread_is_background_joined_once_pipe_closes() {
-        let before = background_joins_completed().load(std::sync::atomic::Ordering::SeqCst);
+        let before =
+            test_support::background_joins_completed().load(std::sync::atomic::Ordering::SeqCst);
         let (runtime, _handles) = MockRuntimeBuilder::new()
             .with_exec_piped_orphan_hang(4)
             .with_exec_piped_script("")
@@ -1634,7 +1630,8 @@ mod tests {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let after = background_joins_completed().load(std::sync::atomic::Ordering::SeqCst);
+            let after = test_support::background_joins_completed()
+                .load(std::sync::atomic::Ordering::SeqCst);
             if after > before {
                 break;
             }
@@ -1768,7 +1765,7 @@ mod tests {
 
     fn reap_compose_lock_dirs(projects: &[&str]) {
         for project in projects {
-            crate::runtime::compose_locks::remove_project_lock_dir_for_test(project);
+            crate::runtime::compose_locks::test_support::remove_project_lock_dir_for_test(project);
         }
     }
 

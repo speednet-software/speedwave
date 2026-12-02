@@ -1,6 +1,3 @@
-//! Per-project compose lock wrapper around `ContainerRuntime`. SSOT for "any VM-side compose.yml
-//! read or write is serialised per project". `HELD_LOCKS` thread-local lets `transaction()` nest.
-
 use super::ContainerRuntime;
 use crate::secrets_tmpfs::stage::CallerTokenSource;
 use std::cell::RefCell;
@@ -8,11 +5,6 @@ use std::collections::HashSet;
 
 thread_local! {
     static HELD_LOCKS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-}
-
-#[cfg(test)]
-pub(super) fn held_locks_snapshot() -> HashSet<String> {
-    HELD_LOCKS.with(|s| s.borrow().clone())
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -28,8 +20,6 @@ enum TokenRotation {
     WhenSessionStopped,
 }
 
-/// RAII: inserts the project into `HELD_LOCKS` on construction and removes it
-/// on drop (even on panic).
 struct HeldGuard {
     project: String,
 }
@@ -53,8 +43,6 @@ impl Drop for HeldGuard {
     }
 }
 
-/// Acquires the per-project compose lock if not already held by this thread,
-/// then runs `f`. Reentrant: nested calls on the same project skip re-acquire.
 pub(crate) fn with_acquired<F, T>(project: &str, f: F) -> anyhow::Result<T>
 where
     F: FnOnce() -> anyhow::Result<T>,
@@ -143,8 +131,7 @@ impl LockedRuntime {
         })
     }
 
-    /// Recreates one built-in service alone (ADR-073 proxy hot-reload; project lock, no teardown);
-    /// a pre-isolation network left fails it with [`super::NetworkMigrationPending`], stack as is.
+    /// Recreates one built-in service alone.
     pub fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
         with_acquired(project, || {
             self.refuse_during_engine_teardown()?;
@@ -472,6 +459,10 @@ mod tests {
     use crate::runtime::mock_runtime::MockRuntimeBuilder;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    fn held_locks_snapshot() -> HashSet<String> {
+        HELD_LOCKS.with(|s| s.borrow().clone())
+    }
 
     #[test]
     fn no_compose_stack_starts_once_the_engine_teardown_began() {

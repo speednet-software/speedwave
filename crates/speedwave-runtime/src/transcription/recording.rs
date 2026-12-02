@@ -1,5 +1,3 @@
-//! Playback spans of a recording.
-
 use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,8 +5,7 @@ use std::time::Duration;
 use super::audio::SAMPLE_RATE_HZ;
 use super::transcriber::TranscriptSource;
 
-/// Message for a missing recording.
-pub const RECORDING_UNAVAILABLE: &str =
+const RECORDING_UNAVAILABLE: &str =
     "Recording file not found. It was moved or deleted, so lines can't be played.";
 
 const CLIP_PADDING: Duration = Duration::from_millis(250);
@@ -21,16 +18,12 @@ struct ReadablePart<'a> {
     end: Duration,
 }
 
-/// Clip error.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ClipError {
-    /// The audio is missing.
     #[error("{RECORDING_UNAVAILABLE}")]
     Unavailable,
-    /// The span is invalid.
     #[error("invalid span: {0}")]
     InvalidSpan(String),
-    /// Reading failed.
     #[error("could not read the recording: {0}")]
     Read(String),
 }

@@ -2,6 +2,7 @@ import { Injectable, InjectionToken, inject, signal } from '@angular/core';
 
 import type { TranscriptSource } from '../models/transcript';
 import { TauriService } from './tauri.service';
+import { transcriptAudioClip, transcriptPlayableSecs } from './tauri-commands.generated';
 
 /** A span to play. */
 export interface PlaybackRequest {
@@ -73,7 +74,7 @@ export class RecordingPlaybackService {
     this.current.set({ ...request, state: 'loading' });
     let bytes: ArrayBuffer;
     try {
-      bytes = await this.tauri.invoke<ArrayBuffer>('transcript_audio_clip', {
+      bytes = await transcriptAudioClip<ArrayBuffer>(this.tauri, {
         sessionId: request.sessionId,
         startSecs: request.startSecs,
         endSecs: request.endSecs,
@@ -134,7 +135,7 @@ export class RecordingPlaybackService {
    * @param sessionId - the session.
    */
   playableSecs(sessionId: string): Promise<number> {
-    return this.tauri.invoke<number>('transcript_playable_secs', { sessionId });
+    return transcriptPlayableSecs<number>(this.tauri, { sessionId });
   }
 
   private async playCurrent(audio: HTMLAudioElement): Promise<void> {

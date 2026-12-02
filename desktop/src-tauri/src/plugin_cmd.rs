@@ -1,7 +1,7 @@
 use crate::types::check_project;
-use speedwave_runtime::config;
-use speedwave_runtime::consts;
-use speedwave_runtime::plugin;
+use speedwave_runtime::api::config;
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::plugin;
 use std::collections::HashMap;
 use tauri::Emitter;
 
@@ -42,10 +42,10 @@ fn instructions_for_ui(verified: bool, instructions: Option<&str>) -> Option<Str
         return None;
     }
     let s = instructions?;
-    if s.len() > speedwave_runtime::consts::PLUGIN_INSTRUCTIONS_MAX_BYTES {
+    if s.len() > speedwave_runtime::api::consts::PLUGIN_INSTRUCTIONS_MAX_BYTES {
         log::warn!(
             "plugin manifest instructions exceeds {} bytes — withholding from UI",
-            speedwave_runtime::consts::PLUGIN_INSTRUCTIONS_MAX_BYTES
+            speedwave_runtime::api::consts::PLUGIN_INSTRUCTIONS_MAX_BYTES
         );
         return None;
     }
@@ -195,7 +195,7 @@ pub fn get_plugins(project: String) -> Result<PluginsResponse, String> {
 }
 
 fn plugin_oauth_expires_at(project: &str, slug: &str) -> Option<String> {
-    plugin_oauth_expires_at_in(speedwave_runtime::consts::data_dir(), project, slug)
+    plugin_oauth_expires_at_in(speedwave_runtime::api::consts::data_dir(), project, slug)
 }
 
 fn plugin_oauth_expires_at_in(
@@ -203,7 +203,7 @@ fn plugin_oauth_expires_at_in(
     project: &str,
     slug: &str,
 ) -> Option<String> {
-    let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, slug);
+    let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, slug);
     let body = std::fs::read_to_string(&path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&body).ok()?;
     json.get("expiresAt")
@@ -268,7 +268,7 @@ pub async fn install_plugin(
     let app = app_handle.clone();
 
     let outcome = tokio::task::spawn_blocking(move || {
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         plugin::install_plugin(&path, Some(&rt), &mut |progress| {
             let _ = app.emit("plugin_install_status", progress);
         })
@@ -330,8 +330,8 @@ pub fn remove_plugin(slug: String) -> Result<(), String> {
         .map(|s| s.to_string())
         .unwrap_or_else(|| slug.clone());
 
-    let rt = speedwave_runtime::runtime::detect_runtime();
-    let rt_ref: Option<&speedwave_runtime::runtime::LockedRuntime> =
+    let rt = speedwave_runtime::api::runtime::detect_runtime();
+    let rt_ref: Option<&speedwave_runtime::api::runtime::LockedRuntime> =
         if rt.is_available() { Some(&rt) } else { None };
     plugin::remove_plugin(&slug, rt_ref).map_err(|e| e.to_string())?;
 
@@ -390,8 +390,8 @@ fn remove_oauth_offmount_in(
 ) -> Result<(), String> {
     plugin::remove_plugin_secrets_in(data_dir, project, service_id).map_err(|e| e.to_string())?;
     for path in [
-        speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, service_id),
-        speedwave_runtime::plugin::oauth_seed_file_in(data_dir, project, service_id),
+        speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, service_id),
+        speedwave_runtime::api::plugin::oauth_seed_file_in(data_dir, project, service_id),
     ] {
         if let Err(e) = std::fs::remove_file(&path) {
             if e.kind() != std::io::ErrorKind::NotFound {
@@ -780,8 +780,8 @@ mod tests {
     #[test]
     fn remove_oauth_offmount_deletes_state_and_seed() {
         let tmp = tempfile::tempdir().unwrap();
-        let state = speedwave_runtime::plugin::oauth_state_file_in(tmp.path(), "proj", "svc");
-        let seed = speedwave_runtime::plugin::oauth_seed_file_in(tmp.path(), "proj", "svc");
+        let state = speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "svc");
+        let seed = speedwave_runtime::api::plugin::oauth_seed_file_in(tmp.path(), "proj", "svc");
         std::fs::create_dir_all(state.parent().unwrap()).unwrap();
         std::fs::write(&state, "{}").unwrap();
         std::fs::write(&seed, "{}").unwrap();
@@ -873,9 +873,9 @@ mod tests {
         assert_eq!(ok.as_deref(), Some("# Setup\nclean"));
         assert_eq!(instructions_for_ui(false, Some("# Setup")), None);
         assert_eq!(instructions_for_ui(true, None), None);
-        let huge = "a".repeat(speedwave_runtime::consts::PLUGIN_INSTRUCTIONS_MAX_BYTES + 1);
+        let huge = "a".repeat(speedwave_runtime::api::consts::PLUGIN_INSTRUCTIONS_MAX_BYTES + 1);
         assert_eq!(instructions_for_ui(true, Some(&huge)), None);
-        let at_cap = "a".repeat(speedwave_runtime::consts::PLUGIN_INSTRUCTIONS_MAX_BYTES);
+        let at_cap = "a".repeat(speedwave_runtime::api::consts::PLUGIN_INSTRUCTIONS_MAX_BYTES);
         assert!(instructions_for_ui(true, Some(&at_cap)).is_some());
     }
 
@@ -1630,7 +1630,7 @@ mod tests {
     }
 
     fn write_oauth_state(data_dir: &std::path::Path, project: &str, slug: &str, expires_at: &str) {
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, slug);
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, slug);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, format!("{{\"expiresAt\":\"{expires_at}\"}}")).unwrap();
     }
@@ -1664,7 +1664,7 @@ mod tests {
     #[test]
     fn plugin_oauth_authorized_false_with_seed_but_no_state() {
         let tmp = tempfile::tempdir().unwrap();
-        let seed = speedwave_runtime::plugin::oauth_seed_file_in(tmp.path(), "proj", "p");
+        let seed = speedwave_runtime::api::plugin::oauth_seed_file_in(tmp.path(), "proj", "p");
         std::fs::create_dir_all(seed.parent().unwrap()).unwrap();
         std::fs::write(&seed, "{\"client_id\":\"abc\"}").unwrap();
 

@@ -23,7 +23,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use speedwave_runtime::{config, consts};
+use speedwave_runtime::api::{config, consts};
 
 fn regex_valid_data_dir() -> (tempfile::TempDir, PathBuf) {
     let outer = tempfile::tempdir().expect("tempdir");

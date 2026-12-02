@@ -12,6 +12,11 @@ import {
 import { FormsModule } from '@angular/forms';
 import { TooltipDirective } from '../../../shared/tooltip.directive';
 import { TauriService } from '../../../services/tauri.service';
+import {
+  getActiveProviderSummary,
+  getEffortPin,
+  getModelHint,
+} from '../../../services/tauri-commands.generated';
 import { AnthropicModelsService } from '../../../services/anthropic-models.service';
 import { ClaudeControlService } from '../../../services/claude-control.service';
 import { DEFAULT_ALIAS, ModelPickerService } from '../../../services/model-picker.service';
@@ -590,12 +595,9 @@ export class ModelSelectorComponent {
 
   private async loadSummary(projectId: string): Promise<void> {
     try {
-      const summary = await this.tauri.invoke<ActiveProviderSummary>(
-        'get_active_provider_summary',
-        {
-          project: projectId,
-        }
-      );
+      const summary = await getActiveProviderSummary<ActiveProviderSummary>(this.tauri, {
+        project: projectId,
+      });
       if (this.projectId() !== projectId) return;
       this.summary.set(summary);
       this.summaryProjectId = projectId;
@@ -612,7 +614,7 @@ export class ModelSelectorComponent {
 
   private async loadModelHint(projectId: string): Promise<void> {
     try {
-      const hint = await this.tauri.invoke<string | null>('get_model_hint', { projectId });
+      const hint = await getModelHint<string | null>(this.tauri, { projectId });
       if (this.projectId() !== projectId) return;
       this.modelHint.set(hint ?? '');
     } catch (e: unknown) {
@@ -623,7 +625,7 @@ export class ModelSelectorComponent {
 
   private async loadEffortState(projectId: string): Promise<void> {
     try {
-      const pin = await this.tauri.invoke<string | null>('get_effort_pin', { projectId });
+      const pin = await getEffortPin<string | null>(this.tauri, { projectId });
       if (this.projectId() !== projectId) return;
       this.currentEffortPin.set(pin);
     } catch (e: unknown) {

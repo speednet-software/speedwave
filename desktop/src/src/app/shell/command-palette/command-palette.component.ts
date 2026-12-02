@@ -17,6 +17,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { TauriService } from '../../services/tauri.service';
+import { checkForUpdate, listProjects } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { UiStateService } from '../../services/ui-state.service';
 import type { ProjectEntry, ProjectList } from '../../models/update';
@@ -451,7 +452,7 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
 
   private async refreshProjects(): Promise<void> {
     try {
-      const result = await this.tauri.invoke<ProjectList>('list_projects');
+      const result = await listProjects<ProjectList>(this.tauri);
       this.projects.set(result.projects);
       this.activeProject.set(result.active_project);
     } catch {}
@@ -459,7 +460,7 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
 
   private async invokeCheckForUpdate(): Promise<void> {
     try {
-      await this.tauri.invoke('check_for_update');
+      await checkForUpdate(this.tauri);
     } catch {}
   }
 

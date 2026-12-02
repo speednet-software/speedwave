@@ -1,5 +1,5 @@
-use speedwave_runtime::compose::{SecurityCheck, SecurityRule};
-use speedwave_runtime::runtime::LockedRuntime;
+use speedwave_runtime::api::compose::{SecurityCheck, SecurityRule};
+use speedwave_runtime::api::runtime::LockedRuntime;
 use strum::IntoEnumIterator;
 
 use super::compose_inputs;
@@ -15,7 +15,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     );
     let prereq_violations = &inputs.prereq_violations;
 
-    let os_warnings = speedwave_runtime::os_prereqs::check_os_warnings();
+    let os_warnings = speedwave_runtime::api::os_prereqs::check_os_warnings();
     for w in &os_warnings {
         err!("  WARNING: {w}\n");
     }

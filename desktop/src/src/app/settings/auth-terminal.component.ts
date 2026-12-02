@@ -10,6 +10,12 @@ import {
 } from '@angular/core';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from '../services/tauri.service';
+import {
+  getAuthCommand,
+  getAuthStatus,
+  getPlatform,
+  startOauthLogin,
+} from '../services/tauri-commands.generated';
 import { LoggerService } from '../services/logger.service';
 
 /**
@@ -106,8 +112,7 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
 
   /** Fetches the CLI command, detects platform, and starts polling for auth status. */
   ngOnInit(): void {
-    this.tauri
-      .invoke<string>('get_auth_command', { project: this.project() })
+    getAuthCommand<string>(this.tauri, { project: this.project() })
       .then((cmd) => {
         this.command = cmd;
         this.cdr.markForCheck();
@@ -116,8 +121,7 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
         this.error = err;
         this.cdr.markForCheck();
       });
-    this.tauri
-      .invoke<string>('get_platform')
+    getPlatform<string>(this.tauri)
       .then((platform) => {
         this.isWindows = platform === 'windows';
         this.cdr.markForCheck();
@@ -136,8 +140,7 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
     this.opening = true;
     this.error = '';
     this.cdr.markForCheck();
-    this.tauri
-      .invoke<void>('start_oauth_login', { project: this.project() })
+    startOauthLogin<void>(this.tauri, { project: this.project() })
       .catch((err: string) => {
         this.error = err || 'Failed to open terminal';
       })
@@ -178,10 +181,9 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
     this.pollTimer = setInterval(async () => {
       const project = this.project();
       try {
-        const result = await this.tauri.invoke<{ oauth_authenticated: boolean }>(
-          'get_auth_status',
-          { project }
-        );
+        const result = await getAuthStatus<{ oauth_authenticated: boolean }>(this.tauri, {
+          project,
+        });
         if (this.destroyed || this.project() !== project || this.doneEmitted) return;
         if (result.oauth_authenticated) {
           if (this.pollTimer) {

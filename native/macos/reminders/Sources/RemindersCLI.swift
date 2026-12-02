@@ -24,6 +24,7 @@ struct RemindersCLI {
     static let commandList =
         "check_permission, list_lists, list_reminders, get_reminder, create_reminder, update_reminder, complete_reminder, delete_reminder, create_list, update_list, delete_list"
 
+    // swiftlint:disable:next unused_declaration
     static func main() {
         let store = EKEventStore()
         runCLI(

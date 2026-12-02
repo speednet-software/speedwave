@@ -13,6 +13,11 @@ import {
 } from '@angular/core';
 
 import { TauriService } from '../../services/tauri.service';
+import {
+  getTelemetryConfig,
+  probeOtlpEndpoint,
+  updateTelemetryConfig,
+} from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { SettingsDirtyService } from '../settings-dirty.service';
 import { ToggleComponent } from '../../shared/toggle.component';
@@ -590,7 +595,7 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
 
   private async refresh(): Promise<void> {
     try {
-      const c = await this.tauri.invoke<TelemetryConfigResponse>('get_telemetry_config');
+      const c = await getTelemetryConfig<TelemetryConfigResponse>(this.tauri);
       this.config.set(c);
       this.enabled.set(c.enabled);
       this.endpointField.reset(c.endpoint ?? '');
@@ -718,7 +723,7 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     let ok: boolean;
     try {
-      ok = await this.tauri.invoke<boolean>('probe_otlp_endpoint', {
+      ok = await probeOtlpEndpoint<boolean>(this.tauri, {
         endpoint: this.endpoint(),
       });
     } catch {
@@ -799,7 +804,7 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
     );
     this.saveError.set('');
     try {
-      await this.tauri.invoke('update_telemetry_config', { update });
+      await updateTelemetryConfig(this.tauri, { update });
       await this.refresh();
       if (this.error()) {
         this.saveError.set(this.error());

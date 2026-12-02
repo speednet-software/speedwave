@@ -1,10 +1,8 @@
-//! Host-side clipboard watcher for CLI paste (ADR-065).
-
 use anyhow::{Context, Result};
 use arboard::Clipboard;
 use image::{ColorType, ImageEncoder};
-use speedwave_runtime::pastes::open_pastes_dir;
-use speedwave_runtime::pinned_dir::PinnedDir;
+use speedwave_runtime::api::pastes::open_pastes_dir;
+use speedwave_runtime::api::pinned_dir::PinnedDir;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::BufWriter;
@@ -20,14 +18,12 @@ const CLIP_FILE: &str = "clip.png";
 
 const CLIP_TMP_FILE: &str = "clip.png.tmp";
 
-/// Owned watcher handle — drop or call `stop()` to terminate.
 pub struct PasteWatcher {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl PasteWatcher {
-    /// Spawns the watcher thread; returns immediately.
     pub fn spawn(project_dir: PathBuf) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
@@ -135,8 +131,8 @@ fn write_png(dir: &PinnedDir, img: &arboard::ImageData<'_>) -> Result<()> {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
-    use speedwave_runtime::consts::DATA_DIR;
-    use speedwave_runtime::pastes::PASTES_DIR;
+    use speedwave_runtime::api::consts::DATA_DIR;
+    use speedwave_runtime::api::pastes::PASTES_DIR;
 
     fn red_pixels() -> arboard::ImageData<'static> {
         arboard::ImageData {

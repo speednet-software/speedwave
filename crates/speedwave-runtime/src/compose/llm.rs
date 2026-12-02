@@ -308,7 +308,7 @@ pub fn strip_trailing_v1(url: &str) -> String {
     }
 }
 
-/// Rewrites a loopback host (SSOT: [`crate::url_validation::is_loopback_host`])
+/// Rewrites a loopback host (SSOT: `crate::url_validation::is_loopback_host`)
 /// to `HOST_GATEWAY_ALIAS`; non-loopback hosts and bad input pass through.
 pub fn canonicalize_local_base_url(url: &str) -> String {
     let Ok(mut parsed) = url::Url::parse(url) else {

@@ -1,5 +1,11 @@
 import { Injectable, inject } from '@angular/core';
 import { TauriService } from './tauri.service';
+import {
+  appendPasteUpload,
+  beginPasteUpload,
+  discardPaste,
+  finishPasteUpload,
+} from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import type { SavedPaste, StagedAttachment } from '../models/chat';
 
@@ -88,7 +94,7 @@ export class FileAttachmentService {
    */
   async stage(file: File, project: string, signal: AbortSignal): Promise<StagedAttachment<'file'>> {
     throwIfAborted(signal);
-    const uploadId = await this.tauri.invoke<number>('begin_paste_upload', {
+    const uploadId = await beginPasteUpload<number>(this.tauri, {
       project,
       filename: file.name,
       sizeBytes: file.size,
@@ -103,10 +109,10 @@ export class FileAttachmentService {
           Math.min(file.size, offset + UPLOAD_CHUNK_BYTES)
         );
         throwIfAborted(signal);
-        await this.tauri.invoke('append_paste_upload', chunk, { headers });
+        await appendPasteUpload(this.tauri, chunk, { headers });
       }
       throwIfAborted(signal);
-      const saved = await this.tauri.invoke<SavedPaste>('finish_paste_upload', { uploadId });
+      const saved = await finishPasteUpload<SavedPaste>(this.tauri, { uploadId });
       return {
         attachment: {
           kind: 'file',
@@ -134,7 +140,7 @@ export class FileAttachmentService {
    * @param pasteId - Id from `begin_paste_upload`, `finish_paste_upload` or `save_pasted_image`.
    */
   discard(pasteId: number): void {
-    this.tauri.invoke('discard_paste', { pasteId }).catch(() => {
+    discardPaste(this.tauri, { pasteId }).catch(() => {
       this.logger.warn(`could not discard pasted file ${pasteId}`);
     });
   }

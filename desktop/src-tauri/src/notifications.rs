@@ -1,10 +1,8 @@
-//! Native OS notifications for chat-session events (SPEED-522, ADR-100).
-
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
-use speedwave_runtime::config::{self, NotificationPrefs};
+use speedwave_runtime::api::config::{self, NotificationPrefs};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(target_os = "macos")]
@@ -16,7 +14,6 @@ mod win;
 #[cfg(windows)]
 use win as platform;
 
-/// Event the frontend receives when the user clicks a notification.
 pub(crate) const ACTIVATED_EVENT: &str = "notification_activated";
 
 const SESSION_EVENT: &str = "chat_session_event";
@@ -31,46 +28,32 @@ const HRESULT_ERROR_NOT_FOUND: i32 = 0x8007_0490_u32.cast_signed();
 
 static ACTIVATION_APP: OnceLock<AppHandle> = OnceLock::new();
 
-/// A chat-session event that can raise a notification; mirrored by `models/notifications.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SessionEvent {
-    /// The session finished its turn and nothing queued follows it.
     TurnFinished,
-    /// The session asks the user a question (`AskUserQuestion`).
     AwaitingInput,
-    /// The turn or the session ended with an error.
     SessionError,
 }
 
-/// Whether this app may show notifications; mirrored by `models/notifications.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationPermission {
-    /// Notifications are allowed.
     Granted,
-    /// Never asked; the first notification shows the system prompt (macOS).
     #[cfg(any(target_os = "macos", test))]
     Undetermined,
-    /// The user or a policy turned notifications off for this app.
     Denied,
-    /// Allowed, but Windows holds notifications back (full screen, presentation, first hour after sign-in).
     #[cfg(any(windows, test))]
     Suppressed,
-    /// Not available in this build (a development binary outside an installed app).
     Unavailable,
 }
 
-/// Switches and permission state shown in Settings; mirrored by `models/notifications.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct NotificationSettings {
-    /// Resolved switches from the user config.
     pub prefs: NotificationPrefs,
-    /// What the OS currently allows.
     pub permission: NotificationPermission,
 }
 
-/// The tab a notification belongs to; payload of [`ACTIVATED_EVENT`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct NotificationTarget {
     pub(crate) project: String,
@@ -107,7 +90,6 @@ impl TrackedNotifications {
     }
 }
 
-/// Registers the click handler; call once from the app's `setup`.
 pub(crate) fn install(app: &AppHandle) {
     if ACTIVATION_APP.set(app.clone()).is_ok() {
         #[cfg(target_os = "macos")]
@@ -147,7 +129,6 @@ pub(crate) fn notify_reconnect_required(app: &AppHandle, project: &str, service:
     tauri::async_runtime::spawn_blocking(move || deliver_reconnect(&app, &project, &service));
 }
 
-/// Reads the switches and the permission state for Settings; never prompts.
 #[tauri::command]
 pub async fn get_notification_settings(app: AppHandle) -> Result<NotificationSettings, String> {
     let app_id = app.config().identifier.clone();
@@ -164,7 +145,6 @@ pub async fn get_notification_settings(app: AppHandle) -> Result<NotificationSet
     .map_err(|e| e.to_string())?
 }
 
-/// Stores every notification switch.
 #[tauri::command]
 pub async fn set_notification_prefs(prefs: NotificationPrefs) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -179,7 +159,6 @@ pub async fn set_notification_prefs(prefs: NotificationPrefs) -> Result<(), Stri
     .map_err(|e| e.to_string())
 }
 
-/// Shows the system prompt when the permission is undetermined, then reports the state.
 #[tauri::command]
 pub async fn request_notification_permission(
     app: AppHandle,
@@ -190,7 +169,6 @@ pub async fn request_notification_permission(
         .map_err(|e| e.to_string())
 }
 
-/// Opens the system pane where the user can allow Speedwave's notifications.
 #[tauri::command]
 pub fn open_notification_settings(app: AppHandle) -> Result<(), String> {
     platform::open_system_settings(&app.config().identifier)
@@ -349,7 +327,7 @@ fn content(event: SessionEvent, project: &str) -> (String, String) {
 }
 
 fn reconnect_content(project: &str, service: &str) -> (String, String) {
-    let name = speedwave_runtime::oauth_refresh::service_display_name(service);
+    let name = speedwave_runtime::api::oauth_refresh::service_display_name(service);
     (
         project.to_string(),
         format!("{name} sign-in expired. Reconnect it in Settings, Integrations, {name}."),

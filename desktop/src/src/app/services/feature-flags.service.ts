@@ -1,5 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
+import { getFeatureFlags, setFeatureFlag } from './tauri-commands.generated';
 import {
   ALL_OFF,
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -37,7 +38,7 @@ export class FeatureFlagsService {
    * @returns Resolves when the backend has saved the flag; rejects with its error.
    */
   async set(flag: FeatureFlag, enabled: boolean): Promise<void> {
-    await this.tauri.invoke('set_feature_flag', { flag, enabled });
+    await setFeatureFlag(this.tauri, { flag, enabled });
     this.state.update((flags) => ({ ...flags, [flag]: enabled }));
   }
 
@@ -52,7 +53,7 @@ export class FeatureFlagsService {
 
   private async refresh(): Promise<void> {
     try {
-      const flags = await this.tauri.invoke<Partial<FeatureFlags> | undefined>('get_feature_flags');
+      const flags = await getFeatureFlags<Partial<FeatureFlags> | undefined>(this.tauri);
       this.state.update((current) => ({ ...current, ...flags }));
     } catch {}
   }

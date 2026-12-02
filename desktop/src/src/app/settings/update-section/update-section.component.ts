@@ -9,6 +9,12 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TauriService } from '../../services/tauri.service';
+import {
+  checkForUpdate,
+  getUpdateSettings,
+  installUpdateAndReconcile,
+  setUpdateSettings,
+} from '../../services/tauri-commands.generated';
 import { UpdateProgressService } from '../../services/update-progress.service';
 import { UpdateProgressBarComponent } from '../../shared/update-progress-bar.component';
 import {
@@ -191,7 +197,7 @@ export class UpdateSectionComponent implements OnInit {
 
   private async loadUpdateSettings(): Promise<void> {
     try {
-      const settings = await this.tauri.invoke<UpdateSettings>('get_update_settings');
+      const settings = await getUpdateSettings<UpdateSettings>(this.tauri);
       this.updateChannel = settings.channel;
       const needsRewrite =
         !settings.auto_check ||
@@ -212,7 +218,7 @@ export class UpdateSectionComponent implements OnInit {
       if (this.updateChannel !== undefined) {
         settings.channel = this.updateChannel;
       }
-      await this.tauri.invoke('set_update_settings', { settings });
+      await setUpdateSettings(this.tauri, { settings });
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
       this.errorOccurred.emit(this.error);
@@ -240,7 +246,7 @@ export class UpdateSectionComponent implements OnInit {
     this.updateInstallNotice = '';
     this.cdr.markForCheck();
     try {
-      const outcome = await this.tauri.invoke<UpdateCheckOutcome>('check_for_update');
+      const outcome = await checkForUpdate<UpdateCheckOutcome>(this.tauri);
       switch (outcome.kind) {
         case 'update_available':
           this.updateResult = 'available';
@@ -271,7 +277,7 @@ export class UpdateSectionComponent implements OnInit {
     this.cdr.markForCheck();
     const triedVersion = this.updateAvailableVersion;
     try {
-      await this.tauri.invoke('install_update_and_reconcile', {
+      await installUpdateAndReconcile(this.tauri, {
         expectedVersion: triedVersion,
       });
     } catch (e: unknown) {

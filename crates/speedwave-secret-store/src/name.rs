@@ -17,7 +17,7 @@ pub struct SecretName {
 impl SecretName {
     /// Builds a name for any integration secret after validating all three parts.
     pub fn integration(project: &str, service: &str, field: &str) -> anyhow::Result<Self> {
-        speedwave_fs::names::validate_project_name(project)?;
+        speedwave_fs::validate_project_name(project)?;
         if !is_valid_part(service, MAX_SERVICE_LEN, SERVICE_EXTRA) {
             anyhow::bail!("invalid secret service name");
         }
@@ -38,7 +38,7 @@ impl SecretName {
 
     /// The API key of one LLM provider; the provider id must be a valid plugin slug.
     pub fn llm_provider_key(project: &str, provider_id: &str) -> anyhow::Result<Self> {
-        if !speedwave_fs::names::is_valid_slug(provider_id) {
+        if !speedwave_fs::is_valid_slug(provider_id) {
             anyhow::bail!("invalid LLM provider id");
         }
         Self::integration(project, "llm", &format!("{provider_id}_api_key"))

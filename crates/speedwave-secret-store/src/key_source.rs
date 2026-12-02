@@ -9,22 +9,17 @@ use super::error::{io_failure, operation_failure, SecretStoreError};
 
 const KEY_LEN: usize = 32;
 
-/// Where the install key lives.
 pub(super) trait KeySource: Send + Sync {
-    /// Returns the key, or `None` when none was created yet; a malformed key is an error.
     fn load(&self) -> Result<Option<Key>, SecretStoreError>;
 
-    /// Creates a fresh key; when another creator wins the race, returns the winner's key.
     fn create(&self) -> Result<Key, SecretStoreError>;
 }
 
-/// Key stored as 64 hex characters in an owner-only file.
 pub(super) struct FileKeySource {
     path: PathBuf,
 }
 
 impl FileKeySource {
-    /// Key source backed by the file at `path`.
     pub(super) fn new(path: PathBuf) -> Self {
         Self { path }
     }
@@ -40,7 +35,7 @@ impl KeySource for FileKeySource {
         let text = std::str::from_utf8(&content).map_err(|_| SecretStoreError::KeyUnreadable)?;
         let key = Key::from_hex(text).map_err(|_| SecretStoreError::KeyUnreadable)?;
         if let Some(parent) = self.path.parent() {
-            speedwave_fs::perms::sweep_stale_atomic_write_temp_files(parent);
+            speedwave_fs::sweep_stale_atomic_write_temp_files(parent);
         }
         Ok(Some(key))
     }
@@ -55,14 +50,14 @@ impl KeySource for FileKeySource {
             .try_fill_bytes(&mut *bytes)
             .map_err(|_| operation_failure("read OS entropy"))?;
 
-        let temp = speedwave_fs::perms::atomic_write_temp_path(&self.path);
+        let temp = speedwave_fs::atomic_write_temp_path(&self.path);
         let published =
             write_temp_key(&temp, &bytes).map(|()| std::fs::hard_link(&temp, &self.path));
         let _ = std::fs::remove_file(&temp);
         match published? {
             Ok(()) => {
                 if let Some(parent) = parent {
-                    speedwave_fs::perms::fsync_parent_dir(parent);
+                    speedwave_fs::fsync_parent_dir(parent);
                 }
                 Ok(Key::from_bytes(*bytes))
             }
@@ -97,14 +92,13 @@ fn write_temp_key(temp: &Path, bytes: &[u8; KEY_LEN]) -> Result<(), SecretStoreE
     let mut file = options
         .open(temp)
         .map_err(|e| io_failure("create key file", &e))?;
-    speedwave_fs::perms::set_owner_only(temp)
-        .map_err(|_| operation_failure("restrict key file"))?;
+    speedwave_fs::set_owner_only(temp).map_err(|_| operation_failure("restrict key file"))?;
     let hex = Zeroizing::new(speedwave_crypto::hex_encode(bytes));
     file.write_all(hex.as_bytes())
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all())
         .map_err(|e| io_failure("write key file", &e))?;
-    speedwave_fs::perms::fsync_file_durable(&file).map_err(|e| io_failure("sync key file", &e))
+    speedwave_fs::fsync_file_durable(&file).map_err(|e| io_failure("sync key file", &e))
 }
 
 #[cfg(test)]

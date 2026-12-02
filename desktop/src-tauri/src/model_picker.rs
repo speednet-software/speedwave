@@ -2,9 +2,9 @@ use crate::chat_registry::SharedChatSessions;
 use crate::control_channel::{ModelRow, SessionInfo, SessionInfoState};
 use crate::types::check_project;
 use serde::Serialize;
-use speedwave_runtime::claude_settings;
-use speedwave_runtime::config::{self, LlmProviderKind};
-use speedwave_runtime::defaults::{
+use speedwave_runtime::api::claude_settings;
+use speedwave_runtime::api::config::{self, LlmProviderKind};
+use speedwave_runtime::api::defaults::{
     anthropic_wire_model_id, canonical_anthropic_model_id, resolve_model_alias, AnthropicModelInfo,
     AnthropicPlan, OneMillionContext, ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS,
     ONE_MILLION_SUFFIX,
@@ -340,7 +340,8 @@ pub(crate) fn list_model_picker(
 )]
 mod tests {
     use super::*;
-    use crate::control_channel::{parse_session_info, AccountInfo, FIXTURE};
+    use crate::control_channel::test_support::FIXTURE;
+    use crate::control_channel::{parse_session_info, AccountInfo};
 
     fn fixture_info(run: &str) -> SessionInfo {
         let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture");
@@ -1037,8 +1038,8 @@ mod tests {
     #[test]
     fn normalize_pin_for_session_rewrites_a_plan_dependent_pin_to_the_reported_variant() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir =
-            speedwave_runtime::claude_home::claude_home_dir(tmp.path(), "proj").join(".claude");
+        let dir = speedwave_runtime::api::claude_home::claude_home_dir(tmp.path(), "proj")
+            .join(".claude");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("settings.json"), r#"{"model":"claude-opus-4-6"}"#).unwrap();
 
@@ -1071,8 +1072,8 @@ mod tests {
     #[test]
     fn normalize_pin_for_session_leaves_a_native_models_pin_whatever_claude_code_reports() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir =
-            speedwave_runtime::claude_home::claude_home_dir(tmp.path(), "proj").join(".claude");
+        let dir = speedwave_runtime::api::claude_home::claude_home_dir(tmp.path(), "proj")
+            .join(".claude");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("settings.json"), r#"{"model":"claude-opus-5-5"}"#).unwrap();
 
@@ -1094,8 +1095,8 @@ mod tests {
     #[test]
     fn normalize_pin_for_session_leaves_a_native_models_legacy_1m_pin_untouched() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir =
-            speedwave_runtime::claude_home::claude_home_dir(tmp.path(), "proj").join(".claude");
+        let dir = speedwave_runtime::api::claude_home::claude_home_dir(tmp.path(), "proj")
+            .join(".claude");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("settings.json"),

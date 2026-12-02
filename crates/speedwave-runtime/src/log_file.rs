@@ -1,6 +1,3 @@
-//! Shared log-file utilities — chmod-600 append handles, timestamped lines,
-//! size-bounded rotation. Used by Desktop's claude-session log and the mcp-os drain.
-
 use std::path::Path;
 
 /// Open a log file for appending with chmod 600 on Unix. `None` on error
@@ -65,7 +62,6 @@ pub fn truncate_if_oversized(path: &Path, max_bytes: u64) {
 mod tests {
     use super::*;
 
-    /// Split a written log line into `(timestamp, rest)` at the first space.
     fn split_line(content: &str) -> (&str, &str) {
         let first = content.lines().next().expect("at least one line");
         let space = first
@@ -184,7 +180,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("audit.log");
         std::fs::write(&p, "x").unwrap();
-        speedwave_fs::perms::make_unreadable_for_test(&p);
+        speedwave_fs::make_unreadable_for_test(&p);
         let mut f = open_log_file(&p);
         assert!(
             f.is_none(),

@@ -1,6 +1,3 @@
-//! Per-project PII tokenization key: a persistent 32-byte AES-SIV key generated once on
-//! first use, stored hex-encoded in the secret store (`SecretName::pii_key`).
-
 use std::path::{Path, PathBuf};
 
 use rand::TryRng;
@@ -66,8 +63,6 @@ pub fn read_project_key_in(data_dir: &Path, project: &str) -> anyhow::Result<[u8
     })
 }
 
-/// Decodes exactly 32 bytes from a lowercase-or-uppercase hex string; never
-/// echoes the input in an error (only its length).
 fn decode_hex_key(hex: &str) -> Result<[u8; 32], String> {
     if hex.len() != 64 {
         return Err(format!("expected 64 hex characters, found {}", hex.len()));
@@ -134,7 +129,7 @@ mod tests {
         ensure_project_key_in(tmp.path(), "proj").unwrap();
         let stored = store_entry(tmp.path(), "proj");
         let legacy = legacy_key_file(tmp.path(), "proj");
-        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, "f".repeat(64)).unwrap();
 
         ensure_project_key_in(tmp.path(), "proj").unwrap();
@@ -146,7 +141,7 @@ mod tests {
     fn ensure_refuses_to_mint_a_key_while_a_legacy_plaintext_key_awaits_migration() {
         let tmp = tempfile::tempdir().unwrap();
         let legacy = legacy_key_file(tmp.path(), "proj");
-        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         let legacy_content = "ab".repeat(32);
         std::fs::write(&legacy, &legacy_content).unwrap();
 
@@ -279,7 +274,7 @@ mod tests {
         let path = tmp.path().join("secrets/proj/pii.key.enc");
         std::fs::write(&path, "garbage\n").unwrap();
         let legacy = legacy_key_file(tmp.path(), "proj");
-        speedwave_fs::perms::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
+        speedwave_fs::ensure_owner_only_dir(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, "ab".repeat(32)).unwrap();
 
         let err = ensure_project_key_in(tmp.path(), "proj")

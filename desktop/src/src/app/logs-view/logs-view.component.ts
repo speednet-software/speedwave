@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
+import { exportDiagnostics, getAllLogs } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import { HEALTH_REFRESH_INTERVAL_MS, SystemHealthService } from '../services/system-health.service';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
@@ -789,7 +790,7 @@ export class LogsViewComponent implements OnInit, OnDestroy {
     if (!silent) this.loading.set(true);
     this.refreshInFlight = true;
     try {
-      const raw = await this.tauri.invoke<string>('get_all_logs', {
+      const raw = await getAllLogs<string>(this.tauri, {
         project,
         tail: LOGS_TAIL_LINES,
       });
@@ -832,7 +833,7 @@ export class LogsViewComponent implements OnInit, OnDestroy {
     this.diagnosticsPath.set('');
     this.diagnosticsCopied.set(false);
     try {
-      const path = await this.tauri.invoke<string>('export_diagnostics', {
+      const path = await exportDiagnostics<string>(this.tauri, {
         project,
         window: this.exportWindow(),
       });

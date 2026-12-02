@@ -1,5 +1,3 @@
-//! Resolution of bundled engine binaries (limactl, nerdctl, node) on the host.
-
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -7,20 +5,14 @@ use crate::consts;
 
 use crate::consts::BUNDLE_RESOURCES_ENV;
 
-/// Platform-specific PATH environment variable separator.
-/// Windows uses `;`, all other platforms use `:`.
 #[cfg(windows)]
 const PATH_SEP: char = ';';
 #[cfg(not(windows))]
 const PATH_SEP: char = ':';
 
-/// Windows OS commands that are never bundled; the fallback-to-PATH debug log
-/// is suppressed for them.
 #[cfg(windows)]
 const ALWAYS_SYSTEM_COMMANDS: &[&str] = &["wsl.exe", "powershell.exe", "cmd.exe"];
 
-/// `true` if `cmd` is a never-bundled Windows OS command (case-insensitive). Matches on the file
-/// name, so an absolute path like `C:\Windows\System32\wsl.exe` from `reset_vm` is recognised too.
 #[cfg(windows)]
 fn is_always_system_command(cmd: &str) -> bool {
     let name = std::path::Path::new(cmd)
@@ -32,9 +24,7 @@ fn is_always_system_command(cmd: &str) -> bool {
         .any(|c| c.eq_ignore_ascii_case(name))
 }
 
-/// Resolves a binary via bundled resources or system PATH: if `SPEEDWAVE_RESOURCES_DIR` is set,
-/// tries Lima bundle, nerdctl-full, nodejs, `Resources/`; else falls back to bare-name PATH lookup.
-pub fn resolve_binary(cmd: &str) -> String {
+pub(crate) fn resolve_binary(cmd: &str) -> String {
     if let Ok(resources_dir) = std::env::var(BUNDLE_RESOURCES_ENV) {
         let resources = PathBuf::from(&resources_dir);
 
@@ -84,8 +74,6 @@ pub fn resolve_binary(cmd: &str) -> String {
     cmd.to_string()
 }
 
-/// Windows process creation flag preventing a visible console window on child
-/// processes. `Command::creation_flags()` is a setter, not OR — apply once.
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -165,9 +153,6 @@ pub fn interactive_command(program: &str) -> Command {
     command
 }
 
-/// Absolute path to the Windows `System32` directory (SSOT) — `%SystemRoot%\System32`,
-/// falling back to `C:\Windows\System32` when `SystemRoot` is unset. Windows-only: on Unix
-/// `C:\Windows` is a relative component and the result would resolve against the CWD.
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_dir() -> PathBuf {
     PathBuf::from(
@@ -196,8 +181,6 @@ pub fn system_powershell_path() -> PathBuf {
     }
 }
 
-/// Raw absolute-path PowerShell `Command`. Private: every spawn goes through
-/// the deadline-bounded `run_powershell` / `run_powershell_capture`.
 fn powershell_command_raw() -> Command {
     system_command(&system_powershell_path().to_string_lossy())
 }
@@ -213,9 +196,8 @@ pub fn run_powershell(
     run_with_timeout(&mut cmd, deadline)
 }
 
-/// Runs PowerShell under a kill deadline, capturing stdout + stderr. Use for
-/// probes that read output (SHA256, timezone, WMI model).
-pub fn run_powershell_capture(
+#[cfg(target_os = "windows")]
+pub(crate) fn run_powershell_capture(
     args: &[&str],
     deadline: std::time::Duration,
 ) -> anyhow::Result<std::process::Output> {
@@ -224,8 +206,6 @@ pub fn run_powershell_capture(
     run_with_timeout_capture(&mut cmd, deadline)
 }
 
-/// Forces UTF-8 output from `wsl.exe` (default is UTF-16LE / localized);
-/// classifiers and logs downstream assume UTF-8. No-op for other programs.
 fn apply_wsl_utf8(command: &mut Command, program: &str) {
     let name = program
         .rsplit(['/', '\\'])
@@ -237,8 +217,6 @@ fn apply_wsl_utf8(command: &mut Command, program: &str) {
     }
 }
 
-/// Poll interval shared by `run_with_timeout` and `run_with_timeout_capture` — how often
-/// each loop checks `child.try_wait()` against the deadline.
 const TIMEOUT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub(crate) fn read_on_thread(
@@ -318,9 +296,7 @@ pub fn run_wsl_bounded(
     wait_with_output_timeout(child, timeout)
 }
 
-/// Waits at most `timeout` for a spawned `child` (piped stdout/stderr), killing it on expiry, then
-/// [`exited_child_output`] for each stream. For callers that must feed stdin before waiting.
-pub fn wait_with_output_timeout(
+fn wait_with_output_timeout(
     child: std::process::Child,
     timeout: std::time::Duration,
 ) -> anyhow::Result<std::process::Output> {
@@ -377,9 +353,7 @@ pub fn run_with_timeout_capture(
     wait_for_piped_child(child, timeout, &format!("command '{program}'"))
 }
 
-/// Returns the isolated LIMA_HOME directory `~/.speedwave/lima` (avoids
-/// collision with a user-installed Lima at `~/.lima`).
-pub fn lima_home() -> Option<PathBuf> {
+pub(crate) fn lima_home() -> Option<PathBuf> {
     Some(consts::data_dir().join(consts::LIMA_SUBDIR))
 }
 
@@ -394,10 +368,8 @@ pub(crate) mod tests {
     use std::env;
     use std::sync::Mutex;
 
-    /// Serialises env-var mutations across parallel test threads.
     pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    /// True when the built Command carries `WSL_UTF8=1`.
     fn has_wsl_utf8(cmd: &std::process::Command) -> bool {
         cmd.get_envs()
             .any(|(k, v)| k == "WSL_UTF8" && v.is_some_and(|v| v == "1"))

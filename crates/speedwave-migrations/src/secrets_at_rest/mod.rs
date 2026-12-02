@@ -1,11 +1,3 @@
-//! Moves every plaintext secret of the data directory into the encrypted secret store: token files
-//! of built-in and plugin integrations, LLM provider and local LLM keys, the Anthropic API key, the
-//! PII key, and the refresh token and client secret inside the OAuth state and seed files. Also
-//! removes generated compose files and snapshots that carry plaintext secrets. A plaintext copy is
-//! deleted only after the encrypted copy was written and read back, or when an encrypted file
-//! already exists for it. Jira: SPEED-1016.
-//! Added in: v0.23.0
-
 mod generated;
 mod oauth;
 mod project_files;
@@ -21,7 +13,7 @@ mod tests;
 
 use std::path::Path;
 
-use speedwave_runtime::plugin::{self, PluginManifest};
+use speedwave_runtime::api::plugin::{self, PluginManifest};
 use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
 use crate::Migration;

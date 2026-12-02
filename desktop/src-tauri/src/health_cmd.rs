@@ -1,6 +1,6 @@
 use crate::health::{self, HealthMonitor};
 use crate::types::check_project;
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 
 #[tauri::command]
 pub(crate) async fn get_health(project: String) -> Result<health::HealthReport, String> {

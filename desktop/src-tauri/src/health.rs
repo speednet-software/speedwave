@@ -3,7 +3,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use log::info;
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::runtime;
+use speedwave_runtime::api::runtime;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct IdeScanState {
@@ -31,13 +31,6 @@ fn compute_ide_state_diff(prev: &IdeScanState, current: &IdeScanState) -> Vec<St
         out.push(format!("IDE anomaly resolved: {resolved_anomalies:?}"));
     }
     out
-}
-
-#[cfg(test)]
-pub(super) fn reset_ide_state_for_tests() {
-    *LAST_IDE_STATE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = IdeScanState::default();
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -71,8 +64,6 @@ pub struct IdeBridgeHealth {
     pub port: Option<u16>,
     pub ws_url: Option<String>,
     pub detected_ides: Vec<DetectedIde>,
-    /// SSOT for "is an IDE actively connected"; `None` when no IDE is selected, it's no longer
-    /// detected, or config load failed. Prefer `selected_ide.{port, ws_url}` over top-level.
     pub selected_ide: Option<DetectedIde>,
 }
 
@@ -97,10 +88,8 @@ impl HealthReport {
     }
 }
 
-/// Timeout for IDE TCP port probe during polling cycles.
 pub(crate) const IDE_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Check if an IDE lock file represents a live IDE by verifying PID liveness and TCP port reachability.
 pub(crate) fn is_ide_lock_alive(lock_path: &std::path::Path) -> bool {
     let contents = match std::fs::read_to_string(lock_path) {
         Ok(c) => c,
@@ -131,25 +120,15 @@ pub(crate) fn is_ide_lock_alive(lock_path: &std::path::Path) -> bool {
     is_lock_entry_alive(pid, port)
 }
 
-/// Core liveness check: PID alive + TCP port reachable. No file I/O.
 fn is_lock_entry_alive(pid: u32, port: u16) -> bool {
-    speedwave_runtime::host_mcp_process::is_pid_alive(pid) && {
+    speedwave_runtime::api::host_mcp_process::is_pid_alive(pid) && {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         std::net::TcpStream::connect_timeout(&addr, IDE_POLL_TIMEOUT).is_ok()
     }
 }
 
-/// Check if the mcp-os process is alive AND listening on its port. Thin re-export of
-/// `speedwave_runtime::mcp_os_process::is_mcp_os_alive` (SSOT).
 pub(crate) fn is_mcp_os_alive() -> bool {
-    speedwave_runtime::mcp_os_process::is_mcp_os_alive()
-}
-
-/// Testable inner implementation; takes `data_dir` so tests can point
-/// at a temporary directory. Thin wrapper over the runtime SSOT.
-#[cfg(test)]
-pub(crate) fn check_mcp_os_alive_in(data_dir: &std::path::Path) -> bool {
-    speedwave_runtime::mcp_os_process::is_mcp_os_alive_in(data_dir)
+    speedwave_runtime::api::mcp_os_process::is_mcp_os_alive()
 }
 
 pub struct HealthMonitor;
@@ -162,8 +141,6 @@ impl HealthMonitor {
     }
 }
 
-/// Parses compose ps JSON entries into `ContainerHealth` structs; handles field name differences
-/// across nerdctl versions: `Name`/`name`, `State`/`Status`/`state`/`status`.
 fn parse_container_entries(entries: &[serde_json::Value], project: &str) -> Vec<ContainerHealth> {
     entries
         .iter()
@@ -173,8 +150,9 @@ fn parse_container_entries(entries: &[serde_json::Value], project: &str) -> Vec<
                 .or_else(|| entry.get("name"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
-            let name = speedwave_runtime::consts::strip_compose_container_prefix(raw_name, project)
-                .to_string();
+            let name =
+                speedwave_runtime::api::consts::strip_compose_container_prefix(raw_name, project)
+                    .to_string();
 
             let status = entry
                 .get("Status")
@@ -229,7 +207,7 @@ impl HealthMonitor {
 
     pub fn check_ide_bridge() -> IdeBridgeHealth {
         let detected_ides = list_available_ides();
-        let selected = match speedwave_runtime::config::load_user_config() {
+        let selected = match speedwave_runtime::api::config::load_user_config() {
             Ok(cfg) => cfg.selected_ide,
             Err(e) => {
                 log::warn!("ide_bridge health: load_user_config failed: {e}");
@@ -240,11 +218,9 @@ impl HealthMonitor {
     }
 }
 
-/// Pairs the detected-IDE list with the selected IDE, assembling the `IdeBridgeHealth` payload;
-/// `selected_ide` is `Some` only when the selected entry is also currently detected.
 pub(crate) fn build_ide_bridge_health(
     detected_ides: Vec<DetectedIde>,
-    selected: Option<&speedwave_runtime::config::SelectedIde>,
+    selected: Option<&speedwave_runtime::api::config::SelectedIde>,
 ) -> IdeBridgeHealth {
     let running = !detected_ides.is_empty();
     let first_with_port = detected_ides.iter().find(|i| i.port.is_some());
@@ -265,15 +241,11 @@ pub(crate) fn build_ide_bridge_health(
     }
 }
 
-/// Scans ~/.claude/ide/*.lock, filters live processes, skips our own PID.
-/// Returns all external IDEs visible to Speedwave.
 pub fn list_available_ides() -> Vec<DetectedIde> {
     let lock_dir = dirs::home_dir().map(|h| h.join(".claude").join("ide"));
     lock_dir.map(|d| list_ides_in_dir(&d)).unwrap_or_default()
 }
 
-/// True if `~/.claude/ide/<port>.lock` exists and points at a live (PID + TCP) IDE instance.
-/// Probes the single lock file for `port` rather than scanning the whole directory.
 pub fn is_ide_port_alive(port: u16) -> bool {
     let Some(home) = dirs::home_dir() else {
         return false;
@@ -285,8 +257,6 @@ pub fn is_ide_port_alive(port: u16) -> bool {
     is_ide_lock_alive(&lock_path)
 }
 
-/// Scans `lock_dir/*.lock` for IDE lock files with live PIDs and listening ports. Deduplicates
-/// by `(pid, ide_name)` keeping the most recent mtime, so multiple windows collapse to one.
 fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
     let Ok(entries) = std::fs::read_dir(lock_dir) else {
         return Vec::new();
@@ -440,11 +410,22 @@ impl HealthMonitor {
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
     use super::{
-        compute_ide_state_diff, parse_container_entries, reset_ide_state_for_tests,
-        ContainerHealth, DetectedIde, HealthMonitor, HealthReport, IdeBridgeHealth, IdeScanState,
-        McpOsHealth, VmHealth,
+        compute_ide_state_diff, parse_container_entries, ContainerHealth, DetectedIde,
+        HealthMonitor, HealthReport, IdeBridgeHealth, IdeScanState, McpOsHealth, VmHealth,
+        LAST_IDE_STATE,
     };
     use std::collections::BTreeSet;
+    use std::sync::PoisonError;
+
+    fn reset_ide_state_for_tests() {
+        *LAST_IDE_STATE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = IdeScanState::default();
+    }
+
+    fn check_mcp_os_alive_in(data_dir: &std::path::Path) -> bool {
+        speedwave_runtime::api::mcp_os_process::is_mcp_os_alive_in(data_dir)
+    }
 
     fn released_loopback_port() -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -453,8 +434,6 @@ mod tests {
         port
     }
 
-    /// Returns a PID that is alive and different from `std::process::id()`.
-    /// Unix: parent PID. Windows: spawns a long-running ping.
     #[cfg_attr(
         windows,
         expect(
@@ -469,7 +448,7 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            let child = speedwave_runtime::binary::system_command("ping")
+            let child = speedwave_runtime::api::binary::system_command("ping")
                 .args(["-n", "60", "127.0.0.1"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -676,7 +655,7 @@ mod tests {
 
     #[test]
     fn parse_strips_runtime_project_prefix() {
-        let prefix = speedwave_runtime::consts::compose_prefix();
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
         let json = format!(
             r#"[{{"Name":"{prefix}_my_proj_mcp_hub","State":"running"}},
                 {{"Name":"{prefix}_my_proj_mcp_office","State":"running"}}]"#
@@ -1214,10 +1193,10 @@ mod tests {
     }
 
     fn write_mcp_os_lock(data_dir: &std::path::Path, pid: u32, port: u16) {
-        use speedwave_runtime::host_mcp_process::lock::{LockFile, LockService};
+        use speedwave_runtime::api::host_mcp_process::lock::{LockFile, LockService};
         let lock = LockFile::new(LockService::McpOs, pid, port, "test-token".into());
-        let lock_path = data_dir.join(speedwave_runtime::consts::MCP_OS_LOCK_FILE);
-        speedwave_runtime::host_mcp_process::lock::write(&lock_path, &lock).unwrap();
+        let lock_path = data_dir.join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
+        speedwave_runtime::api::host_mcp_process::lock::write(&lock_path, &lock).unwrap();
     }
 
     #[test]
@@ -1228,7 +1207,7 @@ mod tests {
         write_mcp_os_lock(data_dir, std::process::id(), released_loopback_port());
 
         assert!(
-            !super::check_mcp_os_alive_in(data_dir),
+            !check_mcp_os_alive_in(data_dir),
             "PID alive + port not listening should return false"
         );
     }
@@ -1245,7 +1224,7 @@ mod tests {
         write_mcp_os_lock(data_dir, std::process::id(), port);
 
         assert!(
-            super::check_mcp_os_alive_in(data_dir),
+            check_mcp_os_alive_in(data_dir),
             "PID alive + port listening should return true"
         );
         drop(listener);
@@ -1259,7 +1238,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         write_mcp_os_lock(data_dir, 999_999_999, port);
         assert!(
-            !super::check_mcp_os_alive_in(data_dir),
+            !check_mcp_os_alive_in(data_dir),
             "dead PID in lock.json must report not-alive"
         );
         drop(listener);
@@ -1270,7 +1249,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
         assert!(
-            !super::check_mcp_os_alive_in(data_dir),
+            !check_mcp_os_alive_in(data_dir),
             "missing lock.json should return false"
         );
     }
@@ -1283,8 +1262,8 @@ mod tests {
         }
     }
 
-    fn selected(name: &str, port: u16) -> speedwave_runtime::config::SelectedIde {
-        speedwave_runtime::config::SelectedIde {
+    fn selected(name: &str, port: u16) -> speedwave_runtime::api::config::SelectedIde {
+        speedwave_runtime::api::config::SelectedIde {
             ide_name: name.to_string(),
             port,
         }

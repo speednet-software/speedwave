@@ -1,6 +1,3 @@
-//! macOS audio capture: spawns bundled `audio-capture-cli` (CoreAudio process taps, macOS 14.4+)
-//! and parses its framed stdout protocol (frozen — matches AudioCaptureCLI.swift, ADR-056/049).
-
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -17,15 +14,12 @@ use super::mix::{
     STALL_GIVE_UP,
 };
 
-/// Name of the bundled CLI (resolved via `binary::command`).
 const CLI_NAME: &str = "audio-capture-cli";
 
-/// macOS capture backend. Stateless — each `start()` spawns a fresh CLI child.
-pub struct MacOsAudioCapture;
+pub(crate) struct MacOsAudioCapture;
 
 impl MacOsAudioCapture {
-    /// Constructs the backend. Cheap; does not touch CoreAudio.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 }
@@ -36,8 +30,6 @@ impl Default for MacOsAudioCapture {
     }
 }
 
-/// One entry from `audio-capture-cli --list-mics` — an input device's CoreAudio `uid` (the
-/// selector `--mic` understands), display `name`, and whether it is the system default.
 #[derive(Debug, Deserialize)]
 struct MicListEntry {
     uid: String,
@@ -45,8 +37,6 @@ struct MicListEntry {
     default: bool,
 }
 
-/// Header line emitted once at the start of a `--record` stream. `streams` tells us whether the
-/// CLI is emitting a mic stream alongside the system one; `started_at_ns` is informational only.
 #[derive(Debug, Deserialize)]
 struct StreamHeader {
     sample_rate: u32,
@@ -55,6 +45,26 @@ struct StreamHeader {
     streams: Vec<String>,
     #[serde(rename = "started_at_ns")]
     _started_at_ns: u64,
+}
+
+const MAX_STDERR_LINES: usize = 50;
+
+#[derive(Clone, Debug, Default)]
+struct ChildStderr {
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ChildStderr {
+    fn wait_snapshot(&self, timeout: Duration) -> String {
+        let deadline = std::time::Instant::now() + timeout;
+        while !self.done.load(std::sync::atomic::Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.lines.lock().map(|l| l.join("; ")).unwrap_or_default()
+    }
 }
 
 impl AudioCapture for MacOsAudioCapture {
@@ -126,7 +136,7 @@ impl AudioCapture for MacOsAudioCapture {
             .stdout
             .take()
             .ok_or_else(|| CaptureError::Failed("capture CLI stdout not piped".to_string()))?;
-        let stderr = super::audio::drain_child_stderr(&mut child, CLI_NAME);
+        let stderr = drain_child_stderr(&mut child, CLI_NAME);
 
         let mut reader = BufReader::new(stdout);
         let mut header_line = String::new();
@@ -169,22 +179,18 @@ impl AudioCapture for MacOsAudioCapture {
     }
 }
 
-/// Reads the CLI's framed stdout (`<u32 stream> <u32 nframes> <u64 offset_ns> <f32*nframes>`
-/// after the JSON header) on its own thread, so `read_frame` stays bounded. Drop reaps the CLI.
 struct CliRawReader {
     child: Child,
     rx: Receiver<RawEvent>,
     done: bool,
 }
 
-/// What the reader thread publishes: parsed frames, then exactly one terminal event.
 enum RawEvent {
     Frame(u32, u64, Vec<f32>),
     Eof,
     Failed(CaptureError),
 }
 
-/// One bounded `read_frame` result. `Pending` = nothing arrived within [`KEEPALIVE_AFTER`].
 #[derive(Debug)]
 enum RawRead {
     Frame(u32, u64, Vec<f32>),
@@ -192,12 +198,8 @@ enum RawRead {
     Eof,
 }
 
-/// Frames in flight from the reader thread — a few seconds of audio; a full channel blocks the
-/// reader (pipe backpressure), never grows unbounded.
 const READER_CHANNEL_DEPTH: usize = 32;
 
-/// A `nframes`/`offset_ns` past this is a desynced or corrupt stream — kill the CLI rather than
-/// allocate gigabytes or buffer hours of silence. 5 s/16 kHz is a generous chunk; 24 h a session.
 const MAX_FRAME_SAMPLES: usize = super::audio::SAMPLE_RATE_HZ as usize * 5;
 const MAX_SESSION_NS: u64 = 24 * 3600 * 1_000_000_000;
 
@@ -211,7 +213,7 @@ impl CliRawReader {
             .name("capture-cli-reader".to_string())
             .spawn(move || reader_thread(reader, &tx))
         {
-            super::audio::kill_child_gracefully(&mut child);
+            kill_child_gracefully(&mut child);
             return Err(CaptureError::Failed(format!(
                 "spawn capture reader thread: {e}"
             )));
@@ -223,8 +225,6 @@ impl CliRawReader {
         })
     }
 
-    /// Reaps the CLI at EOF. The stop path never reaches EOF, so a non-zero exit here is a
-    /// mid-session crash — the recording is truncated and must not finalize as complete.
     fn reap_at_eof(&mut self) -> Result<(), CaptureError> {
         self.done = true;
         match self.child.wait() {
@@ -244,8 +244,6 @@ impl CliRawReader {
         }
     }
 
-    /// Bounded read of the next parsed frame. An error kills the CLI and marks the reader
-    /// `done` so a retry doesn't consume past a desynced stream.
     fn read_frame(&mut self) -> Result<RawRead, CaptureError> {
         match self.rx.recv_timeout(KEEPALIVE_AFTER) {
             Ok(RawEvent::Frame(idx, off, samples)) => Ok(RawRead::Frame(idx, off, samples)),
@@ -260,8 +258,6 @@ impl CliRawReader {
     }
 }
 
-/// The reader-thread body: a blocking parse loop over the CLI's stdout. Exits on EOF, the first
-/// parse/IO error, or the consumer dropping its receiver.
 fn reader_thread(mut reader: BufReader<std::process::ChildStdout>, tx: &SyncSender<RawEvent>) {
     loop {
         match read_frame_blocking(&mut reader) {
@@ -282,7 +278,6 @@ fn reader_thread(mut reader: BufReader<std::process::ChildStdout>, tx: &SyncSend
     }
 }
 
-/// Reads exactly `buf.len()` bytes or returns `Ok(false)` on clean EOF.
 fn read_exact_or_eof(reader: &mut impl Read, buf: &mut [u8]) -> Result<bool, CaptureError> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -302,8 +297,6 @@ fn read_exact_or_eof(reader: &mut impl Read, buf: &mut [u8]) -> Result<bool, Cap
     Ok(true)
 }
 
-/// Reads one framed chunk: `(stream_index, offset_ns, samples)`. `Ok(None)` = clean EOF on a
-/// frame boundary.
 fn read_frame_blocking(
     reader: &mut impl Read,
 ) -> Result<Option<(u32, u64, Vec<f32>)>, CaptureError> {
@@ -327,28 +320,19 @@ fn read_frame_blocking(
             "capture stream ended mid-chunk payload".to_string(),
         ));
     }
-    Ok(Some((
-        stream_index,
-        offset_ns,
-        super::audio::bytes_to_f32_samples(&raw),
-    )))
+    Ok(Some((stream_index, offset_ns, bytes_to_f32_samples(&raw))))
 }
 
 impl Drop for CliRawReader {
     fn drop(&mut self) {
-        super::audio::kill_child_gracefully(&mut self.child);
+        kill_child_gracefully(&mut self.child);
     }
 }
 
-/// `AudioStream` for a single-stream CLI run: forwards stream 0, ignores any
-/// other stream index (defensive — a single-stream run only ever emits 0).
 struct PassthroughCliStream {
     raw: CliRawReader,
-    /// Silence detector — present only when stream 0 is system audio.
     zero: Option<super::audio::ZeroStreakDetector>,
     health: Vec<super::audio::CaptureHealth>,
-    /// Liveness deadline, present only for a microphone-only capture and running from stream
-    /// open, so a mic that never delivers at all also gives up. `None` = system audio.
     mic_watchdog: Option<SingleStreamWatchdog>,
 }
 
@@ -392,8 +376,6 @@ impl AudioStream for PassthroughCliStream {
     }
 }
 
-/// `AudioStream` for a mixed CLI run: `raw` feeds frames (stream 0 = system,
-/// 1 = mic) into `mix`, which pairs them into aligned channels (ADR-056 Am. 9).
 struct MixedCliStream {
     raw: CliRawReader,
     mix: MixBuffer,
@@ -454,8 +436,6 @@ impl AudioStream for MixedCliStream {
     }
 }
 
-/// Maps an early CLI exit to a precise error (exit 2 = a permission denial;
-/// the CLI's stderr says which permission and how to grant it).
 fn classify_early_exit(code: Option<i32>, detail: &str) -> CaptureError {
     let detail = if detail.is_empty() {
         "capture CLI produced no output (check Privacy & Security → Microphone / System Audio Recording)"
@@ -471,7 +451,6 @@ fn classify_early_exit(code: Option<i32>, detail: &str) -> CaptureError {
     }
 }
 
-/// The fallback picker entry when device enumeration yields nothing/errors.
 fn generic_default_mic() -> AudioSourceInfo {
     AudioSourceInfo {
         source: AudioSource::Microphone { device: None },
@@ -479,7 +458,6 @@ fn generic_default_mic() -> AudioSourceInfo {
     }
 }
 
-/// Lists input devices via `audio-capture-cli --list-mics` (uid, name, default).
 fn list_microphones() -> Result<Vec<MicListEntry>, CaptureError> {
     let output = super::super::binary::command(CLI_NAME)
         .arg("--list-mics")
@@ -499,8 +477,6 @@ fn list_microphones() -> Result<Vec<MicListEntry>, CaptureError> {
         .map_err(|e| CaptureError::Failed(format!("parse --list-mics JSON: {e}")))
 }
 
-/// Maps an `AudioSource` to the CLI's `--source`/`--mic` args. `SystemWide` → `all`,
-/// `Microphone` → `mic-only[:uid]`, `Mixed` → `all` + mic uid (CLI emits stream 0/1, summed).
 fn source_to_cli_args(source: &AudioSource) -> Result<(String, String), CaptureError> {
     match source {
         AudioSource::SystemWide => Ok(("all".to_string(), "none".to_string())),
@@ -522,6 +498,47 @@ fn source_to_cli_args(source: &AudioSource) -> Result<(String, String), CaptureE
             IMPORTED_FILE_NOT_CAPTURED.to_string(),
         )),
     }
+}
+
+fn drain_child_stderr(child: &mut std::process::Child, target: &'static str) -> ChildStderr {
+    let collected = ChildStderr::default();
+    if let Some(stderr) = child.stderr.take() {
+        let sink = collected.clone();
+        std::thread::spawn(move || {
+            let reader = std::io::BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if line.to_ascii_lowercase().contains("denied") {
+                    log::warn!(target: "transcription::capture", "{target}: {line}");
+                } else {
+                    log::debug!(target: "transcription::capture", "{target}: {line}");
+                }
+                if let Ok(mut lines) = sink.lines.lock() {
+                    if lines.len() < MAX_STDERR_LINES {
+                        lines.push(line);
+                    }
+                }
+            }
+            sink.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    } else {
+        collected
+            .done
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    collected
+}
+
+fn kill_child_gracefully(child: &mut std::process::Child) {
+    if child.try_wait().ok().flatten().is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn bytes_to_f32_samples(raw: &[u8]) -> Vec<f32> {
+    raw.chunks_exact(4)
+        .map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]]))
+        .collect()
 }
 
 #[cfg(test)]
@@ -618,8 +635,6 @@ mod tests {
         );
     }
 
-    /// Frames one `(stream, nframes, offset_ns, samples)` chunk into the wire
-    /// format the CLI emits.
     fn frame(stream: u32, offset_ns: u64, samples: &[f32]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&stream.to_le_bytes());
@@ -631,8 +646,6 @@ mod tests {
         out
     }
 
-    /// Builds a `CliRawReader` whose stdout is `bytes`, via a tiny `cat` over a temp file (no real
-    /// CLI needed). No JSON header — these tests exercise `read_frame`, called after `start()`.
     fn raw_reader_over(bytes: &[u8]) -> CliRawReader {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
@@ -651,7 +664,6 @@ mod tests {
         CliRawReader::new(child, reader).unwrap()
     }
 
-    /// A `CliRawReader` over a child that stays alive but never writes — the silent-CLI case.
     fn raw_reader_silent() -> CliRawReader {
         let mut child = std::process::Command::new("sleep")
             .arg("30")
@@ -662,7 +674,6 @@ mod tests {
         CliRawReader::new(child, reader).unwrap()
     }
 
-    /// A `CliRawReader` over a child that closes stdout immediately and exits with `code`.
     fn raw_reader_exiting(code: i32) -> CliRawReader {
         let mut child = std::process::Command::new("sh")
             .args(["-c", &format!("exit {code}")])
@@ -709,8 +720,6 @@ mod tests {
         assert!(msg.contains("truncated"), "{msg}");
     }
 
-    /// Polls `read_frame` past transient `Pending`s (the reader thread needs a moment to
-    /// parse), bounded so a broken stream fails the test instead of hanging it.
     fn read_settled(r: &mut CliRawReader) -> Result<RawRead, CaptureError> {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -723,7 +732,6 @@ mod tests {
         }
     }
 
-    /// Skips keepalive chunks from `next_chunk`, bounded like `read_settled`.
     fn next_real_chunk(stream: &mut dyn AudioStream) -> Result<Option<AudioChunk>, CaptureError> {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -832,12 +840,10 @@ mod tests {
 
     use super::super::mix::SINGLE_STREAM_GIVE_UP;
 
-    /// A watchdog whose deadline has already elapsed.
     fn expired_watchdog() -> SingleStreamWatchdog {
         aged_watchdog(SINGLE_STREAM_GIVE_UP)
     }
 
-    /// A watchdog wound back by `age`.
     fn aged_watchdog(age: Duration) -> SingleStreamWatchdog {
         let mut w = SingleStreamWatchdog::new();
         w.rewind(age);
@@ -936,6 +942,17 @@ mod tests {
     }
 
     #[test]
+    fn bytes_to_f32_decodes_le_and_drops_a_trailing_partial_sample() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1.0f32.to_le_bytes());
+        raw.extend_from_slice(&(-0.5f32).to_le_bytes());
+        raw.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        assert_eq!(bytes_to_f32_samples(&raw), vec![1.0, -0.5]);
+        assert!(bytes_to_f32_samples(&[]).is_empty());
+        assert!(bytes_to_f32_samples(&[1, 2, 3]).is_empty());
+    }
+
+    #[test]
     fn drain_child_stderr_collects_lines_for_error_details() {
         let mut child = std::process::Command::new("sh")
             .arg("-c")
@@ -943,7 +960,7 @@ mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let stderr = super::super::audio::drain_child_stderr(&mut child, "test-cli");
+        let stderr = drain_child_stderr(&mut child, "test-cli");
         let _ = child.wait();
         let detail = stderr.wait_snapshot(Duration::from_secs(2));
         assert!(detail.contains("permission denied"), "got: {detail:?}");

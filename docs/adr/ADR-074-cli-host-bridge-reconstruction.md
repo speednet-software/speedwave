@@ -111,7 +111,7 @@ implements a redacting `Debug` instead of deriving it.
 ### SSOT for the token filename
 
 `BRIDGE_TOKEN_FILENAME` ("bridge-token") moves to
-`speedwave_runtime::plugin`; the Desktop bridge re-exports it. Both the
+`speedwave_runtime::api::plugin`; the Desktop bridge re-exports it. Both the
 writer (Desktop) and the reader (off-Desktop renders) now share one
 constant, pinned by a literal test so a rename stays a deliberate
 cross-component change.

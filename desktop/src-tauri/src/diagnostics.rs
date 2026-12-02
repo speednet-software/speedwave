@@ -1,26 +1,15 @@
-/// Inputs for building a diagnostics ZIP — extracted for testability.
 pub(crate) struct DiagnosticsInput {
-    /// Directory containing `.log` files (app logs).
-    pub log_dir: Option<std::path::PathBuf>,
-    /// Path to the Lima VM serial log (macOS only).
-    pub serial_log: Option<std::path::PathBuf>,
-    /// Container logs as a raw string (already fetched from runtime).
-    pub container_logs: Option<String>,
-    /// Path to the mcp-os dedicated log file.
-    pub mcp_os_log: Option<std::path::PathBuf>,
-    /// Path to the project's `compose.yml`.
-    pub compose_path: Option<std::path::PathBuf>,
-    /// Path to the Claude session log file.
-    pub claude_session_log: Option<std::path::PathBuf>,
-    pub cli_log: Option<std::path::PathBuf>,
-    /// Path to the container entrypoint's startup diagnostics log.
-    pub entrypoint_log: Option<std::path::PathBuf>,
-    /// Path to the proxy's usage JSONL (ZIP-only; not shown in `/logs`).
-    pub proxy_usage_log: Option<std::path::PathBuf>,
+    log_dir: Option<std::path::PathBuf>,
+    serial_log: Option<std::path::PathBuf>,
+    container_logs: Option<String>,
+    mcp_os_log: Option<std::path::PathBuf>,
+    compose_path: Option<std::path::PathBuf>,
+    claude_session_log: Option<std::path::PathBuf>,
+    cli_log: Option<std::path::PathBuf>,
+    entrypoint_log: Option<std::path::PathBuf>,
+    proxy_usage_log: Option<std::path::PathBuf>,
 }
 
-/// Writes one ZIP entry; content always passes through `log_sanitizer::sanitize()` first
-/// (`system-info.txt` is written separately, unsanitized — see its own call site).
 fn write_sanitized_entry(
     zip: &mut zip::ZipWriter<std::fs::File>,
     options: zip::write::SimpleFileOptions,
@@ -28,7 +17,7 @@ fn write_sanitized_entry(
     raw: &str,
 ) -> anyhow::Result<()> {
     use std::io::Write;
-    let sanitized = speedwave_runtime::log_sanitizer::sanitize(raw);
+    let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
     zip.start_file(name, options)?;
     zip.write_all(sanitized.as_bytes())?;
     Ok(())
@@ -38,8 +27,8 @@ const COMPOSE_LOGS_EXPORT_TAIL: u32 = 1_000_000;
 
 fn source_for(
     key: &str,
-) -> anyhow::Result<&'static speedwave_runtime::diagnostic_sources::DiagnosticSource> {
-    speedwave_runtime::diagnostic_sources::DIAGNOSTIC_SOURCES
+) -> anyhow::Result<&'static speedwave_runtime::api::diagnostic_sources::DiagnosticSource> {
+    speedwave_runtime::api::diagnostic_sources::DIAGNOSTIC_SOURCES
         .iter()
         .find(|s| s.key == key)
         .ok_or_else(|| anyhow::anyhow!("unknown diagnostic source '{key}'"))
@@ -50,7 +39,7 @@ fn within_window<'a>(
     raw: &'a str,
     since: chrono::DateTime<chrono::Utc>,
 ) -> anyhow::Result<std::borrow::Cow<'a, str>> {
-    Ok(speedwave_runtime::export_window::apply(
+    Ok(speedwave_runtime::api::export_window::apply(
         raw,
         source_for(key)?.retention,
         since,
@@ -66,7 +55,7 @@ pub(crate) fn build_diagnostics_zip(
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
-    let window: speedwave_runtime::export_window::ExportWindow = window.parse()?;
+    let window: speedwave_runtime::api::export_window::ExportWindow = window.parse()?;
     let since = window.since(now);
 
     let file = std::fs::File::create(zip_path)?;
@@ -83,7 +72,9 @@ pub(crate) fn build_diagnostics_zip(
             log_paths.sort();
             for path in &log_paths {
                 let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-                if speedwave_runtime::export_window::rotated_file_ends_before(&file_name, since) {
+                if speedwave_runtime::api::export_window::rotated_file_ends_before(
+                    &file_name, since,
+                ) {
                     continue;
                 }
                 if let Ok(content) = std::fs::read_to_string(path) {
@@ -100,7 +91,7 @@ pub(crate) fn build_diagnostics_zip(
     }
 
     let zip_entry = |key: &str| -> &'static str {
-        speedwave_runtime::diagnostic_sources::DIAGNOSTIC_SOURCES
+        speedwave_runtime::api::diagnostic_sources::DIAGNOSTIC_SOURCES
             .iter()
             .find(|s| s.key == key)
             .map(|s| s.zip_entry)
@@ -123,14 +114,14 @@ pub(crate) fn build_diagnostics_zip(
     ];
     for (maybe_path, key) in single_files {
         if let Some(path) = maybe_path {
-            match speedwave_fs::perms::read_regular_file_no_follow(path) {
+            match speedwave_fs::read_regular_file_no_follow(path) {
                 Ok(Some(content)) => {
                     let content = within_window(key, &content, since)?;
                     write_sanitized_entry(&mut zip, options, zip_entry(key), &content)?;
                 }
                 Ok(None) => {}
                 Err(reason) => {
-                    let reason = speedwave_runtime::log_sanitizer::sanitize(&reason);
+                    let reason = speedwave_runtime::api::log_sanitizer::sanitize(&reason);
                     log::warn!(
                         "diagnostics source {} is unreadable, recording a placeholder: {reason}",
                         path.display()
@@ -152,9 +143,9 @@ pub(crate) fn build_diagnostics_zip(
         std::env::consts::OS,
         std::env::consts::ARCH,
         env!("SPEEDWAVE_VERSION"),
-        speedwave_runtime::defaults::CLAUDE_VERSION,
+        speedwave_runtime::api::defaults::CLAUDE_VERSION,
         window.as_str(),
-        speedwave_runtime::log_ts::format_log_timestamp(&since),
+        speedwave_runtime::api::log_ts::format_log_timestamp(&since),
     );
     zip.start_file("system-info.txt", options)?;
     zip.write_all(sys_info.as_bytes())?;
@@ -163,8 +154,6 @@ pub(crate) fn build_diagnostics_zip(
     Ok(())
 }
 
-/// Collects app logs, container logs, compose config, and system info of `window` into a
-/// sanitized ZIP archive for support diagnostics.
 #[tauri::command]
 pub(crate) async fn export_diagnostics(project: String, window: String) -> Result<String, String> {
     super::check_project(&project)?;
@@ -183,12 +172,12 @@ pub(crate) async fn export_diagnostics(project: String, window: String) -> Resul
 
         let log_dir = crate::logging_cmd::desktop_log_dir();
 
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         let container_logs = rt.compose_logs(&project, COMPOSE_LOGS_EXPORT_TAIL).ok();
 
-        let data_dir = speedwave_runtime::consts::data_dir();
+        let data_dir = speedwave_runtime::api::consts::data_dir();
         let resolve = |key: &str| {
-            speedwave_runtime::diagnostic_sources::resolve_file_path(key, data_dir, &project)
+            speedwave_runtime::api::diagnostic_sources::resolve_file_path(key, data_dir, &project)
         };
 
         let input = DiagnosticsInput {
@@ -227,8 +216,6 @@ mod tests {
         assert!(result.is_err(), "path traversal should be rejected");
     }
 
-    /// Regression: paths must come from the DIAGNOSTIC_SOURCES registry, never
-    /// a hand-rolled `projects/<project>/` path that silently bundled nothing.
     #[test]
     fn export_diagnostics_resolves_paths_via_registry() {
         let src = include_str!("diagnostics.rs");
@@ -263,7 +250,6 @@ mod tests {
         build_diagnostics_zip(zip_path, input, "7d", now())
     }
 
-    /// Helper: read a ZIP entry as a UTF-8 string.
     fn read_zip_entry(zip_path: &std::path::Path, entry_name: &str) -> Option<String> {
         let file = std::fs::File::open(zip_path).ok()?;
         let mut archive = zip::ZipArchive::new(file).ok()?;
@@ -273,7 +259,6 @@ mod tests {
         Some(buf)
     }
 
-    /// Helper: list all entry names in a ZIP.
     fn zip_entry_names(zip_path: &std::path::Path) -> Vec<String> {
         let file = std::fs::File::open(zip_path).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
@@ -371,7 +356,7 @@ mod tests {
         assert!(
             sys_info.contains(&format!(
                 "claude_pinned: {}",
-                speedwave_runtime::defaults::CLAUDE_VERSION
+                speedwave_runtime::api::defaults::CLAUDE_VERSION
             )),
             "system info should carry the pinned Claude Code version"
         );
@@ -401,7 +386,7 @@ mod tests {
 
     #[test]
     fn export_windows_match_ts_mirror() {
-        use speedwave_runtime::export_window::ExportWindow;
+        use speedwave_runtime::api::export_window::ExportWindow;
         let ts = include_str!("../../src/src/app/logs-view/logs-view.component.ts");
         let windows = [
             ExportWindow::Hours2,
@@ -456,7 +441,7 @@ mod tests {
         for i in 0..40_000 {
             serial.push_str(&format!("serial line {i:06} padding padding padding\n"));
         }
-        assert!(serial.len() > speedwave_runtime::diagnostic_sources::SERIAL_LOG_EXPORT_BYTES);
+        assert!(serial.len() > speedwave_runtime::api::diagnostic_sources::SERIAL_LOG_EXPORT_BYTES);
 
         let input = DiagnosticsInput {
             log_dir: Some(log_dir),
@@ -528,7 +513,7 @@ mod tests {
 
         let serial_out = read_zip_entry(&zip_path, "lima/serial.log").unwrap();
         assert!(
-            serial_out.len() <= speedwave_runtime::diagnostic_sources::SERIAL_LOG_EXPORT_BYTES,
+            serial_out.len() <= speedwave_runtime::api::diagnostic_sources::SERIAL_LOG_EXPORT_BYTES,
             "{}",
             serial_out.len()
         );
@@ -558,7 +543,7 @@ mod tests {
         .unwrap();
         let mut input = empty_input();
         input.mcp_os_log = Some(log);
-        let entry = format!("mcp-os/{}", speedwave_runtime::consts::MCP_OS_LOG_FILE);
+        let entry = format!("mcp-os/{}", speedwave_runtime::api::consts::MCP_OS_LOG_FILE);
 
         let ages = |window: &str| -> Vec<String> {
             let zip_path = tmp.path().join(format!("diag-{window}.zip"));
@@ -910,7 +895,7 @@ mod tests {
 
         build_zip(&zip_path, &input).unwrap();
 
-        let expected_entry = format!("mcp-os/{}", speedwave_runtime::consts::MCP_OS_LOG_FILE);
+        let expected_entry = format!("mcp-os/{}", speedwave_runtime::api::consts::MCP_OS_LOG_FILE);
         let names = zip_entry_names(&zip_path);
         assert!(
             names.contains(&expected_entry),
@@ -1023,8 +1008,6 @@ mod tests {
         );
     }
 
-    /// Matrix guard: a secret planted in EVERY textual source must be redacted
-    /// in EVERY ZIP entry — not just the few cases the per-source tests check.
     #[test]
     fn diagnostics_zip_all_sources_redact_secrets() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1085,8 +1068,6 @@ mod tests {
         }
     }
 
-    /// An unreadable source must leave a visible `.unavailable.txt` placeholder
-    /// instead of silently vanishing; readable sources next to it are unaffected.
     #[test]
     fn diagnostics_zip_records_placeholder_for_unreadable_source() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1126,7 +1107,7 @@ mod tests {
             "placeholder must carry the reason: {placeholder}"
         );
 
-        let mcp_entry = format!("mcp-os/{}", speedwave_runtime::consts::MCP_OS_LOG_FILE);
+        let mcp_entry = format!("mcp-os/{}", speedwave_runtime::api::consts::MCP_OS_LOG_FILE);
         assert!(
             names.contains(&mcp_entry),
             "readable source must be packed unchanged: {names:?}"
@@ -1142,8 +1123,6 @@ mod tests {
         );
     }
 
-    /// Placeholder contract for the proxy usage-log source, mirroring the other
-    /// single-file sources.
     #[test]
     fn diagnostics_zip_proxy_usage_records_placeholder_when_unreadable() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1181,7 +1160,6 @@ mod tests {
         );
     }
 
-    /// A missing source stays absent: no entry AND no placeholder.
     #[test]
     fn diagnostics_zip_missing_source_leaves_no_placeholder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1206,8 +1184,6 @@ mod tests {
         );
     }
 
-    /// The failure reason embeds the source path; it must pass the sanitizer
-    /// before landing in the placeholder entry.
     #[test]
     fn diagnostics_zip_placeholder_reason_is_sanitized() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1234,11 +1210,9 @@ mod tests {
         );
     }
 
-    /// Parity: every ZIP entry must trace to a registry `zip_entry`. A stray
-    /// hand-rolled `zip.start_file(...)` outside the registry would fail here.
     #[test]
     fn every_zip_entry_traces_to_source() {
-        use speedwave_runtime::diagnostic_sources::DIAGNOSTIC_SOURCES;
+        use speedwave_runtime::api::diagnostic_sources::DIAGNOSTIC_SOURCES;
         let tmp = tempfile::tempdir().unwrap();
         let zip_path = tmp.path().join("diag-trace.zip");
         let log_dir = tmp.path().join("logs");
