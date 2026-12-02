@@ -34,6 +34,7 @@ import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-ta
 import { createDeferred, type Deferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
 import type {
+  ChatInput,
   ChatMessage,
   ConversationTranscript,
   MessageBlock,
@@ -1568,6 +1569,223 @@ describe('ChatSessionStore', () => {
       expect(store.messages).toHaveLength(2);
       const errorBlock = store.messages[1].blocks[0];
       expect(errorBlock.type).toBe('error');
+    });
+  });
+
+  describe('a card that knows its conversation resumes it instead of starting a new one (SPEED-1045)', () => {
+    const KNOWN = 'sess-known';
+    const ready = async (
+      extra: (cmd: string, calls: string[]) => Promise<unknown> | undefined = () => undefined
+    ): Promise<string[]> => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        const custom = await extra(cmd, calls);
+        if (custom !== undefined) return custom;
+        switch (cmd) {
+          case 'get_conversation':
+            return {
+              session_id: KNOWN,
+              messages: [{ role: 'assistant', content: 'earlier', timestamp: null, uuid: 'a-1' }],
+            };
+          case 'list_projects':
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          case 'get_bundle_reconcile_state':
+            return MOCK_BUNDLE_RECONCILE_DONE;
+          case 'check_containers_running':
+            return true;
+          default:
+            return undefined;
+        }
+      };
+      return calls;
+    };
+
+    it('resumes an ended card and sends the message after the resume, not into the dead process', async () => {
+      const calls = await ready();
+      store.seedSessionId(KNOWN);
+      store.markSessionEnded();
+
+      await store.sendMessage('after the restart');
+      await vi.waitFor(() => {
+        expect(calls).toContain('send_message');
+      });
+
+      expect(calls.indexOf('resume_conversation')).toBeGreaterThan(-1);
+      expect(calls.indexOf('send_message')).toBeGreaterThan(calls.indexOf('get_conversation'));
+      expect(calls.filter((c) => c === 'send_message')).toHaveLength(1);
+      expect(calls).not.toContain('start_chat');
+      expect(store.sessionEnded()).toBe(false);
+    });
+
+    it('resumes on "no active session" with a known id and does not start a new session', async () => {
+      let sends = 0;
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message' && ++sends === 1) throw new Error('no active session');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage('hello');
+      await vi.waitFor(() => {
+        expect(sends).toBe(2);
+      });
+
+      expect(calls).toContain('resume_conversation');
+      expect(calls).not.toContain('start_chat');
+    });
+
+    it.each(['session exited (exit status: 1)', 'Broken pipe (os error 32)'])(
+      'resumes on "%s" with a known id',
+      async (failure) => {
+        let sends = 0;
+        const calls = await ready(async (cmd) => {
+          if (cmd === 'send_message' && ++sends === 1) throw new Error(failure);
+          return undefined;
+        });
+        store.seedSessionId(KNOWN);
+
+        await store.sendMessage('hello');
+        await vi.waitFor(() => {
+          expect(sends).toBe(2);
+        });
+
+        expect(calls).toContain('resume_conversation');
+        expect(calls).not.toContain('start_chat');
+      }
+    );
+
+    it('starts a new session on "no active session" when the card has no known id', async () => {
+      let sends = 0;
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message' && ++sends === 1) throw new Error('no active session');
+        return undefined;
+      });
+
+      await store.sendMessage('hello');
+
+      expect(calls).toContain('start_chat');
+      expect(calls).not.toContain('resume_conversation');
+    });
+
+    it('returns the message to the composer, keeps the banner and starts nothing when the resume fails', async () => {
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'resume_conversation') throw new Error('claude exploded');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+      store.markSessionEnded();
+
+      await store.sendMessage('keep me');
+
+      expect(calls).not.toContain('start_chat');
+      expect(calls).not.toContain('send_message');
+      expect(store.returnedStartSlot()).toBe('keep me');
+      expect(store.sessionEnded()).toBe(true);
+      expect(store.lastKnownSessionId).toBe(KNOWN);
+      const last = store.messagesFromState().at(-1);
+      expect((last?.blocks[0] as { content: string }).content).toContain(
+        'Failed to resume session'
+      );
+    });
+
+    it('returns the message and keeps the banner when the resume after a failed send fails', async () => {
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        if (cmd === 'resume_conversation') throw new Error('claude exploded');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage('keep me');
+
+      expect(calls).not.toContain('start_chat');
+      expect(store.returnedStartSlot()).toBe('keep me');
+      expect(store.sessionEnded()).toBe(true);
+    });
+
+    it('resumes an ended card for a message with attachments but sends nothing', async () => {
+      const calls = await ready();
+      store.seedSessionId(KNOWN);
+      store.markSessionEnded();
+
+      await store.sendMessage({
+        text: 'look at this',
+        attachments: [
+          {
+            kind: 'image',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            containerPath: '/workspace/.speedwave/pastes/a.png',
+          },
+        ],
+      });
+
+      expect(calls).toContain('resume_conversation');
+      expect(calls).not.toContain('send_message');
+      expect(store.returnedStartSlot()).toBeNull();
+      expect(store.messagesFromState().some((m) => m.role === 'user')).toBe(false);
+    });
+
+    const withAttachment: ChatInput = {
+      text: 'look at this',
+      attachments: [
+        {
+          kind: 'image',
+          filename: 'a.png',
+          mediaType: 'image/png',
+          containerPath: '/workspace/.speedwave/pastes/a.png',
+        },
+      ],
+    };
+    const lastError = (): string =>
+      (store.messagesFromState().at(-1)?.blocks[0] as { content: string }).content;
+
+    it('tells the user the attachments were not sent when a failed send with attachments is resumed', async () => {
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage(withAttachment);
+
+      expect(calls).toContain('resume_conversation');
+      expect(calls).not.toContain('start_chat');
+      expect(lastError()).toContain('The message was not sent because its attachments');
+      expect(store.returnedStartSlot()).toBe('look at this');
+    });
+
+    it('reports only the resume failure when a failed send with attachments cannot be resumed', async () => {
+      await ready(async (cmd) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        if (cmd === 'resume_conversation') throw new Error('claude exploded');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage(withAttachment);
+
+      expect(lastError()).toContain('Failed to resume session');
+      expect(
+        store
+          .messagesFromState()
+          .some((m) =>
+            m.blocks.some((b) => 'content' in b && String(b.content).includes('was resumed'))
+          )
+      ).toBe(false);
+      expect(store.returnedStartSlot()).toBe('look at this');
+    });
+
+    it('exposes that a send resumes only for an ended card with a known id', () => {
+      expect(store.holdsDraftOnSend(1)).toBe(false);
+      store.markSessionEnded();
+      expect(store.holdsDraftOnSend(1)).toBe(false);
+      store.seedSessionId(KNOWN);
+      expect(store.holdsDraftOnSend(1)).toBe(true);
+      expect(store.holdsDraftOnSend(0)).toBe(false);
     });
   });
 
@@ -4081,7 +4299,7 @@ describe('ChatSessionStore', () => {
 
       function resumeStarting(): {
         resumed: ReturnType<typeof createDeferred<void>>;
-        resuming: Promise<void>;
+        resuming: Promise<boolean>;
         invokeSpy: ReturnType<typeof vi.spyOn>;
       } {
         const resumed = createDeferred<void>();

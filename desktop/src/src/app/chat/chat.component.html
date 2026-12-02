@@ -102,7 +102,10 @@
               data-testid="session-ended-banner"
               role="status"
             >
-              <span>Session ended by a restart.</span>
+              <span
+                >Session ended by a restart. Your next message resumes this conversation and resends
+                its history (more tokens).</span
+              >
               @if (chat.activeStore().lastKnownSessionId; as endedSessionId) {
                 <button
                   type="button"
@@ -112,16 +115,16 @@
                 >
                   Resume
                 </button>
-              } @else {
-                <button
-                  type="button"
-                  class="mono ml-auto underline"
-                  data-testid="session-ended-new"
-                  (click)="newConversation()"
-                >
-                  Start new conversation
-                </button>
               }
+              <button
+                type="button"
+                class="mono underline"
+                [class.ml-auto]="!chat.activeStore().lastKnownSessionId"
+                data-testid="session-ended-new"
+                (click)="newConversation()"
+              >
+                Start new conversation
+              </button>
             </div>
           }
           @if (deferredEffortLabel()) {
@@ -147,6 +150,7 @@
             #composer
             [streaming]="chat.isStreamingFromState()"
             [sendBlocked]="chat.sessionStartInFlightFromState"
+            [holdsDraftOnSend]="holdsDraftOnSend"
             [disabled]="chat.sessionAuthFailed()"
             [sessionAwaited]="chat.sessionAwaitedFromState()"
             [queuedText]="chat.pendingQueueFromState()?.text ?? ''"

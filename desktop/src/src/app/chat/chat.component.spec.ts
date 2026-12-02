@@ -2250,11 +2250,12 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
 
       expect(banner()).toBeTruthy();
-      expect((banner().nativeElement as HTMLElement).textContent).toContain(
-        'Session ended by a restart'
+      const bannerText = (banner().nativeElement as HTMLElement).textContent ?? '';
+      expect(bannerText.replace(/\s+/g, ' ')).toContain(
+        'Session ended by a restart. Your next message resumes this conversation and resends its history (more tokens).'
       );
       expect(resumeBtn()).toBeTruthy();
-      expect(newBtn()).toBeNull();
+      expect(newBtn()).toBeTruthy();
 
       const invokeCalls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {

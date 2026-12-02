@@ -1719,7 +1719,7 @@ describe('ChatStateService', () => {
       };
     });
 
-    async function resumeAcrossSwitch(): Promise<{ resuming: Promise<void> }> {
+    async function resumeAcrossSwitch(): Promise<{ resuming: Promise<boolean> }> {
       const resuming = service.activeStore().resumeConversation('sess-older');
       await vi.waitFor(() => expect(calls).toContain('resume_conversation'));
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });

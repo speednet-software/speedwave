@@ -1015,6 +1015,19 @@ export class ChatSessionStore {
   readonly sessionEnded: Signal<boolean> = this._sessionEnded.asReadonly();
 
   /**
+   * Whether a send with this many attachments resumes the session and leaves the draft in the composer.
+   * @param attachmentCount - attachments in the draft.
+   * @returns true when the composer must keep the draft.
+   */
+  holdsDraftOnSend(attachmentCount: number): boolean {
+    return attachmentCount > 0 && this.resumesOnSend;
+  }
+
+  private get resumesOnSend(): boolean {
+    return this._sessionEnded() && this._lastKnownSessionId !== null;
+  }
+
+  /**
    * Stages a transcript for this tab's next message.
    * @param transcript - The transcript to stage.
    */
@@ -1410,6 +1423,10 @@ export class ChatSessionStore {
     if (!hasContent || this.chatBusy()) return;
     if (chatInput.attachments.length === 0 && isBlankOrSlashOnly(chatInput.text)) return;
     this.deps.log.debug(`[chat-state] sendMessage: isStreaming=${this.isStreaming}`);
+    if (this.resumesOnSend && this._lastKnownSessionId !== null) {
+      await this.resumeForSend(this._lastKnownSessionId, chatInput, true);
+      return;
+    }
 
     const displayBlocks: MessageBlock[] = [];
     const surfaceText = displayText ?? chatInput.text;
@@ -1454,6 +1471,12 @@ export class ChatSessionStore {
         }
         try {
           if (!sameConversation()) return;
+          if (this._lastKnownSessionId !== null) {
+            this.isStreaming = false;
+            this._sessionEnded.set(true);
+            await this.resumeForSend(this._lastKnownSessionId, chatInput, false);
+            return;
+          }
           const result = await listProjects<ProjectList>(this.deps.tauri);
           if (this._disposed) {
             this.isStreaming = false;
@@ -1563,6 +1586,41 @@ export class ChatSessionStore {
       ];
       this.notifyChange();
     }
+  }
+
+  private async resumeForSend(
+    sessionId: string,
+    input: ChatInput,
+    composerKeepsDraft: boolean
+  ): Promise<void> {
+    const carriesAttachments = input.attachments.length > 0;
+    if (!carriesAttachments) {
+      this._startSlot = { text: input.text, queued_at: Date.now() };
+      this._returnedStartSlot.set(null);
+      this.notifyChange();
+    }
+    const resumed = await this.resumeConversation(sessionId);
+    if (!carriesAttachments || composerKeepsDraft) return;
+    if (resumed) this.returnTextWithoutAttachments(input.text);
+    else if (input.text) this._returnedStartSlot.set(input.text);
+  }
+
+  private returnTextWithoutAttachments(text: string): void {
+    if (text) this._returnedStartSlot.set(text);
+    this.loadMessages([
+      ...this.messagesFromState(),
+      {
+        role: 'assistant',
+        blocks: [
+          {
+            type: 'error',
+            content:
+              'The session had ended and was resumed. The message was not sent because its attachments cannot be resent automatically. Attach them again and send.',
+          },
+        ],
+        timestamp: Date.now(),
+      },
+    ]);
   }
 
   private requestAutoScroll(): void {
@@ -2328,9 +2386,10 @@ export class ChatSessionStore {
   /**
    * Service-level (not component-level) so it works whether or not a ChatComponent is mounted.
    * @param sessionId - session UUID to resume.
+   * @returns whether the session was resumed and ready.
    */
-  async resumeConversation(sessionId: string): Promise<void> {
-    if (this._disposed || this._resumeInProgress) return;
+  async resumeConversation(sessionId: string): Promise<boolean> {
+    if (this._disposed || this._resumeInProgress) return false;
     this._resumeInProgress = true;
     const outlasted = !this.deps.projectState.restartInFlight || (await this.outlastRestart());
     const project = this.deps.projectState.activeProject();
@@ -2345,9 +2404,10 @@ export class ChatSessionStore {
     if (!settled) {
       this._resumeInProgress = false;
       this.returnStartSlot();
-      return;
+      return false;
     }
     const prior = this.captureConversationView();
+    const wasEnded = this._sessionEnded();
     const droppedPick = this.detachPendingModelPick();
     this.resetForNewConversation();
     this.beginTranscriptLoad();
@@ -2361,7 +2421,7 @@ export class ChatSessionStore {
     try {
       if (!project) {
         this.returnStartSlot();
-        return;
+        return false;
       }
 
       if (this._modelWork.size > 0) await this.modelPicksSettled();
@@ -2371,7 +2431,7 @@ export class ChatSessionStore {
         tabId: this.tabId,
         model: await this.resolveLaunchModel(),
       });
-      if (gen !== this._sessionGeneration || !sameProject()) return;
+      if (gen !== this._sessionGeneration || !sameProject()) return false;
       const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
         project,
         sessionId,
@@ -2379,7 +2439,7 @@ export class ChatSessionStore {
         this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
         return null;
       });
-      if (gen !== this._sessionGeneration || !sameProject()) return;
+      if (gen !== this._sessionGeneration || !sameProject()) return false;
       if (transcript) {
         this.loadMessages(toChatMessages(transcript));
         this._subagentRuns.update(
@@ -2408,10 +2468,10 @@ export class ChatSessionStore {
         this.deps.log.debug(
           `[chat-state] resumeConversation superseded by a reset: ${String(err)}`
         );
-        return;
+        return false;
       }
       this.deps.log.error(`[chat-state] resumeConversation failed: ${String(err)}`);
-      if (!sameProject()) return;
+      if (!sameProject()) return false;
       const msg = String(err);
       sessionKept = msg.includes(SESSION_KEPT_MARKER);
       if (sessionKept) this.returnToKeptSession(prior, droppedPick);
@@ -2420,6 +2480,7 @@ export class ChatSessionStore {
         await this.deps.projectState.retryAuth();
       } else {
         outcome = 'failed';
+        if (wasEnded && !sessionKept) this._sessionEnded.set(true);
         this.loadMessages([
           ...this.messagesFromState(),
           {
@@ -2443,13 +2504,14 @@ export class ChatSessionStore {
         void this.startChatSession();
       }
     }
-    if (gen !== this._sessionGeneration || this._disposed || !sameProject()) return;
+    if (gen !== this._sessionGeneration || this._disposed || !sameProject()) return false;
     if (outcome === 'started') {
       this.releaseForReadySession();
-      return;
+      return true;
     }
     if (!sessionKept) this.dropPendingPicks();
     this.returnStartSlot();
+    return false;
   }
 
   private releaseForReadySession(): void {
