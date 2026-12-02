@@ -1059,10 +1059,10 @@ mod tests {
                 continue;
             }
             let content = read_zip_entry(&zip_path, &name).unwrap_or_default();
-            for s in &secrets {
+            for (i, s) in secrets.iter().enumerate() {
                 assert!(
                     !content.contains(s),
-                    "secret '{s}' leaked into ZIP entry '{name}': {content}"
+                    "secret #{i} of the fixture leaked into ZIP entry '{name}'"
                 );
             }
         }
