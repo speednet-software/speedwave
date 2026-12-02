@@ -98,16 +98,56 @@ pub struct GitRepositorySuggestion {
     pub source_dir: String,
 }
 
+/// Where a forge serves git over https: the host with its port, and the path it is served under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitHost {
+    /// Host name, with the port when the URL names one.
+    pub authority: String,
+    sub_path: String,
+}
+
+impl GitHost {
+    pub(crate) fn base_url(&self) -> String {
+        match self.sub_path.as_str() {
+            "" => format!("https://{}", self.authority),
+            sub_path => format!("https://{}/{sub_path}", self.authority),
+        }
+    }
+
+    pub(crate) fn transport_form(&self) -> String {
+        match self.sub_path.as_str() {
+            "" => self.authority.clone(),
+            sub_path => format!("{}/{sub_path}", self.authority),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GitHostRefusal {
+    NotHttps,
+    Credentials,
+    SubPath,
+}
+
+struct SplitUrl<'a> {
+    authority: &'a str,
+    path: &'a str,
+    over_https: bool,
+}
+
 /// Git host of a forge for one project.
-pub fn forge_host_in(data_dir: &Path, project: &str, service: GitForgeService) -> Option<String> {
+pub fn forge_host_in(data_dir: &Path, project: &str, service: GitForgeService) -> Option<GitHost> {
     match service {
-        GitForgeService::Github => Some(GITHUB_GIT_HOST.to_string()),
+        GitForgeService::Github => Some(GitHost {
+            authority: GITHUB_GIT_HOST.to_string(),
+            sub_path: String::new(),
+        }),
         GitForgeService::Gitlab => gitlab_host_in(data_dir, project),
     }
 }
 
 /// Normal form of an allowlist entry for the forge at `host`, or why it is refused.
-pub fn normalise_entry(raw: &str, host: &str) -> Result<String, GitEntryError> {
+pub fn normalise_entry(raw: &str, host: &GitHost) -> Result<String, GitEntryError> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(GitEntryError::Empty);
@@ -122,7 +162,7 @@ pub fn normalise_entry(raw: &str, host: &str) -> Result<String, GitEntryError> {
 }
 
 /// Entries the proxy enforces, and the indices of stored entries that do not validate.
-pub fn enforced_entries(entries: &[String], host: &str) -> (Vec<String>, Vec<usize>) {
+pub fn enforced_entries(entries: &[String], host: &GitHost) -> (Vec<String>, Vec<usize>) {
     let mut enforced = BTreeSet::new();
     let mut rejected = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -139,7 +179,7 @@ pub fn enforced_entries(entries: &[String], host: &str) -> (Vec<String>, Vec<usi
 /// Repositories the project's git remotes name on the forge at `host`.
 pub fn suggestions_in(
     project_dir: &Path,
-    host: &str,
+    host: &GitHost,
     listed: &[String],
 ) -> Vec<GitRepositorySuggestion> {
     let mut found: BTreeMap<String, String> = BTreeMap::new();
@@ -164,64 +204,109 @@ pub fn suggestions_in(
         .collect()
 }
 
-fn gitlab_host_in(data_dir: &Path, project: &str) -> Option<String> {
+fn gitlab_host_in(data_dir: &Path, project: &str) -> Option<GitHost> {
     let host_url_path = crate::compose::resolve_tokens_dir_in(data_dir, project)
         .join(GitForgeService::Gitlab.config_key())
         .join("host_url");
     let host_url = match std::fs::read_to_string(&host_url_path) {
-        Ok(raw) if raw.trim().is_empty() => GITLAB_DEFAULT_HOST_URL.to_string(),
-        Ok(raw) => raw.trim().to_string(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => GITLAB_DEFAULT_HOST_URL.to_string(),
+        Ok(raw) => gitlab_host_url_or_default(&raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => gitlab_host_url_or_default(""),
         Err(e) => {
             log::warn!("could not read gitlab host_url, git transport skipped: {e}");
             return None;
         }
     };
-    let host = gitlab_git_host(&host_url);
+    let host = gitlab_git_host(&host_url).ok();
     if host.is_none() {
-        log::warn!("gitlab host_url is not an https URL with a plain host: git transport skipped");
+        log::warn!("gitlab host_url is not an https URL with a plain host and a plain path: git transport skipped");
     }
     host
 }
 
-fn gitlab_git_host(host_url: &str) -> Option<String> {
-    let url = url::Url::parse(host_url.trim()).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return None;
+pub(crate) fn gitlab_host_url_or_default(raw: &str) -> String {
+    match raw.trim().trim_end_matches('/') {
+        "" => GITLAB_DEFAULT_HOST_URL.to_string(),
+        typed => typed.to_string(),
     }
-    let host = url.host_str()?;
-    Some(match url.port() {
+}
+
+pub(crate) fn gitlab_git_host(host_url: &str) -> Result<GitHost, GitHostRefusal> {
+    let url = url::Url::parse(host_url.trim()).map_err(|_| GitHostRefusal::NotHttps)?;
+    if url.scheme() != "https" {
+        return Err(GitHostRefusal::NotHttps);
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(GitHostRefusal::Credentials);
+    }
+    let host = url.host_str().ok_or(GitHostRefusal::NotHttps)?;
+    let authority = match url.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
+    };
+    let sub_path = url.path().trim_matches('/');
+    if !(sub_path.is_empty() || sub_path.split('/').all(is_plain_path_segment)) {
+        return Err(GitHostRefusal::SubPath);
+    }
+    Ok(GitHost {
+        authority,
+        sub_path: sub_path.to_string(),
     })
 }
 
-fn path_on_host<'a>(raw: &'a str, host: &str) -> Result<&'a str, GitEntryError> {
+fn is_plain_path_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('.')
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
+}
+
+fn path_on_host<'a>(raw: &'a str, host: &GitHost) -> Result<&'a str, GitEntryError> {
     if let Some((scheme, _)) = raw.split_once("://") {
         if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("ssh") {
             return Err(GitEntryError::UnsupportedScheme);
         }
     }
-    match split_host(raw, host) {
-        Some((authority, path)) => on_host(authority, host)
-            .then_some(path)
+    match split_host(raw, &host.authority) {
+        Some(on) => on_host(on.authority, &host.authority)
+            .then(|| {
+                if on.over_https {
+                    without_sub_path(on.path, &host.sub_path)
+                } else {
+                    on.path
+                }
+            })
             .ok_or(GitEntryError::OtherHost),
         None => Ok(raw),
     }
 }
 
-fn split_host<'a>(raw: &'a str, host: &str) -> Option<(&'a str, &'a str)> {
-    if let Some((_, rest)) = raw.split_once("://") {
-        return Some(rest.split_once('/').unwrap_or((rest, "")));
+fn split_host<'a>(raw: &'a str, host: &str) -> Option<SplitUrl<'a>> {
+    if let Some((scheme, rest)) = raw.split_once("://") {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        return Some(SplitUrl {
+            authority,
+            path,
+            over_https: scheme.eq_ignore_ascii_case("https"),
+        });
     }
-    if let Some(scp_like) = raw
+    if let Some((authority, path)) = raw
         .split_once(':')
         .filter(|(before, after)| !before.contains('/') && !starts_with_port(after))
     {
-        return Some(scp_like);
+        return Some(SplitUrl {
+            authority,
+            path,
+            over_https: false,
+        });
     }
     raw.split_once('/')
         .filter(|(first, _)| names_a_host(first, host))
+        .map(|(authority, path)| SplitUrl {
+            authority,
+            path,
+            over_https: true,
+        })
 }
 
 fn starts_with_port(after_colon: &str) -> bool {
@@ -257,6 +342,15 @@ fn host_without_port(authority: &str) -> &str {
         return authority.split_inclusive(']').next().unwrap_or(authority);
     }
     authority.split(':').next().unwrap_or_default()
+}
+
+fn without_sub_path<'a>(path: &'a str, sub_path: &str) -> &'a str {
+    let trimmed = path.trim_start_matches('/');
+    trimmed
+        .split_at_checked(sub_path.len())
+        .filter(|(head, _)| !sub_path.is_empty() && head.eq_ignore_ascii_case(sub_path))
+        .and_then(|(_, rest)| rest.strip_prefix('/'))
+        .unwrap_or(path)
 }
 
 fn normalise_path(path: &str) -> Result<String, GitEntryError> {
@@ -435,8 +529,8 @@ fn remote_urls_of(config: &str) -> Vec<String> {
     urls
 }
 
-fn remote_entry(url: &str, host: &str) -> Option<String> {
-    split_host(url.trim(), host)?;
+fn remote_entry(url: &str, host: &GitHost) -> Option<String> {
+    split_host(url.trim(), &host.authority)?;
     normalise_entry(url, host)
         .ok()
         .filter(|entry| !entry.ends_with("/*"))
@@ -467,8 +561,27 @@ fn source_dir_of(project_dir: &Path, dir: &Path) -> String {
 mod tests {
     use super::*;
 
-    const GITHUB: &str = "github.com";
-    const GITLAB_CORP: &str = "gitlab.example.com:8443";
+    fn host(authority: &str) -> GitHost {
+        GitHost {
+            authority: authority.to_string(),
+            sub_path: String::new(),
+        }
+    }
+
+    fn github() -> GitHost {
+        host("github.com")
+    }
+
+    fn gitlab_corp() -> GitHost {
+        host("gitlab.example.com:8443")
+    }
+
+    fn gitlab_under(sub_path: &str) -> GitHost {
+        GitHost {
+            authority: "gitlab.example.com".to_string(),
+            sub_path: sub_path.to_string(),
+        }
+    }
 
     fn write_repo(dir: &Path, urls: &[&str]) {
         std::fs::create_dir_all(dir.join(".git")).unwrap();
@@ -486,7 +599,7 @@ mod tests {
     }
 
     fn entries_on_github(project: &Path) -> Vec<String> {
-        suggestions_in(project, GITHUB, &[])
+        suggestions_in(project, &github(), &[])
             .into_iter()
             .map(|s| s.entry)
             .collect()
@@ -505,7 +618,7 @@ mod tests {
         assert_eq!(GitForgeService::from_config_key(""), None);
     }
 
-    fn gitlab_host_with(host_url: Option<&str>) -> (tempfile::TempDir, Option<String>) {
+    fn gitlab_host_with(host_url: Option<&str>) -> (tempfile::TempDir, Option<GitHost>) {
         let dir = tempfile::tempdir().unwrap();
         if let Some(host_url) = host_url {
             let gitlab = crate::compose::resolve_tokens_dir_in(dir.path(), "proj").join("gitlab");
@@ -521,26 +634,203 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             forge_host_in(dir.path(), "proj", GitForgeService::Github),
-            Some("github.com".to_string())
+            Some(github())
         );
     }
 
     #[test]
     fn forge_host_of_gitlab_defaults_when_host_url_is_missing_or_blank() {
-        assert_eq!(gitlab_host_with(None).1.as_deref(), Some("gitlab.com"));
+        assert_eq!(gitlab_host_with(None).1, Some(host("gitlab.com")));
+        assert_eq!(gitlab_host_with(Some("  \n")).1, Some(host("gitlab.com")));
+    }
+
+    #[test]
+    fn forge_host_of_gitlab_keeps_the_port_and_drops_scheme_query_and_case() {
         assert_eq!(
-            gitlab_host_with(Some("  \n")).1.as_deref(),
-            Some("gitlab.com")
+            gitlab_host_with(Some("https://GitLab.Example.com:8443/?x=1#f\n")).1,
+            Some(gitlab_corp())
         );
     }
 
     #[test]
-    fn forge_host_of_gitlab_keeps_the_port_and_drops_scheme_path_and_case() {
+    fn gitlab_git_host_keeps_the_sub_path_the_forge_is_served_under() {
+        for (url, sub_path) in [
+            ("https://gitlab.example.com/gitlab", "gitlab"),
+            ("https://gitlab.example.com/gitlab/", "gitlab"),
+            ("https://gitlab.example.com/a/b-c/d_e.f", "a/b-c/d_e.f"),
+            (
+                "  https://GitLab.Example.com/Corp/GitLab?x=1#f\n",
+                "Corp/GitLab",
+            ),
+        ] {
+            assert_eq!(gitlab_git_host(url), Ok(gitlab_under(sub_path)), "{url}");
+        }
         assert_eq!(
-            gitlab_host_with(Some("https://GitLab.Example.com:8443/sub/path?x=1#f\n"))
-                .1
-                .as_deref(),
-            Some("gitlab.example.com:8443")
+            gitlab_git_host("https://gitlab.example.com:8443/gitlab"),
+            Ok(GitHost {
+                authority: "gitlab.example.com:8443".to_string(),
+                sub_path: "gitlab".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn gitlab_git_host_names_why_it_refuses_an_address() {
+        for bad in [
+            "https://gitlab.example.com/a//b",
+            "https://gitlab.example.com/.hidden",
+            "https://gitlab.example.com/a%2Fb",
+            "https://gitlab.example.com/a%20b",
+            "https://gitlab.example.com/a;b",
+        ] {
+            assert_eq!(gitlab_git_host(bad), Err(GitHostRefusal::SubPath), "{bad}");
+        }
+        for bad in ["http://gitlab.example.com/gitlab", "gitlab.example.com"] {
+            assert_eq!(gitlab_git_host(bad), Err(GitHostRefusal::NotHttps), "{bad}");
+        }
+        for bad in [
+            "https://user:pass@gitlab.example.com/gitlab",
+            "https://user@gitlab.example.com",
+        ] {
+            assert_eq!(
+                gitlab_git_host(bad),
+                Err(GitHostRefusal::Credentials),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_gitlab_address_is_gitlab_com_and_a_typed_one_loses_its_slash() {
+        assert_eq!(gitlab_host_url_or_default(" \n"), "https://gitlab.com");
+        assert_eq!(
+            gitlab_host_url_or_default("  https://gitlab.example.com/x/ "),
+            "https://gitlab.example.com/x"
+        );
+    }
+
+    #[test]
+    fn git_host_renders_its_base_url_and_the_form_the_container_reads() {
+        assert_eq!(gitlab_corp().base_url(), "https://gitlab.example.com:8443");
+        assert_eq!(gitlab_corp().transport_form(), "gitlab.example.com:8443");
+        let under = gitlab_under("corp/gitlab");
+        assert_eq!(under.base_url(), "https://gitlab.example.com/corp/gitlab");
+        assert_eq!(under.transport_form(), "gitlab.example.com/corp/gitlab");
+    }
+
+    #[test]
+    fn forge_host_of_gitlab_under_a_sub_path_carries_it() {
+        assert_eq!(
+            gitlab_host_with(Some("https://gitlab.example.com/gitlab")).1,
+            Some(gitlab_under("gitlab"))
+        );
+    }
+
+    #[test]
+    fn normalise_entry_stores_a_clone_url_under_a_sub_path_without_it() {
+        let under = gitlab_under("gitlab");
+        for raw in [
+            "https://gitlab.example.com/gitlab/Group/Sub/Repo.git",
+            "https://gitlab.example.com/GitLab/group/sub/repo",
+            "https://user@gitlab.example.com/gitlab/group/sub/repo.git/",
+            "gitlab.example.com/gitlab/group/sub/repo",
+            "git@gitlab.example.com:group/sub/repo.git",
+            "ssh://git@gitlab.example.com/group/sub/repo.git",
+            "group/sub/repo",
+        ] {
+            assert_eq!(
+                normalise_entry(raw, &under).as_deref(),
+                Ok("group/sub/repo"),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            normalise_entry("https://gitlab.example.com/gitlab/group/*", &under).as_deref(),
+            Ok("group/*")
+        );
+    }
+
+    #[test]
+    fn normalise_entry_keeps_a_group_named_like_the_sub_path_in_ssh_forms() {
+        let under = gitlab_under("gitlab");
+        for raw in [
+            "git@gitlab.example.com:gitlab/repo.git",
+            "ssh://git@gitlab.example.com/gitlab/repo.git",
+            "ssh://git@gitlab.example.com:2222/GitLab/repo",
+        ] {
+            assert_eq!(
+                normalise_entry(raw, &under).as_deref(),
+                Ok("gitlab/repo"),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn suggestions_keep_a_group_named_like_the_sub_path_in_an_ssh_remote() {
+        let project = tempfile::tempdir().unwrap();
+        write_repo(project.path(), &["git@gitlab.example.com:gitlab/repo.git"]);
+        let entries: Vec<String> = suggestions_in(project.path(), &gitlab_under("gitlab"), &[])
+            .into_iter()
+            .map(|s| s.entry)
+            .collect();
+        assert_eq!(entries, vec!["gitlab/repo".to_string()]);
+    }
+
+    #[test]
+    fn normalise_entry_keeps_a_path_that_only_starts_like_the_sub_path() {
+        assert_eq!(
+            normalise_entry(
+                "https://gitlab.example.com/gitlab-extra/repo",
+                &gitlab_under("gitlab")
+            )
+            .as_deref(),
+            Ok("gitlab-extra/repo")
+        );
+    }
+
+    #[test]
+    fn normalise_entry_leaves_a_url_at_the_host_root_unchanged() {
+        assert_eq!(
+            normalise_entry(
+                "https://gitlab.example.com/gitlab/repo",
+                &host("gitlab.example.com")
+            )
+            .as_deref(),
+            Ok("gitlab/repo")
+        );
+    }
+
+    #[test]
+    fn enforced_entries_strip_the_sub_path_of_stored_urls() {
+        let stored = vec![
+            "https://gitlab.example.com/gitlab/g/r.git".to_string(),
+            "g/r".to_string(),
+        ];
+        assert_eq!(
+            enforced_entries(&stored, &gitlab_under("gitlab")),
+            (vec!["g/r".to_string()], vec![])
+        );
+    }
+
+    #[test]
+    fn suggestions_name_a_remote_under_a_sub_path_without_it() {
+        let project = tempfile::tempdir().unwrap();
+        write_repo(
+            project.path(),
+            &[
+                "https://gitlab.example.com/gitlab/team/app.git",
+                "git@gitlab.example.com:team/lib.git",
+                "https://other.example.com/gitlab/team/skip.git",
+            ],
+        );
+        let entries: Vec<String> = suggestions_in(project.path(), &gitlab_under("gitlab"), &[])
+            .into_iter()
+            .map(|s| s.entry)
+            .collect();
+        assert_eq!(
+            entries,
+            vec!["team/app".to_string(), "team/lib".to_string()]
         );
     }
 
@@ -571,74 +861,78 @@ mod tests {
     #[test]
     fn normalise_entry_accepts_every_supported_form() {
         for (raw, host, expected) in [
-            ("owner/repo", GITHUB, "owner/repo"),
-            ("Owner/Repo", GITHUB, "owner/repo"),
-            ("  owner/repo\n", GITHUB, "owner/repo"),
-            ("/owner/repo/", GITHUB, "owner/repo"),
-            ("owner/repo.git", GITHUB, "owner/repo"),
-            ("owner/*", GITHUB, "owner/*"),
-            ("group/sub/repo", GITLAB_CORP, "group/sub/repo"),
-            ("group/sub/*", GITLAB_CORP, "group/sub/*"),
-            ("github.com/owner/repo", GITHUB, "owner/repo"),
-            ("GitHub.com/Owner/*", GITHUB, "owner/*"),
+            ("owner/repo", github(), "owner/repo"),
+            ("Owner/Repo", github(), "owner/repo"),
+            ("  owner/repo\n", github(), "owner/repo"),
+            ("/owner/repo/", github(), "owner/repo"),
+            ("owner/repo.git", github(), "owner/repo"),
+            ("owner/*", github(), "owner/*"),
+            ("group/sub/repo", gitlab_corp(), "group/sub/repo"),
+            ("group/sub/*", gitlab_corp(), "group/sub/*"),
+            ("github.com/owner/repo", github(), "owner/repo"),
+            ("GitHub.com/Owner/*", github(), "owner/*"),
             (
                 "gitlab.example.com/group/sub/repo",
-                GITLAB_CORP,
+                gitlab_corp(),
                 "group/sub/repo",
             ),
             (
                 "gitlab.example.com:8443/group/repo",
-                GITLAB_CORP,
+                gitlab_corp(),
                 "group/repo",
             ),
             (
                 "https://github.com/Speednet-Software/Speedwave",
-                GITHUB,
+                github(),
                 "speednet-software/speedwave",
             ),
-            ("https://github.com/owner/repo.git/", GITHUB, "owner/repo"),
-            ("HTTPS://GitHub.com/owner/repo", GITHUB, "owner/repo"),
+            ("https://github.com/owner/repo.git/", github(), "owner/repo"),
+            ("HTTPS://GitHub.com/owner/repo", github(), "owner/repo"),
             (
                 "https://user:secret@github.com/owner/repo.git",
-                GITHUB,
+                github(),
                 "owner/repo",
             ),
             (
                 "https://gitlab.example.com:8443/group/sub/repo.git",
-                GITLAB_CORP,
+                gitlab_corp(),
                 "group/sub/repo",
             ),
             (
                 "https://gitlab.example.com/group/repo",
-                GITLAB_CORP,
+                gitlab_corp(),
                 "group/repo",
             ),
-            ("ssh://git@github.com/owner/repo.git", GITHUB, "owner/repo"),
+            (
+                "ssh://git@github.com/owner/repo.git",
+                github(),
+                "owner/repo",
+            ),
             (
                 "ssh://git@gitlab.example.com:2222/group/sub/repo.git",
-                GITLAB_CORP,
+                gitlab_corp(),
                 "group/sub/repo",
             ),
-            ("git@github.com:owner/repo.git", GITHUB, "owner/repo"),
-            ("git@github.com:owner/repo", GITHUB, "owner/repo"),
+            ("git@github.com:owner/repo.git", github(), "owner/repo"),
+            ("git@github.com:owner/repo", github(), "owner/repo"),
             (
                 "git@gitlab.example.com:group/sub/repo.git",
-                GITLAB_CORP,
+                gitlab_corp(),
                 "group/sub/repo",
             ),
-            ("https://github.com/owner/*", GITHUB, "owner/*"),
-            ("github.com:owner/repo.git", GITHUB, "owner/repo"),
-            ("my.group/sub/repo", GITLAB_CORP, "my.group/sub/repo"),
+            ("https://github.com/owner/*", github(), "owner/*"),
+            ("github.com:owner/repo.git", github(), "owner/repo"),
+            ("my.group/sub/repo", gitlab_corp(), "my.group/sub/repo"),
             (
                 "gitlab.example.com/my.group/repo",
-                GITLAB_CORP,
+                gitlab_corp(),
                 "my.group/repo",
             ),
         ] {
             assert_eq!(
-                normalise_entry(raw, host).as_deref(),
+                normalise_entry(raw, &host).as_deref(),
                 Ok(expected),
-                "{raw} on {host}"
+                "{raw} on {host:?}"
             );
         }
     }
@@ -693,7 +987,7 @@ mod tests {
                 GitEntryError::UnsupportedScheme,
             ),
         ] {
-            assert_eq!(normalise_entry(raw, GITHUB), Err(expected), "{raw:?}");
+            assert_eq!(normalise_entry(raw, &github()), Err(expected), "{raw:?}");
         }
     }
 
@@ -705,17 +999,17 @@ mod tests {
             "GitHub.com/owner/repo",
         ] {
             assert_eq!(
-                normalise_entry(raw, GITLAB_CORP),
+                normalise_entry(raw, &gitlab_corp()),
                 Err(GitEntryError::OtherHost),
                 "{raw}"
             );
         }
         assert_eq!(
-            normalise_entry("gitlab.com/group/*", "gitlab.com").as_deref(),
+            normalise_entry("gitlab.com/group/*", &host("gitlab.com")).as_deref(),
             Ok("group/*")
         );
         assert_eq!(
-            normalise_entry("gitlab.com/*", "gitlab.com"),
+            normalise_entry("gitlab.com/*", &host("gitlab.com")),
             Err(GitEntryError::WholeHost)
         );
     }
@@ -730,27 +1024,31 @@ mod tests {
             "https://gitlab.com/a/b".to_string(),
         ];
         assert_eq!(
-            enforced_entries(&stored, GITHUB),
+            enforced_entries(&stored, &github()),
             (
                 vec!["owner/repo".to_string(), "team/*".to_string()],
                 vec![2, 4]
             )
         );
-        assert_eq!(enforced_entries(&[], GITHUB), (vec![], vec![]));
+        assert_eq!(enforced_entries(&[], &github()), (vec![], vec![]));
     }
 
     #[test]
     fn normalise_entry_compares_hosts_without_port_or_case() {
         assert_eq!(
-            normalise_entry("https://GitLab.Example.com/g/r", GITLAB_CORP).as_deref(),
+            normalise_entry("https://GitLab.Example.com/g/r", &gitlab_corp()).as_deref(),
             Ok("g/r")
         );
         assert_eq!(
-            normalise_entry("https://gitlab.example.com:9999/g/r", "gitlab.example.com").as_deref(),
+            normalise_entry(
+                "https://gitlab.example.com:9999/g/r",
+                &host("gitlab.example.com")
+            )
+            .as_deref(),
             Ok("g/r")
         );
         assert_eq!(
-            normalise_entry("https://gitlab.example.org/g/r", GITLAB_CORP),
+            normalise_entry("https://gitlab.example.org/g/r", &gitlab_corp()),
             Err(GitEntryError::OtherHost)
         );
     }
@@ -758,11 +1056,11 @@ mod tests {
     #[test]
     fn normalise_entry_never_matches_an_ipv6_host_against_another() {
         assert_eq!(
-            normalise_entry("https://[::2]:8443/g/r", "[::1]:8443"),
+            normalise_entry("https://[::2]:8443/g/r", &host("[::1]:8443")),
             Err(GitEntryError::OtherHost)
         );
         assert_eq!(
-            normalise_entry("https://[::1]:8443/g/r", "[::1]:8443").as_deref(),
+            normalise_entry("https://[::1]:8443/g/r", &host("[::1]:8443")).as_deref(),
             Ok("g/r")
         );
     }
@@ -859,7 +1157,7 @@ mod tests {
         std::fs::create_dir_all(root.join("no-config/.git")).unwrap();
         std::fs::write(root.join("file.txt"), "x").unwrap();
 
-        let found = suggestions_in(root, GITHUB, &[]);
+        let found = suggestions_in(root, &github(), &[]);
         let as_pairs: Vec<(&str, &str)> = found
             .iter()
             .map(|s| (s.entry.as_str(), s.source_dir.as_str()))
@@ -880,9 +1178,9 @@ mod tests {
         let root = project.path();
         write_repo(&root.join("b"), &["https://github.com/dup/repo"]);
         write_repo(&root.join("a"), &["https://github.com/dup/repo"]);
-        assert_eq!(suggestions_in(root, GITHUB, &[])[0].source_dir, "a");
+        assert_eq!(suggestions_in(root, &github(), &[])[0].source_dir, "a");
         write_repo(root, &["https://github.com/dup/repo"]);
-        assert_eq!(suggestions_in(root, GITHUB, &[])[0].source_dir, ".");
+        assert_eq!(suggestions_in(root, &github(), &[])[0].source_dir, ".");
     }
 
     #[test]
@@ -900,7 +1198,7 @@ mod tests {
             ],
         );
         let listed = ["owner/one".to_string(), "unrelated/entry".to_string()];
-        let entries: Vec<String> = suggestions_in(project.path(), GITHUB, &listed)
+        let entries: Vec<String> = suggestions_in(project.path(), &github(), &listed)
             .into_iter()
             .map(|s| s.entry)
             .collect();
@@ -918,7 +1216,7 @@ mod tests {
                 "https://gitlab.com/group/repo",
             ],
         );
-        let entries: Vec<String> = suggestions_in(project.path(), GITLAB_CORP, &[])
+        let entries: Vec<String> = suggestions_in(project.path(), &gitlab_corp(), &[])
             .into_iter()
             .map(|s| s.entry)
             .collect();
@@ -942,7 +1240,7 @@ mod tests {
         assert_eq!(entries_on_github(root), Vec::<String>::new());
 
         write_pointer(&root.join(".code/wt"), "../repos/main/.git/worktrees/wt");
-        let found = suggestions_in(root, GITHUB, &[]);
+        let found = suggestions_in(root, &github(), &[]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].entry, "owner/repo");
         assert_eq!(found[0].source_dir, ".code/wt");

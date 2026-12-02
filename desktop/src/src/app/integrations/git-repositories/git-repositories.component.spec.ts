@@ -224,7 +224,8 @@ describe('GitRepositoriesComponent', () => {
   it('disables Add and explains when the host is unusable', async () => {
     responses['get_git_repositories'] = async () => view({ host: null });
     await create(true, 'gitlab');
-    expect(el('git-repositories-host-unusable')).not.toBeNull();
+    const warning = el('git-repositories-host-unusable');
+    expect(warning?.textContent).toContain('is not a valid https:// address');
     expect(el('git-repositories-empty-notice')).toBeNull();
     expect((el('git-repositories-add') as HTMLButtonElement).disabled).toBe(true);
   });

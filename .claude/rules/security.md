@@ -50,7 +50,7 @@
 
 ## Host-side outbound HTTP (Tauri/Desktop)
 
-- All outbound HTTP from host code uses hardened `reqwest` clients via the shared helpers (`desktop/src-tauri/src/http_util.rs` + `url_validation.rs`): `redirect::Policy::none()`, bounded timeout, capped body. The LLM discovery probe (`llm_cmd/discovery.rs`) rejects `text/html` responses before parsing (a denylist on that one path, not a general allow-list). Reuse the helpers — never copy the constants.
+- All outbound HTTP from host code uses hardened `reqwest` clients via the shared helpers (`crates/speedwave-runtime/src/http_client.rs`, `desktop/src-tauri/src/http_util.rs` + `url_validation.rs`): `redirect::Policy::none()`, bounded timeout, capped body. The LLM discovery probe (`llm_cmd/discovery.rs`) rejects `text/html` responses before parsing (a denylist on that one path, not a general allow-list). Reuse the helpers — never copy the constants.
 - Sole redirect exception: the transcription model downloader follows redirects only to hosts in `consts::TRANSCRIPTION_MODEL_ALLOWED_REDIRECT_HOSTS`; adding a host requires an ADR delta.
 - DNS rebinding on user-originated URLs is an accepted residual risk — never add a codepath that lets an attacker inject URLs into config without explicit user action.
 - TLS: `rustls-tls` with bundled CA roots; switching to system roots requires an ADR.

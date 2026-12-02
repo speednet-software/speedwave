@@ -21,6 +21,7 @@ mod e2e_support;
 mod firewall;
 mod git_cmd;
 mod git_repositories_cmd;
+mod gitlab_connection_cmd;
 mod health;
 mod health_cmd;
 mod history;
@@ -1072,6 +1073,7 @@ fn main() {
             git_repositories_cmd::get_git_repositories,
             git_repositories_cmd::add_git_repository,
             git_repositories_cmd::remove_git_repository,
+            gitlab_connection_cmd::test_gitlab_connection,
             integrations_cmd::set_os_integration_enabled,
             integrations_cmd::validate_os_integrations_on_startup,
             integrations_cmd::save_integration_credentials,

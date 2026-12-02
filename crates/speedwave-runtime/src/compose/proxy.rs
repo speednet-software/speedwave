@@ -2,7 +2,7 @@ use crate::config::{
     GitRepositoryLists, LlmConfig, LlmProviderKind, ResolvedClaudeConfig,
     ResolvedIntegrationsConfig,
 };
-use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService};
+use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService, GitHost};
 use serde::Serialize;
 use speedwave_access_policy::{AccessMode, AccessPolicy};
 use speedwave_secret_store::{SecretName, SecretStore};
@@ -64,6 +64,8 @@ pub(super) struct GitForge {
     #[serde(skip)]
     pub(super) kind: GitForgeService,
     pub(super) host: String,
+    #[serde(skip)]
+    pub(super) git_host: GitHost,
     base_url: String,
     login: &'static str,
     token_file: String,
@@ -75,14 +77,15 @@ pub(super) struct GitForge {
 impl GitForge {
     fn new(
         kind: GitForgeService,
-        host: String,
+        git_host: GitHost,
         repositories: Vec<String>,
         access: AccessMode,
     ) -> Self {
         Self {
             kind,
-            base_url: format!("https://{host}"),
-            host,
+            host: git_host.authority.clone(),
+            base_url: git_host.base_url(),
+            git_host,
             login: kind.login(),
             token_file: kind.token_file(),
             repositories,
@@ -149,10 +152,11 @@ pub(super) fn git_forges_in(
         if integrations.is_service_enabled(service.config_key()) != Some(true) {
             continue;
         }
-        let Some(host) = forge_host_in(data_dir, project, service) else {
+        let Some(git_host) = forge_host_in(data_dir, project, service) else {
             continue;
         };
-        let (allowed, rejected) = enforced_entries(repositories.of(service), &host);
+        let host = git_host.transport_form();
+        let (allowed, rejected) = enforced_entries(repositories.of(service), &git_host);
         for index in rejected {
             log::warn!(
                 "{} repository entry {index} is not valid for {host} and is not passed to the proxy",
@@ -161,7 +165,7 @@ pub(super) fn git_forges_in(
         }
         forges.push(GitForge::new(
             service,
-            host,
+            git_host,
             allowed,
             access.mode_of(service.config_key()),
         ));
@@ -1044,17 +1048,34 @@ mod tests {
     }
 
     #[test]
-    fn git_forges_gitlab_keeps_scheme_and_authority_only() {
+    fn git_forges_gitlab_keeps_scheme_and_authority_and_drops_query_and_fragment() {
         let (_dir, forges) = forges_with(
             &ResolvedIntegrationsConfig {
                 gitlab: true,
                 ..Default::default()
             },
-            Some("https://GitLab.Example.com:8443/sub/path?x=1#f"),
+            Some("https://GitLab.Example.com:8443/?x=1#f"),
         );
         let json = rendered_git_forges(&forges);
         assert_eq!(json[0]["host"], "gitlab.example.com:8443");
         assert_eq!(json[0]["base_url"], "https://gitlab.example.com:8443");
+    }
+
+    #[test]
+    fn git_forges_gitlab_under_a_sub_path_sends_it_in_the_base_url_not_the_host() {
+        let (_dir, forges) = forges_with(
+            &ResolvedIntegrationsConfig {
+                gitlab: true,
+                ..Default::default()
+            },
+            Some("https://gitlab.example.com:8443/corp/gitlab/"),
+        );
+        let json = rendered_git_forges(&forges);
+        assert_eq!(json[0]["host"], "gitlab.example.com:8443");
+        assert_eq!(
+            json[0]["base_url"],
+            "https://gitlab.example.com:8443/corp/gitlab"
+        );
     }
 
     #[test]

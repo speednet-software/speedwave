@@ -20,7 +20,9 @@ mod export_window;
 mod feature_flags;
 mod fs_security;
 mod git_allowlist;
+mod gitlab_connection_test;
 mod host_mcp_process;
+mod http_client;
 mod http_debug_collator;
 mod log_file;
 mod log_sanitizer;
@@ -217,6 +219,10 @@ pub mod api {
             GitForgeService,
         };
     }
+    /// Items of `gitlab_connection_test` that other crates use.
+    pub mod gitlab_connection_test {
+        pub use crate::gitlab_connection_test::{test_gitlab_connection, GitLabTestResult};
+    }
     /// Items of `host_mcp_process` that other crates use.
     pub mod host_mcp_process {
         pub use crate::host_mcp_process::{is_pid_alive, HostMcpProcess, WorkerSpec};
@@ -224,6 +230,10 @@ pub mod api {
         pub mod lock {
             pub use crate::host_mcp_process::lock::{read, write, LockFile, LockService};
         }
+    }
+    /// Items of `http_client` that other crates use.
+    pub mod http_client {
+        pub use crate::http_client::{build_hardened_client, error_chain};
     }
     /// Items of `http_debug_collator` that other crates use.
     pub mod http_debug_collator {

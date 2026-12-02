@@ -352,7 +352,18 @@ mod tests {
         repositories: &[&str],
         access: AccessMode,
     ) -> Fixture {
-        let (base_url, log) = spawn_upstream().await;
+        fixture_under("", caller_token, token, repositories, access).await
+    }
+
+    async fn fixture_under(
+        sub_path: &str,
+        caller_token: Option<&str>,
+        token: Option<&str>,
+        repositories: &[&str],
+        access: AccessMode,
+    ) -> Fixture {
+        let (upstream_url, log) = spawn_upstream().await;
+        let base_url = format!("{upstream_url}{sub_path}");
         let tokens = tempfile::tempdir().unwrap();
         let token_file = tokens.path().join("token");
         if let Some(t) = token {
@@ -554,6 +565,60 @@ mod tests {
         );
         assert_eq!(seen[0].authorization.as_deref(), Some(expected.as_str()));
         assert!(!seen[0].caller_header);
+    }
+
+    #[tokio::test]
+    async fn a_forge_under_a_sub_path_is_reached_under_it_for_the_listed_repository() {
+        let f = fixture_under(
+            "/corp/gitlab/",
+            Some(CALLER),
+            Some(TOKEN),
+            &["owner/repo"],
+            AccessMode::Full,
+        )
+        .await;
+        let resp = f
+            .app
+            .clone()
+            .oneshot(req("GET", INFO_REFS, Some(CALLER), Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let seen = f.log.lock().await.clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].path_and_query,
+            "/corp/gitlab/owner/repo/info/refs?service=git-upload-pack"
+        );
+        let rows = audit_rows(&f);
+        assert_eq!(rows[0]["host"], "github.com");
+        assert_eq!(rows[0]["repo"], "owner/repo");
+    }
+
+    #[tokio::test]
+    async fn a_forge_under_a_sub_path_refuses_a_repository_that_is_not_listed_without_a_request_upstream(
+    ) {
+        let f = fixture_under(
+            "/corp/gitlab",
+            Some(CALLER),
+            Some(TOKEN),
+            &["owner/repo"],
+            AccessMode::Full,
+        )
+        .await;
+        let resp = f
+            .app
+            .clone()
+            .oneshot(req(
+                "GET",
+                "/git/github.com/corp/gitlab/owner/repo/info/refs?service=git-upload-pack",
+                Some(CALLER),
+                Body::empty(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+        assert!(f.log.lock().await.is_empty());
     }
 
     #[tokio::test]

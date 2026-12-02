@@ -124,3 +124,20 @@ export interface GitRepositoriesView {
   repositories: string[];
   suggestions: GitRepositorySuggestion[];
 }
+
+interface GitLabTestOutcome {
+  ok: boolean;
+  error: string | null;
+}
+
+interface GitLabRepoTestOutcome extends GitLabTestOutcome {
+  entry: string;
+}
+
+/** Result of the `test_gitlab_connection` command. */
+export interface GitLabTestResult {
+  tested_host_url: string;
+  api: GitLabTestOutcome;
+  git: GitLabTestOutcome;
+  repos: GitLabRepoTestOutcome[];
+}

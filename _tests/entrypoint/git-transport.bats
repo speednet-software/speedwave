@@ -85,6 +85,32 @@ exec_git() {
     [ "$output" = "http://proxy:4000/git/github.com/o/r.git" ]
 }
 
+@test "a sub-path host rewrites its https url and the ssh form to the proxy without the sub-path" {
+    run run_transport "github.com,gitlab.example.com/gitlab"
+    [ "$status" -eq 0 ]
+    run env HOME="$TMP_HOME" git ls-remote --get-url https://gitlab.example.com/gitlab/g/s/r.git
+    [ "$output" = "http://proxy:4000/git/gitlab.example.com/g/s/r.git" ]
+    run env HOME="$TMP_HOME" git ls-remote --get-url git@gitlab.example.com:g/s/r.git
+    [ "$output" = "http://proxy:4000/git/gitlab.example.com/g/s/r.git" ]
+    run env HOME="$TMP_HOME" git ls-remote --get-url https://github.com/o/r.git
+    [ "$output" = "http://proxy:4000/git/github.com/o/r.git" ]
+}
+
+@test "a sub-path host with a port and a nested sub-path is rewritten" {
+    run run_transport "gitlab.example.com:8443/corp/gitlab"
+    [ "$status" -eq 0 ]
+    run env HOME="$TMP_HOME" git ls-remote --get-url https://gitlab.example.com:8443/corp/gitlab/g/r.git
+    [ "$output" = "http://proxy:4000/git/gitlab.example.com:8443/g/r.git" ]
+    run env HOME="$TMP_HOME" git ls-remote --get-url git@gitlab.example.com:g/r.git
+    [ "$output" = "http://proxy:4000/git/gitlab.example.com:8443/g/r.git" ]
+}
+
+@test "a sub-path host leaves an https url outside its sub-path alone" {
+    run run_transport "gitlab.example.com/gitlab"
+    run env HOME="$TMP_HOME" git ls-remote --get-url https://gitlab.example.com/g/r.git
+    [ "$output" = "https://gitlab.example.com/g/r.git" ]
+}
+
 @test "credential helper hands the caller token to git for the proxy url" {
     run run_transport "github.com"
     run credential_fill "http://proxy:4000/git/github.com/o/r.git"
@@ -245,7 +271,7 @@ exec_git() {
 }
 
 @test "invalid hosts are skipped, valid ones kept" {
-    run run_transport 'bad/host,ev il.com,github.com,x.com:abc,$(touch pwned).com'
+    run run_transport 'bad//host,bad/.dot,bad/a%20b,bad/,ev il.com,github.com,x.com:abc,$(touch pwned).com'
     [ "$status" -eq 0 ]
     run env HOME="$TMP_HOME" git ls-remote --get-url git@github.com:o/r.git
     [ "$output" = "http://proxy:4000/git/github.com/o/r.git" ]

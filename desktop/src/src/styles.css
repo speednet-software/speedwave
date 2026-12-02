@@ -494,6 +494,13 @@
     color: var(--violet);
     border-color: rgba(167, 139, 250, 0.25);
   }
+  .pill:disabled,
+  .pill.accent:disabled {
+    color: var(--ink-mute);
+    border-color: var(--line);
+    opacity: 0.5;
+    pointer-events: none;
+  }
 
   /* Status dot. */
   .dot {

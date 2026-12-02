@@ -139,6 +139,7 @@ export type CommandName =
   | 'get_git_repositories'
   | 'add_git_repository'
   | 'remove_git_repository'
+  | 'test_gitlab_connection'
   | 'set_os_integration_enabled'
   | 'validate_os_integrations_on_startup'
   | 'save_integration_credentials'
@@ -948,6 +949,13 @@ export function removeGitRepository<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('remove_git_repository', ...rest);
+}
+
+export function testGitlabConnection<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('test_gitlab_connection', ...rest);
 }
 
 export function setOsIntegrationEnabled<T = unknown>(

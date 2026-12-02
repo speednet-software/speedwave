@@ -1017,7 +1017,10 @@ fn apply_git_transport_in(
         let mount = secret_slots::proxy_git_mount(forge.kind)?.entry(project);
         add_service_volume(&mut doc, secret_slots::PROXY_SERVICE, &mount)?;
     }
-    let hosts: Vec<&str> = git_forges.iter().map(|f| f.host.as_str()).collect();
+    let hosts: Vec<String> = git_forges
+        .iter()
+        .map(|f| f.git_host.transport_form())
+        .collect();
     add_claude_env_var(&mut doc, "SPEEDWAVE_GIT_HOSTS", &hosts.join(","));
     add_claude_env_var(
         &mut doc,
@@ -3129,6 +3132,23 @@ services:
             )
             .as_deref(),
             Some(TEST_CALLER_TOKEN)
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn git_transport_hands_the_gitlab_sub_path_to_the_container() {
+        let integrations = ResolvedIntegrationsConfig {
+            github: true,
+            gitlab: true,
+            ..Default::default()
+        };
+        let (_data_dir, doc) =
+            render_git_transport(&integrations, Some("https://gitlab.example.com/gitlab"));
+        let env = service_strings(&doc, "claude", "environment");
+        assert!(
+            env.contains(&"SPEEDWAVE_GIT_HOSTS=github.com,gitlab.example.com/gitlab".to_string()),
+            "{env:?}"
         );
     }
 
