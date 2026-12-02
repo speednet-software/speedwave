@@ -90,7 +90,7 @@ fn run_child_role(role: &str) {
     let root_path = std::path::PathBuf::from(&root);
 
     let result =
-        speedwave_runtime::build::with_build_lock_in(&root_path, || -> anyhow::Result<()> {
+        speedwave_runtime::api::build::with_build_lock_in(&root_path, || -> anyhow::Result<()> {
             if role == "hold" {
                 std::fs::write(root_path.join(READY_SENTINEL), b"ok")?;
             }

@@ -355,6 +355,7 @@ func deviceStringProperty(_ device: AudioObjectID, _ selector: AudioObjectProper
 /// --record --source <all|mic-only[:uid]> --mic <none|default|<uid>> (stream framed PCM to stdout).
 @main
 struct AudioCaptureCLI {
+    // swiftlint:disable:next unused_declaration
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 2 else {

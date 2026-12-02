@@ -9,6 +9,23 @@ import {
   signal,
 } from '@angular/core';
 import { TauriService } from '../services/tauri.service';
+import {
+  cancelGithubOauth,
+  cancelSharepointOauth,
+  cancelSlackOauth,
+  deleteIntegrationCredentials,
+  getIntegrations,
+  getSlackFeatures,
+  openUrl,
+  saveIntegrationCredentials,
+  saveRedmineMappings,
+  setIntegrationEnabled,
+  setOsIntegrationEnabled,
+  startGithubOauth,
+  startSharepointOauth,
+  startSlackOauth,
+  validateOsIntegrationsOnStartup,
+} from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import { LoggerService } from '../services/logger.service';
 import { FeatureFlagsService } from '../services/feature-flags.service';
@@ -615,10 +632,9 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     }
     this.logger.info(`[integrations] validateOsIntegrations start project=${this.activeProject}`);
     try {
-      const result = await this.tauri.invoke<OsIntegrationValidation[]>(
-        'validate_os_integrations_on_startup',
-        { project: this.activeProject }
-      );
+      const result = await validateOsIntegrationsOnStartup<OsIntegrationValidation[]>(this.tauri, {
+        project: this.activeProject,
+      });
       this.osIntegrationsAutoDisabled = Array.isArray(result) ? result : [];
       if (this.osIntegrationsAutoDisabled.length === 0) {
         this.logger.info('[integrations] validateOsIntegrations done — no auto-disabled services');
@@ -650,7 +666,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   async loadIntegrations(): Promise<void> {
     if (!this.activeProject) return;
     try {
-      const response = await this.tauri.invoke<IntegrationsResponse>('get_integrations', {
+      const response = await getIntegrations<IntegrationsResponse>(this.tauri, {
         project: this.activeProject,
       });
       const officeOn = this.flags.enabled('office');
@@ -670,7 +686,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       this.slackFeatures.set([]);
       return;
     }
-    const features = await this.tauri.invoke<SlackFeatureStatus[]>('get_slack_features', {
+    const features = await getSlackFeatures<SlackFeatureStatus[]>(this.tauri, {
       project: this.activeProject,
     });
     this.slackFeatures.set(features ?? []);
@@ -823,7 +839,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   async handleSaveCredentials(payload: SaveCredentialsEvent): Promise<void> {
     this.error = '';
     try {
-      await this.tauri.invoke('save_integration_credentials', {
+      await saveIntegrationCredentials(this.tauri, {
         project: this.activeProject,
         service: payload.svc.service,
         credentials: payload.credentials,
@@ -834,7 +850,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
         for (const [k, v] of Object.entries(payload.mappings)) {
           mappings[k] = v;
         }
-        await this.tauri.invoke('save_redmine_mappings', {
+        await saveRedmineMappings(this.tauri, {
           project: this.activeProject,
           mappings,
         });
@@ -856,7 +872,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   private async autoEnableIfConfigured(service: string): Promise<void> {
     const updated = this.services.find((s) => s.service === service);
     if (updated && updated.configured && !updated.enabled) {
-      await this.tauri.invoke('set_integration_enabled', {
+      await setIntegrationEnabled(this.tauri, {
         project: this.activeProject,
         service,
         enabled: true,
@@ -890,7 +906,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     const nonOAuthCreds = { ...payload.credentials };
     if (Object.keys(nonOAuthCreds).length > 0) {
       try {
-        await this.tauri.invoke('save_integration_credentials', {
+        await saveIntegrationCredentials(this.tauri, {
           project: this.activeProject,
           service: payload.svc.service,
           credentials: nonOAuthCreds,
@@ -935,12 +951,12 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     enableFeature?: string
   ): Promise<DeviceCodeInfo | LoopbackFlowStart> {
     if (service === 'github') {
-      return this.tauri.invoke<DeviceCodeInfo>('start_github_oauth', {
+      return startGithubOauth<DeviceCodeInfo>(this.tauri, {
         project: this.activeProject,
       });
     }
     if (service === 'slack') {
-      return this.tauri.invoke<LoopbackFlowStart>('start_slack_oauth', {
+      return startSlackOauth<LoopbackFlowStart>(this.tauri, {
         project: this.activeProject,
         ...(enableFeature ? { enableFeature } : {}),
       });
@@ -950,7 +966,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     if (!clientId || !tenantId) {
       return Promise.reject(new Error('Client ID and Tenant ID are required to start OAuth'));
     }
-    return this.tauri.invoke<DeviceCodeInfo>('start_sharepoint_oauth', {
+    return startSharepointOauth<DeviceCodeInfo>(this.tauri, {
       project: this.activeProject,
       clientId,
       tenantId,
@@ -960,14 +976,14 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   /** Cancels any active or starting OAuth flow. */
   async handleCancelOAuth(): Promise<void> {
     ++this.oauthStartNonce;
-    const cancelCommand =
+    const cancel =
       this.oauthService === 'github'
-        ? 'cancel_github_oauth'
+        ? cancelGithubOauth
         : this.oauthService === 'slack'
-          ? 'cancel_slack_oauth'
-          : 'cancel_sharepoint_oauth';
+          ? cancelSlackOauth
+          : cancelSharepointOauth;
     try {
-      await this.tauri.invoke(cancelCommand);
+      await cancel(this.tauri);
     } catch {}
     this.oauthService = null;
     this.activeOAuthRequestId = null;
@@ -986,7 +1002,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
    */
   async handleOpenVerificationUrl(url: string): Promise<void> {
     try {
-      await this.tauri.invoke('open_url', { url });
+      await openUrl(this.tauri, { url });
     } catch {}
   }
 
@@ -1012,7 +1028,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
    * @param enabled - target enabled state
    */
   private async applyServiceToggle(svc: IntegrationStatusEntry, enabled: boolean): Promise<void> {
-    await this.tauri.invoke('set_integration_enabled', {
+    await setIntegrationEnabled(this.tauri, {
       project: this.activeProject,
       service: svc.service,
       enabled,
@@ -1039,7 +1055,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       `[integrations] os toggle clicked service=${os.service} previous=${previous} next=${next}`
     );
     try {
-      await this.tauri.invoke('set_os_integration_enabled', {
+      await setOsIntegrationEnabled(this.tauri, {
         project: this.activeProject,
         service: os.service,
         enabled: next,
@@ -1070,7 +1086,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   async toggleOsService(os: OsIntegrationStatusEntry, event: Event): Promise<void> {
     const enabled = (event.target as HTMLInputElement).checked;
     try {
-      await this.tauri.invoke('set_os_integration_enabled', {
+      await setOsIntegrationEnabled(this.tauri, {
         project: this.activeProject,
         service: os.service,
         enabled,
@@ -1091,7 +1107,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   async deleteCredentials(svc: IntegrationStatusEntry): Promise<void> {
     this.error = '';
     try {
-      await this.tauri.invoke('delete_integration_credentials', {
+      await deleteIntegrationCredentials(this.tauri, {
         project: this.activeProject,
         service: svc.service,
       });
@@ -1101,7 +1117,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       if (updated) {
         updated.configured = false;
         if (updated.enabled) {
-          await this.tauri.invoke('set_integration_enabled', {
+          await setIntegrationEnabled(this.tauri, {
             project: this.activeProject,
             service: svc.service,
             enabled: false,

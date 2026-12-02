@@ -1,0 +1,30 @@
+[package]
+name = "speedwave-tauri-commands"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Generator of the TypeScript functions that call the Tauri commands of Desktop"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+todo = "deny"
+unimplemented = "deny"
+wildcard_imports = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+missing_docs = "warn"

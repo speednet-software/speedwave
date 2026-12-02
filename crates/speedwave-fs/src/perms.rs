@@ -1,6 +1,3 @@
-//! Cross-platform owner-only file/directory permission utilities (chmod 0o600/0o700 Unix / DACL
-//! Windows). SSOT for runtime supervisors + Desktop layer.
-
 use std::fs::{DirEntry, Metadata};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -490,7 +487,6 @@ fn create_temp_file(temp: &Path, access: Access) -> std::io::Result<std::fs::Fil
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(unix_mode(access));
     }
-    // The access only picks the creation mode on unix; windows tightens the DACL after creation.
     #[cfg(not(unix))]
     let _ = access;
     options.open(temp)

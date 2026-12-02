@@ -32,7 +32,7 @@ pub fn secret_exists_in(data_dir: &Path, name: &SecretName) -> bool {
 
 /// Removes every secret of `project`.
 pub fn remove_project_secrets(data_dir: &Path, project: &str) -> std::io::Result<()> {
-    if speedwave_fs::names::validate_project_name(project).is_err() {
+    if speedwave_fs::validate_project_name(project).is_err() {
         return Ok(());
     }
     match std::fs::remove_dir_all(data_dir.join(SECRETS_DIR).join(project)) {
@@ -154,7 +154,7 @@ impl SecretStore {
             format::seal_line(key, name, value)?
         };
         let dir = self.prepare_project_dir(name.project())?;
-        speedwave_fs::perms::write_restricted_file_atomic(&dir.join(name.file_name()), &line)
+        speedwave_fs::write_restricted_file_atomic(&dir.join(name.file_name()), &line)
             .map_err(|_| operation_failure("write secret"))
     }
 
@@ -169,7 +169,7 @@ impl SecretStore {
 
     /// Removes every secret and lock file of one service in a project.
     pub fn delete_service(&self, project: &str, service: &str) -> Result<(), SecretStoreError> {
-        if speedwave_fs::names::validate_project_name(project).is_err() {
+        if speedwave_fs::validate_project_name(project).is_err() {
             return Ok(());
         }
         let dir = self.secrets_dir.join(project);
@@ -221,7 +221,7 @@ impl SecretStore {
     /// Reads every secret of a project; a bad file lands in `unreadable` and never fails the call.
     pub fn read_project(&self, project: &str) -> Result<ProjectSecrets, SecretStoreError> {
         let mut secrets = ProjectSecrets::default();
-        if speedwave_fs::names::validate_project_name(project).is_err() {
+        if speedwave_fs::validate_project_name(project).is_err() {
             return Ok(secrets);
         }
         for file_name in self.enc_file_names(project)? {
@@ -249,7 +249,7 @@ impl SecretStore {
         f: impl FnOnce(&SecretStore) -> T,
     ) -> Result<T, SecretStoreError> {
         let lock = self.lock_path(name)?;
-        speedwave_fs::perms::with_file_lock_in(&lock, || Ok(f(self)))
+        speedwave_fs::with_file_lock_in(&lock, || Ok(f(self)))
             .map_err(|_| operation_failure("lock secret"))
     }
 
@@ -300,9 +300,9 @@ impl SecretStore {
 
     fn prepare_project_dir(&self, project: &str) -> Result<PathBuf, SecretStoreError> {
         let dir = self.secrets_dir.join(project);
-        speedwave_fs::perms::ensure_owner_only_dir(&self.secrets_dir)
+        speedwave_fs::ensure_owner_only_dir(&self.secrets_dir)
             .map_err(|_| operation_failure("prepare secrets directory"))?;
-        speedwave_fs::perms::ensure_owner_only_dir(&dir)
+        speedwave_fs::ensure_owner_only_dir(&dir)
             .map_err(|_| operation_failure("prepare project directory"))?;
         Ok(dir)
     }

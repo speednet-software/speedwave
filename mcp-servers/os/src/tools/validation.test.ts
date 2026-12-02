@@ -14,7 +14,6 @@ import {
   validateAll,
   validateDateFields,
   asRecord,
-  MAX_LENGTHS,
 } from './validation.js';
 import type { ToolResult, StringArrayFieldSpec } from './validation.js';
 

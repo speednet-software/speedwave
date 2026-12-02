@@ -1,4 +1,4 @@
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 use speedwave_secret_store::{SecretName, SecretStore};
 
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
@@ -102,9 +102,9 @@ pub(crate) enum SwitchResult {
 impl SwitchResult {
     pub(crate) fn failed(error: String, cleanup_error: Option<String>) -> Self {
         Self::Failed {
-            error: speedwave_runtime::log_sanitizer::sanitize(&error),
+            error: speedwave_runtime::api::log_sanitizer::sanitize(&error),
             cleanup_error: cleanup_error
-                .map(|cleanup| speedwave_runtime::log_sanitizer::sanitize(&cleanup)),
+                .map(|cleanup| speedwave_runtime::api::log_sanitizer::sanitize(&cleanup)),
         }
     }
 }
@@ -130,12 +130,12 @@ pub(crate) async fn finish_switch_task(
 }
 
 pub(crate) fn teardown_new_project(project: String) -> Option<String> {
-    teardown_only(&project, &speedwave_runtime::runtime::detect_runtime())
+    teardown_only(&project, &speedwave_runtime::api::runtime::detect_runtime())
 }
 
 pub(crate) fn teardown_only(
     new_project: &str,
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Option<String> {
     rt.compose_down(new_project).err().map(|e| {
         log::warn!("failed to tear down new project '{new_project}': {e}");
@@ -158,7 +158,7 @@ fn pending_teardowns_lock(
 
 pub(crate) fn spawn_background_teardown(prev: String) {
     spawn_background_teardown_with(prev, |p| {
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         rt.compose_down(p).map_err(|e| e.to_string())
     });
 }
@@ -175,7 +175,7 @@ fn record_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
         .unwrap_or_default();
     if !entries.iter().any(|e| e == project) {
         entries.push(project.to_string());
-        if let Err(e) = speedwave_fs::perms::write_shared_file_atomic(&path, &entries.join("\n")) {
+        if let Err(e) = speedwave_fs::write_shared_file_atomic(&path, &entries.join("\n")) {
             log::warn!("failed to record teardown intent for '{project}': {e}");
         }
     }
@@ -191,7 +191,7 @@ fn clear_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
     let result = if entries.is_empty() {
         std::fs::remove_file(&path).map_err(anyhow::Error::from)
     } else {
-        speedwave_fs::perms::write_shared_file_atomic(&path, &entries.join("\n"))
+        speedwave_fs::write_shared_file_atomic(&path, &entries.join("\n"))
     };
     if let Err(e) = result {
         log::warn!("failed to clear teardown intent for '{project}': {e}");
@@ -199,11 +199,11 @@ fn clear_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
 }
 
 pub(crate) fn crashed_teardown_intents() -> Vec<String> {
-    crashed_teardown_intents_in(speedwave_runtime::consts::data_dir())
+    crashed_teardown_intents_in(speedwave_runtime::api::consts::data_dir())
 }
 
 fn crashed_teardown_intents_in(data_dir: &std::path::Path) -> Vec<String> {
-    speedwave_fs::perms::sweep_stale_atomic_write_temp_files(data_dir);
+    speedwave_fs::sweep_stale_atomic_write_temp_files(data_dir);
     let path = teardown_intents_path_in(data_dir);
     std::fs::read_to_string(&path)
         .map(|c| c.lines().map(str::to_string).collect())
@@ -214,7 +214,11 @@ fn spawn_background_teardown_with(
     prev: String,
     down: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
 ) {
-    spawn_background_teardown_with_in(speedwave_runtime::consts::data_dir().clone(), prev, down);
+    spawn_background_teardown_with_in(
+        speedwave_runtime::api::consts::data_dir().clone(),
+        prev,
+        down,
+    );
 }
 
 fn spawn_background_teardown_with_in(
@@ -260,8 +264,11 @@ pub(crate) fn wait_for_pending_teardown(project: &str) {
 pub(crate) fn switch_project_core(
     previous: &Option<String>,
     new_project: &str,
-    rt: &speedwave_runtime::runtime::LockedRuntime,
-    recreate_fn: &dyn Fn(&str, &speedwave_runtime::runtime::LockedRuntime) -> Result<(), String>,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    recreate_fn: &dyn Fn(
+        &str,
+        &speedwave_runtime::api::runtime::LockedRuntime,
+    ) -> Result<(), String>,
 ) -> SwitchResult {
     if let Err(e) = rt.ensure_ready() {
         return SwitchResult::failed(format!("Runtime not ready: {e}"), None);
@@ -310,11 +317,11 @@ pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
         .ok_or_else(|| format!("project '{}' not found", project))?;
 
     let project_path = std::path::Path::new(&project_dir);
-    speedwave_runtime::cloudstorage::check_project_readable_or_err(project_path)?;
+    speedwave_runtime::api::cloudstorage::check_project_readable_or_err(project_path)?;
     let (resolved, integrations) =
         config::resolve_project_config(project_path, &user_config, project);
 
-    let yaml = speedwave_runtime::compose::render_compose(
+    let yaml = speedwave_runtime::api::compose::render_compose(
         project,
         &project_dir,
         &resolved,
@@ -324,18 +331,19 @@ pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    let manifests = speedwave_runtime::plugin::list_installed_plugins().unwrap_or_else(|e| {
+    let manifests = speedwave_runtime::api::plugin::list_installed_plugins().unwrap_or_else(|e| {
         log::warn!("Failed to list installed plugins: {e}");
         Vec::new()
     });
-    let expected_paths = speedwave_runtime::compose::SecurityExpectedPaths::compute(&project_dir)
-        .map_err(|e| e.to_string())?
-        .with_telemetry_locked(resolved.telemetry.any_locked);
-    let prereq_violations = speedwave_runtime::os_prereqs::check_os_prereqs();
+    let expected_paths =
+        speedwave_runtime::api::compose::SecurityExpectedPaths::compute(&project_dir)
+            .map_err(|e| e.to_string())?
+            .with_telemetry_locked(resolved.telemetry.any_locked);
+    let prereq_violations = speedwave_runtime::api::os_prereqs::check_os_prereqs();
     if !prereq_violations.is_empty() {
         return Err(format!(
             "{} {}",
-            speedwave_runtime::consts::SYSTEM_CHECK_FAILED_PREFIX,
+            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
             prereq_violations
                 .iter()
                 .map(|v| v.to_string())
@@ -344,23 +352,28 @@ pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
         ));
     }
 
-    speedwave_runtime::fs_security::ensure_data_dir_permissions().map_err(|e| e.to_string())?;
-    let violations =
-        speedwave_runtime::compose::SecurityCheck::run(&yaml, project, &manifests, &expected_paths);
+    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()
+        .map_err(|e| e.to_string())?;
+    let violations = speedwave_runtime::api::compose::SecurityCheck::run(
+        &yaml,
+        project,
+        &manifests,
+        &expected_paths,
+    );
     if !violations.is_empty() {
         return Err(format!(
             "{}\n{}",
-            speedwave_runtime::consts::SYSTEM_CHECK_FAILED_PREFIX,
+            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
             format_security_violations(&violations)
         ));
     }
 
-    speedwave_runtime::compose::save_compose(project, &yaml).map_err(|e| e.to_string())?;
+    speedwave_runtime::api::compose::save_compose(project, &yaml).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 pub(crate) fn format_security_violations(
-    violations: &[speedwave_runtime::compose::SecurityViolation],
+    violations: &[speedwave_runtime::api::compose::SecurityViolation],
 ) -> String {
     violations
         .iter()
@@ -372,8 +385,8 @@ pub(crate) fn format_security_violations(
 #[tauri::command]
 pub async fn run_system_check() -> Result<(), String> {
     let (violations, warnings) = tokio::task::spawn_blocking(|| {
-        let v = speedwave_runtime::os_prereqs::check_os_prereqs();
-        let w = speedwave_runtime::os_prereqs::check_os_warnings();
+        let v = speedwave_runtime::api::os_prereqs::check_os_prereqs();
+        let w = speedwave_runtime::api::os_prereqs::check_os_warnings();
         (v, w)
     })
     .await
@@ -475,9 +488,9 @@ pub async fn add_project(
     {
         let dir_clone = dir.clone();
         let preflight_result = tokio::task::spawn_blocking(move || {
-            speedwave_runtime::cloudstorage::check_project_readable_or_err(std::path::Path::new(
-                &dir_clone,
-            ))
+            speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
+                std::path::Path::new(&dir_clone),
+            )
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -495,7 +508,7 @@ pub async fn add_project(
         let dir = dir.clone();
         move || {
             log::info!("adding project name={name}, dir={dir}");
-            speedwave_runtime::project::add_project(&name, &dir).map_err(|e| {
+            speedwave_runtime::api::project::add_project(&name, &dir).map_err(|e| {
                 log::error!("failed to add project: {e}");
                 e.to_string()
             })
@@ -516,7 +529,7 @@ pub async fn add_project(
         if let Err(e) = ensure_images_ready() {
             return SwitchResult::failed(e, None);
         }
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         switch_project_core(&prev_clone, &new_clone, &rt, &|proj, rt| {
             check_project(proj)?;
             if let Err(sanitized) = crate::integrations_cmd::ensure_project_images_built(rt, proj) {
@@ -530,7 +543,7 @@ pub async fn add_project(
             log::info!("starting containers for project={proj}");
             setup_wizard::start_containers(proj).map_err(|e| {
                 log::error!("failed to start containers: {e:#}");
-                speedwave_runtime::build::user_facing_engine_error(&e)
+                speedwave_runtime::api::build::user_facing_engine_error(&e)
             })
         })
     });
@@ -569,7 +582,7 @@ pub async fn add_project(
 
 pub(crate) fn remove_project_core(
     name: &str,
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     check_fn: &dyn Fn(&str) -> Result<(), String>,
     remove_fn: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -578,21 +591,21 @@ pub(crate) fn remove_project_core(
         log::error!("ensure_ready before removing '{name}' failed: {e:#}");
         format!(
             "Failed to start the container engine to clean up '{name}': {}",
-            speedwave_runtime::build::user_facing_engine_error(&e)
+            speedwave_runtime::api::build::user_facing_engine_error(&e)
         )
     })?;
     rt.compose_down(name).map_err(|e| {
         log::error!("compose_down('{name}') failed: {e:#}");
         format!(
             "Failed to stop containers for '{name}': {}",
-            speedwave_runtime::build::user_facing_engine_error(&e)
+            speedwave_runtime::api::build::user_facing_engine_error(&e)
         )
     })?;
     rt.remove_egress_less_networks(name).map_err(|e| {
         log::error!("removing the egress-less networks of '{name}' failed: {e:#}");
         format!(
             "Failed to remove the networks of '{name}': {}",
-            speedwave_runtime::build::user_facing_engine_error(&e)
+            speedwave_runtime::api::build::user_facing_engine_error(&e)
         )
     })?;
     log::info!("removing project name={name}");
@@ -605,13 +618,13 @@ pub async fn remove_project(name: String) -> Result<(), String> {
         return Err(crate::project_cmd::PROJECT_TRANSITION_BUSY_ERR.to_string());
     };
     tokio::task::spawn_blocking(move || {
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         remove_project_core(
             &name,
             &rt,
-            &|n| speedwave_runtime::project::check_removable(n).map_err(|e| e.to_string()),
+            &|n| speedwave_runtime::api::project::check_removable(n).map_err(|e| e.to_string()),
             &|n| {
-                speedwave_runtime::project::remove_project(n).map_err(|e| {
+                speedwave_runtime::api::project::remove_project(n).map_err(|e| {
                     log::error!("failed to remove project: {e}");
                     e.to_string()
                 })
@@ -656,9 +669,9 @@ pub async fn start_containers(
         ensure_images_ready()?;
         check_project(&project)?;
         crate::pii_ner_service::sync_with_active_project();
-        if let Ok(cfg) = speedwave_runtime::config::load_user_config() {
+        if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
             if let Some(p) = cfg.find_project(&project) {
-                speedwave_runtime::cloudstorage::check_project_readable_or_err(
+                speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
                     std::path::Path::new(&p.dir),
                 )?;
             }
@@ -666,7 +679,7 @@ pub async fn start_containers(
         log::info!("starting containers for project={project}");
         setup_wizard::start_containers(&project).map_err(|e| {
             log::error!("failed to start containers: {e:#}");
-            speedwave_runtime::build::user_facing_engine_error(&e)
+            speedwave_runtime::api::build::user_facing_engine_error(&e)
         })
     })
     .await
@@ -703,12 +716,12 @@ pub async fn check_containers_running(project: String) -> Result<bool, String> {
                 RECONCILE_WAIT_TIMEOUT.as_secs()
             );
         }
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         if !rt.is_available() {
             log::warn!("runtime not available");
             return Ok(false);
         }
-        if !speedwave_runtime::runtime::project_has_compose_file(&project) {
+        if !speedwave_runtime::api::runtime::project_has_compose_file(&project) {
             log::info!("no compose.yml yet for '{project}'");
             return Ok(false);
         }
@@ -728,15 +741,15 @@ pub async fn recreate_project_containers(project: String) -> Result<(), String> 
     tokio::task::spawn_blocking(move || {
         ensure_images_ready()?;
         check_project(&project)?;
-        if let Ok(cfg) = speedwave_runtime::config::load_user_config() {
+        if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
             if let Some(p) = cfg.find_project(&project) {
-                speedwave_runtime::cloudstorage::check_project_readable_or_err(
+                speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
                     std::path::Path::new(&p.dir),
                 )?;
             }
         }
         log::info!("recreating containers for project={project}");
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         rt.ensure_ready().map_err(|e| e.to_string())?;
 
         if let Err(sanitized) = crate::integrations_cmd::ensure_project_images_built(&rt, &project)
@@ -749,7 +762,7 @@ pub async fn recreate_project_containers(project: String) -> Result<(), String> 
         rt.transaction(&project, |rt| -> anyhow::Result<()> {
             let _ = rt.compose_down(&project);
             render_and_save_compose(&project).into_anyhow()?;
-            speedwave_runtime::runtime::compose_validate_with_retry(rt, &project)?;
+            speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)?;
             rt.compose_up_recreate(&project)?;
             Ok(())
         })
@@ -769,7 +782,7 @@ pub async fn factory_reset(
     mcp_os: tauri::State<'_, SharedMcpOs>,
     clipboard: tauri::State<'_, crate::clipboard_bridge::SharedClipboardBridge>,
 ) -> Result<(), String> {
-    speedwave_runtime::runtime::begin_engine_teardown();
+    speedwave_runtime::api::runtime::begin_engine_teardown();
     crate::WATCHDOG_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
     crate::session_refresh::stop_sync();
 
@@ -827,7 +840,10 @@ fn settings_project<'a>(
 
 #[tauri::command]
 pub fn get_llm_config(project: Option<String>) -> Result<LlmConfigResponse, String> {
-    get_llm_config_in(speedwave_runtime::consts::data_dir(), project.as_deref())
+    get_llm_config_in(
+        speedwave_runtime::api::consts::data_dir(),
+        project.as_deref(),
+    )
 }
 
 fn get_llm_config_in(
@@ -848,10 +864,10 @@ fn get_llm_config_in(
     let default_base_url = llm
         .provider
         .as_deref()
-        .and_then(speedwave_runtime::compose::default_base_url);
+        .and_then(speedwave_runtime::api::compose::default_base_url);
 
     if let Some(ref url) = llm.base_url {
-        let normalized = speedwave_runtime::compose::strip_trailing_v1(url);
+        let normalized = speedwave_runtime::api::compose::strip_trailing_v1(url);
         if let Err(e) = crate::llm_cmd::validate_llm_base_url(&normalized) {
             log::warn!("stored base_url '{url}' fails current SSRF policy: {e}");
         }
@@ -892,7 +908,7 @@ pub(crate) fn active_provider_summary_from(
         kind: entry.kind,
         model: llm.effective_active_model(),
         base_url: entry.base_url.clone(),
-        effort_levels: speedwave_runtime::defaults::EFFORT_LEVELS,
+        effort_levels: speedwave_runtime::api::defaults::EFFORT_LEVELS,
     })
 }
 
@@ -904,24 +920,24 @@ pub fn get_active_provider_summary(project: String) -> Result<ActiveProviderSumm
 
 #[tauri::command]
 pub fn get_default_base_url(provider: String) -> Result<Option<String>, String> {
-    Ok(speedwave_runtime::compose::default_base_url(&provider))
+    Ok(speedwave_runtime::api::compose::default_base_url(&provider))
 }
 
 #[tauri::command]
 pub fn get_openrouter_default_model() -> &'static str {
-    speedwave_runtime::consts::OPENROUTER_DEFAULT_MODEL
+    speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL
 }
 
 #[tauri::command]
-pub fn list_anthropic_models() -> &'static [speedwave_runtime::defaults::AnthropicModelInfo] {
-    speedwave_runtime::defaults::ANTHROPIC_MODELS
+pub fn list_anthropic_models() -> &'static [speedwave_runtime::api::defaults::AnthropicModelInfo] {
+    speedwave_runtime::api::defaults::ANTHROPIC_MODELS
 }
 
 fn build_telemetry_response(
     resolved: &config::ResolvedTelemetry,
     has_headers: bool,
 ) -> TelemetryConfigResponse {
-    use speedwave_runtime::telemetry_env::TelemetryField as F;
+    use speedwave_runtime::api::telemetry_env::TelemetryField as F;
     let locks = TelemetryLocks {
         enabled: resolved.is_field_locked(F::Enabled),
         endpoint: resolved.is_field_locked(F::Endpoint),
@@ -964,7 +980,7 @@ fn apply_telemetry_update_with(
     update: TelemetryConfigUpdate,
     resolved: &config::ResolvedTelemetry,
 ) -> Vec<&'static str> {
-    use speedwave_runtime::telemetry_env::TelemetryField as F;
+    use speedwave_runtime::api::telemetry_env::TelemetryField as F;
     let mut rejected: Vec<&'static str> = Vec::new();
     macro_rules! set_field {
         ($name:literal, $field:expr, $present:expr, $unchanged:expr, $assign:expr) => {
@@ -1092,7 +1108,7 @@ fn apply_telemetry_update_with(
 
 fn compute_has_headers(
     user: Option<&config::TelemetryConfig>,
-    managed: Option<&speedwave_runtime::config::ManagedTelemetryConfig>,
+    managed: Option<&speedwave_runtime::api::config::ManagedTelemetryConfig>,
 ) -> bool {
     let non_empty = |h: &String| !h.is_empty();
     user.and_then(|t| t.headers.as_ref()).is_some_and(non_empty)
@@ -1104,7 +1120,7 @@ fn compute_has_headers(
 #[tauri::command]
 pub fn get_telemetry_config() -> Result<TelemetryConfigResponse, String> {
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let managed = speedwave_runtime::managed_config::load_managed_config()
+    let managed = speedwave_runtime::api::managed_config::load_managed_config()
         .map_err(|e| e.to_string())?
         .and_then(|m| m.telemetry);
     let resolved = config::resolve_telemetry(user_config.telemetry.as_ref(), managed.as_ref())
@@ -1117,8 +1133,8 @@ pub fn get_telemetry_config() -> Result<TelemetryConfigResponse, String> {
 pub fn update_telemetry_config(update: TelemetryConfigUpdate) -> Result<(), String> {
     config::with_config_lock(|| {
         let mut user_config = config::load_user_config()?;
-        let managed =
-            speedwave_runtime::managed_config::load_managed_config()?.and_then(|m| m.telemetry);
+        let managed = speedwave_runtime::api::managed_config::load_managed_config()?
+            .and_then(|m| m.telemetry);
         let resolved = config::resolve_telemetry(user_config.telemetry.as_ref(), managed.as_ref())?;
         let mut telemetry = user_config.telemetry.take().unwrap_or_default();
         let rejected = apply_telemetry_update_with(&mut telemetry, update, &resolved);
@@ -1153,7 +1169,7 @@ pub async fn probe_otlp_endpoint(endpoint: String) -> Result<bool, String> {
 }
 
 fn build_security_policy_response(
-    resolved: &speedwave_runtime::pii_policy::ResolvedPiiPolicy,
+    resolved: &speedwave_runtime::api::pii_policy::ResolvedPiiPolicy,
     raw: Option<&config::PiiPolicyUserConfig>,
     pii_ner_enabled: bool,
 ) -> SecurityPolicyResponse {
@@ -1182,7 +1198,10 @@ fn build_security_policy_response(
 
 #[tauri::command]
 pub fn get_security_policy(project: Option<String>) -> Result<SecurityPolicyResponse, String> {
-    get_security_policy_in(speedwave_runtime::consts::data_dir(), project.as_deref())
+    get_security_policy_in(
+        speedwave_runtime::api::consts::data_dir(),
+        project.as_deref(),
+    )
 }
 
 fn get_security_policy_in(
@@ -1192,12 +1211,12 @@ fn get_security_policy_in(
     let user_config =
         config::load_user_config_from(&data_dir.join("config.json")).map_err(|e| e.to_string())?;
     let policy = stored_security_policy(&user_config, project);
-    let managed = speedwave_runtime::managed_config::load_managed_config()
+    let managed = speedwave_runtime::api::managed_config::load_managed_config()
         .map_err(|e| e.to_string())?
         .and_then(|m| m.pii_policy);
     let resolved =
-        speedwave_runtime::pii_policy::resolve_pii_policy(policy.as_ref(), managed.as_ref())?;
-    let pii_ner_enabled = speedwave_runtime::pii_policy::resolve_pii_ner(policy.as_ref());
+        speedwave_runtime::api::pii_policy::resolve_pii_policy(policy.as_ref(), managed.as_ref())?;
+    let pii_ner_enabled = speedwave_runtime::api::pii_policy::resolve_pii_ner(policy.as_ref());
     Ok(build_security_policy_response(
         &resolved,
         policy.as_ref(),
@@ -1217,7 +1236,7 @@ fn stored_security_policy(
 #[tauri::command]
 pub fn list_security_policy_templates() -> Result<Vec<SecurityPolicyTemplateInfo>, String> {
     let templates =
-        speedwave_runtime::pii_policy::builtin_templates().map_err(|e| e.to_string())?;
+        speedwave_runtime::api::pii_policy::builtin_templates().map_err(|e| e.to_string())?;
     Ok(templates
         .iter()
         .map(|t| SecurityPolicyTemplateInfo {
@@ -1231,7 +1250,7 @@ pub fn list_security_policy_templates() -> Result<Vec<SecurityPolicyTemplateInfo
 
 #[tauri::command]
 pub fn list_pii_rules() -> Result<Vec<PiiRuleInfo>, String> {
-    let library = speedwave_runtime::pii_policy::rule_library().map_err(|e| e.to_string())?;
+    let library = speedwave_runtime::api::pii_policy::rule_library().map_err(|e| e.to_string())?;
     Ok(library
         .iter()
         .map(|r| PiiRuleInfo {
@@ -1304,7 +1323,7 @@ fn derive_own_rule_id(name: &str) -> Result<String, String> {
 fn build_pii_policy_user_config(
     update: &SecurityPolicyUpdate,
 ) -> anyhow::Result<config::PiiPolicyUserConfig> {
-    use speedwave_runtime::pii_policy;
+    use speedwave_runtime::api::pii_policy;
 
     let mut policies = update.policies.clone();
     let mut custom_policies = Vec::with_capacity(update.custom_policies.len());
@@ -1369,7 +1388,7 @@ pub fn update_security_policy(
     project: Option<String>,
 ) -> Result<(), String> {
     let saved = update_security_policy_in(
-        speedwave_runtime::consts::data_dir(),
+        speedwave_runtime::api::consts::data_dir(),
         &update,
         project.as_deref(),
     );
@@ -1387,8 +1406,8 @@ fn update_security_policy_in(
     let config_path = data_dir.join("config.json");
     config::with_config_lock_in(data_dir, || {
         let policy = build_pii_policy_user_config(update)?;
-        let managed =
-            speedwave_runtime::managed_config::load_managed_config()?.and_then(|m| m.pii_policy);
+        let managed = speedwave_runtime::api::managed_config::load_managed_config()?
+            .and_then(|m| m.pii_policy);
         let rejected = rejected_forced_policies(&policy.policies, managed.as_ref());
         if !rejected.is_empty() {
             anyhow::bail!(
@@ -1502,7 +1521,7 @@ pub fn set_provider_model(
     context_tokens: Option<u32>,
 ) -> Result<(), String> {
     set_provider_model_in(
-        speedwave_runtime::consts::data_dir(),
+        speedwave_runtime::api::consts::data_dir(),
         project_id,
         provider_id,
         model,
@@ -1590,8 +1609,8 @@ fn transient_credential(field: &Option<Option<String>>) -> Option<&str> {
 }
 
 fn preserve_stored_entry_models(
-    incoming: &mut [speedwave_runtime::config::LlmProviderEntry],
-    stored: &[speedwave_runtime::config::LlmProviderEntry],
+    incoming: &mut [speedwave_runtime::api::config::LlmProviderEntry],
+    stored: &[speedwave_runtime::api::config::LlmProviderEntry],
 ) {
     for entry in incoming.iter_mut() {
         let Some(prior) = stored.iter().find(|p| p.id == entry.id) else {
@@ -1609,10 +1628,10 @@ fn preserve_stored_entry_models(
 }
 
 async fn apply_model_auto_defaults(
-    providers: &mut [speedwave_runtime::config::LlmProviderEntry],
+    providers: &mut [speedwave_runtime::api::config::LlmProviderEntry],
     probe: &dyn ModelAutoDefaultProbe,
 ) -> Result<(), String> {
-    use speedwave_runtime::config::LlmProviderKind;
+    use speedwave_runtime::api::config::LlmProviderKind;
     for entry in providers.iter_mut() {
         let has_model = entry
             .model
@@ -1624,7 +1643,8 @@ async fn apply_model_auto_defaults(
         }
         match entry.kind {
             LlmProviderKind::OpenRouter => {
-                entry.model = Some(speedwave_runtime::consts::OPENROUTER_DEFAULT_MODEL.to_string());
+                entry.model =
+                    Some(speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL.to_string());
             }
             LlmProviderKind::Local => {
                 let base_url = entry.base_url.clone().unwrap_or_default();
@@ -1651,7 +1671,7 @@ async fn apply_model_auto_defaults(
 
 #[tauri::command]
 pub async fn update_llm_config(update: LlmConfigUpdate) -> Result<(), String> {
-    update_llm_config_in(speedwave_runtime::consts::data_dir(), update).await
+    update_llm_config_in(speedwave_runtime::api::consts::data_dir(), update).await
 }
 
 async fn update_llm_config_in(
@@ -1666,7 +1686,8 @@ async fn update_llm_config_in(
     }
     if config::is_local_provider(update.provider.as_deref()) {
         if let Some(url) = update.base_url.as_deref() {
-            update.base_url = Some(speedwave_runtime::compose::canonicalize_local_base_url(url));
+            update.base_url =
+                Some(speedwave_runtime::api::compose::canonicalize_local_base_url(url));
         }
     }
     let mut auto_default_candidates: std::collections::HashMap<String, (String, Option<u32>)> =
@@ -1742,10 +1763,11 @@ async fn update_llm_config_in(
         return Err("context_tokens must be greater than 0".to_string());
     }
     if let Some(ref url) = update.base_url {
-        let normalized = speedwave_runtime::compose::strip_trailing_v1(url);
+        let normalized = speedwave_runtime::api::compose::strip_trailing_v1(url);
         let parsed =
             crate::llm_cmd::validate_llm_base_url(&normalized).map_err(|e| e.to_string())?;
-        speedwave_runtime::compose::validate_base_url(&normalized).map_err(|e| e.to_string())?;
+        speedwave_runtime::api::compose::validate_base_url(&normalized)
+            .map_err(|e| e.to_string())?;
         let port_str = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
         log::info!(
             "updating LLM config base_url={}://{}{port_str}",
@@ -1856,10 +1878,10 @@ fn model_required_error(provider_id: &str) -> String {
 }
 
 fn validate_active_selection(
-    providers: &[speedwave_runtime::config::LlmProviderEntry],
-    active: &speedwave_runtime::config::LlmActive,
+    providers: &[speedwave_runtime::api::config::LlmProviderEntry],
+    active: &speedwave_runtime::api::config::LlmActive,
 ) -> Result<(), String> {
-    use speedwave_runtime::config::is_foreign_anthropic_model;
+    use speedwave_runtime::api::config::is_foreign_anthropic_model;
     let Some(active_entry) = providers.iter().find(|p| p.id == active.provider_id) else {
         return Err(format!(
             "active provider '{}' is not in the provider list",
@@ -1896,24 +1918,27 @@ fn validate_active_selection(
     Ok(())
 }
 
-fn canonicalize_provider_base_urls(providers: &mut [speedwave_runtime::config::LlmProviderEntry]) {
-    use speedwave_runtime::config::LlmProviderKind;
+fn canonicalize_provider_base_urls(
+    providers: &mut [speedwave_runtime::api::config::LlmProviderEntry],
+) {
+    use speedwave_runtime::api::config::LlmProviderKind;
     for entry in providers {
         if entry.kind == LlmProviderKind::Local {
             if let Some(url) = entry.base_url.as_deref() {
-                entry.base_url = Some(speedwave_runtime::compose::canonicalize_local_base_url(url));
+                entry.base_url =
+                    Some(speedwave_runtime::api::compose::canonicalize_local_base_url(url));
             }
         }
     }
 }
 
 fn validate_provider_entries(
-    providers: &[speedwave_runtime::config::LlmProviderEntry],
+    providers: &[speedwave_runtime::api::config::LlmProviderEntry],
 ) -> Result<(), String> {
-    use speedwave_runtime::config::LlmProviderKind;
+    use speedwave_runtime::api::config::LlmProviderKind;
     let mut seen = std::collections::HashSet::new();
     for entry in providers {
-        if !speedwave_runtime::plugin::is_valid_slug(&entry.id) {
+        if !speedwave_runtime::api::plugin::is_valid_slug(&entry.id) {
             return Err(format!(
                 "provider id '{}' must match ^[a-z][a-z0-9-]{{0,63}}$",
                 entry.id
@@ -1925,9 +1950,9 @@ fn validate_provider_entries(
         let needs_url = matches!(entry.kind, LlmProviderKind::Local);
         match (&entry.base_url, needs_url) {
             (Some(url), _) => {
-                let normalized = speedwave_runtime::compose::strip_trailing_v1(url);
+                let normalized = speedwave_runtime::api::compose::strip_trailing_v1(url);
                 crate::llm_cmd::validate_llm_base_url(&normalized).map_err(|e| e.to_string())?;
-                speedwave_runtime::compose::validate_base_url(&normalized)
+                speedwave_runtime::api::compose::validate_base_url(&normalized)
                     .map_err(|e| e.to_string())?;
             }
             (None, true) => {
@@ -1943,7 +1968,7 @@ fn validate_provider_entries(
                 ));
             }
             if entry.kind.is_anthropic()
-                && speedwave_runtime::config::is_foreign_anthropic_model(model.trim())
+                && speedwave_runtime::api::config::is_foreign_anthropic_model(model.trim())
             {
                 return Err(format!(
                     "provider '{}': '{model}' is not an Anthropic model",
@@ -1972,7 +1997,7 @@ pub async fn set_llm_provider_key(
 ) -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(move || {
         set_llm_provider_key_then(
-            speedwave_runtime::consts::data_dir(),
+            speedwave_runtime::api::consts::data_dir(),
             &provider_id,
             key.as_deref(),
             project.as_deref(),
@@ -2019,7 +2044,7 @@ fn set_llm_provider_key_in(
 
         let has_key = match key.map(str::trim) {
             Some(value) if !value.is_empty() => {
-                speedwave_runtime::compose::write_llm_provider_key_in(
+                speedwave_runtime::api::compose::write_llm_provider_key_in(
                     data_dir,
                     &active,
                     provider_id,
@@ -2028,7 +2053,7 @@ fn set_llm_provider_key_in(
                 true
             }
             _ => {
-                speedwave_runtime::compose::remove_llm_provider_key_in(
+                speedwave_runtime::api::compose::remove_llm_provider_key_in(
                     data_dir,
                     &active,
                     provider_id,
@@ -2055,7 +2080,10 @@ fn set_llm_provider_key_in(
 
 #[tauri::command]
 pub fn clear_active_llm_provider(project: Option<String>) -> Result<(), String> {
-    clear_active_llm_provider_in(speedwave_runtime::consts::data_dir(), project.as_deref())
+    clear_active_llm_provider_in(
+        speedwave_runtime::api::consts::data_dir(),
+        project.as_deref(),
+    )
 }
 
 fn clear_active_llm_provider_in(
@@ -2102,7 +2130,7 @@ pub async fn restart_llm_proxy(project: String) -> Result<(), String> {
         .active_project;
     ensure_proxy_restart_for_active_project(active.as_deref(), &project)?;
     render_and_save_compose(&project)?;
-    let rt = speedwave_runtime::runtime::detect_runtime();
+    let rt = speedwave_runtime::api::runtime::detect_runtime();
     rt.compose_up_service(&project, "proxy")
         .map_err(|e| e.to_string())
 }
@@ -2194,11 +2222,13 @@ fn mirror_local_key_to_llm_namespace(
         return Ok(());
     }
     let result = match value {
-        Some(v) => {
-            speedwave_runtime::compose::write_llm_provider_key_in(data_dir, project, "local", v)
-                .map(|_| ())
+        Some(v) => speedwave_runtime::api::compose::write_llm_provider_key_in(
+            data_dir, project, "local", v,
+        )
+        .map(|_| ()),
+        None => {
+            speedwave_runtime::api::compose::remove_llm_provider_key_in(data_dir, project, "local")
         }
-        None => speedwave_runtime::compose::remove_llm_provider_key_in(data_dir, project, "local"),
     };
     if let Err(e) = result {
         log::warn!("failed to mirror local api_key to llm namespace: {e}");
@@ -2314,7 +2344,7 @@ mod tests {
             let site = source
                 .find(pat)
                 .unwrap_or_else(|| panic!("call site '{pat}' must exist"));
-            let end = speedwave_runtime::build::char_boundary_at_or_after(source, site + 300);
+            let end = speedwave_runtime::api::build::char_boundary_at_or_after(source, site + 300);
             assert!(
                 source[site..end].contains("user_facing_engine_error"),
                 "'{pat}' must route through build::user_facing_engine_error before Err(String)"
@@ -2325,7 +2355,7 @@ mod tests {
     #[test]
     fn list_anthropic_models_serves_the_whole_catalog_without_a_1m_row_flag() {
         let models = list_anthropic_models();
-        assert_eq!(models, speedwave_runtime::defaults::ANTHROPIC_MODELS);
+        assert_eq!(models, speedwave_runtime::api::defaults::ANTHROPIC_MODELS);
 
         let json = serde_json::to_value(models).expect("catalog must serialize");
         let fable_json = json
@@ -2657,18 +2687,18 @@ mod tests {
 
     #[test]
     fn settings_save_preserves_existing_entry_models() {
-        let stored = [speedwave_runtime::config::LlmProviderEntry {
+        let stored = [speedwave_runtime::api::config::LlmProviderEntry {
             id: "local".to_string(),
-            kind: speedwave_runtime::config::LlmProviderKind::Local,
+            kind: speedwave_runtime::api::config::LlmProviderKind::Local,
             base_url: Some("http://localhost:11434".to_string()),
             model: Some("llama3.3".to_string()),
             has_api_key: false,
             context_tokens: Some(128_000),
             has_custom_headers: false,
         }];
-        let mut incoming = [speedwave_runtime::config::LlmProviderEntry {
+        let mut incoming = [speedwave_runtime::api::config::LlmProviderEntry {
             id: "local".to_string(),
-            kind: speedwave_runtime::config::LlmProviderKind::Local,
+            kind: speedwave_runtime::api::config::LlmProviderKind::Local,
             base_url: Some("http://localhost:11434".to_string()),
             model: None,
             has_api_key: false,
@@ -2692,16 +2722,16 @@ mod tests {
             settings: None,
             llm: Some(LlmConfig {
                 schema_version: Some(config::LLM_SCHEMA_VERSION),
-                providers: vec![speedwave_runtime::config::LlmProviderEntry {
+                providers: vec![speedwave_runtime::api::config::LlmProviderEntry {
                     id: "local".to_string(),
-                    kind: speedwave_runtime::config::LlmProviderKind::Local,
+                    kind: speedwave_runtime::api::config::LlmProviderKind::Local,
                     base_url: Some("http://localhost:11434".to_string()),
                     model: Some(model.to_string()),
                     has_api_key: false,
                     context_tokens: None,
                     has_custom_headers: false,
                 }],
-                active: Some(speedwave_runtime::config::LlmActive {
+                active: Some(speedwave_runtime::api::config::LlmActive {
                     provider_id: "local".to_string(),
                     model: Some(model.to_string()),
                 }),
@@ -2756,8 +2786,13 @@ mod tests {
     #[test]
     fn the_llm_form_reads_key_presence_from_its_own_projects_tokens() {
         let tmp = two_local_projects_tempdir();
-        speedwave_runtime::compose::write_llm_provider_key_in(tmp.path(), "beta", "local", "sk-b")
-            .unwrap();
+        speedwave_runtime::api::compose::write_llm_provider_key_in(
+            tmp.path(),
+            "beta",
+            "local",
+            "sk-b",
+        )
+        .unwrap();
 
         let named = get_llm_config_in(tmp.path(), Some("beta")).unwrap();
         let active = get_llm_config_in(tmp.path(), None).unwrap();
@@ -2927,7 +2962,7 @@ mod tests {
             providers[0].base_url = Some(server.url());
             providers[0].model = None;
         }
-        update.active = Some(speedwave_runtime::config::LlmActive {
+        update.active = Some(speedwave_runtime::api::config::LlmActive {
             provider_id: "local".to_string(),
             model: None,
         });
@@ -2956,16 +2991,16 @@ mod tests {
         LlmConfigUpdate {
             provider: Some("local".to_string()),
             api_key: Some(Some("sk-typed-in-the-form".to_string())),
-            providers: Some(vec![speedwave_runtime::config::LlmProviderEntry {
+            providers: Some(vec![speedwave_runtime::api::config::LlmProviderEntry {
                 id: "local".to_string(),
-                kind: speedwave_runtime::config::LlmProviderKind::Local,
+                kind: speedwave_runtime::api::config::LlmProviderKind::Local,
                 base_url: Some("http://localhost:11434".to_string()),
                 model: Some("llama-new".to_string()),
                 has_api_key: false,
                 context_tokens: None,
                 has_custom_headers: false,
             }]),
-            active: Some(speedwave_runtime::config::LlmActive {
+            active: Some(speedwave_runtime::api::config::LlmActive {
                 provider_id: "local".to_string(),
                 model: Some("llama-new".to_string()),
             }),
@@ -3259,16 +3294,16 @@ mod tests {
         )
         .expect("seed config");
         let update = LlmConfigUpdate {
-            providers: Some(vec![speedwave_runtime::config::LlmProviderEntry {
+            providers: Some(vec![speedwave_runtime::api::config::LlmProviderEntry {
                 id: "local".to_string(),
-                kind: speedwave_runtime::config::LlmProviderKind::Local,
+                kind: speedwave_runtime::api::config::LlmProviderKind::Local,
                 base_url: Some(litellm.url()),
                 model: None,
                 has_api_key: false,
                 context_tokens: None,
                 has_custom_headers: false,
             }]),
-            active: Some(speedwave_runtime::config::LlmActive {
+            active: Some(speedwave_runtime::api::config::LlmActive {
                 provider_id: "local".to_string(),
                 model: None,
             }),
@@ -3305,16 +3340,16 @@ mod tests {
         fs2::FileExt::lock_exclusive(&lock_file).expect("acquire external lock");
 
         let update = LlmConfigUpdate {
-            providers: Some(vec![speedwave_runtime::config::LlmProviderEntry {
+            providers: Some(vec![speedwave_runtime::api::config::LlmProviderEntry {
                 id: "local".to_string(),
-                kind: speedwave_runtime::config::LlmProviderKind::Local,
+                kind: speedwave_runtime::api::config::LlmProviderKind::Local,
                 base_url: Some("http://localhost:11434".to_string()),
                 model: None,
                 has_api_key: false,
                 context_tokens: None,
                 has_custom_headers: false,
             }]),
-            active: Some(speedwave_runtime::config::LlmActive {
+            active: Some(speedwave_runtime::api::config::LlmActive {
                 provider_id: "local".to_string(),
                 model: None,
             }),
@@ -3468,10 +3503,10 @@ mod tests {
 
     fn v2_entry(
         id: &str,
-        kind: speedwave_runtime::config::LlmProviderKind,
+        kind: speedwave_runtime::api::config::LlmProviderKind,
         base_url: Option<&str>,
-    ) -> speedwave_runtime::config::LlmProviderEntry {
-        speedwave_runtime::config::LlmProviderEntry {
+    ) -> speedwave_runtime::api::config::LlmProviderEntry {
+        speedwave_runtime::api::config::LlmProviderEntry {
             id: id.to_string(),
             kind,
             base_url: base_url.map(str::to_string),
@@ -3485,7 +3520,7 @@ mod tests {
     fn cfg_with_providers(
         active_provider_id: &str,
         active_model: Option<&str>,
-        providers: Vec<speedwave_runtime::config::LlmProviderEntry>,
+        providers: Vec<speedwave_runtime::api::config::LlmProviderEntry>,
     ) -> SpeedwaveUserConfig {
         let mut cfg = make_config_with_active_project();
         let project = cfg.find_project_mut("alpha").unwrap();
@@ -3493,9 +3528,9 @@ mod tests {
             env: None,
             settings: None,
             llm: Some(LlmConfig {
-                schema_version: Some(speedwave_runtime::config::LLM_SCHEMA_VERSION),
+                schema_version: Some(speedwave_runtime::api::config::LLM_SCHEMA_VERSION),
                 providers,
-                active: Some(speedwave_runtime::config::LlmActive {
+                active: Some(speedwave_runtime::api::config::LlmActive {
                     provider_id: active_provider_id.to_string(),
                     model: active_model.map(str::to_string),
                 }),
@@ -3507,7 +3542,7 @@ mod tests {
 
     #[test]
     fn apply_set_provider_model_happy_path_sets_entry_and_syncs_active() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = cfg_with_providers(
             "openrouter",
             Some("anthropic/claude-sonnet-4-6"),
@@ -3541,7 +3576,7 @@ mod tests {
 
     #[test]
     fn apply_set_provider_model_unknown_provider_id_errors() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = cfg_with_providers(
             "openrouter",
             None,
@@ -3554,7 +3589,7 @@ mod tests {
 
     #[test]
     fn apply_set_provider_model_rejects_anthropic_provider() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = cfg_with_providers(
             "anthropic",
             None,
@@ -3567,7 +3602,7 @@ mod tests {
 
     #[test]
     fn apply_set_provider_model_rejects_empty_model() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = cfg_with_providers(
             "local",
             None,
@@ -3579,7 +3614,7 @@ mod tests {
 
     #[test]
     fn apply_set_provider_model_rejects_anthropic_provider_regardless_of_model_shape() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = cfg_with_providers(
             "anthropic",
             None,
@@ -3592,7 +3627,7 @@ mod tests {
 
     #[test]
     fn apply_set_provider_model_does_not_sync_active_when_pointer_targets_other_provider() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = cfg_with_providers(
             "anthropic",
             None,
@@ -3629,7 +3664,7 @@ mod tests {
 
     #[test]
     fn apply_set_provider_model_sequential_calls_last_write_wins() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = cfg_with_providers(
             "local",
             Some("llama3.3"),
@@ -3670,7 +3705,7 @@ mod tests {
         );
         assert!(
             // SSOT-allow: asserting on the literal token in source, not a call.
-            body.contains("speedwave_runtime::consts::data_dir()"),
+            body.contains("speedwave_runtime::api::consts::data_dir()"),
             "must pass the process-wide data_dir SSOT"
         );
     }
@@ -3790,7 +3825,7 @@ mod tests {
 
     #[test]
     fn apply_set_provider_model_whitespace_only_model_is_rejected_like_empty() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = cfg_with_providers(
             "local",
             None,
@@ -3814,16 +3849,16 @@ mod tests {
         let update = LlmConfigUpdate {
             provider: Some("local".to_string()),
             model: None,
-            providers: Some(vec![speedwave_runtime::config::LlmProviderEntry {
+            providers: Some(vec![speedwave_runtime::api::config::LlmProviderEntry {
                 id: "local".to_string(),
-                kind: speedwave_runtime::config::LlmProviderKind::Local,
+                kind: speedwave_runtime::api::config::LlmProviderKind::Local,
                 base_url: Some("http://127.0.0.1:11434".to_string()),
                 model: Some("   ".to_string()),
                 has_api_key: false,
                 context_tokens: None,
                 has_custom_headers: false,
             }]),
-            active: Some(speedwave_runtime::config::LlmActive {
+            active: Some(speedwave_runtime::api::config::LlmActive {
                 provider_id: "local".to_string(),
                 model: None,
             }),
@@ -3838,7 +3873,7 @@ mod tests {
 
     #[test]
     fn active_provider_summary_reflects_effective_active_model() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut cfg = make_config_with_active_project();
         let project = cfg.find_project_mut("alpha").unwrap();
         project.claude = Some(ClaudeOverrides {
@@ -3878,7 +3913,7 @@ mod tests {
         );
         assert_eq!(
             summary.effort_levels,
-            speedwave_runtime::defaults::EFFORT_LEVELS,
+            speedwave_runtime::api::defaults::EFFORT_LEVELS,
             "a routed model takes every effort level Speedwave can pin"
         );
     }
@@ -3902,7 +3937,7 @@ mod tests {
             kind: config::LlmProviderKind::Local,
             model: None,
             base_url: None,
-            effort_levels: speedwave_runtime::defaults::EFFORT_LEVELS,
+            effort_levels: speedwave_runtime::api::defaults::EFFORT_LEVELS,
         };
         let json = serde_json::to_value(&summary).unwrap();
         let rust_fields: std::collections::BTreeSet<&str> = json
@@ -3944,8 +3979,8 @@ mod tests {
 
     #[test]
     fn canonicalize_provider_base_urls_rewrites_only_local_loopback() {
-        use speedwave_runtime::config::LlmProviderKind as K;
-        let alias = speedwave_runtime::consts::HOST_GATEWAY_ALIAS;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
+        let alias = speedwave_runtime::api::consts::HOST_GATEWAY_ALIAS;
         let mut providers = vec![
             v2_entry("local", K::Local, Some("http://127.0.0.1:1234")),
             v2_entry("local2", K::Local, Some("http://localhost:11434")),
@@ -3973,8 +4008,8 @@ mod tests {
 
     #[test]
     fn canonicalize_provider_base_urls_is_idempotent() {
-        use speedwave_runtime::config::LlmProviderKind as K;
-        let alias = speedwave_runtime::consts::HOST_GATEWAY_ALIAS;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
+        let alias = speedwave_runtime::api::consts::HOST_GATEWAY_ALIAS;
         let canonical = format!("http://{alias}:1234/");
         let mut providers = vec![v2_entry("local", K::Local, Some(&canonical))];
         canonicalize_provider_base_urls(&mut providers);
@@ -3983,7 +4018,7 @@ mod tests {
 
     #[test]
     fn validate_provider_entries_rejects_flag_shaped_model() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut entry = v2_entry("openrouter", K::OpenRouter, None);
         entry.model = Some("--dangerously-skip".to_string());
         let err = validate_provider_entries(&[entry]).unwrap_err();
@@ -3996,7 +4031,7 @@ mod tests {
 
     #[test]
     fn validate_provider_entries_accepts_a_valid_mix() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let providers = vec![
             v2_entry("anthropic", K::AnthropicOauth, None),
             v2_entry("openrouter", K::OpenRouter, None),
@@ -4007,7 +4042,7 @@ mod tests {
 
     #[test]
     fn validate_provider_entries_rejects_bad_slug_and_duplicates() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let err =
             validate_provider_entries(&[v2_entry("Bad.Id", K::OpenRouter, None)]).unwrap_err();
         assert!(err.contains("Bad.Id"), "slug error must name the id: {err}");
@@ -4022,7 +4057,7 @@ mod tests {
 
     #[test]
     fn validate_provider_entries_rejects_missing_or_ssrf_url() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let err = validate_provider_entries(&[v2_entry("local", K::Local, None)]).unwrap_err();
         assert!(err.contains("requires a base URL"), "got: {err}");
         assert!(validate_provider_entries(&[v2_entry(
@@ -4131,7 +4166,7 @@ mod tests {
 
     #[tokio::test]
     async fn or_entry_without_model_gets_default() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut providers = vec![v2_entry("openrouter", K::OpenRouter, None)];
         let probe = FakeProbe(Ok(vec!["unused"]));
         apply_model_auto_defaults(&mut providers, &probe)
@@ -4139,13 +4174,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             providers[0].model.as_deref(),
-            Some(speedwave_runtime::consts::OPENROUTER_DEFAULT_MODEL)
+            Some(speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL)
         );
     }
 
     #[tokio::test]
     async fn local_entry_without_model_uses_first_probe_result() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut providers = vec![v2_entry(
             "local",
             K::Local,
@@ -4160,7 +4195,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_auto_selected_local_model_brings_its_window() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut unknown = vec![v2_entry("local", K::Local, Some("https://litellm.example"))];
         apply_model_auto_defaults(&mut unknown, &WindowProbe(262_144))
             .await
@@ -4179,10 +4214,10 @@ mod tests {
     fn local_entry_with(
         model: &str,
         window: Option<u32>,
-    ) -> speedwave_runtime::config::LlmProviderEntry {
+    ) -> speedwave_runtime::api::config::LlmProviderEntry {
         let mut entry = v2_entry(
             "local",
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
             Some("https://litellm.example"),
         );
         entry.model = Some(model.to_string());
@@ -4218,7 +4253,7 @@ mod tests {
 
         let mut no_model = vec![v2_entry(
             "local",
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
             Some("https://litellm.example"),
         )];
         preserve_stored_entry_models(&mut no_model, &stored);
@@ -4297,7 +4332,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_probe_failure_surfaces_model_required_error() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut providers = vec![v2_entry(
             "local",
             K::Local,
@@ -4319,7 +4354,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_model_never_overwritten() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let mut or_entry = v2_entry("openrouter", K::OpenRouter, None);
         or_entry.model = Some("deepseek/deepseek-v4-flash".to_string());
         let mut local_entry =
@@ -4339,10 +4374,10 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_rejects_dangling_active_provider() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let result = update_llm_config(LlmConfigUpdate {
             providers: Some(vec![v2_entry("openrouter", K::OpenRouter, None)]),
-            active: Some(speedwave_runtime::config::LlmActive {
+            active: Some(speedwave_runtime::api::config::LlmActive {
                 provider_id: "ghost".to_string(),
                 model: None,
             }),
@@ -4358,7 +4393,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_rejects_invalid_v2_entries_before_any_io() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let err = update_llm_config(LlmConfigUpdate {
             providers: Some(vec![v2_entry("UPPER", K::OpenRouter, None)]),
             ..Default::default()
@@ -4368,8 +4403,8 @@ mod tests {
         assert!(err.contains("UPPER"), "got: {err}");
     }
 
-    fn active(id: &str, model: Option<&str>) -> speedwave_runtime::config::LlmActive {
-        speedwave_runtime::config::LlmActive {
+    fn active(id: &str, model: Option<&str>) -> speedwave_runtime::api::config::LlmActive {
+        speedwave_runtime::api::config::LlmActive {
             provider_id: id.to_string(),
             model: model.map(str::to_string),
         }
@@ -4377,7 +4412,7 @@ mod tests {
 
     #[test]
     fn validate_active_selection_rejects_foreign_model_under_anthropic() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let providers = vec![v2_entry("anthropic", K::AnthropicOauth, None)];
         let err =
             validate_active_selection(&providers, &active("anthropic", Some("nex-agi/x:free")))
@@ -4387,7 +4422,7 @@ mod tests {
 
     #[test]
     fn validate_active_selection_rejects_active_openrouter_without_model() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let providers = vec![v2_entry("openrouter", K::OpenRouter, None)];
         let err = validate_active_selection(&providers, &active("openrouter", None)).unwrap_err();
         assert!(err.contains("requires a model name"), "got: {err}");
@@ -4395,7 +4430,7 @@ mod tests {
 
     #[test]
     fn validate_active_selection_nonanthropic_requires_entry_model_not_active_only() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let providers = vec![v2_entry("openrouter", K::OpenRouter, None)];
         let err =
             validate_active_selection(&providers, &active("openrouter", Some("z-ai/glm-5.2")))
@@ -4405,7 +4440,7 @@ mod tests {
 
     #[test]
     fn validate_active_selection_inactive_partial_rows_not_forced() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let providers = vec![
             v2_entry("anthropic", K::AnthropicOauth, None),
             v2_entry("openrouter", K::OpenRouter, None),
@@ -4415,7 +4450,7 @@ mod tests {
 
     #[test]
     fn validate_active_selection_accepts_valid_anthropic_and_openrouter() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         let providers = vec![v2_entry("anthropic", K::AnthropicOauth, None), {
             let mut e = v2_entry("openrouter", K::OpenRouter, None);
             e.model = Some("z-ai/glm-5.2".to_string());
@@ -4637,7 +4672,7 @@ mod tests {
     fn get_openrouter_default_model_returns_the_consts_ssot() {
         assert_eq!(
             get_openrouter_default_model(),
-            speedwave_runtime::consts::OPENROUTER_DEFAULT_MODEL
+            speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL
         );
     }
 
@@ -4663,7 +4698,7 @@ mod tests {
         assert!(result.unwrap_err().contains("not found"));
     }
 
-    use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+    use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
     #[test]
     fn teardown_only_ok() {
@@ -4689,14 +4724,14 @@ mod tests {
 
     fn ok_recreate(
         _proj: &str,
-        _rt: &speedwave_runtime::runtime::LockedRuntime,
+        _rt: &speedwave_runtime::api::runtime::LockedRuntime,
     ) -> Result<(), String> {
         Ok(())
     }
 
     fn fail_recreate(
         _proj: &str,
-        _rt: &speedwave_runtime::runtime::LockedRuntime,
+        _rt: &speedwave_runtime::api::runtime::LockedRuntime,
     ) -> Result<(), String> {
         Err("recreate failed".to_string())
     }
@@ -4811,9 +4846,9 @@ mod tests {
         let (rt, handles) = MockRuntimeBuilder::new().build();
         let prev = Some("prev".to_string());
         let up_closure =
-            |proj: &str, rt: &speedwave_runtime::runtime::LockedRuntime| -> Result<(), String> {
-                rt.compose_up(proj).map_err(|e| e.to_string())
-            };
+            |proj: &str,
+             rt: &speedwave_runtime::api::runtime::LockedRuntime|
+             -> Result<(), String> { rt.compose_up(proj).map_err(|e| e.to_string()) };
 
         let result = switch_project_core(&prev, "new", &rt, &up_closure);
 
@@ -5040,9 +5075,7 @@ mod tests {
         let stray = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(Result::ok)
-            .any(|e| {
-                speedwave_fs::perms::is_atomic_write_temp_name(&e.file_name().to_string_lossy())
-            });
+            .any(|e| speedwave_fs::is_atomic_write_temp_name(&e.file_name().to_string_lossy()));
         assert!(!stray, "no tempfile should remain after atomic rename");
         clear_teardown_intent_in(&data_dir, &project);
     }
@@ -5186,14 +5219,14 @@ mod tests {
 
     fn add_project_recreate(
         proj: &str,
-        rt: &speedwave_runtime::runtime::LockedRuntime,
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
     ) -> Result<(), String> {
         rt.compose_up(proj).map_err(|e| e.to_string())
     }
 
     fn add_project_recreate_fail(
         _proj: &str,
-        _rt: &speedwave_runtime::runtime::LockedRuntime,
+        _rt: &speedwave_runtime::api::runtime::LockedRuntime,
     ) -> Result<(), String> {
         Err("start_containers failed".to_string())
     }
@@ -5271,7 +5304,7 @@ mod tests {
         let (rt, handles) = MockRuntimeBuilder::new().build();
         let cfg = make_config_with_active_project();
         let prev = Some("prev".to_string());
-        let recreate = |proj: &str, _rt: &speedwave_runtime::runtime::LockedRuntime| {
+        let recreate = |proj: &str, _rt: &speedwave_runtime::api::runtime::LockedRuntime| {
             if project_llm_is_unconfigured_in(&cfg, proj).unwrap_or(false) {
                 return Ok(());
             }
@@ -5537,7 +5570,7 @@ mod tests {
             &|n| {
                 Err(format!(
                     "{}Cannot remove the active project '{n}'.",
-                    speedwave_runtime::project::REMOVE_ACTIVE_PROJECT_ERR_PREFIX
+                    speedwave_runtime::api::project::REMOVE_ACTIVE_PROJECT_ERR_PREFIX
                 ))
             },
             &|_| {
@@ -5547,7 +5580,7 @@ mod tests {
         );
         let err = result.unwrap_err();
         assert!(
-            err.starts_with(speedwave_runtime::project::REMOVE_ACTIVE_PROJECT_ERR_PREFIX),
+            err.starts_with(speedwave_runtime::api::project::REMOVE_ACTIVE_PROJECT_ERR_PREFIX),
             "{err}"
         );
         assert_eq!(handles.ensure_ready_count(), 0);
@@ -5584,7 +5617,7 @@ mod tests {
         let source = include_str!("containers_cmd.rs");
         let fn_body = extract_fn_body_braced(source, "pub async fn factory_reset(");
         let teardown = fn_body
-            .find("speedwave_runtime::runtime::begin_engine_teardown()")
+            .find("speedwave_runtime::api::runtime::begin_engine_teardown()")
             .expect("factory_reset must keep the runtime from starting the VM again");
         let first_stop = fn_body
             .find("WATCHDOG_STOP")
@@ -5717,7 +5750,7 @@ mod tests {
 
     #[test]
     fn apply_update_rejects_locked_field_and_leaves_it_unchanged() {
-        use speedwave_runtime::config::{
+        use speedwave_runtime::api::config::{
             resolve_telemetry, ManagedTelemetryConfig, TelemetryConfig,
         };
         let managed = ManagedTelemetryConfig {
@@ -5749,7 +5782,7 @@ mod tests {
 
     #[test]
     fn apply_update_unchanged_locked_value_is_a_no_op_alongside_unlocked_edit() {
-        use speedwave_runtime::config::{
+        use speedwave_runtime::api::config::{
             resolve_telemetry, ManagedTelemetryConfig, TelemetryConfig,
         };
         let managed = ManagedTelemetryConfig {
@@ -5781,7 +5814,7 @@ mod tests {
 
     #[test]
     fn apply_update_no_rejections_when_nothing_locked() {
-        use speedwave_runtime::config::{resolve_telemetry, TelemetryConfig};
+        use speedwave_runtime::api::config::{resolve_telemetry, TelemetryConfig};
         let mut user = TelemetryConfig::default();
         let resolved = resolve_telemetry(None, None).unwrap();
         let update = TelemetryConfigUpdate {
@@ -5795,7 +5828,7 @@ mod tests {
 
     #[test]
     fn apply_update_interval_tri_state_clear_set_and_keep() {
-        use speedwave_runtime::config::{resolve_telemetry, TelemetryConfig};
+        use speedwave_runtime::api::config::{resolve_telemetry, TelemetryConfig};
         let resolved = resolve_telemetry(None, None).unwrap();
 
         let mut user = TelemetryConfig {
@@ -5826,7 +5859,7 @@ mod tests {
 
     #[test]
     fn resolve_failure_is_not_masked_as_unlocked() {
-        use speedwave_runtime::config::{resolve_telemetry, ManagedTelemetryConfig};
+        use speedwave_runtime::api::config::{resolve_telemetry, ManagedTelemetryConfig};
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             ..Default::default()
@@ -5839,7 +5872,7 @@ mod tests {
 
     #[test]
     fn save_time_validation_rejects_enabled_without_valid_endpoint() {
-        use speedwave_runtime::config::{resolve_telemetry, TelemetryConfig};
+        use speedwave_runtime::api::config::{resolve_telemetry, TelemetryConfig};
         let resolved = resolve_telemetry(None, None).unwrap();
 
         let mut enabled_no_endpoint = TelemetryConfig::default();
@@ -5888,7 +5921,7 @@ mod tests {
 
     #[test]
     fn get_telemetry_never_returns_headers_value() {
-        use speedwave_runtime::config::{resolve_telemetry, TelemetryConfig};
+        use speedwave_runtime::api::config::{resolve_telemetry, TelemetryConfig};
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some("https://c:4318".into()),
@@ -5908,7 +5941,7 @@ mod tests {
 
     #[test]
     fn compute_has_headers_true_for_non_empty_user_or_managed() {
-        use speedwave_runtime::config::{ManagedTelemetryConfig, TelemetryConfig};
+        use speedwave_runtime::api::config::{ManagedTelemetryConfig, TelemetryConfig};
         let user = TelemetryConfig {
             headers: Some("Authorization=Bearer x".into()),
             ..Default::default()
@@ -5924,7 +5957,7 @@ mod tests {
 
     #[test]
     fn compute_has_headers_false_for_empty_string_on_either_side() {
-        use speedwave_runtime::config::{ManagedTelemetryConfig, TelemetryConfig};
+        use speedwave_runtime::api::config::{ManagedTelemetryConfig, TelemetryConfig};
         let user_empty = TelemetryConfig {
             headers: Some(String::new()),
             ..Default::default()
@@ -5968,14 +6001,14 @@ mod tests {
     }
 
     fn all_categories_on(
-    ) -> std::collections::HashMap<String, speedwave_runtime::pii_policy::RuleFlags> {
-        speedwave_runtime::pii_policy::rule_library()
+    ) -> std::collections::HashMap<String, speedwave_runtime::api::pii_policy::RuleFlags> {
+        speedwave_runtime::api::pii_policy::rule_library()
             .unwrap()
             .iter()
             .map(|r| {
                 (
                     r.id.clone(),
-                    speedwave_runtime::pii_policy::RuleFlags {
+                    speedwave_runtime::api::pii_policy::RuleFlags {
                         tokenize: true,
                         log: false,
                     },
@@ -6032,7 +6065,10 @@ mod tests {
     fn custom_policy_input(
         name: &str,
         enabled: bool,
-        categories: std::collections::HashMap<String, speedwave_runtime::pii_policy::RuleFlags>,
+        categories: std::collections::HashMap<
+            String,
+            speedwave_runtime::api::pii_policy::RuleFlags,
+        >,
         custom_patterns: Vec<SecurityPolicyCustomPatternInput>,
     ) -> CustomPolicyDtoInput {
         CustomPolicyDtoInput {
@@ -6064,13 +6100,15 @@ mod tests {
         assert!(!ids.contains(&"SENSITIVE_FIELD"));
         assert_eq!(
             rules.len(),
-            speedwave_runtime::pii_policy::rule_library().unwrap().len()
+            speedwave_runtime::api::pii_policy::rule_library()
+                .unwrap()
+                .len()
         );
     }
 
     #[test]
     fn build_response_has_no_effective_rules_for_unconfigured_project() {
-        let resolved = speedwave_runtime::pii_policy::resolve_pii_policy(None, None).unwrap();
+        let resolved = speedwave_runtime::api::pii_policy::resolve_pii_policy(None, None).unwrap();
         let resp = build_security_policy_response(&resolved, None, false);
         assert!(resp.enabled_policies.is_empty());
         assert!(!resp.pii_ner_enabled);
@@ -6081,7 +6119,7 @@ mod tests {
 
     #[test]
     fn build_response_round_trips_every_custom_policy_definition() {
-        use speedwave_runtime::pii_policy::{OwnRuleV3, RuleFlags};
+        use speedwave_runtime::api::pii_policy::{OwnRuleV3, RuleFlags};
 
         let mut categories = all_categories_on();
         categories.insert(
@@ -6110,7 +6148,8 @@ mod tests {
             }],
             pii_ner_enabled: None,
         };
-        let resolved = speedwave_runtime::pii_policy::resolve_pii_policy(Some(&raw), None).unwrap();
+        let resolved =
+            speedwave_runtime::api::pii_policy::resolve_pii_policy(Some(&raw), None).unwrap();
         let resp = build_security_policy_response(&resolved, Some(&raw), false);
         assert_eq!(resp.enabled_policies, vec!["my-custom".to_string()]);
         assert!(resp.forced_policies.is_empty());
@@ -6131,7 +6170,7 @@ mod tests {
             forced_policies: vec!["strict".to_string()],
         };
         let resolved =
-            speedwave_runtime::pii_policy::resolve_pii_policy(None, Some(&managed)).unwrap();
+            speedwave_runtime::api::pii_policy::resolve_pii_policy(None, Some(&managed)).unwrap();
         let resp = build_security_policy_response(&resolved, None, false);
         assert_eq!(resp.enabled_policies, vec!["strict".to_string()]);
         assert_eq!(resp.forced_policies, vec!["strict".to_string()]);
@@ -6202,7 +6241,7 @@ mod tests {
     #[test]
     fn build_config_custom_policy_persists_keywords() {
         let mut input = custom_policy_input("Brand Names", true, all_categories_on(), vec![]);
-        input.keywords = vec![speedwave_runtime::pii_policy::KeywordV3 {
+        input.keywords = vec![speedwave_runtime::api::pii_policy::KeywordV3 {
             r#match: "Coca-Cola".to_string(),
             alias: "Brandex".to_string(),
             case_sensitive: false,
@@ -6220,7 +6259,7 @@ mod tests {
     #[test]
     fn build_config_rejects_keyword_with_invalid_alias() {
         let mut input = custom_policy_input("Brand Names", true, all_categories_on(), vec![]);
-        input.keywords = vec![speedwave_runtime::pii_policy::KeywordV3 {
+        input.keywords = vec![speedwave_runtime::api::pii_policy::KeywordV3 {
             r#match: "Coca-Cola".to_string(),
             alias: "1bad alias!".to_string(),
             case_sensitive: true,
@@ -6293,7 +6332,7 @@ mod tests {
     #[test]
     fn build_config_rejects_over_cap_custom_patterns() {
         let patterns: Vec<SecurityPolicyCustomPatternInput> = (0
-            ..=speedwave_runtime::consts::PII_MAX_RULES)
+            ..=speedwave_runtime::api::consts::PII_MAX_RULES)
             .map(|i| SecurityPolicyCustomPatternInput {
                 display_name: format!("Pattern {i}"),
                 pattern: r"\d{3}".to_string(),

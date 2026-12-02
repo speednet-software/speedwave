@@ -1,12 +1,9 @@
-//! Plugin host bridge — generic Desktop wrapper that builds a `HostBridge` from a plugin
-//! manifest's `host_bridge` declaration (roles, env-vars, origin/collision policy, frame cap).
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
-use speedwave_runtime::plugin::{
+use speedwave_runtime::api::plugin::{
     HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy, HostBridgeRoleAuth,
 };
 
@@ -17,9 +14,8 @@ use super::host_bridge::{
 
 const DEFAULT_PENDING_SLOT_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_MAX_FRAME_BYTES: usize = 1024 * 1024;
-pub use speedwave_runtime::plugin::BRIDGE_TOKEN_FILENAME;
+pub use speedwave_runtime::api::plugin::BRIDGE_TOKEN_FILENAME;
 
-/// Lock-file payload written under `~/.speedwave/<slug>-bridge/<port>.lock`.
 #[derive(Serialize)]
 struct PluginBridgeLockFile {
     pid: u32,
@@ -31,8 +27,6 @@ struct PluginBridgeLockFile {
     auth_token: String,
 }
 
-/// Generic pairing events surfaced to the Desktop UI. Serialized form is the SSOT for the
-/// `plugin_bridge_event` Tauri event; mirror `BridgeEventPayload` in `plugin-bridge.service.ts`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginBridgeEvent {
@@ -46,15 +40,12 @@ pub enum PluginBridgeEvent {
 
 pub type PluginBridgeEventCallback = Arc<dyn Fn(PluginBridgeEvent) + Send + Sync + 'static>;
 
-/// Plugin-UI credentials (loopback URL + shared token). No Debug: carries the bearer token.
 #[derive(Clone)]
 pub struct PluginBridgeCredentials {
     pub local_ui_url: String,
     pub token: String,
 }
 
-/// Raw bridge facts the compose layer combines with the env-var
-/// names declared in the plugin manifest. No Debug: carries the bearer token.
 #[derive(Clone)]
 pub struct PluginBridgeComposeInfo {
     pub port: u16,
@@ -108,7 +99,7 @@ impl PluginHostBridge {
         let opts = HostBridgeNewOptions {
             preferred_port: manifest.preferred_port,
             persistent_token_path: manifest.persistent_token.then(|| {
-                speedwave_runtime::plugin::plugin_state_dir(slug).join(BRIDGE_TOKEN_FILENAME)
+                speedwave_runtime::api::plugin::plugin_state_dir(slug).join(BRIDGE_TOKEN_FILENAME)
             }),
         };
         Ok(Self {
@@ -206,7 +197,6 @@ impl Drop for PluginHostBridge {
     }
 }
 
-/// Intern table: each unique string leaks once, reused across respawns.
 static STRING_INTERN: std::sync::Mutex<Option<HashMap<String, &'static str>>> =
     std::sync::Mutex::new(None);
 
@@ -284,7 +274,7 @@ fn translate_pairing_event(evt: PairingEvent) -> Option<PluginBridgeEvent> {
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
-    use speedwave_runtime::plugin::HostBridgeRoleAuth;
+    use speedwave_runtime::api::plugin::HostBridgeRoleAuth;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Message;
 

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use speedwave_migrations::MigrationReport;
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 use speedwave_secret_store::{
     discard_secrets_without_key, encrypted_integrations, secret_store_state, undiscardable_count,
     unreadable_integration_messages, SecretStoreState,
@@ -82,7 +82,7 @@ fn log_label(state: &SecretStoreState) -> String {
 pub(crate) fn get_secret_store_status(
     notices: tauri::State<'_, MigrationNotices>,
 ) -> SecretStoreStatus {
-    let data_dir = speedwave_runtime::consts::data_dir();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
     let state = secret_store_state(data_dir);
     status_of(data_dir, &state, active_project().as_deref(), &notices.0)
 }
@@ -92,12 +92,12 @@ pub(crate) fn reset_secret_store(
     notices: tauri::State<'_, MigrationNotices>,
     confirmed: bool,
 ) -> Result<SecretStoreStatus, String> {
-    let data_dir = speedwave_runtime::consts::data_dir();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
     reset_in(data_dir, confirmed, active_project().as_deref(), &notices.0)
 }
 
 pub(crate) fn ensure_ready_for_start() -> Result<(), String> {
-    ensure_ready_in(speedwave_runtime::consts::data_dir())
+    ensure_ready_in(speedwave_runtime::api::consts::data_dir())
 }
 
 fn ensure_ready_in(data_dir: &Path) -> Result<(), String> {

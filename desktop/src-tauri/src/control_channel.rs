@@ -190,11 +190,6 @@ impl ControlChannel {
         waiters.by_id.clear();
     }
 
-    #[cfg(test)]
-    pub(crate) fn pending_ids(&self) -> Vec<String> {
-        self.lock_waiters().by_id.keys().cloned().collect()
-    }
-
     fn register(&self, subtype: &'static str) -> Result<PendingControl, ControlError> {
         let request_id = next_request_id(subtype);
         let (tx, rx) = mpsc::channel();
@@ -562,12 +557,18 @@ pub(crate) fn parse_context_usage(value: &serde_json::Value) -> Result<ContextUs
 }
 
 #[cfg(test)]
-pub(crate) const FIXTURE: &str =
-    include_str!("../tests/fixtures/cc-2.1.322-control-responses.sanitized.json");
+pub(crate) mod test_support {
+    use super::*;
 
-#[cfg(test)]
-const APPLY_EFFORT_FIXTURE: &str =
-    include_str!("../tests/fixtures/cc-2.1.322-apply-effort.sanitized.json");
+    impl ControlChannel {
+        pub(crate) fn pending_ids(&self) -> Vec<String> {
+            self.lock_waiters().by_id.keys().cloned().collect()
+        }
+    }
+
+    pub(crate) const FIXTURE: &str =
+        include_str!("../tests/fixtures/cc-2.1.322-control-responses.sanitized.json");
+}
 
 #[cfg(test)]
 #[expect(
@@ -576,7 +577,11 @@ const APPLY_EFFORT_FIXTURE: &str =
     reason = "test assertions may unwrap/expect freely"
 )]
 mod tests {
+    use super::test_support::FIXTURE;
     use super::*;
+
+    const APPLY_EFFORT_FIXTURE: &str =
+        include_str!("../tests/fixtures/cc-2.1.322-apply-effort.sanitized.json");
 
     fn fixture() -> &'static serde_json::Value {
         static PARSED: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
@@ -630,7 +635,7 @@ mod tests {
     fn fixture_is_the_capture_of_the_pinned_claude_code() {
         assert_eq!(
             fixture()["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
+            speedwave_runtime::api::defaults::CLAUDE_VERSION,
             "re-capture the control-response fixture for the new Claude Code pin"
         );
     }
@@ -856,7 +861,7 @@ mod tests {
     fn the_apply_effort_capture_is_of_the_pinned_claude_code() {
         assert_eq!(
             apply_effort_capture()["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
+            speedwave_runtime::api::defaults::CLAUDE_VERSION,
             "re-capture the apply_flag_settings contract for the new Claude Code pin"
         );
     }
@@ -1439,7 +1444,7 @@ mod tests {
 
     #[test]
     fn pinned_binary_gives_native_models_1m_on_the_bare_id_and_the_rest_only_with_the_suffix() {
-        use speedwave_runtime::defaults::{
+        use speedwave_runtime::api::defaults::{
             canonical_anthropic_model_id, OneMillionContext, ANTHROPIC_MODELS,
         };
         let fx = fixture();

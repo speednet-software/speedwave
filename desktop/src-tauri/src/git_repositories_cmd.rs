@@ -1,7 +1,7 @@
 use crate::types::check_project;
 use serde::Serialize;
-use speedwave_runtime::config::{self, SpeedwaveUserConfig};
-use speedwave_runtime::git_allowlist::{
+use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
+use speedwave_runtime::api::git_allowlist::{
     enforced_entries, forge_host_in, normalise_entry, suggestions_in, GitForgeService,
 };
 use std::path::Path;
@@ -28,7 +28,7 @@ pub fn get_git_repositories(
     let service = parse_service(&service)?;
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
     view_in(
-        speedwave_runtime::consts::data_dir(),
+        speedwave_runtime::api::consts::data_dir(),
         &user_config,
         &project,
         service,
@@ -76,7 +76,7 @@ fn update_allowlist<F>(
 where
     F: FnOnce(&Path, &mut SpeedwaveUserConfig) -> Result<(), String>,
 {
-    let data_dir: &Path = speedwave_runtime::consts::data_dir();
+    let data_dir: &Path = speedwave_runtime::api::consts::data_dir();
     config::with_config_lock(|| {
         let mut user_config = config::load_user_config()?;
         change(data_dir, &mut user_config).map_err(anyhow::Error::msg)?;
@@ -181,8 +181,8 @@ fn remove_in(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::config::ProjectUserEntry;
-    use speedwave_runtime::git_allowlist::GitEntryError;
+    use speedwave_runtime::api::config::ProjectUserEntry;
+    use speedwave_runtime::api::git_allowlist::GitEntryError;
 
     struct Fixture {
         data_dir: tempfile::TempDir,

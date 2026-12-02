@@ -1,15 +1,13 @@
-//! Fixes the permissions of Speedwave's own data dir roots.
-
 use crate::consts;
 
-/// Fixes the permissions of Speedwave's own data dir roots.
+/// Repairs the permissions of Speedwave's own data dir roots.
 pub fn ensure_data_dir_permissions() -> anyhow::Result<()> {
     ensure_data_dir_permissions_in(consts::data_dir())
 }
 
 #[cfg(unix)]
 pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyhow::Result<()> {
-    use speedwave_fs::tree::{ensure_tree, TreePolicy};
+    use speedwave_fs::{ensure_tree, TreePolicy};
     use std::os::unix::fs::MetadataExt;
 
     let owner_uid = match std::fs::metadata(data_dir) {

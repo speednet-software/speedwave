@@ -8,6 +8,12 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TauriService } from '../../services/tauri.service';
+import {
+  disconnectIde,
+  getSelectedIde,
+  listAvailableIdes,
+  selectIde,
+} from '../../services/tauri-commands.generated';
 import { LoggerService } from '../../services/logger.service';
 import { DetectedIde } from '../../models/health';
 
@@ -183,7 +189,7 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
     this.ideConnecting = true;
     this.ideError = null;
     try {
-      await this.tauri.invoke('select_ide', { ideName: ide.ide_name, port: ide.port });
+      await selectIde(this.tauri, { ideName: ide.ide_name, port: ide.port });
       this.selectedIde = { ide_name: ide.ide_name, port: ide.port };
     } catch (err) {
       this.ideError = `Failed to connect to ${ide.ide_name}: ${err}`;
@@ -198,7 +204,7 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
     this.ideConnecting = true;
     this.ideError = null;
     try {
-      await this.tauri.invoke('disconnect_ide');
+      await disconnectIde(this.tauri);
       this.selectedIde = null;
     } catch (err) {
       this.ideError = `Failed to disconnect: ${err}`;
@@ -210,9 +216,7 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
 
   private async loadSelectedIde(): Promise<void> {
     try {
-      const sel = await this.tauri.invoke<{ ide_name: string; port: number } | null>(
-        'get_selected_ide'
-      );
+      const sel = await getSelectedIde<{ ide_name: string; port: number } | null>(this.tauri);
       if (sel) this.selectedIde = { ide_name: sel.ide_name, port: sel.port };
     } catch (e: unknown) {
       if (this.tauri.isRunningInTauri()) {
@@ -224,7 +228,7 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
 
   private async pollIdes(): Promise<void> {
     try {
-      this.availableIdes = await this.tauri.invoke<DetectedIde[]>('list_available_ides');
+      this.availableIdes = await listAvailableIdes<DetectedIde[]>(this.tauri);
     } catch (e: unknown) {
       if (this.tauri.isRunningInTauri()) {
         this.log.warn(`pollIdes failed: ${String(e)}`);

@@ -1,16 +1,14 @@
 use crate::logging_cmd::desktop_log_dir;
 use crate::types::check_project;
 
-/// Read a log file, take the last `tail` lines, and sanitize secrets.
-/// Returns an empty string if the file does not exist.
 fn read_tail_sanitized(path: &std::path::Path, tail: usize) -> Result<String, String> {
-    let content = match speedwave_fs::perms::read_regular_file_no_follow(path)? {
+    let content = match speedwave_fs::read_regular_file_no_follow(path)? {
         Some(c) => c,
         None => return Ok(String::new()),
     };
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(tail);
-    Ok(speedwave_runtime::log_sanitizer::sanitize(
+    Ok(speedwave_runtime::api::log_sanitizer::sanitize(
         &lines[start..].join("\n"),
     ))
 }
@@ -47,11 +45,9 @@ fn read_tail_desktop_logs(dir: &std::path::Path, tail: usize) -> String {
         }
     }
     let start = combined.len().saturating_sub(tail);
-    speedwave_runtime::log_sanitizer::sanitize(&combined[start..].join("\n"))
+    speedwave_runtime::api::log_sanitizer::sanitize(&combined[start..].join("\n"))
 }
 
-/// Returns true when the line already carries a `<source-token> | …` prefix
-/// that the frontend parser will recognise.
 fn has_source_prefix(line: &str) -> bool {
     let bytes = line.as_bytes();
     if bytes.is_empty() {
@@ -75,8 +71,6 @@ fn has_source_prefix(line: &str) -> bool {
     i < bytes.len() && bytes[i] == b'|'
 }
 
-/// Rewrites tauri-plugin-log's bracketed level (`[INFO]`) into the unbracketed form Angular's
-/// `LEVEL_RE` expects. Returns the line unchanged when it doesn't match the expected layout.
 fn rewrite_desktop_bracketed_level(line: &str) -> String {
     let Some(space_idx) = line.find(' ') else {
         return line.to_string();
@@ -100,8 +94,6 @@ fn rewrite_desktop_bracketed_level(line: &str) -> String {
     format!("{before} {level} {after}")
 }
 
-/// Reformats one log source to the frontend's `<source> | <rest>` contract: drops empty lines,
-/// strips compose lines' project prefix (if given), prefixes others, rewrites desktop-log level
 pub(crate) fn prefix_lines(source: &str, raw: &str, project: Option<&str>) -> String {
     let mut out = String::with_capacity(raw.len() + raw.lines().count() * (source.len() + 4));
     for line in raw.split('\n') {
@@ -111,8 +103,9 @@ pub(crate) fn prefix_lines(source: &str, raw: &str, project: Option<&str>) -> St
         if has_source_prefix(line) {
             if let Some(proj) = project {
                 if let Some((container, rest)) = line.split_once(" | ") {
-                    let normalised =
-                        speedwave_runtime::consts::strip_compose_container_prefix(container, proj);
+                    let normalised = speedwave_runtime::api::consts::strip_compose_container_prefix(
+                        container, proj,
+                    );
                     out.push_str(normalised);
                     out.push_str(" | ");
                     out.push_str(rest);
@@ -137,25 +130,18 @@ pub(crate) fn prefix_lines(source: &str, raw: &str, project: Option<&str>) -> St
     out
 }
 
-/// Inputs to `merge_log_sources`. Held as owned strings so the merge function
-/// is pure (no IO) and testable without filesystem fixtures.
 pub(crate) struct LogSources {
-    pub compose: String,
-    pub desktop: String,
-    pub mcp_os: String,
-    pub claude: String,
-    pub cli: String,
-    /// Lima VM serial log (macOS only; empty elsewhere).
-    pub lima: String,
-    pub entrypoint: String,
-    /// PII audit JSONL written by the proxy's scanner (F4).
-    pub audit_proxy: String,
-    /// PII audit JSONL written by the hub's scanner (F3).
-    pub audit_hub: String,
+    compose: String,
+    desktop: String,
+    mcp_os: String,
+    claude: String,
+    cli: String,
+    lima: String,
+    entrypoint: String,
+    audit_proxy: String,
+    audit_hub: String,
 }
 
-/// Concatenates the per-source log buffers into one newline-separated string in deterministic
-/// source order. Chronological interleaving is the frontend's job (`sortLogLinesByTime`).
 pub(crate) fn merge_log_sources(sources: LogSources, project: &str) -> String {
     let compose = prefix_lines("compose", &sources.compose, Some(project));
     let desktop = prefix_lines("desktop", &sources.desktop, None);
@@ -167,30 +153,23 @@ pub(crate) fn merge_log_sources(sources: LogSources, project: &str) -> String {
     let audit_proxy = prefix_lines("audit-proxy", &sources.audit_proxy, None);
     let audit_hub = prefix_lines("audit-hub", &sources.audit_hub, None);
 
-    speedwave_runtime::log_sanitizer::sanitize(&format!(
+    speedwave_runtime::api::log_sanitizer::sanitize(&format!(
         "{compose}{desktop}{mcp_os}{claude}{cli}{lima}{entrypoint}{audit_proxy}{audit_hub}"
     ))
 }
 
-/// Compose-logs fetch timeout; a busy container engine must not blank the
-/// file-based sources.
 const COMPOSE_LOGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Single-flight marker: a compose-logs fetch survives its timeout as a
-/// detached task; polls must not stack more nerdctl processes behind it.
 static COMPOSE_LOGS_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Synthetic `compose | …` WARN line shown while container logs are unreachable.
 fn compose_busy_marker() -> String {
     format!(
         "compose | {} WARN  container logs unavailable while the container engine is busy — retrying on the next refresh\n",
-        speedwave_runtime::log_ts::log_timestamp(),
+        speedwave_runtime::api::log_ts::log_timestamp(),
     )
 }
 
-/// Fetches compose logs with a timeout and single-flight guard; falls back to
-/// `compose_busy_marker()` instead of blocking the merged view.
 async fn fetch_compose_logs_bounded(project: String, tail: u32) -> String {
     use std::sync::atomic::Ordering;
     if COMPOSE_LOGS_IN_FLIGHT
@@ -207,7 +186,7 @@ async fn fetch_compose_logs_bounded(project: String, tail: u32) -> String {
     }
     let handle = tokio::task::spawn_blocking(move || {
         let _guard = InFlightGuard;
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         if rt.is_available() {
             rt.compose_logs(&project, tail).unwrap_or_default()
         } else {
@@ -241,9 +220,9 @@ pub(crate) async fn get_all_logs(project: String, tail: Option<u32>) -> Result<S
             None => String::new(),
         };
 
-        let data_dir = speedwave_runtime::consts::data_dir();
+        let data_dir = speedwave_runtime::api::consts::data_dir();
         let read_source = |key: &str| -> String {
-            speedwave_runtime::diagnostic_sources::resolve_file_path(key, data_dir, &project)
+            speedwave_runtime::api::diagnostic_sources::resolve_file_path(key, data_dir, &project)
                 .map(|p| read_tail_sanitized(&p, tail_us).unwrap_or_default())
                 .unwrap_or_default()
         };
@@ -275,7 +254,7 @@ mod tests {
     #[test]
     fn container_logs_sanitize_bearer_token() {
         let raw = "2024-01-15 INFO  Calling API with Bearer sk-ant-api03-secret123\nDone.";
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(raw);
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
         assert!(
             !sanitized.contains("sk-ant-api03-secret123"),
             "Bearer token should be redacted in container logs: {sanitized}"
@@ -293,7 +272,7 @@ mod tests {
     #[test]
     fn container_logs_sanitize_slack_token() {
         let raw = "mcp-hub | Connecting with token xoxb-1234567890-abcdefghij";
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(raw);
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
         assert!(
             !sanitized.contains("xoxb-1234567890-abcdefghij"),
             "Slack token should be redacted in container logs: {sanitized}"
@@ -307,7 +286,7 @@ mod tests {
     #[test]
     fn container_logs_sanitize_api_key_assignment() {
         let raw = "Config loaded: api_key=sk-proj-abc123def456 endpoint=https://api.example.com";
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(raw);
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
         assert!(
             !sanitized.contains("sk-proj-abc123def456"),
             "API key should be redacted in container logs: {sanitized}"
@@ -329,7 +308,7 @@ mod tests {
             "mcp_hub_1 | Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123\n",
             "mcp_hub_1 | Ready\n"
         );
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(raw);
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
         assert!(
             !sanitized.contains("eyJhbGciOiJIUzI1NiJ9"),
             "JWT in compose logs should be redacted: {sanitized}"
@@ -351,7 +330,7 @@ mod tests {
             "hub | using token xoxb-slack-secret-token\n",
             "hub | Bearer my-bearer-token in header\n",
         );
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(raw);
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
         assert!(
             !sanitized.contains("hunter2"),
             "Password should be redacted: {sanitized}"
@@ -369,7 +348,7 @@ mod tests {
     #[test]
     fn container_logs_sanitize_plain_text_unchanged() {
         let raw = "2024-01-15 INFO  Container started successfully on port 4000\nHealthcheck OK";
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(raw);
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
         assert_eq!(
             sanitized, raw,
             "Plain log lines without secrets should pass through unchanged"
@@ -518,7 +497,7 @@ mod tests {
 
     #[test]
     fn prefix_lines_strips_compose_project_prefix_when_project_supplied() {
-        let prefix = speedwave_runtime::consts::compose_prefix();
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
         let raw = format!("{prefix}_my_proj_mcp_hub | line a\nother_container | line b");
         let out = prefix_lines("compose", &raw, Some("my_proj"));
         assert!(
@@ -609,7 +588,7 @@ mod tests {
 
     #[test]
     fn merge_log_sources_includes_all_source_tokens_in_dropdown_friendly_form() {
-        let prefix = speedwave_runtime::consts::compose_prefix();
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
         let compose_line = format!("{prefix}_testproj_claude | first\n");
         let merged = merge_log_sources(
             LogSources {
@@ -637,7 +616,7 @@ mod tests {
 
     #[test]
     fn logs_view_covers_all_displayable_registry_sources() {
-        use speedwave_runtime::diagnostic_sources::DIAGNOSTIC_SOURCES;
+        use speedwave_runtime::api::diagnostic_sources::DIAGNOSTIC_SOURCES;
         let merged = merge_log_sources(
             LogSources {
                 compose: "MARKER_compose\n".to_string(),
@@ -694,7 +673,7 @@ mod tests {
 
     #[test]
     fn merge_log_sources_preserves_compose_block_first() {
-        let prefix = speedwave_runtime::consts::compose_prefix();
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
         let compose_line = format!("{prefix}_testproj_claude | START\n");
         let merged = merge_log_sources(
             LogSources {
@@ -815,8 +794,6 @@ mod tests {
         assert!(out.contains("***REDACTED"), "got: {out}");
     }
 
-    /// The marker must match the `<source> | <ISO> LEVEL msg` shape the
-    /// frontend's `parseLogLine` recognises.
     #[test]
     fn compose_busy_marker_has_parseable_shape() {
         let marker = compose_busy_marker();

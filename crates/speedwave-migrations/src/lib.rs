@@ -6,7 +6,7 @@ mod secrets_at_rest;
 
 use std::path::Path;
 
-use speedwave_fs::perms::with_file_lock_in;
+use speedwave_fs::with_file_lock_in;
 
 const LOCK_FILE: &str = "migrations.lock";
 
@@ -29,8 +29,7 @@ pub struct MigrationReport {
 }
 
 impl MigrationReport {
-    /// Names of the migrations that reported an error.
-    pub fn failed(&self) -> Vec<&'static str> {
+    fn failed(&self) -> Vec<&'static str> {
         self.failures.iter().map(|(name, _)| *name).collect()
     }
 }

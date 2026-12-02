@@ -1,5 +1,3 @@
-//! Time window of the diagnostics export.
-
 use std::borrow::Cow;
 use std::str::FromStr;
 
@@ -18,7 +16,6 @@ pub enum ExportWindow {
     Days30,
 }
 
-/// A window value outside the four accepted ones.
 #[derive(Debug, thiserror::Error)]
 #[error("unknown export window '{0}', expected one of 2h, 24h, 7d, 30d")]
 pub struct UnknownExportWindow(String);
@@ -60,25 +57,17 @@ impl FromStr for ExportWindow {
     }
 }
 
-/// Where a line carries its timestamp.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TimestampShape {
-    /// RFC 3339 prefix with any offset.
     Rfc3339Prefix,
-    /// `<container> | <RFC 3339 UTC>` prefix.
     ContainerPrefix,
-    /// JSON object with an RFC 3339 `ts` field.
     JsonlTs,
 }
 
-/// What the export keeps of a source.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Retention {
-    /// Lines at or after the window start.
     Windowed(TimestampShape),
-    /// The last N bytes.
     LastBytes(usize),
-    /// The whole text.
     Whole,
 }
 
@@ -91,8 +80,7 @@ pub fn apply(text: &str, retention: Retention, since: DateTime<Utc>) -> Cow<'_, 
     }
 }
 
-/// Keeps stamped lines at or after `since`, and unstamped lines that follow a kept line.
-pub fn filter_lines(text: &str, shape: TimestampShape, since: DateTime<Utc>) -> String {
+fn filter_lines(text: &str, shape: TimestampShape, since: DateTime<Utc>) -> String {
     let mut out = String::new();
     let mut keeping = false;
     for line in text.split_inclusive('\n') {
@@ -106,8 +94,7 @@ pub fn filter_lines(text: &str, shape: TimestampShape, since: DateTime<Utc>) -> 
     out
 }
 
-/// The last `max` bytes of `text`, cut at a line start.
-pub fn last_bytes(text: &str, max: usize) -> &str {
+fn last_bytes(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }

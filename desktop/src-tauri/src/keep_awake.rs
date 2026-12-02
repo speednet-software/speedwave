@@ -1,10 +1,7 @@
-//! Keeps the computer out of idle sleep while a recording, an offline pass or a chat turn runs
-//! (SPEED-917, ADR-107).
-
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -26,8 +23,6 @@ type Acquire = Box<dyn Fn() -> Result<OsAssertion, String> + Send + Sync>;
 static KEEPER: LazyLock<Keeper> =
     LazyLock::new(|| Keeper::new(RELEASE_GRACE, Box::new(acquire_os), setting_from_config));
 
-/// Keeps the computer awake until dropped; the OS assertion outlives the last hold by
-/// [`RELEASE_GRACE`].
 #[must_use = "the computer may sleep once the hold is dropped"]
 pub(crate) struct Hold(&'static Keeper);
 
@@ -52,17 +47,14 @@ struct State {
     assertion: Option<OsAssertion>,
 }
 
-/// Holds the computer awake; `reason` is logged only when this hold takes the assertion.
 pub(crate) fn hold(reason: &'static str) -> Hold {
     KEEPER.hold(reason)
 }
 
-/// Releases the assertion at once and takes no new one: it lives in a static no exit drops.
 pub(crate) fn release_on_exit() {
     KEEPER.set_enabled(false);
 }
 
-/// Renews the assertion whenever the display comes back on: Windows can clear it in battery standby.
 pub(crate) fn install() {
     #[cfg(windows)]
     if let Err(e) = platform::watch_display() {
@@ -72,7 +64,6 @@ pub(crate) fn install() {
     }
 }
 
-/// Reads the Settings switch; unset means on.
 #[tauri::command]
 pub async fn get_keep_awake() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -84,7 +75,6 @@ pub async fn get_keep_awake() -> Result<bool, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Stores the Settings switch and applies it to the work running now.
 #[tauri::command]
 pub async fn set_keep_awake(enabled: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {

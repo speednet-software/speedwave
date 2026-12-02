@@ -7,9 +7,9 @@ import {
   untracked,
   type Signal,
 } from '@angular/core';
-import { type UnlistenFn } from '@tauri-apps/api/event';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from './tauri.service';
+import { closeChatTab, resetChatTabs, tabOwningTranscript } from './tauri-commands.generated';
 import { ProjectStateService } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
@@ -101,9 +101,7 @@ export class ChatStateService {
 
   private readonly deps: ChatStoreDeps;
 
-  private unlisten: UnlistenFn | null = null;
   private listenerSetup: Promise<void> | null = null;
-  private unsubProjectChange: (() => void) | null = null;
   private _sawSwitching = false;
   private _resumeDecider: (() => Promise<'resume' | 'fresh'>) | null = null;
   private _backendTabsReset = false;
@@ -196,7 +194,7 @@ export class ChatStateService {
   private async backendOwnerOf(sessionId: string): Promise<ChatSessionStore | undefined> {
     if (this._tabs().size < 2) return undefined;
     try {
-      const tabId = await this.tauri.invoke<string | null>('tab_owning_transcript', { sessionId });
+      const tabId = await tabOwningTranscript<string | null>(this.tauri, { sessionId });
       return tabId ? this._tabs().get(tabId) : undefined;
     } catch (err) {
       this.log.debug(`[chat-state] tab_owning_transcript failed: ${String(err)}`);
@@ -271,7 +269,7 @@ export class ChatStateService {
       await store.stopConversation();
     }
     try {
-      await this.tauri.invoke('close_chat_tab', { tabId: store.tabId });
+      await closeChatTab(this.tauri, { tabId: store.tabId });
     } catch (err) {
       this.log.warn(`[chat-state] closeTab: close_chat_tab invoke failed: ${String(err)}`);
     }
@@ -580,7 +578,7 @@ export class ChatStateService {
     if (!this._backendTabsReset) {
       this._backendTabsReset = true;
       try {
-        await this.tauri.invoke('reset_chat_tabs');
+        await resetChatTabs(this.tauri);
       } catch (err) {
         this.log.warn(`[chat-state] init: reset_chat_tabs invoke failed: ${String(err)}`);
       }
@@ -711,7 +709,7 @@ export class ChatStateService {
   }
 
   private setupProjectStateListeners(): void {
-    this.unsubProjectChange = this.projectState.onChange(() => {
+    this.projectState.onChange(() => {
       const status = this.projectState.status();
       const project = this.projectState.activeProject();
       if (project && (status === 'no_provider' || status === 'auth_required')) {
@@ -790,7 +788,7 @@ export class ChatStateService {
 
   private async setupStreamListener(): Promise<void> {
     try {
-      this.unlisten = await this.tauri.listen<TabStreamChunk>('chat_stream', (event) => {
+      await this.tauri.listen<TabStreamChunk>('chat_stream', (event) => {
         const chunk = event.payload;
         this._tabs().get(chunk.tab_id)?.receiveChunk(chunk);
       });

@@ -1,7 +1,9 @@
+import type { CommandName } from '../../src/src/app/services/tauri-commands.generated';
+
 export type InvokeResult<T> = { ok: true; value: T } | { ok: false; reason: string };
 
 export async function invokeCommand<T>(
-  cmd: string,
+  cmd: CommandName,
   args?: Record<string, unknown>
 ): Promise<InvokeResult<T>> {
   return browser.executeAsync<InvokeResult<T>, [string, Record<string, unknown> | null]>(
@@ -24,7 +26,7 @@ export async function invokeCommand<T>(
 
 export async function invokeOr<T>(
   fallback: T,
-  cmd: string,
+  cmd: CommandName,
   args?: Record<string, unknown>
 ): Promise<T> {
   const result = await invokeCommand<T>(cmd, args);

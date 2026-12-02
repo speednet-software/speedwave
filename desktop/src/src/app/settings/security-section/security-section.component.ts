@@ -13,6 +13,13 @@ import {
 } from '@angular/core';
 
 import { TauriService } from '../../services/tauri.service';
+import {
+  getSecurityPolicy,
+  listPiiRules,
+  listSecurityPolicyTemplates,
+  openUrl,
+  updateSecurityPolicy,
+} from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { SettingsDirtyService } from '../settings-dirty.service';
 import { eventChecked, eventValue } from '../../shared/dom-event';
@@ -495,9 +502,9 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
   private async refresh(): Promise<void> {
     try {
       const [categories, templates, policy] = await Promise.all([
-        this.tauri.invoke<PiiRuleInfo[]>('list_pii_rules'),
-        this.tauri.invoke<SecurityPolicyTemplateInfo[]>('list_security_policy_templates'),
-        this.tauri.invoke<SecurityPolicyResponse>('get_security_policy', {
+        listPiiRules<PiiRuleInfo[]>(this.tauri),
+        listSecurityPolicyTemplates<SecurityPolicyTemplateInfo[]>(this.tauri),
+        getSecurityPolicy<SecurityPolicyResponse>(this.tauri, {
           project: this.project(),
         }),
       ]);
@@ -590,7 +597,7 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
   async openDesertAnt(ev: Event): Promise<void> {
     ev.preventDefault();
     try {
-      await this.tauri.invoke('open_url', { url: DESERT_ANT_URL });
+      await openUrl(this.tauri, { url: DESERT_ANT_URL });
     } catch (e: unknown) {
       this.emitError(e);
     }
@@ -930,7 +937,7 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
     try {
       const update = this.buildUpdate();
       const project = this.project();
-      await this.tauri.invoke('update_security_policy', { update, project });
+      await updateSecurityPolicy(this.tauri, { update, project });
       await this.refresh();
       if (this.error()) {
         this.saveError.set(this.error());

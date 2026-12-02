@@ -4,7 +4,7 @@ use crate::oauth_flow::{
 };
 use crate::types::check_project;
 use serde::Deserialize;
-use speedwave_runtime::consts::{GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES};
+use speedwave_runtime::api::consts::{GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -38,8 +38,6 @@ struct GhTokenErrorResponse {
 
 static FLOW_STATE: FlowRegistry = FlowRegistry::new(PROGRESS_EVENT);
 
-/// Classifies a GitHub token-poll body into a [`PollAction`], or `Ok(())` on an access token.
-/// `None` = keep polling (`authorization_pending`/`slow_down`). Pure — caller drives effects.
 fn classify_github_response(status: u16, bytes: &[u8]) -> Result<(), oauth_flow::PollAction> {
     use oauth_flow::PollAction;
     if serde_json::from_slice::<GhTokenResponse>(bytes).is_ok() {
@@ -86,8 +84,6 @@ fn map_github_error(code: &str) -> Option<&'static str> {
     }
 }
 
-/// GitHub-specific device-code polling behaviour. Drives the shared
-/// `run_device_code_poll` loop in `oauth_flow`.
 struct GithubProvider {
     project: String,
     device_code: String,
@@ -206,7 +202,7 @@ pub async fn start_github_oauth(
     let provider = GithubProvider {
         project: project.clone(),
         device_code: dc_resp.device_code.clone(),
-        data_dir: speedwave_runtime::consts::data_dir().to_path_buf(),
+        data_dir: speedwave_runtime::api::consts::data_dir().to_path_buf(),
     };
     tokio::spawn(oauth_flow::run_device_code_poll(
         oauth_flow::DeviceCodePoll {
@@ -432,7 +428,7 @@ mod tests {
             Some("SENTINEL-997-github")
         );
         assert!(
-            !speedwave_runtime::plugin::token_dir_in(tmp.path(), "p", "github")
+            !speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "p", "github")
                 .join("token")
                 .exists()
         );

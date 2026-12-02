@@ -1,11 +1,7 @@
-//! CloudStorage TCC detection, probe, classification, and upstream helper.
-
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
-/// Error prefix for CloudStorage TCC failure: `"CloudStorage TCC required: {stable_id}|{dir}"`.
-/// SSOT — TypeScript callers mirror this via `cloudstorage-prefix.ts`.
 pub use crate::consts::CLOUDSTORAGE_TCC_PREFIX;
 
 /// User-facing message for a CloudStorage TCC failure.
@@ -13,7 +9,6 @@ pub use crate::consts::CLOUDSTORAGE_TCC_PREFIX;
 pub const TCC_USER_REMEDIATION_MESSAGE: &str =
     "Cloud storage permission required. Open the project from the project view to resolve.";
 
-/// Probe timeout for a single `read_dir` attempt on a CloudStorage path.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Known CloudStorage provider identifiers.
@@ -62,8 +57,6 @@ impl CloudStorageProvider {
 /// under a recognized root (macOS-only; else `None`); tokens match only at component boundaries.
 #[cfg(target_os = "macos")]
 pub fn detect_cloudstorage_provider(path: &Path) -> Option<CloudStorageProvider> {
-    /// Returns true if `haystack` contains `needle` followed by a path
-    /// component boundary — the next byte is `/`, `-`, or end-of-string.
     fn contains_at_boundary(haystack: &str, needle: &str) -> bool {
         let mut search_from = 0;
         while let Some(rel) = haystack[search_from..].find(needle) {
@@ -77,8 +70,6 @@ pub fn detect_cloudstorage_provider(path: &Path) -> Option<CloudStorageProvider>
         false
     }
 
-    /// Returns true if `path` is `/Users/<user>/<token>...` — i.e. `token`
-    /// appears as a top-level component directly under the user's home.
     fn is_top_level_under_users(path: &str, token: &str) -> bool {
         let after_users = match path.strip_prefix("/Users/") {
             Some(rest) => rest,
@@ -125,7 +116,6 @@ pub fn detect_cloudstorage_provider(path: &Path) -> Option<CloudStorageProvider>
     detect_cloudstorage_provider_windows(path, std::env::var_os("OneDrive").map(Into::into))
 }
 
-/// Testable core of the Windows detector; `onedrive_root` = `%OneDrive%`.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn detect_cloudstorage_provider_windows(
     path: &Path,
@@ -157,14 +147,11 @@ pub(crate) fn detect_cloudstorage_provider_windows(
     None
 }
 
-/// Returns `true` if the IO error represents a TCC/permission denial.
-pub fn is_permission_error(err: &std::io::Error) -> bool {
+fn is_permission_error(err: &std::io::Error) -> bool {
     matches!(err.kind(), ErrorKind::PermissionDenied)
 }
 
-/// Probes whether `path` is readable, bounded by `PROBE_TIMEOUT`. A permission error is returned as
-/// the TCC failure; other errors and timeouts return `Ok(())` for the caller to handle normally.
-pub fn check_path_readable_with_timeout(path: &Path) -> Result<(), std::io::Error> {
+fn check_path_readable_with_timeout(path: &Path) -> Result<(), std::io::Error> {
     let path_owned = path.to_path_buf();
     let (tx, rx) = std::sync::mpsc::channel();
 
@@ -179,9 +166,7 @@ pub fn check_path_readable_with_timeout(path: &Path) -> Result<(), std::io::Erro
     }
 }
 
-/// Checks whether a path under a detected CloudStorage provider is readable. `Ok(())` if not a
-/// CloudStorage path or readable; `Err(provider)` if CloudStorage detected and TCC EPERM observed.
-pub fn check_cloudstorage_readability(path: &Path) -> Result<(), CloudStorageProvider> {
+fn check_cloudstorage_readability(path: &Path) -> Result<(), CloudStorageProvider> {
     let Some(provider) = detect_cloudstorage_provider(path) else {
         return Ok(());
     };

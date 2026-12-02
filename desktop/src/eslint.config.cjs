@@ -6,7 +6,7 @@ const jsdoc = require("eslint-plugin-jsdoc");
 const eslintPluginPrettierRecommended = require("eslint-plugin-prettier/recommended");
 
 module.exports = tseslint.config(
-  { ignores: ["dist/", "node_modules/", ".angular/"] },
+  { ignores: ["dist/", "node_modules/", ".angular/", "src/app/services/tauri-commands.generated.ts"] },
 
   {
     files: ["**/*.ts"],
@@ -61,6 +61,21 @@ module.exports = tseslint.config(
       "jsdoc/no-defaults": "off",
       "jsdoc/require-returns": "off",
       "jsdoc/require-param": "error",
+    },
+  },
+
+  {
+    files: ["**/*.ts"],
+    ignores: ["**/*.spec.ts", "src/app/testing/**"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "CallExpression[callee.property.name='invoke']:matches([callee.object.name='tauri'], [callee.object.property.name='tauri'])",
+          message: "Call the generated function from services/tauri-commands.generated.ts instead of TauriService.invoke.",
+        },
+      ],
     },
   },
 

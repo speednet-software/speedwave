@@ -64,11 +64,11 @@ Item 7 no longer holds for the caller token. The purpose `caller` and `proxy::ca
 
 ## Amendment (2026-11-29): the store is its own crate (SPEED-1062)
 
-The paths in this ADR that name `speedwave_runtime::secret_store` or `crates/speedwave-runtime/src/secret_store/` now point to `crates/speedwave-secret-store` (package `speedwave-secret-store`, imported as `speedwave_secret_store`); `fs_perms::...` is `speedwave_fs::perms::...` in `crates/speedwave-fs`. Only `builtin_secret_fields` and `is_builtin_secret_field` stay in `speedwave_runtime::secret_store`. Behaviour, format and file names are unchanged. See [ADR-117](ADR-117-secret-store-and-file-primitives-in-own-crates.md).
+The paths in this ADR that name `speedwave_runtime::secret_store` or `crates/speedwave-runtime/src/secret_store/` now point to `crates/speedwave-secret-store` (package `speedwave-secret-store`, imported as `speedwave_secret_store`); `fs_perms::...` is `speedwave_fs::<item>` in `crates/speedwave-fs` (its modules are private and `lib.rs` re-exports the items). Only `builtin_secret_fields` and `is_builtin_secret_field` stay in `speedwave_runtime::api::secret_store`. Behaviour, format and file names are unchanged. See [ADR-117](ADR-117-secret-store-and-file-primitives-in-own-crates.md).
 
 ## Amendment (2026-11-30): dead atomic-write temp files are removed (SPEED-1075)
 
-An atomic-write temp file is known only while it is younger than an hour. `clean_layout` removes an older one; `speedwave_fs::perms::is_dead_atomic_write_temp` decides.
+An atomic-write temp file is known only while it is younger than an hour. `clean_layout` removes an older one; `speedwave_fs::is_dead_atomic_write_temp` decides.
 
 ## Release note
 

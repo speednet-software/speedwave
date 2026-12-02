@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, OnInit, inject, output, signal } from '@angular/core';
 
 import { TauriService } from '../../services/tauri.service';
+import { getKeepAwake, getPlatform, setKeepAwake } from '../../services/tauri-commands.generated';
 import { ToggleComponent } from '../../shared/toggle.component';
 
 /** Settings → Sleep (SPEED-917): keeps the computer out of idle sleep while work runs. */
@@ -60,7 +61,7 @@ export class SleepSectionComponent implements OnInit {
   /** Reads the platform and the stored switch. */
   async ngOnInit(): Promise<void> {
     try {
-      this.isWindows.set((await this.tauri.invoke<string>('get_platform')) === 'windows');
+      this.isWindows.set((await getPlatform<string>(this.tauri)) === 'windows');
     } catch {}
     await this.refresh();
   }
@@ -80,7 +81,7 @@ export class SleepSectionComponent implements OnInit {
 
   private async save(enabled: boolean): Promise<void> {
     try {
-      await this.tauri.invoke<void>('set_keep_awake', { enabled });
+      await setKeepAwake<void>(this.tauri, { enabled });
     } catch (e: unknown) {
       this.errorOccurred.emit(message(e));
       if (this.pendingSaves === 1) await this.refresh();
@@ -91,7 +92,7 @@ export class SleepSectionComponent implements OnInit {
 
   private async refresh(): Promise<void> {
     try {
-      this.enabled.set(await this.tauri.invoke<boolean>('get_keep_awake'));
+      this.enabled.set(await getKeepAwake<boolean>(this.tauri));
     } catch (e: unknown) {
       this.errorOccurred.emit(message(e));
     }

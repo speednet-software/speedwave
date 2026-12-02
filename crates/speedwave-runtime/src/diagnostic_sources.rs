@@ -1,6 +1,3 @@
-//! SSOT registry of diagnostic sources. The `/logs` view and the diagnostics ZIP both derive their
-//! content from `DIAGNOSTIC_SOURCES`. Allowed divergence: a non-`displayable` source is ZIP-only.
-
 use std::path::{Path, PathBuf};
 
 use crate::consts;
@@ -9,19 +6,14 @@ use crate::export_window::{Retention, TimestampShape};
 /// Bytes of an untimestamped source (`lima/serial.log`) the export keeps.
 pub const SERIAL_LOG_EXPORT_BYTES: usize = 256 * 1024;
 
-/// Platforms a source exists on. `lima/serial.log` is macOS-only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Platforms {
-    /// Available on every supported platform.
     All,
-    /// macOS only.
     MacOnly,
-    /// Windows only.
     WindowsOnly,
 }
 
 impl Platforms {
-    /// True if the source exists on the current target.
     pub fn available_here(self) -> bool {
         match self {
             Platforms::All => true,
@@ -31,17 +23,10 @@ impl Platforms {
     }
 }
 
-/// How a source's raw text is obtained. Models the 1:N cardinality the two
-/// consumers handle differently.
 #[derive(Clone, Copy)]
 pub enum SourceKind {
-    /// One file resolved from `(data_dir, project)`. `None` = not applicable.
     File(fn(&Path, &str) -> Option<PathBuf>),
-    /// Compose stream fetched from the runtime (`/logs` token `compose`; ZIP
-    /// entry `containers/compose.log`). Splits per-container in `/logs`.
     ComposeLogs,
-    /// The tauri-plugin-log directory: one `/logs` source, N `logs/<file>` ZIP
-    /// entries. Each consumer applies its own directory routine.
     DesktopLogDir,
 }
 
@@ -195,10 +180,6 @@ pub const DIAGNOSTIC_SOURCES: &[DiagnosticSource] = &[
     },
 ];
 
-/// Explicit allow-list of ZIP-only keys. A new non-`displayable` source must be
-/// added here too, or `nondisplayable_sources_match_zip_only_allowlist` fails.
-pub const ZIP_ONLY_KEYS: &[&str] = &["compose-yml", "proxy-usage"];
-
 /// Resolves a `SourceKind::File` source's path by key, gated to the current platform. `None` for
 /// unknown keys, unavailable platforms, or non-File kinds.
 pub fn resolve_file_path(key: &str, data_dir: &Path, project: &str) -> Option<PathBuf> {
@@ -218,6 +199,8 @@ pub fn resolve_file_path(key: &str, data_dir: &Path, project: &str) -> Option<Pa
 )]
 mod tests {
     use super::*;
+
+    const ZIP_ONLY_KEYS: &[&str] = &["compose-yml", "proxy-usage"];
 
     #[test]
     fn nondisplayable_sources_match_zip_only_allowlist() {
@@ -336,8 +319,6 @@ mod tests {
         assert_eq!(mac_only, vec!["lima"]);
     }
 
-    /// Guards against drift if a const filename embedded in a `zip_entry`
-    /// changes.
     #[test]
     fn zip_entries_match_owning_consts() {
         let entry = |key: &str| {

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use speedwave_runtime::config;
-use speedwave_runtime::feature_flags::Feature;
+use speedwave_runtime::api::config;
+use speedwave_runtime::api::feature_flags::Feature;
 use tauri::{AppHandle, Emitter};
 
 const FEATURE_FLAGS_CHANGED: &str = "feature-flags-changed";
@@ -24,7 +24,7 @@ pub async fn set_feature_flag(flag: String, enabled: bool, app: AppHandle) -> Re
     let feature =
         Feature::from_key(&flag).ok_or_else(|| format!("unknown feature flag: {flag}"))?;
     let changed = tokio::task::spawn_blocking(move || {
-        store_feature_flag_in(speedwave_runtime::consts::data_dir(), feature, enabled)
+        store_feature_flag_in(speedwave_runtime::api::consts::data_dir(), feature, enabled)
     })
     .await
     .map_err(|e| e.to_string())?

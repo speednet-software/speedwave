@@ -1,5 +1,3 @@
-//! Container runtime abstraction: `LockedRuntime` façade over Lima/WSL2 backends.
-
 use crate::binary;
 use crate::consts;
 use serde_json::Value;
@@ -9,9 +7,9 @@ use std::sync::Mutex;
 pub(crate) mod compose_locks;
 #[cfg(target_os = "macos")]
 pub(crate) mod lima;
-pub mod locked;
+pub(crate) mod locked;
 #[cfg(any(test, feature = "test-support"))]
-pub mod mock_runtime;
+pub(crate) mod mock_runtime;
 pub(crate) mod networks;
 pub(crate) mod wsl;
 
@@ -39,12 +37,8 @@ where
     compose_locks::with_project_compose_lock_in(data_dir, project, f)
 }
 
-/// Serializes concurrent `ensure_ready()` across all runtime instances —
-/// `detect_runtime()` makes a fresh runtime each call, so a static lock is needed.
 static ENSURE_READY_LOCK: Mutex<()> = Mutex::new(());
 
-/// Acquires the global `ENSURE_READY_LOCK` and runs `f` under it — all
-/// `ensure_ready()` impls delegate here so concurrent callers are serialized.
 pub(crate) fn with_ensure_ready_lock<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
@@ -57,24 +51,14 @@ pub(crate) trait ContainerRuntime: Send + Sync {
     fn compose_up(&self, project: &str) -> anyhow::Result<()>;
     fn compose_down(&self, project: &str) -> anyhow::Result<()>;
     fn compose_ps(&self, project: &str) -> anyhow::Result<Vec<Value>>;
-    /// Returns a Command for interactive exec (TTY allocated, suitable for TUI apps).
-    /// Caller should run `.status()` to inherit the terminal.
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command;
-    /// Command for piped exec (no TTY). `Result` so impls can check preconditions
-    /// (e.g. Lima VM running) before constructing the command.
     fn container_exec_piped(&self, container: &str, cmd: &[&str]) -> anyhow::Result<Command>;
-    /// `true` only if already operational (binary present, VM/engine running).
-    /// Read-only probe — never a gate before [`ensure_ready`], which can start it.
     fn is_available(&self) -> bool;
 
-    /// `true` if the VM / WSL distro exists, regardless of running state
-    /// (`is_setup_complete` external-removal check). Lima overrides; WSL uses default.
     fn is_installed(&self) -> bool {
         self.is_available()
     }
 
-    /// Brings the runtime to a fully operational state, or returns a descriptive
-    /// error. Safe to call unconditionally; prefer over [`is_available`].
     fn ensure_ready(&self) -> anyhow::Result<()>;
     fn build_image(
         &self,
@@ -83,21 +67,15 @@ pub(crate) trait ContainerRuntime: Send + Sync {
         containerfile: &str,
         build_args: &[(&str, &str)],
     ) -> anyhow::Result<()>;
-    /// Translates a host build-root into an engine-accessible path. No default —
-    /// every impl MUST translate (Lima copies outside `~`; WSL maps `C:\`→`/mnt/c/`).
     fn prepare_build_context(
         &self,
         build_root: &std::path::Path,
     ) -> anyhow::Result<std::path::PathBuf>;
     fn container_logs(&self, container: &str, tail: u32) -> anyhow::Result<String>;
     fn compose_logs(&self, project: &str, tail: u32) -> anyhow::Result<String>;
-    /// Returns `true` if the given image tag exists in the container runtime.
     fn image_exists(&self, tag: &str) -> anyhow::Result<bool>;
-    /// Recreates all containers using `--force-recreate --remove-orphans`.
     fn compose_up_recreate(&self, project: &str) -> anyhow::Result<()>;
 
-    /// Recreates ONE compose service (`--force-recreate`, no orphan removal),
-    /// e.g. restart `proxy` mid-session (ADR-073). `service` must be built-in; impls validate.
     fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()>;
 
     fn ensure_internal_network(&self, name: &str, project: &str) -> anyhow::Result<()>;
@@ -106,54 +84,36 @@ pub(crate) trait ContainerRuntime: Send + Sync {
 
     fn network_exists(&self, name: &str) -> anyhow::Result<bool>;
 
-    /// Validates compose.yml as the engine sees it. Every impl MUST run the engine's
-    /// `compose config` so a silent no-op cannot mask a torn/invalid file.
     fn compose_validate(&self, project: &str) -> anyhow::Result<()>;
 
-    /// Removes dangling images + build cache (keeps tagged), recovering from the
-    /// containerd overlayfs "failed to rename" bug. Every impl MUST actually prune.
     fn system_prune(&self) -> anyhow::Result<()>;
 
-    /// Remove image tags. `force=true` = `rmi --force` (used by
-    /// `prune_old_bundle_images` and plugin-uninstall).
     fn remove_images(&self, tags: &[String], force: bool) -> anyhow::Result<()> {
         let _ = (tags, force);
         log::debug!("removing images is not implemented for this runtime, skipping");
         Ok(())
     }
 
-    /// Removes BuildKit build cache; only from the `with_build_recovery` ladder
-    /// (disk-full/corruption) — routine prunes keep the cache (ADR-072).
     fn prune_buildkit_cache(&self) -> anyhow::Result<()> {
         log::debug!("pruning the BuildKit cache is not implemented for this runtime, skipping");
         Ok(())
     }
 
-    /// Disk-full recovery: removes ALL tagged images not backing a running container
-    /// (`nerdctl system prune`); BuildKit cache is cleared via `prune_buildkit_cache`.
     fn prune_unused_images(&self) -> anyhow::Result<()> {
         log::debug!("pruning unused images is not implemented for this runtime, skipping");
         Ok(())
     }
 
-    /// Restarts containerd + buildkitd, waiting on `nerdctl info` + `buildctl debug
-    /// workers`. Only safe with no containers running; every impl MUST actually restart.
     fn restart_container_engine(&self) -> anyhow::Result<()>;
 
-    /// Stops the underlying VM to free RAM (default no-op; only `LimaRuntime`
-    /// overrides). Callers MUST treat errors as non-fatal — never block exit cleanup.
     fn stop_vm(&self) -> anyhow::Result<()> {
         Ok(())
     }
 
-    /// Destructively tears down the VM/distro (`wsl --unregister`); default no-op,
-    /// only `WslRuntime` overrides. Callers MUST treat errors as non-fatal.
     fn reset_vm(&self) -> anyhow::Result<()> {
         Ok(())
     }
 
-    /// Runs a command **inside the VM (not a container)** for the VM's network
-    /// stack (e.g. LLM discovery probe). `Err` if VM not running; see platform-matrix.md.
     fn vm_exec(
         &self,
         cmd: &str,
@@ -177,28 +137,21 @@ pub(crate) trait ContainerRuntime: Send + Sync {
     }
 }
 
-/// Output of a [`ContainerRuntime::vm_exec`] call.
 #[derive(Debug, Clone)]
 pub struct VmExecOutput {
-    /// Process exit status.
     pub status: std::process::ExitStatus,
-    /// Captured stdout bytes.
     pub stdout: Vec<u8>,
-    /// Captured stderr bytes.
     pub stderr: Vec<u8>,
 }
 
 impl VmExecOutput {
-    /// `true` if the process exited successfully.
-    pub fn ok(&self) -> bool {
+    pub(crate) fn ok(&self) -> bool {
         self.status.success()
     }
-    /// stdout as a lossy UTF-8 string.
-    pub fn stdout_str(&self) -> std::borrow::Cow<'_, str> {
+    pub(crate) fn stdout_str(&self) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(&self.stdout)
     }
-    /// stderr as a lossy UTF-8 string.
-    pub fn stderr_str(&self) -> std::borrow::Cow<'_, str> {
+    pub(crate) fn stderr_str(&self) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(&self.stderr)
     }
 }
@@ -231,25 +184,17 @@ pub(crate) fn vm_exec_run(
     })
 }
 
-/// Runs external commands; abstracted so tests can inject a fake.
-pub trait CommandRunner: Send + Sync {
-    /// Runs `cmd args`, returning trimmed stdout on success.
+pub(crate) trait CommandRunner: Send + Sync {
     fn run(&self, cmd: &str, args: &[&str]) -> anyhow::Result<String>;
 
-    /// Like `run`, but merges stdout+stderr (e.g. `nerdctl logs` writes to stderr).
-    /// Default delegates to `run()` so existing impls/mocks work unchanged.
     fn run_with_stderr(&self, cmd: &str, args: &[&str]) -> anyhow::Result<String> {
         self.run(cmd, args)
     }
 
-    /// Like `run`, but returns raw stdout bytes without UTF-8 conversion.
-    /// Needed for commands like `wsl.exe --list` that output UTF-16LE.
     fn run_raw_stdout(&self, cmd: &str, args: &[&str]) -> anyhow::Result<Vec<u8>> {
         self.run(cmd, args).map(|s| s.into_bytes())
     }
 
-    /// Like `run`, but gives up after `timeout`. The default ignores the deadline so test runners
-    /// never spawn a process; [`RealRunner`] bounds the real child and captures both streams.
     fn run_bounded(
         &self,
         cmd: &str,
@@ -259,8 +204,6 @@ pub trait CommandRunner: Send + Sync {
         self.run(cmd, args)
     }
 
-    /// Like `run_raw_stdout`, but gives up after `timeout`; the default ignores the deadline, as
-    /// [`CommandRunner::run_bounded`]'s does.
     fn run_raw_stdout_bounded(
         &self,
         cmd: &str,
@@ -270,8 +213,6 @@ pub trait CommandRunner: Send + Sync {
         self.run_raw_stdout(cmd, args)
     }
 
-    /// Like `run`, but kills on `timeout`, captures stderr (drained on a thread), treats non-zero
-    /// as `Err`.
     fn run_with_timeout(
         &self,
         cmd: &str,
@@ -281,8 +222,7 @@ pub trait CommandRunner: Send + Sync {
         run_until(cmd, args, timeout, &|| false).map(|_| ())
     }
 
-    /// Like `run_with_timeout`, but kills the command once `stop()` turns true: `Ok(false)` then,
-    /// `Ok(true)` when it succeeded. The default ignores `stop` and calls `run_with_timeout`.
+    #[cfg(any(target_os = "macos", test))]
     fn run_with_timeout_until(
         &self,
         cmd: &str,
@@ -353,10 +293,8 @@ fn run_until(
     }
 }
 
-/// Production [`CommandRunner`] that spawns real processes.
-pub struct RealRunner;
+pub(crate) struct RealRunner;
 
-/// Combines two output streams, returning whichever is non-empty (or both joined by newline).
 pub(crate) fn combine_outputs(primary: &str, secondary: &str) -> String {
     if secondary.trim().is_empty() {
         primary.to_string()
@@ -368,7 +306,6 @@ pub(crate) fn combine_outputs(primary: &str, secondary: &str) -> String {
 }
 
 impl RealRunner {
-    /// Creates a `Command` with the resolved binary, `LIMA_HOME` (for limactl), and args applied.
     fn prepare_command(cmd: &str, args: &[&str]) -> Command {
         let mut command = binary::command(cmd);
         command.args(args);
@@ -376,8 +313,6 @@ impl RealRunner {
     }
 }
 
-/// Error for a failed child process; streams go through `decode_wsl_output`
-/// so UTF-16LE wsl.exe stderr stays readable for classifiers (no-op on UTF-8).
 fn run_failure(cmd: &str, stderr: &[u8], stdout: &[u8]) -> anyhow::Error {
     let stderr = decode_wsl_output(stderr);
     let stdout = decode_wsl_output(stdout);
@@ -459,6 +394,7 @@ impl CommandRunner for RealRunner {
             .map(|stdout| String::from_utf8_lossy(&stdout).to_string())
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn run_with_timeout_until(
         &self,
         cmd: &str,
@@ -485,9 +421,7 @@ impl CommandRunner for RealRunner {
     }
 }
 
-/// Parses `compose ps --format json`, handling both JSON array and NDJSON
-/// (nerdctl emits either depending on version).
-pub fn parse_compose_ps_json(output: &str) -> Vec<Value> {
+pub(crate) fn parse_compose_ps_json(output: &str) -> Vec<Value> {
     let trimmed = output.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -503,9 +437,8 @@ pub fn parse_compose_ps_json(output: &str) -> Vec<Value> {
     }
 }
 
-/// Parses a semver triple from `"nerdctl version 2.0.3"`, `"limactl version 1.2.3"`,
-/// or bare `"2.0.3"`. Returns `(major, minor, patch)` or `None`.
-pub fn parse_version(version_output: &str) -> Option<(u32, u32, u32)> {
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_version(version_output: &str) -> Option<(u32, u32, u32)> {
     let version_str = version_output
         .split_whitespace()
         .find(|s| s.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
@@ -523,15 +456,14 @@ pub fn parse_version(version_output: &str) -> Option<(u32, u32, u32)> {
     }
 }
 
-/// Path to a project's compose file: `~/.speedwave/compose/<project>/compose.yml`.
-/// Delegates to the validating compose-path SSOT — invalid names are an error.
-pub fn compose_file_path(project: &str) -> anyhow::Result<String> {
+pub(crate) fn compose_file_path(project: &str) -> anyhow::Result<String> {
     compose_file_path_in(consts::data_dir(), project)
 }
 
-/// `compose_file_path` resolved under an explicit data directory — the env-free
-/// core used by tests to avoid resolving the production `consts::data_dir()`.
-pub fn compose_file_path_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<String> {
+pub(crate) fn compose_file_path_in(
+    data_dir: &std::path::Path,
+    project: &str,
+) -> anyhow::Result<String> {
     let path = crate::compose::compose_output_path_in(data_dir, project)?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -542,14 +474,10 @@ pub fn project_has_compose_file(project: &str) -> bool {
     project_has_compose_file_in(consts::data_dir(), project)
 }
 
-/// True when a host-side compose file is absent — `compose_down` on it is a no-op (deferred
-/// no-provider project never rendered one), so skip the engine call that would fatally error.
 pub(crate) fn compose_down_is_noop(host_compose_file: &str) -> bool {
     !std::path::Path::new(host_compose_file).exists()
 }
 
-/// Guards a compose service name before splicing into engine argv — only built-in
-/// (runtime-managed, e.g. proxy) services qualify, never plugin/user input.
 pub(crate) fn validate_builtin_service_name(service: &str) -> anyhow::Result<()> {
     if consts::BUILT_IN_SERVICES.contains(&service) {
         Ok(())
@@ -558,8 +486,6 @@ pub(crate) fn validate_builtin_service_name(service: &str) -> anyhow::Result<()>
     }
 }
 
-/// Core of [`project_has_compose_file`] under an explicit data directory;
-/// an invalid project name can never have a compose file.
 fn project_has_compose_file_in(data_dir: &std::path::Path, project: &str) -> bool {
     crate::compose::compose_output_path_in(data_dir, project).is_ok_and(|p| p.exists())
 }
@@ -568,7 +494,6 @@ pub(crate) fn configured_project_container_names(project: &str) -> Vec<String> {
     configured_project_container_names_in(consts::data_dir(), project)
 }
 
-/// Env-free core of `configured_project_container_names` — tests inject a tempdir.
 pub(crate) fn configured_project_container_names_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -639,8 +564,6 @@ pub(crate) fn cleanup_targets_from_ps_output(ps_output: &str) -> Vec<String> {
     targets
 }
 
-/// Runs `nerdctl rm -f [--time=0] <targets...>`. `force_kill` toggles `--time=0`
-/// (hard kill) — WSL/tests pass `false`; Lima passes `true` on the final retry.
 pub(crate) fn run_rm_force(
     runner: &dyn CommandRunner,
     cmd: &str,
@@ -663,8 +586,6 @@ pub(crate) fn run_rm_force(
     runner.run(cmd, &rm_args).map(|_| ())
 }
 
-/// `true` if the message indicates the container does not exist (SSOT for
-/// missing-container patterns; always containers, not images).
 fn is_missing_container_error_msg(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("no such")
@@ -677,21 +598,16 @@ pub(crate) fn is_missing_container_error(err: &anyhow::Error) -> bool {
     is_missing_container_error_msg(&err.to_string())
 }
 
-/// `true` if the error indicates broken mount namespaces after VM sleep/resume —
-/// runc's `verifyCwd()` (CVE-2024-21626) detects the stale namespace.
 fn is_stale_container_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("mount namespace root") || lower.contains("container breakout detected")
 }
 
-/// `true` if the container exists but is not running (Exited/Created) — nerdctl
-/// exec emits this when `compose up` left a stopped container in place. Recreate fixes it.
 fn is_stopped_container_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("cannot exec in a stopped state")
 }
 
-/// `true` if an exec error says its container is missing or stopped, so no process runs in it.
 pub(crate) fn is_missing_or_stopped_container_error(err: &anyhow::Error) -> bool {
     let message = err.to_string();
     is_missing_container_error_msg(&message) || is_stopped_container_error(&message)
@@ -790,8 +706,6 @@ impl std::fmt::Display for NetworkMigrationPending {
 
 impl std::error::Error for NetworkMigrationPending {}
 
-/// POSIX-shell-quotes each arg (via `shlex::try_quote`) and joins with spaces —
-/// for transports re-evaluating the line through a remote shell (`ssh`, `wsl.exe`).
 pub(crate) fn shell_quote_argv(argv: &[&str]) -> String {
     argv.iter()
         .map(|a| match shlex::try_quote(a) {
@@ -831,8 +745,6 @@ fn probe_container_exec(runtime: &LockedRuntime, container: &str) -> anyhow::Res
     probe_container_exec_with_timeout(runtime, container, consts::CONTAINER_EXEC_PROBE_TIMEOUT)
 }
 
-/// Logs each container's name + state from `compose_ps` on the recovery path,
-/// distinguishing a crashed entrypoint from a container that never started.
 fn log_container_states(runtime: &LockedRuntime, project: &str, when: &str) {
     match runtime.compose_ps(project) {
         Ok(rows) => {
@@ -970,11 +882,8 @@ pub(crate) fn explain_compose_up_deadline(e: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// Max `compose_validate` attempts; 100/200/400/800/1600 ms backoff (~3.1 s) for
-/// the guest to see the host write through virtiofs (300 ms was too short).
 const COMPOSE_VALIDATE_MAX_ATTEMPTS: u32 = 6;
 
-/// Backoff cap so a higher attempt count cannot explode the delay.
 const COMPOSE_VALIDATE_MAX_DELAY_MS: u64 = 1600;
 
 /// Retries `compose_validate` with capped backoff on `is_propagation_error` —
@@ -1002,8 +911,6 @@ pub fn compose_validate_with_retry(runtime: &LockedRuntime, project: &str) -> an
     unreachable!("loop body always returns on the final attempt")
 }
 
-/// Heuristic: error looks like virtiofs/9p propagation lag (compose engine
-/// sees stale or partial file).
 fn is_propagation_error(e: &anyhow::Error) -> bool {
     let s = e.to_string().to_lowercase();
     s.contains(crate::compose::UNDEFINED_NETWORK_ERROR_FRAGMENT)
@@ -1014,8 +921,6 @@ fn is_propagation_error(e: &anyhow::Error) -> bool {
             .any(|frag| s.contains(frag))
 }
 
-/// True for stale-CNI collisions (a prior CNI DEL never ran: crash/`wsl --shutdown`/reboot)
-/// and, via the last arm, ANY `cni.setup … failed` — the named-state cleanup no-ops if none match.
 fn is_stale_cni_error(e: &anyhow::Error) -> bool {
     let s = e.to_string().to_lowercase();
     s.contains("chain already exists")
@@ -1030,8 +935,6 @@ fn is_cni_id(token: &str, prefix: &str) -> bool {
         .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Unique `<prefix><hex…>` identifiers named in `haystack` (e.g. `CNI-…` chains,
-/// `br-…` bridges) — so cleanup can target only the offending state, not everything.
 fn scan_cni_ids(haystack: &str, prefix: &str) -> Vec<String> {
     haystack
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
@@ -1087,8 +990,6 @@ impl CniTargets {
     }
 }
 
-/// Best-effort cleanup for a stale-CNI failure: base64 `sh -c` payload (root, in the VM)
-/// targeting ONLY the `CNI-*` chains / `br-*` bridges in `targets`.
 pub(crate) fn cni_cleanup_command(targets: &CniTargets) -> String {
     let mut script = String::from(
         "export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/bin:/bin:$PATH\n",
@@ -1107,17 +1008,12 @@ pub(crate) fn cni_cleanup_command(targets: &CniTargets) -> String {
     wrap_base64_sh(&script)
 }
 
-/// In-VM coordinates of the nerdctl name-store a cleanup payload targets;
-/// tests inject a tempdir store and absolute stub binaries. The containerd
-/// address/namespace are never overridden by Speedwave, so they are read
-/// directly from `consts` rather than carried as fields.
 pub(crate) struct NameStoreLayout {
-    pub data_root: String,
-    pub nerdctl_bin: String,
+    data_root: String,
+    nerdctl_bin: String,
 }
 
 impl NameStoreLayout {
-    /// Production coordinates: nerdctl defaults, never overridden by Speedwave.
     pub(crate) fn production() -> Self {
         Self {
             data_root: consts::NERDCTL_DATA_ROOT.to_string(),
@@ -1135,8 +1031,6 @@ impl NameStoreLayout {
     }
 }
 
-/// Container-name shape our compose renders (`<prefix>_<project>_<service>`);
-/// anything else never reaches a cleanup payload (shell-safety + scoping gate).
 fn is_safe_container_name(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|b| {
@@ -1144,8 +1038,6 @@ fn is_safe_container_name(name: &str) -> bool {
         })
 }
 
-/// `(container_name, dead_id)` pairs from a nerdctl name-store conflict, scoped to
-/// `project` (exact dynamic `<compose_prefix>_<project>_` anchor). Empty = not classified.
 pub(crate) fn name_store_conflicts(e: &anyhow::Error, project: &str) -> Vec<(String, String)> {
     let raw = e.to_string();
     let lower = raw.to_lowercase();
@@ -1203,8 +1095,6 @@ fn names_an_existing_task(s: &str) -> bool {
     })
 }
 
-/// Shared fail-closed per-entry heal function + flock gate. The destructive `rm`
-/// runs under the store's own flock (the lock nerdctl's name-store uses).
 fn name_store_script_header(layout: &NameStoreLayout) -> String {
     format!(
         "export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/bin:/bin:$PATH\n\
@@ -1240,34 +1130,6 @@ pub(crate) fn wrap_base64_sh(script: &str) -> String {
     format!("echo {b64} | base64 -d | sh")
 }
 
-/// Reverses [`wrap_base64_sh`]: decodes an `echo <b64> | base64 -d | sh`
-/// payload back to the script it wraps. Test-support only.
-#[cfg(any(test, feature = "test-support"))]
-#[expect(
-    clippy::expect_used,
-    reason = "test-support decoder: panics point straight at the malformed payload"
-)]
-pub fn decode_payload(cmd: &str) -> String {
-    use base64::Engine;
-    let b64 = cmd
-        .strip_prefix("echo ")
-        .and_then(|r| r.strip_suffix(" | base64 -d | sh"))
-        .expect("payload must be `echo <b64> | base64 -d | sh`");
-    assert!(
-        b64.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='),
-        "payload must be pure base64 (quote-free through the WSL reparse)"
-    );
-    String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .expect("valid base64"),
-    )
-    .expect("utf8 script")
-}
-
-/// Heal payload for an `up` name-store conflict: exact-name targets only —
-/// the project's rendered container names plus the names parsed from `err`.
 pub(crate) fn name_store_heal_command_in(
     layout: &NameStoreLayout,
     err: &anyhow::Error,
@@ -1289,8 +1151,6 @@ pub(crate) fn name_store_heal_command_in(
     wrap_base64_sh(&script)
 }
 
-/// Sweep payload for a project with no rendered compose.yml (down path). Prefix-scoped
-/// with longest-prefix disambiguation so `foo` never claims `foo_bar`'s entries.
 pub(crate) fn name_store_sweep_command_in(
     layout: &NameStoreLayout,
     project: &str,
@@ -1320,8 +1180,6 @@ pub(crate) fn name_store_sweep_command_in(
     wrap_base64_sh(&script)
 }
 
-/// Compose-project names known to this host (`<data_dir>/compose/<project>/`);
-/// the sweep's registry for longest-prefix ownership checks.
 pub(crate) fn registered_compose_projects() -> Vec<String> {
     let dir = consts::data_dir().join("compose");
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1437,8 +1295,6 @@ where
     }
 }
 
-/// Shared `force_remove_project_containers` (the `rm` closure removes a batch;
-/// Lima wraps with retry). Works around the nerdctl ghost-name-store bug; best-effort.
 #[cfg(target_os = "macos")]
 pub(crate) fn force_remove_project_containers_with_run_fn<RmFn>(
     runner: &dyn CommandRunner,
@@ -1459,8 +1315,6 @@ pub(crate) fn force_remove_project_containers_with_run_fn<RmFn>(
     );
 }
 
-/// Env-free core of `force_remove_project_containers_with_run_fn` — the compose
-/// read behind `configured_project_container_names` resolves under `data_dir`.
 pub(crate) fn force_remove_project_containers_with_run_fn_in<RmFn>(
     data_dir: &std::path::Path,
     runner: &dyn CommandRunner,
@@ -1512,7 +1366,6 @@ pub(crate) fn force_remove_project_containers_with_run_fn_in<RmFn>(
     }
 }
 
-/// WSL/test variant — each `rm -f` runs once (no `--time=0`), no retry.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn force_remove_project_containers(
     runner: &dyn CommandRunner,
@@ -1523,7 +1376,6 @@ pub(crate) fn force_remove_project_containers(
     force_remove_project_containers_in(consts::data_dir(), runner, cmd, project, nerdctl_prefix);
 }
 
-/// Env-free core of `force_remove_project_containers` — tests inject a tempdir.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn force_remove_project_containers_in(
     data_dir: &std::path::Path,
@@ -1542,8 +1394,6 @@ pub(crate) fn force_remove_project_containers_in(
     );
 }
 
-/// Shared `force_remove_project_networks` (Lima wraps with retry, WSL/tests call
-/// directly). Containers must be removed first — nerdctl refuses attached networks.
 pub(crate) fn force_remove_project_networks_with_run_fn<F>(
     cmd: &str,
     project: &str,
@@ -1580,7 +1430,6 @@ pub(crate) fn force_remove_project_networks_with_run_fn<F>(
     }
 }
 
-/// WSL/test variant — runner called directly without retry.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn force_remove_project_networks(
     runner: &dyn CommandRunner,
@@ -1593,8 +1442,6 @@ pub(crate) fn force_remove_project_networks(
     });
 }
 
-/// Stops all running project containers in parallel before `compose down` —
-/// nerdctl stops sequentially, so this pays only the slowest container's time.
 pub(crate) fn parallel_stop_project_containers(
     runner: &dyn CommandRunner,
     cmd: &str,
@@ -1634,8 +1481,6 @@ pub(crate) fn parallel_stop_project_containers(
     }
 }
 
-/// Runs `compose down` and then best-effort cleanup of any stale container
-/// and network entries for the project, even if `compose down` itself fails.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn compose_down_and_cleanup(
     runner: &dyn CommandRunner,
@@ -1674,11 +1519,8 @@ pub(crate) fn detect_runtime_inner() -> Box<dyn ContainerRuntime> {
     compile_error!("Speedwave requires macOS or Windows");
 }
 
-/// Default `TERM` used when the host advertises nothing usable.
 pub(crate) const FALLBACK_TERM: &str = "xterm-256color";
 
-/// Builds `TERM=<value>` for interactive `nerdctl exec`, propagating the host's
-/// real `TERM` (keyboard protocol); falls back to `xterm-256color` if unset/dumb.
 pub(crate) fn resolved_term_env() -> String {
     let term = std::env::var("TERM")
         .ok()
@@ -1687,37 +1529,34 @@ pub(crate) fn resolved_term_env() -> String {
     format!("TERM={term}")
 }
 
-/// Test-only RAII guard: pins `TERM` to `value` and restores the prior value on
-/// drop — even on panic/unwind. Pair with `#[serial_test::serial(env_term)]`.
-#[cfg(test)]
-pub(crate) struct TermGuard(Option<String>);
-
-#[cfg(test)]
-impl TermGuard {
-    pub(crate) fn set(value: &str) -> Self {
-        let prev = std::env::var("TERM").ok();
-        std::env::set_var("TERM", value);
-        Self(prev)
-    }
-}
-
-#[cfg(test)]
-impl Drop for TermGuard {
-    fn drop(&mut self) {
-        match &self.0 {
-            Some(v) => std::env::set_var("TERM", v),
-            None => std::env::remove_var("TERM"),
-        }
-    }
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 pub(crate) mod test_support {
     use super::CommandRunner;
 
-    /// Asserts `remote_cmd` round-trips through `shlex::split` to `expected_argv`.
-    /// No `bash -n` — Git Bash on Windows mangles UTF-8 (claude-code#31295).
+    #[expect(
+        clippy::expect_used,
+        reason = "test-support decoder: panics point straight at the malformed payload"
+    )]
+    pub(crate) fn decode_payload(cmd: &str) -> String {
+        use base64::Engine;
+        let b64 = cmd
+            .strip_prefix("echo ")
+            .and_then(|r| r.strip_suffix(" | base64 -d | sh"))
+            .expect("payload must be `echo <b64> | base64 -d | sh`");
+        assert!(
+            b64.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='),
+            "payload must be pure base64 (quote-free through the WSL reparse)"
+        );
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .expect("valid base64"),
+        )
+        .expect("utf8 script")
+    }
+
     pub(crate) fn assert_quoting_roundtrips(
         remote_cmd: &str,
         expected_argv: &[&str],
@@ -1733,37 +1572,37 @@ pub(crate) mod test_support {
         );
     }
 
-    pub struct MockRunner {
-        pub responses: std::collections::HashMap<String, anyhow::Result<String>>,
-        pub raw_responses: std::collections::HashMap<String, anyhow::Result<Vec<u8>>>,
+    pub(crate) struct MockRunner {
+        responses: std::collections::HashMap<String, anyhow::Result<String>>,
+        raw_responses: std::collections::HashMap<String, anyhow::Result<Vec<u8>>>,
     }
 
     impl MockRunner {
-        pub fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self {
                 responses: std::collections::HashMap::new(),
                 raw_responses: std::collections::HashMap::new(),
             }
         }
 
-        pub fn with_response(mut self, key: &str, response: &str) -> Self {
+        pub(crate) fn with_response(mut self, key: &str, response: &str) -> Self {
             self.responses
                 .insert(key.to_string(), Ok(response.to_string()));
             self
         }
 
-        pub fn with_error(mut self, key: &str, msg: &str) -> Self {
+        pub(crate) fn with_error(mut self, key: &str, msg: &str) -> Self {
             self.responses
                 .insert(key.to_string(), Err(anyhow::anyhow!(msg.to_string())));
             self
         }
 
-        pub fn with_raw_response(mut self, key: &str, bytes: Vec<u8>) -> Self {
+        pub(crate) fn with_raw_response(mut self, key: &str, bytes: Vec<u8>) -> Self {
             self.raw_responses.insert(key.to_string(), Ok(bytes));
             self
         }
 
-        pub fn make_key(cmd: &str, args: &[&str]) -> String {
+        fn make_key(cmd: &str, args: &[&str]) -> String {
             format!("{} {}", cmd, args.join(" "))
         }
     }
@@ -1802,13 +1641,13 @@ pub(crate) mod test_support {
 
     type RecordedCall = (String, Vec<String>, Option<std::time::Duration>);
 
-    pub struct SequentialMockRunner {
-        pub responses: std::sync::Mutex<std::collections::VecDeque<anyhow::Result<String>>>,
-        pub calls: std::sync::Mutex<Vec<RecordedCall>>,
+    pub(crate) struct SequentialMockRunner {
+        responses: std::sync::Mutex<std::collections::VecDeque<anyhow::Result<String>>>,
+        pub(super) calls: std::sync::Mutex<Vec<RecordedCall>>,
     }
 
     impl SequentialMockRunner {
-        pub fn new(responses: Vec<anyhow::Result<String>>) -> Self {
+        pub(crate) fn new(responses: Vec<anyhow::Result<String>>) -> Self {
             Self {
                 responses: std::sync::Mutex::new(responses.into_iter().collect()),
                 calls: std::sync::Mutex::new(Vec::new()),
@@ -1848,6 +1687,25 @@ pub(crate) mod test_support {
             self.next_response(cmd, args, Some(timeout)).map(|_| ())
         }
     }
+
+    pub(crate) struct TermGuard(Option<String>);
+
+    impl TermGuard {
+        pub(crate) fn set(value: &str) -> Self {
+            let prev = std::env::var("TERM").ok();
+            std::env::set_var("TERM", value);
+            Self(prev)
+        }
+    }
+
+    impl Drop for TermGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("TERM", v),
+                None => std::env::remove_var("TERM"),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1857,13 +1715,84 @@ pub(crate) mod test_support {
     reason = "test code asserts via unwrap/expect"
 )]
 mod tests {
-    use super::decode_payload;
+    use super::test_support::{decode_payload, TermGuard};
     use super::*;
     use crate::runtime::mock_runtime::MockRuntimeBuilder;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    /// Encodes text the way `wsl.exe` emits it by default (UTF-16LE, no BOM).
+    struct NoopRuntime;
+
+    impl ContainerRuntime for NoopRuntime {
+        fn compose_up(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn compose_down(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn compose_ps(&self, _: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+            Ok(vec![])
+        }
+        fn container_exec(&self, _: &str, _: &[&str]) -> std::process::Command {
+            std::process::Command::new("true")
+        }
+        fn container_exec_piped(
+            &self,
+            _: &str,
+            _: &[&str],
+        ) -> anyhow::Result<std::process::Command> {
+            Ok(std::process::Command::new("true"))
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn ensure_ready(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn build_image(&self, _: &str, _: &str, _: &str, _: &[(&str, &str)]) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn container_logs(&self, _: &str, _: u32) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn compose_logs(&self, _: &str, _: u32) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn image_exists(&self, _: &str) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        fn compose_up_recreate(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn compose_up_service(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn ensure_internal_network(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn remove_network(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn network_exists(&self, _: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn compose_validate(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn system_prune(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn restart_container_engine(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn prepare_build_context(
+            &self,
+            build_root: &std::path::Path,
+        ) -> anyhow::Result<std::path::PathBuf> {
+            Ok(build_root.to_path_buf())
+        }
+    }
+
     fn utf16le(s: &str) -> Vec<u8> {
         s.encode_utf16().flat_map(u16::to_le_bytes).collect()
     }
@@ -2087,8 +2016,6 @@ mod tests {
         assert!(path.ends_with("compose.yml"));
     }
 
-    /// A traversal-shaped name must never resolve another project's compose
-    /// file — the probe validates via the compose-path SSOT.
     #[test]
     fn project_has_compose_file_rejects_invalid_names() {
         let dir = tempfile::tempdir().unwrap();
@@ -2186,8 +2113,6 @@ mod tests {
         assert_eq!(result[1]["State"], "exited");
     }
 
-    /// Verifies that the default `run_with_stderr` implementation delegates to `run`,
-    /// so MockRunner (which only implements `run`) inherits the correct behavior.
     #[test]
     fn test_run_with_stderr_default_delegates_to_run() {
         struct StubRunner;
@@ -2207,7 +2132,6 @@ mod tests {
         );
     }
 
-    /// Verifies that an implementor can override `run_with_stderr` independently of `run`.
     #[test]
     fn test_run_with_stderr_can_be_overridden() {
         struct MergedRunner;
@@ -2961,8 +2885,6 @@ services:
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
-    /// Stderr classified as stale-mount by `is_stale_container_error`; single
-    /// fixture so a classifier change reaches every test in one edit.
     const STALE_MOUNT_STDERR: &str = "current working directory is outside of container mount namespace root -- possible container breakout detected";
 
     #[test]
@@ -3445,8 +3367,6 @@ services:
         );
     }
 
-    /// Covers `shell_quote_argv`'s null-byte fallback arm directly (the lima/wsl
-    /// adversarial tests only exercise the `Ok(_)` happy path).
     #[test]
     fn shell_quote_argv_strips_null_bytes() {
         let result = shell_quote_argv(&["abc\0def", "normal"]);
@@ -3470,8 +3390,6 @@ services:
         );
     }
 
-    /// `shell_quote_argv` round-trip on adversarial inputs at the helper boundary,
-    /// validated via `shlex::split` (no `bash` — Windows Git Bash mangles UTF-8).
     #[test]
     fn shell_quote_argv_roundtrips_adversarial_inputs() {
         let cases: &[&[&str]] = &[
@@ -4495,8 +4413,6 @@ time="2026-09-23T01:10:08+02:00" level=fatal msg="error while starting existing 
         );
     }
 
-    /// Empirical: runs the decoded cleanup pipeline against a fake `iptables` on PATH.
-    /// macOS-gated — Linux hosts would resolve the real `/usr/sbin/iptables` first.
     #[test]
     #[cfg(target_os = "macos")]
     fn cni_cleanup_pipeline_parses_escaped_quotes_and_blocks_injection() {
@@ -4573,7 +4489,6 @@ time="2026-09-23T01:10:08+02:00" level=fatal msg="error while starting existing 
         );
     }
 
-    /// Raw nerdctl stderr for a name-store conflict, with logrus-escaped inner quotes.
     fn ns_conflict_err(name: &str, id: &str) -> anyhow::Error {
         anyhow::anyhow!(
             "limactl failed: time=\"2026-07-14T10:50:38+02:00\" level=fatal \
@@ -4723,8 +4638,6 @@ time="2026-09-23T01:10:08+02:00" level=fatal msg="error while starting existing 
         assert!(!decode_payload(&solo).contains("continue"));
     }
 
-    /// Executes generated payloads against a stub store + stub binaries. macOS-gated:
-    /// the payload prepends system dirs to PATH, and only macOS ships no system flock.
     #[cfg(target_os = "macos")]
     mod name_store_payload_exec {
         use super::*;
@@ -4949,8 +4862,6 @@ time="2026-09-23T01:10:08+02:00" level=fatal msg="error while starting existing 
             );
         }
 
-        /// A foreign project's shared-store entry survives an own-project heal even when
-        /// the stub would classify it dead — prefix scoping, not a live-inspect race.
         #[test]
         fn own_project_heal_never_touches_a_foreign_projects_entry() {
             let env = stub_store(NERDCTL_DEAD, FLOCK_OK);
@@ -4968,8 +4879,6 @@ time="2026-09-23T01:10:08+02:00" level=fatal msg="error while starting existing 
         }
     }
 
-    /// Gated `#[serial(env_term)]`; `TermGuard` restores the prior `TERM` on drop,
-    /// even if `f` panics.
     fn with_term<F: FnOnce()>(value: Option<&str>, f: F) {
         let _guard = TermGuard::set(value.unwrap_or(""));
         if value.is_none() {
@@ -5001,77 +4910,5 @@ time="2026-09-23T01:10:08+02:00" level=fatal msg="error while starting existing 
         with_term(Some("dumb"), || {
             assert_eq!(resolved_term_env(), format!("TERM={FALLBACK_TERM}"));
         });
-    }
-}
-
-/// Test-only no-op runtime: every method succeeds and does nothing.
-/// Use as a base for mocks that only need to override one or two methods.
-#[cfg(test)]
-pub(crate) struct NoopRuntime;
-
-#[cfg(test)]
-impl ContainerRuntime for NoopRuntime {
-    fn compose_up(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn compose_down(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn compose_ps(&self, _: &str) -> anyhow::Result<Vec<serde_json::Value>> {
-        Ok(vec![])
-    }
-    fn container_exec(&self, _: &str, _: &[&str]) -> std::process::Command {
-        std::process::Command::new("true")
-    }
-    fn container_exec_piped(&self, _: &str, _: &[&str]) -> anyhow::Result<std::process::Command> {
-        Ok(std::process::Command::new("true"))
-    }
-    fn is_available(&self) -> bool {
-        true
-    }
-    fn ensure_ready(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn build_image(&self, _: &str, _: &str, _: &str, _: &[(&str, &str)]) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn container_logs(&self, _: &str, _: u32) -> anyhow::Result<String> {
-        Ok(String::new())
-    }
-    fn compose_logs(&self, _: &str, _: u32) -> anyhow::Result<String> {
-        Ok(String::new())
-    }
-    fn image_exists(&self, _: &str) -> anyhow::Result<bool> {
-        Ok(true)
-    }
-    fn compose_up_recreate(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn compose_up_service(&self, _: &str, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn ensure_internal_network(&self, _: &str, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn remove_network(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn network_exists(&self, _: &str) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-    fn compose_validate(&self, _: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn system_prune(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn restart_container_engine(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn prepare_build_context(
-        &self,
-        build_root: &std::path::Path,
-    ) -> anyhow::Result<std::path::PathBuf> {
-        Ok(build_root.to_path_buf())
     }
 }

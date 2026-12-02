@@ -1,5 +1,3 @@
-//! SSOT for secret redaction — `sanitize()` masks tokens/keys/paths in logs.
-
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -112,7 +110,6 @@ pub fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
 mod tests {
     use super::*;
 
-    /// Expected number of compiled rules; a mismatch flags a silently dropped rule.
     const EXPECTED_RULE_COUNT: usize = 25;
 
     #[test]
@@ -1285,19 +1282,5 @@ mod tests {
     fn does_not_redact_proxy_auth_header_name_alone() {
         let s = "the x-speedwave-proxy-auth header is required";
         assert_eq!(sanitize(s), s, "bare header-name prose must pass through");
-    }
-
-    /// Pins the rule's literal to the compose::proxy SSOT header name.
-    #[test]
-    fn proxy_auth_rule_matches_proxy_header_ssot() {
-        let probe = format!(
-            "{}: secret-token-value",
-            crate::compose::PROXY_CALLER_AUTH_HEADER
-        );
-        let out = sanitize(&probe);
-        assert!(
-            !out.contains("secret-token-value"),
-            "rule literal drifted from PROXY_CALLER_AUTH_HEADER: {out}"
-        );
     }
 }

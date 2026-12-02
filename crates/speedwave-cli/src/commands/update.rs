@@ -1,5 +1,5 @@
-use speedwave_runtime::runtime::LockedRuntime;
-use speedwave_runtime::update;
+use speedwave_runtime::api::runtime::LockedRuntime;
+use speedwave_runtime::api::update;
 
 use crate::project_command::ProjectContext;
 use crate::redact_err;

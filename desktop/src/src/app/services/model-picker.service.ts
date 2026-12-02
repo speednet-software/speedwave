@@ -1,5 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
+import { listModelPicker } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import {
@@ -43,7 +44,7 @@ export class ModelPickerService {
    */
   async refresh(project: string): Promise<ModelPicker | null> {
     try {
-      const picker = await this.tauri.invoke<ModelPicker | null>('list_model_picker', {
+      const picker = await listModelPicker<ModelPicker | null>(this.tauri, {
         project,
       });
       if (picker) {

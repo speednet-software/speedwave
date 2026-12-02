@@ -11,6 +11,7 @@ members = [
     "crates/pii-engine",
     "crates/pii-engine-wasm",
     "crates/pii-ner",
+    "crates/tauri-commands",
 ]
 resolver = "2"
 
@@ -46,6 +47,7 @@ allow_attributes_without_reason = "deny"
 unsafe_code = "deny"
 unused_must_use = "deny"
 missing_docs = "warn"
+unreachable_pub = "warn"
 
 [profile.release.package.speedwave-pii-engine-wasm]
 opt-level = "z"

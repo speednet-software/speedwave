@@ -1,13 +1,5 @@
-//! Per-project registration, data-dir layout, and isolation setup.
-
 use crate::{compose, config, runtime, validation};
 use std::path::Path;
-
-/// Best-effort cleanup of project directories created by `init_project_dirs_in`.
-/// Used for rollback when a later step of `add_project` fails.
-pub fn cleanup_project_dirs(project: &str) {
-    cleanup_project_dirs_in(project, crate::consts::data_dir());
-}
 
 fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
     for sub in &[

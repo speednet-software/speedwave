@@ -1,6 +1,3 @@
-//! The `AudioCapture` trait: the seam between OS-specific backends (Windows WASAPI, macOS
-//! CoreAudio taps) and the engine, plus `FileAudioCapture`, its WAV-backed test/dev impl.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,13 +5,10 @@ use std::time::Duration;
 /// backends resample their device-native rate down to this.
 pub const SAMPLE_RATE_HZ: u32 = 16_000;
 
-/// Chunk granularity `FileAudioCapture` delivers (and the rough cadence real backends aim for —
-/// the macOS CLI's framed stdout protocol uses ~200 ms chunks, ADR-056). A reasonable default.
-pub const CHUNK_DURATION: Duration = Duration::from_millis(200);
+pub(crate) const CHUNK_DURATION: Duration = Duration::from_millis(200);
 
-/// UI label for the default "system loopback + your microphone" source every backend offers
-/// first (ADR-056 dec. 15). Single source so all backends and the Angular fixture agree.
-pub const DEFAULT_MIXED_SOURCE_LABEL: &str = "Whole meeting (system audio + your microphone)";
+pub(crate) const DEFAULT_MIXED_SOURCE_LABEL: &str =
+    "Whole meeting (system audio + your microphone)";
 
 /// What to capture.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -76,23 +70,15 @@ impl CaptureCapabilities {
     }
 }
 
-/// One chunk of captured PCM: 16 kHz `f32` samples in `[-1.0, 1.0]`, plus the offset of this
-/// chunk's first sample from recording start. `Mixed` sources deliver both channels, paired.
 #[derive(Debug, Clone)]
 pub struct AudioChunk {
-    /// 16 kHz mono samples: the only channel, or the system side when `mic` is set.
-    pub samples: Vec<f32>,
-    /// Mic-side samples index-aligned with `samples` (`Mixed` captures only) —
-    /// decoded separately so quiet speech never competes with loud playback.
-    pub mic: Option<Vec<f32>>,
-    /// Offset of `samples[0]` from the start of capture.
-    pub offset: Duration,
+    pub(super) samples: Vec<f32>,
+    pub(super) mic: Option<Vec<f32>>,
+    pub(super) offset: Duration,
 }
 
 impl AudioChunk {
-    /// An empty idle keepalive: a bounded `next_chunk` wait returns it so the caller regains
-    /// control (and can honour its stop signal) while the source delivers nothing.
-    pub fn keepalive() -> Self {
+    pub(super) fn keepalive() -> Self {
         Self {
             samples: Vec::new(),
             mic: None,
@@ -100,85 +86,52 @@ impl AudioChunk {
         }
     }
 
-    /// `true` for an idle keepalive. Consumers must check this before any shape check —
-    /// a keepalive carries `mic: None` even on a two-channel stream.
-    pub fn is_keepalive(&self) -> bool {
+    pub(super) fn is_keepalive(&self) -> bool {
         self.samples.is_empty()
     }
 }
 
-/// Errors a capture backend can produce.
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
-    /// The requested source isn't supported on this host (e.g. system loopback
-    /// on macOS < 14.2, or a missing sound server).
     #[error("audio source not supported on this host: {0}")]
     Unsupported(String),
-    /// The OS denied the recording permission (or, on macOS system audio,
-    /// the tap silently delivered only silence — detected by the backend).
     #[error("audio recording permission denied: {0}")]
     PermissionDenied(String),
-    /// No capture device available (no input device, no audio device on a CI
-    /// runner, etc.).
     #[error("no audio device available: {0}")]
     NoDevice(String),
-    /// The capture child process / API failed.
     #[error("audio capture failed: {0}")]
     Failed(String),
-    /// I/O error (reading a WAV file, a pipe, …).
     #[error("audio I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
 
-/// Non-fatal capture-health warnings a backend surfaces to the UI (ADR-056:
-/// a consent-broken tap delivers silence, not an error — detect and say so).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureWarning {
-    /// The system-audio side has produced only digital silence since start.
     SystemAudioSilent,
-    /// The mic stopped delivering; recording continues with system audio only.
     MicrophoneStalled,
-    /// System audio stopped delivering; recording continues with the mic only.
     SystemAudioStalled,
-    /// Captured audio was dropped before it reached the recording — that span is missing from
-    /// both the WAV and the transcript.
     AudioDropped,
-    /// A registered audio part contributed nothing to the offline pass — the
-    /// finalized transcript is missing that span (resumed parts, ADR-056 Am. 10).
     RecordingPartMissing,
-    /// Speaker diarization of the offline pass failed; the transcript is complete without
-    /// speaker labels (ADR-098).
     SpeakerAttributionFailed,
-    /// Speaker diarization was on but its model is not downloaded; the transcript has no
-    /// speaker labels (ADR-098).
     SpeakerModelMissing,
 }
 
-/// A capture-health transition: a warning raised, or a prior one recovered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureHealth {
-    /// The degradation began.
     Raised(CaptureWarning),
-    /// The degraded side recovered.
     Cleared(CaptureWarning),
 }
 
-/// A live (or file-backed) stream of `AudioChunk`s. `next_chunk()` returns `Ok(None)` at end of
-/// stream (EOF for a file; a live backend ends via dropping it). `Send` for background pumping.
 pub trait AudioStream: Send {
-    /// Block (bounded) for the next chunk. `Ok(None)` = stream finished; an empty chunk is an
-    /// idle keepalive the caller skips. `Err(_)` = capture broke (driver flips to `Failed`).
     fn next_chunk(&mut self) -> Result<Option<AudioChunk>, CaptureError>;
 
-    /// Drains capture-health transitions since the last call (default: none).
     fn take_health(&mut self) -> Vec<CaptureHealth> {
         Vec::new()
     }
 }
 
-/// RMS of a PCM span (0.0 for an empty span).
-pub fn rms(pcm: &[f32]) -> f32 {
+pub(crate) fn rms(pcm: &[f32]) -> f32 {
     if pcm.is_empty() {
         return 0.0;
     }
@@ -186,22 +139,17 @@ pub fn rms(pcm: &[f32]) -> f32 {
     (sum_sq / pcm.len() as f64).sqrt() as f32
 }
 
-/// Flags a system-audio stream that has been pure digital silence since start
-/// (the signature of a consent-broken CoreAudio tap or a wrong loopback device).
 #[derive(Debug, Default)]
-pub struct ZeroStreakDetector {
+pub(crate) struct ZeroStreakDetector {
     samples_seen: u64,
     nonzero_seen: bool,
     reported: bool,
 }
 
-/// Silence-warning threshold: this much all-zero audio from the start.
 pub(crate) const SILENT_AFTER_SAMPLES: u64 = SAMPLE_RATE_HZ as u64 * 15;
 
 impl ZeroStreakDetector {
-    /// Feeds samples; one-shot `Raised` after [`SILENT_AFTER_SAMPLES`] of pure
-    /// zeros, one-shot `Cleared` if signal arrives after the warning fired.
-    pub fn feed(&mut self, samples: &[f32]) -> Option<CaptureHealth> {
+    pub(crate) fn feed(&mut self, samples: &[f32]) -> Option<CaptureHealth> {
         if self.nonzero_seen {
             return None;
         }
@@ -250,7 +198,6 @@ pub trait AudioCapture: Send + Sync {
 /// "Captures" from a WAV file by streaming it back in [`CHUNK_DURATION`] chunks (file path at
 /// construction or via `Microphone{device:Some("<path>")}`); any rate/format converts to 16 kHz.
 pub struct FileAudioCapture {
-    /// Default path used when `start()` is called with a non-path source.
     default_path: Option<PathBuf>,
 }
 
@@ -259,15 +206,6 @@ impl FileAudioCapture {
     /// path via `Microphone { device: Some("<path>") }`.
     pub fn new() -> Self {
         Self { default_path: None }
-    }
-
-    /// A `FileAudioCapture` bound to `path` — `start()` ignores its `source` and replays this
-    /// file. Test-only: production passes the path per-call via `Microphone{device:Some(path)}`.
-    #[cfg(test)]
-    pub fn for_file(path: impl AsRef<Path>) -> Self {
-        Self {
-            default_path: Some(path.as_ref().to_path_buf()),
-        }
     }
 
     fn resolve_path(&self, source: &AudioSource) -> Result<PathBuf, CaptureError> {
@@ -320,7 +258,6 @@ impl AudioCapture for FileAudioCapture {
     }
 }
 
-/// The `AudioStream` returned by `FileAudioCapture::start()`.
 struct FilePlaybackStream {
     samples: Vec<f32>,
     pos: usize,
@@ -345,9 +282,7 @@ impl AudioStream for FilePlaybackStream {
     }
 }
 
-/// Parses a WAV file into mono `f32` samples (no resampling). Returns the downmixed samples and
-/// the file's sample rate so callers can choose to resample or trust it.
-pub fn parse_wav_to_mono_f32(path: &Path) -> Result<(Vec<f32>, u32), CaptureError> {
+pub(crate) fn parse_wav_to_mono_f32(path: &Path) -> Result<(Vec<f32>, u32), CaptureError> {
     let (channels, rate) = parse_wav_to_channels_f32(path)?;
     let mono = match channels.len() {
         0 => Vec::new(),
@@ -479,9 +414,7 @@ pub fn wav_duration(path: &Path) -> Option<Duration> {
     ))
 }
 
-/// Rewrites the RIFF and `data` sizes of a WAV whose writer never finalized (the app closed mid
-/// recording, so `hound` left both at 0). Returns `true` when it changed the header.
-pub fn repair_wav_header(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn repair_wav_header(path: &Path) -> std::io::Result<bool> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let mut file = std::fs::OpenOptions::new()
         .read(true)
@@ -527,85 +460,11 @@ pub fn repair_wav_header(path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// File-backed dev path: parse + resample to 16 kHz.
 fn read_wav_as_mono_16k(path: &Path) -> Result<Vec<f32>, CaptureError> {
     let (mono, rate) = parse_wav_to_mono_f32(path)?;
     Ok(resample_linear(&mono, rate, SAMPLE_RATE_HZ))
 }
 
-/// Decodes raw little-endian f32 bytes into samples. Trailing bytes (`len % 4`)
-/// are silently truncated — the caller already aligns to 4-byte frames.
-pub fn bytes_to_f32_samples(raw: &[u8]) -> Vec<f32> {
-    raw.chunks_exact(4)
-        .map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]]))
-        .collect()
-}
-
-/// Spawns a background thread draining a child's stderr into the log so it can't deadlock on a
-/// full pipe. `target` distinguishes log lines per capture backend.
-pub fn drain_child_stderr(child: &mut std::process::Child, target: &'static str) -> ChildStderr {
-    use std::io::BufRead;
-    let collected = ChildStderr::default();
-    if let Some(stderr) = child.stderr.take() {
-        let sink = collected.clone();
-        std::thread::spawn(move || {
-            let reader = std::io::BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                if line.to_ascii_lowercase().contains("denied") {
-                    log::warn!(target: "transcription::capture", "{target}: {line}");
-                } else {
-                    log::debug!(target: "transcription::capture", "{target}: {line}");
-                }
-                if let Ok(mut lines) = sink.lines.lock() {
-                    if lines.len() < MAX_STDERR_LINES {
-                        lines.push(line);
-                    }
-                }
-            }
-            sink.done.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
-    } else {
-        collected
-            .done
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-    collected
-}
-
-/// Cap on buffered child-stderr lines (diagnostics only).
-const MAX_STDERR_LINES: usize = 50;
-
-/// Handle to a capture child's collected stderr (see [`drain_child_stderr`]).
-#[derive(Clone, Debug, Default)]
-pub struct ChildStderr {
-    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl ChildStderr {
-    /// Joined stderr lines; waits up to `timeout` for the drain to finish
-    /// (the child must already have exited, else this just times out).
-    pub fn wait_snapshot(&self, timeout: Duration) -> String {
-        let deadline = std::time::Instant::now() + timeout;
-        while !self.done.load(std::sync::atomic::Ordering::SeqCst)
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        self.lines.lock().map(|l| l.join("; ")).unwrap_or_default()
-    }
-}
-
-/// Best-effort graceful kill: skip if already exited, else SIGKILL + reap.
-pub fn kill_child_gracefully(child: &mut std::process::Child) {
-    if child.try_wait().ok().flatten().is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-/// Linear-interpolation resampler. `src` is mono; returns unchanged when `from == to`.
-/// Deliberately simple — production backends use real resamplers; this is dev/test-only.
 fn resample_linear(src: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || src.is_empty() {
         return src.to_vec();
@@ -623,6 +482,19 @@ fn resample_linear(src: &[f32], from: u32, to: u32) -> Vec<f32> {
         out.push(s0 + (s1 - s0) * frac);
     }
     out
+}
+
+#[cfg(test)]
+pub(super) mod test_support {
+    use super::*;
+
+    impl FileAudioCapture {
+        pub(in crate::transcription) fn for_file(path: impl AsRef<Path>) -> Self {
+            Self {
+                default_path: Some(path.as_ref().to_path_buf()),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -736,8 +608,6 @@ mod tests {
         assert_eq!(z.feed(&five_secs), None, "disarmed for good after signal");
     }
 
-    /// Writes a 16-bit-int WAV to a temp dir from mono samples at `rate`/`channels` (duplicated
-    /// across channels). Returns the `TempDir` guard (keeps the file alive) and the WAV path.
     fn write_temp_wav(
         samples_mono: &[f32],
         rate: u32,
@@ -838,7 +708,6 @@ mod tests {
         assert_eq!(total, 8_000);
     }
 
-    /// `Box<dyn AudioStream>` has no `Debug`, so `unwrap_err()` won't compile — pattern-match.
     fn start_err(cap: &dyn AudioCapture, source: AudioSource) -> CaptureError {
         match cap.start(source) {
             Ok(_) => panic!("expected start() to fail"),
@@ -890,8 +759,6 @@ mod tests {
         );
     }
 
-    /// Hand-crafts a minimal 16-bit mono PCM WAV so headers hound's writer
-    /// refuses (e.g. a zero sample rate) can still be planted.
     fn write_raw_wav(path: &Path, rate: u32, frames: u32) {
         let data_len = frames * 2;
         let mut b = Vec::new();
@@ -1174,17 +1041,6 @@ mod tests {
 
         assert!(err.to_string().contains("open WAV"), "{err}");
         assert_eq!(buf, vec![0.5]);
-    }
-
-    #[test]
-    fn bytes_to_f32_decodes_le_and_drops_a_trailing_partial_sample() {
-        let mut raw = Vec::new();
-        raw.extend_from_slice(&1.0f32.to_le_bytes());
-        raw.extend_from_slice(&(-0.5f32).to_le_bytes());
-        raw.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
-        assert_eq!(bytes_to_f32_samples(&raw), vec![1.0, -0.5]);
-        assert!(bytes_to_f32_samples(&[]).is_empty());
-        assert!(bytes_to_f32_samples(&[1, 2, 3]).is_empty());
     }
 
     #[test]

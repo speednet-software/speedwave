@@ -1,5 +1,3 @@
-//! Classification of the `error` code on an `assistant` stream-json message.
-
 use serde::{Deserialize, Serialize};
 
 /// Kind of a turn error.

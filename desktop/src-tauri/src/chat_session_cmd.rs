@@ -42,7 +42,7 @@ fn start_session_inner(
     containers_cmd::ensure_images_ready().map_err(kept_session_error)?;
 
     log::info!("acquiring compose lock");
-    let rt = speedwave_runtime::runtime::detect_runtime();
+    let rt = speedwave_runtime::api::runtime::detect_runtime();
     rt.transaction(project, |_rt| -> anyhow::Result<()> {
         log::info!("compose lock acquired, checking auth");
         let authed = setup_wizard::check_claude_auth(project)?;
@@ -53,7 +53,7 @@ fn start_session_inner(
     })
     .map_err(kept_session_error)?;
 
-    speedwave_runtime::session::reap_unconfirmed(&rt, &chat::claude_container_name(project))
+    speedwave_runtime::api::session::reap_unconfirmed(&rt, &chat::claude_container_name(project))
         .map_err(kept_session_error)?;
 
     registry
@@ -1270,7 +1270,8 @@ mod tests {
     #[test]
     fn context_usage_reaches_the_ui_with_only_the_rows_claude_code_marks_used() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture is valid JSON");
+            serde_json::from_str(control_channel::test_support::FIXTURE)
+                .expect("fixture is valid JSON");
         let captured = &fixture["run_A"]["get_context_usage/claude-opus-5"];
         let (_, entry) = registry_with("acme");
         let control = {
@@ -1575,7 +1576,7 @@ mod tests {
             .collect();
         let gate = body
             .find(concat!(
-                "speedwave_runtime::session::reap_unconfirmed(&rt,",
+                "speedwave_runtime::api::session::reap_unconfirmed(&rt,",
                 "&chat::claude_container_name(project))",
                 ".map_err(kept_session_error)?;"
             ))
@@ -1591,17 +1592,17 @@ mod tests {
     fn a_start_refused_beside_a_kept_instance_says_the_running_session_was_kept() {
         let container = chat::claude_container_name("kept-instance-refusal");
         let (runtime, _handles) =
-            speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder::new()
+            speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new()
                 .push_exec_piped_failure("container is not responding")
                 .push_exec_piped_failure("container is not responding")
                 .build();
-        speedwave_runtime::session::reap_instance(&runtime, &container, "leaked")
+        speedwave_runtime::api::session::reap_instance(&runtime, &container, "leaked")
             .expect_err("the first reap fails");
 
-        let refused = speedwave_runtime::session::reap_unconfirmed(&runtime, &container)
+        let refused = speedwave_runtime::api::session::reap_unconfirmed(&runtime, &container)
             .map_err(kept_session_error)
             .expect_err("the kept instance is still not confirmed gone");
-        speedwave_runtime::session::reap_unconfirmed(&runtime, &container)
+        speedwave_runtime::api::session::reap_unconfirmed(&runtime, &container)
             .expect("a reap that succeeds lets the next start through");
 
         assert!(refused.starts_with(MSG_SESSION_KEPT), "{refused}");

@@ -1,11 +1,11 @@
 use crate::types::check_project;
 use serde::Serialize;
 use speedwave_access_policy::AccessMode;
-use speedwave_runtime::access_policy::{
+use speedwave_runtime::api::access_policy::{
     integration_access_state, read_only_state, set_integration_access, set_read_only,
 };
-use speedwave_runtime::config::{self, SpeedwaveUserConfig};
-use speedwave_runtime::managed_config::{self, ManagedConfig};
+use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
+use speedwave_runtime::api::managed_config::{self, ManagedConfig};
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct AccessSettingsView {
@@ -81,7 +81,7 @@ pub fn set_integration_access_mode(
 }
 
 fn is_installed_plugin(key: &str) -> bool {
-    speedwave_runtime::plugin::list_installed_plugins()
+    speedwave_runtime::api::plugin::list_installed_plugins()
         .unwrap_or_default()
         .iter()
         .any(|manifest| manifest.config_key() == key)
@@ -126,7 +126,7 @@ fn view_of(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::config::{ManagedAccessConfig, ProjectUserEntry};
+    use speedwave_runtime::api::config::{ManagedAccessConfig, ProjectUserEntry};
 
     fn user_config(read_only: bool) -> SpeedwaveUserConfig {
         SpeedwaveUserConfig {

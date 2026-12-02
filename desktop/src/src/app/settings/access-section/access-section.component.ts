@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 
 import { TauriService } from '../../services/tauri.service';
+import { getAccessSettings, setReadOnlyMode } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { ToggleComponent } from '../../shared/toggle.component';
 import { AccessSettingsView, READ_ONLY_SECTION_ID } from '../../models/access';
@@ -132,7 +133,7 @@ export class AccessSectionComponent {
     this.view.update((v) => v && { ...v, read_only: enabled });
     this.busy.set(true);
     try {
-      const next = await this.tauri.invoke<AccessSettingsView>('set_read_only_mode', {
+      const next = await setReadOnlyMode<AccessSettingsView>(this.tauri, {
         project,
         enabled,
       });
@@ -148,7 +149,7 @@ export class AccessSectionComponent {
 
   private async load(project: string): Promise<void> {
     try {
-      const next = await this.tauri.invoke<AccessSettingsView>('get_access_settings', { project });
+      const next = await getAccessSettings<AccessSettingsView>(this.tauri, { project });
       if (this.project() === project && next) this.view.set(next);
     } catch (e: unknown) {
       this.errorOccurred.emit(errorText(e));

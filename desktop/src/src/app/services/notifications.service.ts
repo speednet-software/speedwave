@@ -3,6 +3,12 @@ import { Router } from '@angular/router';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 
 import { TauriService } from './tauri.service';
+import {
+  getNotificationSettings,
+  openNotificationSettings,
+  requestNotificationPermission,
+  setNotificationPrefs,
+} from './tauri-commands.generated';
 import { ChatStateService } from './chat-state.service';
 import { ProjectStateService } from './project-state.service';
 import {
@@ -26,7 +32,7 @@ export class NotificationsService {
    * @returns The current settings.
    */
   settings(): Promise<NotificationSettings> {
-    return this.tauri.invoke<NotificationSettings>('get_notification_settings');
+    return getNotificationSettings<NotificationSettings>(this.tauri);
   }
 
   /**
@@ -35,7 +41,7 @@ export class NotificationsService {
    * @returns Resolves once written.
    */
   setPrefs(prefs: NotificationPrefs): Promise<void> {
-    return this.tauri.invoke<void>('set_notification_prefs', { prefs });
+    return setNotificationPrefs<void>(this.tauri, { prefs });
   }
 
   /**
@@ -43,7 +49,7 @@ export class NotificationsService {
    * @returns The permission after the prompt.
    */
   requestPermission(): Promise<NotificationPermission> {
-    return this.tauri.invoke<NotificationPermission>('request_notification_permission');
+    return requestNotificationPermission<NotificationPermission>(this.tauri);
   }
 
   /**
@@ -51,7 +57,7 @@ export class NotificationsService {
    * @returns Resolves once the pane was asked to open.
    */
   openSystemSettings(): Promise<void> {
-    return this.tauri.invoke<void>('open_notification_settings');
+    return openNotificationSettings<void>(this.tauri);
   }
 
   /**

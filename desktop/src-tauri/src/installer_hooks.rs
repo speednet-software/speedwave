@@ -82,12 +82,12 @@ mod tests {
     #[test]
     fn reset_trees_cover_every_bundled_directory_asset() {
         let trees = reset_trees();
-        let assets = speedwave_runtime::bundle::required_bundled_assets("windows")
+        let assets = speedwave_runtime::api::bundle::required_bundled_assets("windows")
             .expect("the Windows bundled assets must resolve");
         for asset in assets.iter().filter(|a| {
             matches!(
                 a.kind,
-                speedwave_runtime::bundle::BundledAssetKind::Directory
+                speedwave_runtime::api::bundle::BundledAssetKind::Directory
             )
         }) {
             let root = asset.path.split('/').next().unwrap_or_default();
@@ -298,20 +298,20 @@ mod tests {
             SWEEP_PS1.contains(&format!("Combine($instDir, '{stem}.exe')")),
             "sweep.ps1 must target $INSTDIR\\{stem}.exe, the binary Tauri installs"
         );
-        let nodejs = speedwave_runtime::consts::NODEJS_SUBDIR;
+        let nodejs = speedwave_runtime::api::consts::NODEJS_SUBDIR;
         assert!(
             SWEEP_PS1.contains(&format!("Combine($instDir, '{nodejs}')")),
             "sweep.ps1 must target $instDir\\{nodejs}\\ workers"
         );
         let cli_dir = format!(
             "Combine($dataDir, '{}', $cliName)",
-            speedwave_runtime::consts::CLI_BIN_SUBDIR
+            speedwave_runtime::api::consts::CLI_BIN_SUBDIR
         );
         assert!(
             SWEEP_PS1.contains(&cli_dir),
             "sweep.ps1 must target the CLI through {cli_dir}"
         );
-        let prod = speedwave_runtime::consts::installed_cli_filename(
+        let prod = speedwave_runtime::api::consts::installed_cli_filename(
             true,
             std::path::Path::new("/home/u/.speedwave"),
         );
@@ -585,7 +585,6 @@ mod tests {
         );
     }
 
-    #[cfg(test)]
     fn win32_argv(cmd: &str) -> Vec<String> {
         let mut args = Vec::new();
         let mut cur = String::new();

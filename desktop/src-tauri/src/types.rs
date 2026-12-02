@@ -36,7 +36,7 @@ pub(crate) struct BundleReconcileStatus {
 #[derive(Serialize)]
 pub(crate) struct LlmConfigResponse {
     #[serde(flatten)]
-    pub(crate) llm: speedwave_runtime::config::LlmConfig,
+    pub(crate) llm: speedwave_runtime::api::config::LlmConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) default_base_url: Option<String>,
 }
@@ -131,9 +131,9 @@ pub(crate) struct LlmConfigUpdate {
     #[serde(default, with = "serde_with::rust::double_option")]
     pub(crate) custom_headers: Option<Option<String>>,
     #[serde(default)]
-    pub(crate) providers: Option<Vec<speedwave_runtime::config::LlmProviderEntry>>,
+    pub(crate) providers: Option<Vec<speedwave_runtime::api::config::LlmProviderEntry>>,
     #[serde(default)]
-    pub(crate) active: Option<speedwave_runtime::config::LlmActive>,
+    pub(crate) active: Option<speedwave_runtime::api::config::LlmActive>,
     #[serde(default)]
     pub(crate) proxy_enabled: Option<bool>,
     #[serde(default)]
@@ -162,7 +162,7 @@ pub(crate) struct TelemetryLocks {
 pub(crate) struct TelemetryConfigResponse {
     pub(crate) enabled: bool,
     pub(crate) endpoint: Option<String>,
-    pub(crate) protocol: speedwave_runtime::config::OtlpProtocol,
+    pub(crate) protocol: speedwave_runtime::api::config::OtlpProtocol,
     pub(crate) export_metrics: bool,
     pub(crate) export_logs: bool,
     pub(crate) has_headers: bool,
@@ -186,7 +186,7 @@ pub(crate) struct TelemetryConfigUpdate {
     #[serde(default, with = "serde_with::rust::double_option")]
     pub(crate) endpoint: Option<Option<String>>,
     #[serde(default)]
-    pub(crate) protocol: Option<speedwave_runtime::config::OtlpProtocol>,
+    pub(crate) protocol: Option<speedwave_runtime::api::config::OtlpProtocol>,
     #[serde(default)]
     pub(crate) export_metrics: Option<bool>,
     #[serde(default)]
@@ -223,7 +223,7 @@ pub(crate) struct SecurityPolicyTemplateInfo {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) categories:
-        std::collections::HashMap<String, speedwave_runtime::pii_policy::RuleFlags>,
+        std::collections::HashMap<String, speedwave_runtime::api::pii_policy::RuleFlags>,
 }
 
 #[derive(Serialize, Clone)]
@@ -231,17 +231,17 @@ pub(crate) struct CustomPolicyDto {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) categories:
-        std::collections::HashMap<String, speedwave_runtime::pii_policy::RuleFlags>,
-    pub(crate) rules: Vec<speedwave_runtime::pii_policy::OwnRuleV3>,
+        std::collections::HashMap<String, speedwave_runtime::api::pii_policy::RuleFlags>,
+    pub(crate) rules: Vec<speedwave_runtime::api::pii_policy::OwnRuleV3>,
     #[serde(default)]
-    pub(crate) keywords: Vec<speedwave_runtime::pii_policy::KeywordV3>,
+    pub(crate) keywords: Vec<speedwave_runtime::api::pii_policy::KeywordV3>,
 }
 
 #[derive(Serialize)]
 pub(crate) struct SecurityPolicyResponse {
     pub(crate) enabled_policies: Vec<String>,
     pub(crate) forced_policies: Vec<String>,
-    pub(crate) effective_rules: Vec<speedwave_runtime::pii_policy::RuleOutput>,
+    pub(crate) effective_rules: Vec<speedwave_runtime::api::pii_policy::RuleOutput>,
     pub(crate) custom_policies: Vec<CustomPolicyDto>,
     pub(crate) pii_ner_enabled: bool,
 }
@@ -258,10 +258,10 @@ pub(crate) struct CustomPolicyDtoInput {
     pub(crate) name: String,
     pub(crate) enabled: bool,
     pub(crate) categories:
-        std::collections::HashMap<String, speedwave_runtime::pii_policy::RuleFlags>,
+        std::collections::HashMap<String, speedwave_runtime::api::pii_policy::RuleFlags>,
     pub(crate) custom_patterns: Vec<SecurityPolicyCustomPatternInput>,
     #[serde(default)]
-    pub(crate) keywords: Vec<speedwave_runtime::pii_policy::KeywordV3>,
+    pub(crate) keywords: Vec<speedwave_runtime::api::pii_policy::KeywordV3>,
 }
 
 #[derive(Deserialize)]
@@ -315,14 +315,14 @@ pub(crate) struct IntegrationsResponse {
 }
 
 pub(crate) fn get_allowed_fields(service: &str) -> Option<&'static [&'static str]> {
-    speedwave_runtime::consts::find_mcp_service(service).map(|svc| svc.credential_files)
+    speedwave_runtime::api::consts::find_mcp_service(service).map(|svc| svc.credential_files)
 }
 
 pub(crate) fn field_storage(
     service: &str,
     key: &str,
-) -> Option<speedwave_runtime::consts::FieldStorage> {
-    speedwave_runtime::consts::find_mcp_service(service).and_then(|svc| {
+) -> Option<speedwave_runtime::api::consts::FieldStorage> {
+    speedwave_runtime::api::consts::find_mcp_service(service).and_then(|svc| {
         svc.auth_fields
             .iter()
             .find(|f| f.key == key)
@@ -331,7 +331,7 @@ pub(crate) fn field_storage(
 }
 
 pub(crate) fn is_allowed_field(service: &str, key: &str) -> bool {
-    let Some(svc) = speedwave_runtime::consts::find_mcp_service(service) else {
+    let Some(svc) = speedwave_runtime::api::consts::find_mcp_service(service) else {
         return false;
     };
     if svc.credential_files.contains(&key) {
@@ -343,14 +343,14 @@ pub(crate) fn is_allowed_field(service: &str, key: &str) -> bool {
 }
 
 pub(crate) fn is_secret_field(key: &str) -> bool {
-    speedwave_runtime::consts::TOGGLEABLE_MCP_SERVICES
+    speedwave_runtime::api::consts::TOGGLEABLE_MCP_SERVICES
         .iter()
         .flat_map(|svc| svc.auth_fields.iter())
         .any(|f| f.key == key && f.is_secret)
 }
 
 pub(crate) fn get_auth_fields(service: &str) -> Vec<AuthField> {
-    speedwave_runtime::consts::find_mcp_service(service)
+    speedwave_runtime::api::consts::find_mcp_service(service)
         .map(|svc| {
             svc.auth_fields
                 .iter()
@@ -369,7 +369,7 @@ pub(crate) fn get_auth_fields(service: &str) -> Vec<AuthField> {
 }
 
 pub(crate) fn check_project(name: &str) -> Result<(), String> {
-    speedwave_runtime::validation::validate_project_name(name).map_err(|e| e.to_string())
+    speedwave_runtime::api::validation::validate_project_name(name).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn allowed_fields_match_auth_fields() {
-        for svc in speedwave_runtime::consts::TOGGLEABLE_MCP_SERVICES {
+        for svc in speedwave_runtime::api::consts::TOGGLEABLE_MCP_SERVICES {
             let auth_fields = get_auth_fields(svc.config_key);
             for field in &auth_fields {
                 if field.key == "config.json" {
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn toggleable_services_match_allowed_credentials() {
-        for svc in speedwave_runtime::consts::TOGGLEABLE_MCP_SERVICES {
+        for svc in speedwave_runtime::api::consts::TOGGLEABLE_MCP_SERVICES {
             assert!(
                 get_allowed_fields(svc.config_key).is_some(),
                 "TOGGLEABLE service '{}' has no credential_files",
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn toggleable_services_have_auth_fields() {
-        for svc in speedwave_runtime::consts::TOGGLEABLE_MCP_SERVICES {
+        for svc in speedwave_runtime::api::consts::TOGGLEABLE_MCP_SERVICES {
             let fields = get_auth_fields(svc.config_key);
             if svc.auth_fields.is_empty() {
                 assert!(
@@ -616,7 +616,7 @@ mod tests {
     #[test]
     fn llm_config_response_flattens_inner_llm_at_top_level() {
         let resp = LlmConfigResponse {
-            llm: speedwave_runtime::config::LlmConfig {
+            llm: speedwave_runtime::api::config::LlmConfig {
                 provider: Some("ollama".to_string()),
                 model: Some("qwen3:35b".to_string()),
                 base_url: Some("http://localhost:11434".to_string()),
@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn llm_config_response_omits_context_tokens_when_unset() {
         let resp = LlmConfigResponse {
-            llm: speedwave_runtime::config::LlmConfig::default(),
+            llm: speedwave_runtime::api::config::LlmConfig::default(),
             default_base_url: None,
         };
         let json = serde_json::to_string(&resp).unwrap();
@@ -824,7 +824,7 @@ mod tests {
             "one_million_context",
         ];
 
-        let sample = speedwave_runtime::defaults::ANTHROPIC_MODELS
+        let sample = speedwave_runtime::api::defaults::ANTHROPIC_MODELS
             .first()
             .expect("catalog must not be empty");
         let json = serde_json::to_value(sample).expect("AnthropicModelInfo must serialize");

@@ -1,8 +1,8 @@
 use serde::Serialize;
-use speedwave_runtime::config;
-use speedwave_runtime::consts::DATA_DIR;
-use speedwave_runtime::pastes::{open_pastes_dir, PASTES_DIR};
-use speedwave_runtime::pinned_dir::PinnedDir;
+use speedwave_runtime::api::config;
+use speedwave_runtime::api::consts::DATA_DIR;
+use speedwave_runtime::api::pastes::{open_pastes_dir, PASTES_DIR};
+use speedwave_runtime::api::pinned_dir::PinnedDir;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Write;
@@ -15,8 +15,6 @@ use tauri::ipc::{InvokeBody, Request};
 
 static PASTES_SUBDIR: LazyLock<String> = LazyLock::new(|| format!("{DATA_DIR}/{PASTES_DIR}"));
 
-/// Defence-in-depth host-side cap. Renderer enforces a stricter 3 MB cap post-resample
-/// (`MAX_IMAGE_BYTES`); this catches a malicious renderer or future caller bypassing it.
 const MAX_PASTE_BYTES: usize = 10 * 1024 * 1024;
 
 const IMAGE_EXTENSIONS: [(&str, &str); 4] = [
@@ -51,7 +49,6 @@ const LOGGED_EXTENSIONS: [&str; 62] = [
 #[derive(Serialize, Debug)]
 pub struct SavedPaste {
     pub paste_id: u64,
-    /// `/workspace/...` — what the in-container claude sees.
     pub container_path: String,
     pub filename: String,
 }
@@ -78,7 +75,6 @@ static STAGED_PASTES: Mutex<BTreeMap<u64, StagedPaste>> = Mutex::new(BTreeMap::n
 
 static NEXT_PASTE_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Breaks timestamp ties on multi-file drops.
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 #[tauri::command]

@@ -78,7 +78,6 @@ fn validate_tenant_id(tenant_id: &str) -> Result<(), String> {
     Err(format!("invalid tenant_id: {tenant_id}"))
 }
 
-/// Inputs for the SharePoint off-mount OAuth state write (ADR-060 split).
 struct SpOAuthState<'a> {
     client_id: &'a str,
     tenant_id: &'a str,
@@ -88,7 +87,6 @@ struct SpOAuthState<'a> {
     expires_in: u64,
 }
 
-/// `data_dir`-parameterised variant; production reaches this via `save_tokens_in`.
 fn save_oauth_state_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -107,11 +105,11 @@ fn save_oauth_state_in(
     provider_data.insert("clientId".to_string(), st.client_id.to_string());
     provider_data.insert("tenantId".to_string(), st.tenant_id.to_string());
 
-    speedwave_runtime::oauth_persist::write_oauth_state(
+    speedwave_runtime::api::oauth_persist::write_oauth_state(
         data_dir,
         project,
         service,
-        &speedwave_runtime::oauth_persist::OAuthStateParams {
+        &speedwave_runtime::api::oauth_persist::OAuthStateParams {
             provider: crate::oauth_providers::MICROSOFT_PROVIDER_ID,
             grant_type: None,
             provider_data,
@@ -124,7 +122,6 @@ fn save_oauth_state_in(
     )
 }
 
-/// Keeps the AADSTS trace code; drops free text (ADR-060 live-compromise).
 fn redact_ms_error_description(raw: &str) -> String {
     if raw.is_empty() {
         return "no description".to_string();
@@ -142,8 +139,6 @@ fn redact_ms_error_description(raw: &str) -> String {
     "redacted".to_string()
 }
 
-/// Classifies a Microsoft token-poll body into a [`PollAction`], or `Ok(())`
-/// when it carries tokens. Pure — the shared poll loop drives the effects.
 fn classify_sharepoint_response(status: u16, bytes: &[u8]) -> Result<(), oauth_flow::PollAction> {
     use oauth_flow::PollAction;
     if serde_json::from_slice::<MsTokenResponse>(bytes).is_ok() {
@@ -175,7 +170,6 @@ fn classify_sharepoint_response(status: u16, bytes: &[u8]) -> Result<(), oauth_f
     )))
 }
 
-/// `data_dir`-parameterised variant (see `save_oauth_state_in`).
 fn save_tokens_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -192,14 +186,12 @@ fn save_tokens_in(
             tenant_id,
             refresh_token: &tokens.refresh_token,
             access_token: &tokens.access_token,
-            scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+            scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
             expires_in: tokens.expires_in(),
         },
     )
 }
 
-/// SharePoint/Microsoft device-code polling behaviour. Drives the shared
-/// `run_device_code_poll` loop in `oauth_flow`.
 struct SharepointProvider {
     project: String,
     client_id: String,
@@ -269,7 +261,7 @@ pub async fn start_sharepoint_oauth(
     let cancel_token = CancellationToken::new();
     let my_generation = FLOW_STATE.install(request_id.clone(), cancel_token.clone());
 
-    let scopes = speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES;
+    let scopes = speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES;
     let devicecode_url = format!(
         "https://login.microsoftonline.com/{}/oauth2/v2.0/devicecode",
         tenant_id
@@ -336,7 +328,7 @@ pub async fn start_sharepoint_oauth(
         tenant_id: tenant_id.clone(),
         device_code: dc_resp.device_code.clone(),
         token_url,
-        data_dir: speedwave_runtime::consts::data_dir().to_path_buf(),
+        data_dir: speedwave_runtime::api::consts::data_dir().to_path_buf(),
     };
     tokio::spawn(oauth_flow::run_device_code_poll(
         oauth_flow::DeviceCodePoll {
@@ -564,13 +556,13 @@ mod tests {
                 tenant_id: "common",
                 refresh_token: SENTINEL_RT,
                 access_token: SENTINEL_AT,
-                scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+                scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
                 expires_in: 3600,
             },
         )
         .unwrap();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(
             tmp.path(),
             "test-project",
             "sharepoint",
@@ -638,13 +630,13 @@ mod tests {
                 tenant_id: "common",
                 refresh_token: SENTINEL_RT,
                 access_token: SENTINEL_AT,
-                scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+                scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
                 expires_in: 3600,
             },
         )
         .unwrap();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(
             tmp.path(),
             "test-project",
             "sharepoint",
@@ -692,7 +684,7 @@ mod tests {
                 tenant_id: "common",
                 refresh_token: &big,
                 access_token: "at",
-                scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+                scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
                 expires_in: 3600,
             },
         );
@@ -712,7 +704,7 @@ mod tests {
                 tenant_id: "common",
                 refresh_token: "rt",
                 access_token: &big,
-                scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+                scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
                 expires_in: 3600,
             },
         );
@@ -739,7 +731,7 @@ mod tests {
         .unwrap();
 
         let svc_dir =
-            speedwave_runtime::plugin::token_dir_in(tmp.path(), "test-project", "sharepoint");
+            speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "test-project", "sharepoint");
         assert!(!svc_dir.join("access_token").exists());
         assert!(
             !svc_dir.join("refresh_token").exists(),
@@ -756,7 +748,7 @@ mod tests {
         assert!(
             crate::types::test_support::files_containing(tmp.path(), "SENTINEL-997").is_empty()
         );
-        let state_path = speedwave_runtime::plugin::oauth_state_file_in(
+        let state_path = speedwave_runtime::api::plugin::oauth_state_file_in(
             tmp.path(),
             "test-project",
             "sharepoint",
@@ -790,7 +782,7 @@ mod tests {
         let err = save_tokens_in(tmp.path(), "test-project", "cid", "common", &tokens).unwrap_err();
 
         assert!(!err.contains("SENTINEL-997"));
-        assert!(!speedwave_runtime::plugin::oauth_state_file_in(
+        assert!(!speedwave_runtime::api::plugin::oauth_state_file_in(
             tmp.path(),
             "test-project",
             "sharepoint"

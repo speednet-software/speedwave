@@ -7,6 +7,7 @@ import {
   inject,
 } from '@angular/core';
 import { TauriService } from '../services/tauri.service';
+import { getHealth, recreateProjectContainers } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import type { HealthReport } from '../models/health';
 
@@ -65,7 +66,7 @@ export class SystemViewComponent implements OnInit, OnDestroy {
       return;
     }
     try {
-      this.report = await this.tauri.invoke<HealthReport>('get_health', { project });
+      this.report = await getHealth<HealthReport>(this.tauri, { project });
       this.error = '';
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -81,7 +82,7 @@ export class SystemViewComponent implements OnInit, OnDestroy {
     this.restarting.add(name);
     this.cdr.markForCheck();
     try {
-      await this.tauri.invoke('recreate_project_containers', { project });
+      await recreateProjectContainers(this.tauri, { project });
       await this.refresh();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);

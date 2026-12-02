@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::consts;
+use speedwave_runtime::api::consts;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ConversationSummary {
@@ -65,7 +65,7 @@ pub struct ConversationTranscript {
 
 pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
     let projects_dir =
-        speedwave_runtime::claude_home::claude_config_dir(data_dir, project).join("projects");
+        speedwave_runtime::api::claude_home::claude_config_dir(data_dir, project).join("projects");
     resolve_workspace_dir(&projects_dir)
 }
 
@@ -382,7 +382,7 @@ fn command_line_from_synthetic_entry(parsed: &serde_json::Value, is_meta: bool) 
     } else {
         format!("{name} {args}")
     };
-    let is_control = speedwave_runtime::slash::parse_control_command(&line).is_some();
+    let is_control = speedwave_runtime::api::slash::parse_control_command(&line).is_some();
     (is_control || !is_meta).then_some(line)
 }
 
@@ -724,7 +724,7 @@ fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
     while i < messages.len() {
         let chip = match messages[i].blocks.as_deref() {
             Some([MessageBlock::Text { content }]) if messages[i].role == "user" => {
-                speedwave_runtime::slash::parse_control_command(content)
+                speedwave_runtime::api::slash::parse_control_command(content)
                     .map(|(command, argument)| (command.to_string(), argument.to_string()))
             }
             _ => None,
@@ -829,7 +829,7 @@ fn list_conversations_impl(
             }
             if let Some(msg) = parse_jsonl_entry(&parsed) {
                 let is_control_chip_user = msg.role == "user"
-                    && speedwave_runtime::slash::parse_control_command(&msg.content).is_some();
+                    && speedwave_runtime::api::slash::parse_control_command(&msg.content).is_some();
                 let is_synthetic_chip_reply = msg.role == "assistant"
                     && msg.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL);
                 if is_control_chip_user || is_turn_origin_message(&msg) {
@@ -881,7 +881,7 @@ fn list_conversations_impl(
 
         if head_saw_whole_file
             && user_message_count == 1
-            && speedwave_runtime::slash::is_bare_slash(&preview)
+            && speedwave_runtime::api::slash::is_bare_slash(&preview)
         {
             continue;
         }
@@ -1619,7 +1619,8 @@ mod tests {
             if *role != "user" {
                 continue;
             }
-            let live_path_is_chip = speedwave_runtime::slash::parse_control_command(text).is_some();
+            let live_path_is_chip =
+                speedwave_runtime::api::slash::parse_control_command(text).is_some();
             let history_side_msg = history_side
                 .iter()
                 .find(|m| m.role == "user" && m.content == *text);
@@ -1676,7 +1677,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let workspace = tmp
             .path()
-            .join(speedwave_runtime::consts::CLAUDE_HOME_SUBDIR)
+            .join(speedwave_runtime::api::consts::CLAUDE_HOME_SUBDIR)
             .join("acme")
             .join(".claude")
             .join("projects")
@@ -1787,7 +1788,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let custom_ws = tmp
             .path()
-            .join(speedwave_runtime::consts::CLAUDE_HOME_SUBDIR)
+            .join(speedwave_runtime::api::consts::CLAUDE_HOME_SUBDIR)
             .join("proj")
             .join(".claude")
             .join("projects")
@@ -1805,7 +1806,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let custom_ws = tmp
             .path()
-            .join(speedwave_runtime::consts::CLAUDE_HOME_SUBDIR)
+            .join(speedwave_runtime::api::consts::CLAUDE_HOME_SUBDIR)
             .join("proj")
             .join(".claude")
             .join("projects")
@@ -3275,9 +3276,9 @@ mod tests {
         let dir = setup_sessions_dir(tmp.path(), "proj");
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
 
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
         let key_bytes =
-            speedwave_runtime::pii_key::read_project_key_in(tmp.path(), "proj").unwrap();
+            speedwave_runtime::api::pii_key::read_project_key_in(tmp.path(), "proj").unwrap();
         let key = EngineKey::from_bytes(key_bytes);
         let policy = compile_policy_v3(&default_policy_json()).unwrap();
         let tokenized = scan_text(&policy, &key, "contact jan@example.com")
@@ -4188,7 +4189,7 @@ mod tests {
         })
         .unwrap();
         let live = serde_json::to_value(
-            speedwave_runtime::stream::state_tree::MessageBlock::ToolUse {
+            speedwave_runtime::api::stream::state_tree::MessageBlock::ToolUse {
                 tool_id: "toolu_1".to_string(),
                 tool_name: "Read".to_string(),
                 input: "{}".to_string(),
@@ -4394,7 +4395,7 @@ mod tests {
             .find(|l| l["type"] == "system" && l["subtype"] == "init")
             .and_then(|l| l["claude_code_version"].as_str().map(str::to_string));
 
-        let pinned = speedwave_runtime::defaults::CLAUDE_VERSION.to_string();
+        let pinned = speedwave_runtime::api::defaults::CLAUDE_VERSION.to_string();
         assert_eq!(
             transcript_versions,
             std::collections::BTreeSet::from([pinned.clone()]),

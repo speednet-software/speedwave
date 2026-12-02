@@ -8,6 +8,12 @@ import {
   untracked,
 } from '@angular/core';
 import { TauriService } from '../../services/tauri.service';
+import {
+  addGitRepository,
+  getGitRepositories,
+  removeGitRepository,
+  restartLlmProxy,
+} from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { LoggerService } from '../../services/logger.service';
 import { GitForgeService, GitRepositoriesView } from '../../models/integration';
@@ -169,19 +175,19 @@ export class GitRepositoriesComponent {
     const entry = raw.trim();
     if (!entry || this.busy() || this.view().host === null) return;
     const fromField = raw === this.draft();
-    await this.write('add_git_repository', entry, fromField);
+    await this.write(addGitRepository, entry, fromField);
   }
 
   protected async remove(entry: string): Promise<void> {
     if (this.busy()) return;
-    await this.write('remove_git_repository', entry, false);
+    await this.write(removeGitRepository, entry, false);
   }
 
   private async load(project: string, service: GitForgeService): Promise<void> {
     this.error.set('');
     this.loaded.set(false);
     try {
-      const next = await this.tauri.invoke<GitRepositoriesView>('get_git_repositories', {
+      const next = await getGitRepositories<GitRepositoriesView>(this.tauri, {
         project,
         service,
       });
@@ -195,7 +201,7 @@ export class GitRepositoriesComponent {
   }
 
   private async write(
-    command: 'add_git_repository' | 'remove_git_repository',
+    mutate: typeof addGitRepository,
     entry: string,
     clearField: boolean
   ): Promise<void> {
@@ -204,7 +210,7 @@ export class GitRepositoriesComponent {
     this.busy.set(true);
     this.error.set('');
     try {
-      const next = await this.tauri.invoke<GitRepositoriesView>(command, {
+      const next = await mutate<GitRepositoriesView>(this.tauri, {
         project,
         service,
         entry,
@@ -231,7 +237,7 @@ export class GitRepositoriesComponent {
       return;
     }
     try {
-      await this.tauri.invoke('restart_llm_proxy', { project });
+      await restartLlmProxy(this.tauri, { project });
     } catch (e: unknown) {
       this.log.warn(`restart_llm_proxy failed, falling back to full restart: ${errorText(e)}`);
       this.projectState.requestRestartFor(project);

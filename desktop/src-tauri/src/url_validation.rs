@@ -1,4 +1,4 @@
-pub(crate) use speedwave_runtime::url_validation::{
+pub(crate) use speedwave_runtime::api::url_validation::{
     is_private_on_premise, validate_collector_url, validate_url, PrivatePolicy,
 };
 
@@ -11,7 +11,6 @@ pub fn open_url(url: String) -> Result<(), String> {
     open::that(parsed.as_str()).map_err(|e| e.to_string())
 }
 
-/// Returns the current platform as a string ("macos" or "windows").
 #[tauri::command]
 pub fn get_platform() -> String {
     if cfg!(target_os = "macos") {

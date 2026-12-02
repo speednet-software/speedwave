@@ -7,6 +7,12 @@ import {
 } from '@angular/core';
 import { type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriService } from '../services/tauri.service';
+import {
+  checkContainersRunning,
+  checkForUpdate,
+  installUpdateAndReconcile,
+  listProjects,
+} from '../services/tauri-commands.generated';
 import { UpdateProgressService } from '../services/update-progress.service';
 import { UpdateProgressBarComponent } from '../shared/update-progress-bar.component';
 import {
@@ -131,7 +137,7 @@ export class UpdateNotificationComponent implements OnDestroy {
         this.cdr.markForCheck();
       });
 
-      const outcome = await this.tauri.invoke<UpdateCheckOutcome>('check_for_update');
+      const outcome = await checkForUpdate<UpdateCheckOutcome>(this.tauri);
       if (outcome.kind === 'update_available') {
         this.updateInfo = toUpdateInfo(outcome);
         this.checkContainers();
@@ -142,10 +148,10 @@ export class UpdateNotificationComponent implements OnDestroy {
 
   private async checkContainers(): Promise<void> {
     try {
-      const projectList = await this.tauri.invoke<ProjectList>('list_projects');
+      const projectList = await listProjects<ProjectList>(this.tauri);
       const results = await Promise.all(
         projectList.projects.map((p) =>
-          this.tauri.invoke<boolean>('check_containers_running', { project: p.name })
+          checkContainersRunning<boolean>(this.tauri, { project: p.name })
         )
       );
       this.containersRunning = results.some(Boolean);
@@ -168,7 +174,7 @@ export class UpdateNotificationComponent implements OnDestroy {
     this.cdr.markForCheck();
     const triedVersion = this.updateInfo!.version;
     try {
-      await this.tauri.invoke('install_update_and_reconcile', {
+      await installUpdateAndReconcile(this.tauri, {
         expectedVersion: triedVersion,
       });
     } catch (e: unknown) {

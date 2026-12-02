@@ -1,5 +1,3 @@
-//! Host-side OAuth token refresh.
-
 mod audit;
 mod display_name;
 mod generic;

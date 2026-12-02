@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::{consts, plugin};
-use speedwave_fs::perms;
+use speedwave_fs::{ensure_owner_only_dir, write_restricted_file};
 
 pub(super) fn write(
     data_dir: &Path,
@@ -18,9 +18,7 @@ pub(super) fn write(
     if std::fs::read_to_string(&path).is_ok_and(|current| current == *name) {
         return None;
     }
-    if perms::ensure_owner_only_dir(&token_dir).is_err()
-        || perms::write_restricted_file(&path, name).is_err()
-    {
+    if ensure_owner_only_dir(&token_dir).is_err() || write_restricted_file(&path, name).is_err() {
         log::warn!("failed to write the service name file");
         return None;
     }

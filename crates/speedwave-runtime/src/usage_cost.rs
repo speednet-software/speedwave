@@ -1,6 +1,3 @@
-//! Host-side cost enrichment for the proxy usage JSONL (ADR-073): per-provider
-//! cost into an append-only `response_id` sidecar; the usage JSONL is never mutated.
-
 use crate::config::LlmProviderKind;
 use crate::usage::UsageRecord;
 use serde::{Deserialize, Serialize};
@@ -8,32 +5,20 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Cost provenance for one priced `response_id`. Wire/disk format is the
-/// snake_case string (statusline + front-end read it); never reorder/rename.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum CostSource {
-    /// Priced from the in-repo Anthropic catalog (API key).
+pub(crate) enum CostSource {
     Catalog,
-    /// Anthropic OAuth — billed on the subscription, no per-call USD.
     Subscription,
-    /// Local custom-URL server — no charge; cost is `null` (shown as `—`, not $0.00).
     Free,
-    /// Real cost fetched from OpenRouter `/generation`.
     Actual,
-    /// No cost source (unrecognized provider or OpenRouter line with no gen_id);
-    /// terminal, never re-priced. Both sub-cases share this until one needs splitting.
     Unknown,
-    /// OpenRouter `/generation` not yet resolved; retryable.
     Deferred,
-    /// Request failed (upstream ≥400 / aborted) — not billed; terminal.
     Failed,
 }
 
 impl CostSource {
-    /// A source that won't change on re-enrichment. Only `Deferred` (OpenRouter
-    /// `/generation` not yet fetched) is non-terminal and re-priced later.
-    pub fn is_terminal(&self) -> bool {
+    pub(crate) fn is_terminal(&self) -> bool {
         !matches!(self, CostSource::Deferred)
     }
 }
@@ -52,15 +37,11 @@ impl std::fmt::Display for CostSource {
     }
 }
 
-/// One sidecar line: the priced result for a single `response_id`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct CostEntry {
-    /// Joins back to the usage line.
-    pub response_id: String,
-    /// USD cost; `None` for subscription/unknown/error (never collapsed to 0.0).
-    pub cost_usd: Option<f64>,
-    /// Provenance of `cost_usd`.
-    pub cost_source: CostSource,
+    pub(crate) response_id: String,
+    pub(crate) cost_usd: Option<f64>,
+    pub(crate) cost_source: CostSource,
 }
 
 impl CostEntry {
@@ -103,13 +84,9 @@ pub(crate) fn cost_cache_file_in(data_dir: &Path, project: &str) -> PathBuf {
         .join("cost-cache.jsonl")
 }
 
-/// Fetches OpenRouter's real cost (`GET /generation` `data.total_cost`, USD).
-/// Injected host-side so the runtime keeps no HTTP/SSRF surface; `None` on miss.
-pub type GenCostFetcher<'a> = dyn Fn(&str) -> Option<f64> + 'a;
+type GenCostFetcher<'a> = dyn Fn(&str) -> Option<f64> + 'a;
 
-/// The id a usage record is keyed by: its `response_id`, or the OpenRouter
-/// `gen_id` when the backend sent no `message.id`. None when neither is present.
-pub fn effective_response_id(r: &UsageRecord) -> Option<String> {
+pub(crate) fn effective_response_id(r: &UsageRecord) -> Option<String> {
     r.response_id
         .clone()
         .filter(|s| !s.is_empty())

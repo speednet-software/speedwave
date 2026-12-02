@@ -2139,7 +2139,6 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   }
 
   function setSummaryAndPin(
-    fixt: ComponentFixture<ModelSelectorComponent>,
     invoke: ReturnType<typeof vi.fn>,
     model: string,
     pin: string | null,
@@ -2191,7 +2190,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('renders only the stops the active model supports: no xhigh on Sonnet 4.6', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-4-6', 'high');
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-4-6', 'high');
     fixture.componentRef.setInput('projectId', 'proj-sonnet-4-6');
     fixture.detectChanges();
     await openPopover(fixture);
@@ -2208,7 +2207,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
     const rows = rowsFromCatalog().map((r) =>
       r.id === 'claude-sonnet-5' ? { ...r, effort_levels: ['low', 'medium', 'high'] } : r
     );
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-5', 'medium', rows);
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-5', 'medium', rows);
     fixture.componentRef.setInput('projectId', 'proj-reported-stops');
     fixture.detectChanges();
     await openPopover(fixture);
@@ -2220,7 +2219,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
     const rows = rowsFromCatalog().map((r) =>
       r.id === 'claude-sonnet-5' ? { ...r, effort_levels: [], default_effort: null } : r
     );
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-5', 'high', rows);
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-5', 'high', rows);
     fixture.componentRef.setInput('projectId', 'proj-no-effort-row');
     fixture.detectChanges();
     await flush(fixture);
@@ -2229,7 +2228,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('shows the catalog stops of a legacy row', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-4-6', null);
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-4-6', null);
     fixture.componentRef.setInput('projectId', 'proj-legacy-row');
     fixture.detectChanges();
     await openPopover(fixture);
@@ -2238,7 +2237,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('falls back to the catalog stops when the picker rows are unavailable', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-4-6', 'high', null);
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-4-6', 'high', null);
     fixture.componentRef.setInput('projectId', 'proj-no-rows');
     fixture.detectChanges();
     await openPopover(fixture);
@@ -2247,7 +2246,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('shows the model default for an unsupported pin while the slider order is unknown', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-4-6', 'xhigh', null);
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-4-6', 'xhigh', null);
     fixture.componentRef.setInput('projectId', 'proj-no-order');
     await flush(fixture);
 
@@ -2256,7 +2255,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('hides the effort segment entirely for a model without effort support (Haiku 4.5)', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-haiku-4-5', null);
+    setSummaryAndPin(tauriInvoke, 'claude-haiku-4-5', null);
     fixture.componentRef.setInput('projectId', 'proj-haiku');
     fixture.detectChanges();
     await flush(fixture);
@@ -2264,7 +2263,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('no pin: pill and popover header show Default, handle at the catalog default (xhigh on Opus 4.7), dimmed', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-opus-4-7', null);
+    setSummaryAndPin(tauriInvoke, 'claude-opus-4-7', null);
     fixture.componentRef.setInput('projectId', 'proj-opus-4-7');
     await flush(fixture);
     const segment = fixture.debugElement.query(By.css('[data-testid="effort-segment"]'));
@@ -2279,7 +2278,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('a pin unsupported by the active model shows the highest supported stop below it; the pin itself is left untouched', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-4-6', 'xhigh');
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-4-6', 'xhigh');
     fixture.componentRef.setInput('projectId', 'proj-clamp');
     await flush(fixture);
     const segment = fixture.debugElement.query(By.css('[data-testid="effort-segment"]'));
@@ -2292,7 +2291,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('arrow keys move the tentative stop; Enter commits it', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-5', 'medium');
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-5', 'medium');
     fixture.componentRef.setInput('projectId', 'proj-arrows');
     fixture.detectChanges();
     await openPopover(fixture);
@@ -2313,7 +2312,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('Escape closes the popover without applying a tentative arrow move', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-5', 'medium');
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-5', 'medium');
     fixture.componentRef.setInput('projectId', 'proj-escape');
     fixture.detectChanges();
     await openPopover(fixture);
@@ -2337,7 +2336,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('the slider exposes role=slider with a textual value for the current model', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-5', 'high');
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-5', 'high');
     fixture.componentRef.setInput('projectId', 'proj-aria');
     fixture.detectChanges();
     await openPopover(fixture);
@@ -2352,7 +2351,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('resolves a doubled 1M wire suffix to its catalog entry for the label and effort default', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-5', null);
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-5', null);
     fixture.componentRef.setInput('projectId', 'proj-double-1m');
     fixture.componentRef.setInput('sessionModel', 'claude-opus-4-7[1m][1m]');
     await flush(fixture);
@@ -2367,7 +2366,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   });
 
   it('shows the model and effort segments side by side in the pill', async () => {
-    setSummaryAndPin(fixture, tauriInvoke, 'claude-sonnet-5', 'high');
+    setSummaryAndPin(tauriInvoke, 'claude-sonnet-5', 'high');
     fixture.componentRef.setInput('projectId', 'proj-pill');
     await flush(fixture);
 

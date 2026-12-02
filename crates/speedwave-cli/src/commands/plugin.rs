@@ -1,6 +1,6 @@
-use speedwave_runtime::config;
-use speedwave_runtime::plugin;
-use speedwave_runtime::runtime::LockedRuntime;
+use speedwave_runtime::api::config;
+use speedwave_runtime::api::plugin;
+use speedwave_runtime::api::runtime::LockedRuntime;
 
 pub(super) fn install(path: &str, runtime: Option<&LockedRuntime>) -> anyhow::Result<()> {
     let outcome = plugin::install_plugin(std::path::Path::new(path), runtime, &mut |_| {})?;

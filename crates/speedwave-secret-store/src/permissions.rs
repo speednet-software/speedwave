@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use speedwave_fs::tree::{check_tree, ensure_tree, TreePolicy, TreeViolation, ViolationKind};
+use speedwave_fs::{check_tree, ensure_tree, TreePolicy, TreeViolation, ViolationKind};
 
 use super::store::{KEY_FILE, SECRETS_DIR};
 

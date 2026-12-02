@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { TauriService } from '../../services/tauri.service';
+import { testGitlabConnection } from '../../services/tauri-commands.generated';
 import { GitLabTestResult } from '../../models/integration';
 import { errorText } from '../../shared/error-text';
 
@@ -84,7 +85,7 @@ export class GitlabConnectionTestComponent {
     this.failure.set('');
     try {
       this.result.set(
-        await this.tauri.invoke<GitLabTestResult>('test_gitlab_connection', {
+        await testGitlabConnection<GitLabTestResult>(this.tauri, {
           project: this.project(),
           hostUrl: this.hostUrl(),
           token: this.token() === '' ? null : this.token(),

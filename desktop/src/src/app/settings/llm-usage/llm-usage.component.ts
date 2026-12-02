@@ -8,6 +8,7 @@ import {
   OnDestroy,
 } from '@angular/core';
 import { TauriService } from '../../services/tauri.service';
+import { getLlmUsage } from '../../services/tauri-commands.generated';
 import type { UsageBucket, UsageSummary } from '../../models/llm';
 import { formatTokens, formatUsd } from '../../shared/format-number';
 
@@ -343,7 +344,7 @@ export class LlmUsageComponent implements OnDestroy {
     this.loading.set(true);
     this.error.set(null);
     try {
-      const summary = await this.tauri.invoke<UsageSummary>('get_llm_usage', {
+      const summary = await getLlmUsage<UsageSummary>(this.tauri, {
         project,
       });
       this.summary.set(summary);
@@ -378,8 +379,7 @@ export class LlmUsageComponent implements OnDestroy {
       hasDeferrableUnpricedRows(summary);
     if (!deferred || attempt >= backoff.length) return;
     this.repollTimer = setTimeout(() => {
-      void this.tauri
-        .invoke<UsageSummary>('get_llm_usage', { project })
+      void getLlmUsage<UsageSummary>(this.tauri, { project })
         .then((next) => {
           if (this.project() !== project) return;
           this.summary.set(next);

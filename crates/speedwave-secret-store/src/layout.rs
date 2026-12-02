@@ -170,8 +170,7 @@ fn is_legacy_plaintext_file(name: &str) -> bool {
 }
 
 fn is_live_atomic_write_temp(entry: &DirEntry, name: &str) -> bool {
-    speedwave_fs::perms::is_atomic_write_temp_name(name)
-        && !speedwave_fs::perms::is_dead_atomic_write_temp(entry)
+    speedwave_fs::is_atomic_write_temp_name(name) && !speedwave_fs::is_dead_atomic_write_temp(entry)
 }
 
 #[cfg(test)]

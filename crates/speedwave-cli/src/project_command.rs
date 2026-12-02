@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use speedwave_runtime::config::{self, SpeedwaveUserConfig};
-use speedwave_runtime::consts;
-use speedwave_runtime::runtime::{detect_runtime, LockedRuntime};
-use speedwave_runtime::session::CliSessionGuard;
-use speedwave_runtime::validation;
+use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::runtime::{detect_runtime, LockedRuntime};
+use speedwave_runtime::api::session::CliSessionGuard;
+use speedwave_runtime::api::validation;
 use speedwave_secret_store::{secret_store_state, unreadable_integration_messages};
 
 use crate::cli_action::CliAction;
@@ -56,7 +56,7 @@ pub(crate) fn prepare(action: &CliAction, data_dir: &Path) -> anyhow::Result<Pre
         None
     };
     if needs.runtime == RuntimeNeed::Start {
-        speedwave_runtime::provision::ensure_windows_invariants();
+        speedwave_runtime::api::provision::ensure_windows_invariants();
     }
     Ok(Prepared {
         project,

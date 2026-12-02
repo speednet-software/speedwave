@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::runtime::ensure_exec_healthy;
-use speedwave_runtime::{binary, build, bundle, compose, config, consts, project, runtime};
+use speedwave_runtime::api::runtime::ensure_exec_healthy;
+use speedwave_runtime::api::{binary, build, bundle, compose, config, consts, project, runtime};
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -15,29 +15,6 @@ pub struct SetupState {
 }
 
 impl SetupState {
-    #[cfg(test)]
-    pub fn current_step(&self) -> u8 {
-        if !self.runtime_ready {
-            return 0;
-        }
-        if !self.vm_ready {
-            return 1;
-        }
-        if !self.images_built {
-            return 2;
-        }
-        if self.project_created.is_none() {
-            return 3;
-        }
-        if !self.containers_started {
-            return 4;
-        }
-        if !self.cli_linked {
-            return 5;
-        }
-        6
-    }
-
     fn state_path() -> anyhow::Result<PathBuf> {
         Ok(consts::data_dir().join("setup_state.json"))
     }
@@ -82,7 +59,7 @@ impl SetupState {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        speedwave_fs::perms::write_shared_file_atomic(path, &json)
+        speedwave_fs::write_shared_file_atomic(path, &json)
     }
 
     pub fn is_complete(&self) -> bool {
@@ -115,21 +92,18 @@ pub fn check_runtime() -> anyhow::Result<RuntimeStatus> {
 
 #[cfg(target_os = "macos")]
 fn limactl_command() -> std::process::Command {
-    speedwave_runtime::binary::command("limactl")
+    speedwave_runtime::api::binary::command("limactl")
 }
-
-#[cfg(test)]
-use runtime::decode_wsl_output;
 
 pub fn init_vm() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        speedwave_runtime::provision::init_vm_macos()?;
+        speedwave_runtime::api::provision::init_vm_macos()?;
     }
 
     #[cfg(target_os = "windows")]
     {
-        speedwave_runtime::provision::init_vm_windows()?;
+        speedwave_runtime::api::provision::init_vm_windows()?;
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -146,13 +120,13 @@ pub fn init_vm() -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-pub use speedwave_runtime::provision::ensure_wslconfig_vpn_compat;
+pub use speedwave_runtime::api::provision::ensure_wslconfig_vpn_compat;
 
 #[cfg(target_os = "windows")]
-pub use speedwave_runtime::provision::TerminateOnChange;
+pub use speedwave_runtime::api::provision::TerminateOnChange;
 
 #[cfg(target_os = "windows")]
-pub use speedwave_runtime::provision::ensure_wsl_distro_metadata;
+pub use speedwave_runtime::api::provision::ensure_wsl_distro_metadata;
 
 pub fn create_project(name: &str, dir: &str) -> anyhow::Result<()> {
     project::add_project(name, dir)?;
@@ -252,18 +226,18 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
         &crate::reconcile::current_bridges_info(),
     )?;
 
-    let manifests = speedwave_runtime::plugin::list_installed_plugins().unwrap_or_else(|e| {
+    let manifests = speedwave_runtime::api::plugin::list_installed_plugins().unwrap_or_else(|e| {
         log::warn!("Failed to list installed plugins: {e}");
         Vec::new()
     });
     let expected_paths = compose::SecurityExpectedPaths::compute(project_dir)?
         .with_telemetry_locked(resolved.telemetry.any_locked);
-    speedwave_runtime::fs_security::ensure_data_dir_permissions()?;
+    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()?;
     let violations = compose::SecurityCheck::run(&yaml, project, &manifests, &expected_paths);
     if !violations.is_empty() {
         anyhow::bail!(
             "{}\n{}",
-            speedwave_runtime::consts::SYSTEM_CHECK_FAILED_PREFIX,
+            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
             crate::containers_cmd::format_security_violations(&violations)
         );
     }
@@ -271,7 +245,7 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
     rt.transaction(project, |rt| -> anyhow::Result<()> {
         compose::save_compose(project, &yaml)?;
         log::info!("starting containers via idempotent compose_up");
-        speedwave_runtime::runtime::compose_validate_with_retry(rt, project)?;
+        speedwave_runtime::api::runtime::compose_validate_with_retry(rt, project)?;
         rt.compose_up(project)?;
         Ok(())
     })?;
@@ -304,7 +278,7 @@ fn defer_container_start_gated(project: &str, llm_unconfigured: bool) -> anyhow:
 }
 
 pub(crate) fn lookup_project_provider<'a>(
-    user_config: &'a speedwave_runtime::config::SpeedwaveUserConfig,
+    user_config: &'a speedwave_runtime::api::config::SpeedwaveUserConfig,
     project: &str,
 ) -> Option<&'a str> {
     user_config
@@ -315,10 +289,10 @@ pub(crate) fn lookup_project_provider<'a>(
 }
 
 pub(crate) fn project_needs_anthropic_auth(
-    user_config: &speedwave_runtime::config::SpeedwaveUserConfig,
+    user_config: &speedwave_runtime::api::config::SpeedwaveUserConfig,
     project: &str,
 ) -> bool {
-    use speedwave_runtime::config::LlmProviderKind;
+    use speedwave_runtime::api::config::LlmProviderKind;
     let llm = user_config
         .find_project(project)
         .and_then(|p| p.claude.as_ref())
@@ -336,7 +310,7 @@ pub(crate) fn project_needs_anthropic_auth(
         }
     }
     match lookup_project_provider(user_config, project) {
-        Some(provider) => !speedwave_runtime::config::is_local_provider(Some(provider)),
+        Some(provider) => !speedwave_runtime::api::config::is_local_provider(Some(provider)),
         None => false,
     }
 }
@@ -372,9 +346,9 @@ fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::R
 }
 
 pub fn check_claude_auth(project: &str) -> anyhow::Result<bool> {
-    let user_config = speedwave_runtime::config::load_user_config().unwrap_or_else(|e| {
+    let user_config = speedwave_runtime::api::config::load_user_config().unwrap_or_else(|e| {
         log::warn!("failed to load user config, defaulting to anthropic path: {e}");
-        speedwave_runtime::config::SpeedwaveUserConfig::default()
+        speedwave_runtime::api::config::SpeedwaveUserConfig::default()
     });
     if !project_needs_anthropic_auth(&user_config, project) {
         log::info!("non-OAuth provider — skipping Anthropic OAuth check");
@@ -396,7 +370,7 @@ pub(crate) fn claude_sign_in_verdict(project: &str) -> anyhow::Result<Option<boo
 }
 
 #[cfg(target_os = "macos")]
-pub use speedwave_runtime::provision::ensure_lima_vm_config;
+pub use speedwave_runtime::api::provision::ensure_lima_vm_config;
 
 pub fn factory_reset() -> anyhow::Result<()> {
     let state = SetupState::load();
@@ -428,7 +402,7 @@ pub fn factory_reset() -> anyhow::Result<()> {
 
     #[cfg(target_os = "macos")]
     {
-        use speedwave_runtime::binary;
+        use speedwave_runtime::api::binary;
         let timeout = std::time::Duration::from_secs(30);
 
         log::info!("stopping VM");
@@ -458,7 +432,7 @@ pub fn factory_reset() -> anyhow::Result<()> {
         let home =
             dirs::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))?;
         let target =
-            speedwave_runtime::consts::cli_install_path_for(false, &home, consts::data_dir());
+            speedwave_runtime::api::consts::cli_install_path_for(false, &home, consts::data_dir());
         let _ = std::fs::remove_file(&target);
     }
 
@@ -467,9 +441,9 @@ pub fn factory_reset() -> anyhow::Result<()> {
         let home =
             dirs::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))?;
         let cli_exe =
-            speedwave_runtime::consts::cli_install_path_for(true, &home, consts::data_dir());
+            speedwave_runtime::api::consts::cli_install_path_for(true, &home, consts::data_dir());
         let script = kill_processes_by_image_script(std::path::Path::new(&cli_exe));
-        if let Err(e) = speedwave_runtime::binary::run_powershell(
+        if let Err(e) = speedwave_runtime::api::binary::run_powershell(
             &[
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -575,9 +549,9 @@ fn heal_permissions_tree(path: &std::path::Path, depth: u32) {
     }
     let is_dir = metadata.is_dir();
     let _ = if is_dir {
-        speedwave_fs::perms::set_owner_only_dir(path)
+        speedwave_fs::set_owner_only_dir(path)
     } else {
-        speedwave_fs::perms::set_owner_only(path)
+        speedwave_fs::set_owner_only(path)
     };
     if depth == 0 || !is_dir {
         return;
@@ -884,7 +858,7 @@ fn resolve_sweep_script() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use speedwave_runtime::binary::system_powershell_path;
+pub(crate) use speedwave_runtime::api::binary::system_powershell_path;
 
 #[cfg(target_os = "windows")]
 fn run_pre_link_sweep(data_dir: &std::path::Path) {
@@ -898,7 +872,7 @@ fn run_pre_link_sweep(data_dir: &std::path::Path) {
         .unwrap_or_default();
     let powershell = system_powershell_path();
 
-    let result = speedwave_runtime::binary::system_command(&powershell.to_string_lossy())
+    let result = speedwave_runtime::api::binary::system_command(&powershell.to_string_lossy())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -998,7 +972,7 @@ fn link_cli_from(
             dir = cli_dir_str
         );
 
-        let status = speedwave_runtime::binary::run_powershell(
+        let status = speedwave_runtime::api::binary::run_powershell(
             &[
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -1024,9 +998,34 @@ fn link_cli_from(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::config::{
+    use speedwave_runtime::api::config::{
         ClaudeOverrides, LlmConfig, ProjectUserEntry, SpeedwaveUserConfig,
     };
+    use speedwave_runtime::api::runtime::decode_wsl_output;
+
+    impl SetupState {
+        fn current_step(&self) -> u8 {
+            if !self.runtime_ready {
+                return 0;
+            }
+            if !self.vm_ready {
+                return 1;
+            }
+            if !self.images_built {
+                return 2;
+            }
+            if self.project_created.is_none() {
+                return 3;
+            }
+            if !self.containers_started {
+                return 4;
+            }
+            if !self.cli_linked {
+                return 5;
+            }
+            6
+        }
+    }
 
     #[test]
     fn auth_status_argv_runs_the_claude_binary_offline_with_nonessential_traffic_off() {
@@ -1224,7 +1223,7 @@ mod tests {
 
     #[test]
     fn local_provider_branch_covers_ollama_lmstudio_llamacpp() {
-        use speedwave_runtime::config::is_local_provider;
+        use speedwave_runtime::api::config::is_local_provider;
         assert!(is_local_provider(Some("ollama")));
         assert!(is_local_provider(Some("lmstudio")));
         assert!(is_local_provider(Some("llamacpp")));
@@ -1320,14 +1319,14 @@ mod tests {
 
     #[test]
     fn probe_claude_sign_in_reports_true_when_the_container_is_healthy_and_signed_in() {
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
         let (rt, _handles) = MockRuntimeBuilder::new().build();
         assert!(probe_claude_sign_in(&rt, "proj").unwrap());
     }
 
     #[test]
     fn probe_claude_sign_in_propagates_a_non_recoverable_exec_error() {
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
         let (rt, _handles) = MockRuntimeBuilder::new()
             .with_exec_piped_error("boom")
             .build();
@@ -1355,9 +1354,9 @@ mod tests {
 
     fn project_with_v2_kind(
         name: &str,
-        kind: speedwave_runtime::config::LlmProviderKind,
+        kind: speedwave_runtime::api::config::LlmProviderKind,
     ) -> ProjectUserEntry {
-        use speedwave_runtime::config::{LlmActive, LlmProviderEntry};
+        use speedwave_runtime::api::config::{LlmActive, LlmProviderEntry};
         ProjectUserEntry {
             name: name.to_string(),
             dir: String::new(),
@@ -1365,7 +1364,7 @@ mod tests {
                 env: None,
                 settings: None,
                 llm: Some(LlmConfig {
-                    schema_version: Some(speedwave_runtime::config::LLM_SCHEMA_VERSION),
+                    schema_version: Some(speedwave_runtime::api::config::LLM_SCHEMA_VERSION),
                     providers: vec![LlmProviderEntry {
                         id: "p1".to_string(),
                         kind,
@@ -1392,7 +1391,7 @@ mod tests {
 
     #[test]
     fn needs_anthropic_auth_by_v2_kind() {
-        use speedwave_runtime::config::LlmProviderKind as K;
+        use speedwave_runtime::api::config::LlmProviderKind as K;
         for (kind, expected) in [
             (K::AnthropicOauth, true),
             (K::AnthropicApiKey, false),
@@ -1437,10 +1436,10 @@ mod tests {
 
     #[test]
     fn needs_anthropic_auth_dangling_active_does_not_force_oauth() {
-        use speedwave_runtime::config::LlmActive;
+        use speedwave_runtime::api::config::LlmActive;
         let mut entry = project_with_v2_kind(
             "proj",
-            speedwave_runtime::config::LlmProviderKind::OpenRouter,
+            speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
         );
         if let Some(c) = entry.claude.as_mut() {
             if let Some(l) = c.llm.as_mut() {
@@ -2262,7 +2261,7 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     mod wsl_automount_options_tests {
-        use speedwave_runtime::consts;
+        use speedwave_runtime::api::consts;
 
         #[test]
         fn options_derive_metadata_and_container_uid_from_ssot() {
@@ -2577,7 +2576,7 @@ mod tests {
     fn cli_install_path_returns_platform_specific_path() {
         let unix_home = std::path::Path::new("/home/u");
         assert_eq!(
-            speedwave_runtime::consts::cli_install_path_for(
+            speedwave_runtime::api::consts::cli_install_path_for(
                 false,
                 unix_home,
                 std::path::Path::new("/home/u/.speedwave"),
@@ -2586,7 +2585,7 @@ mod tests {
         );
         let win_home = std::path::Path::new(r"C:\Users\u");
         assert_eq!(
-            speedwave_runtime::consts::cli_install_path_for(
+            speedwave_runtime::api::consts::cli_install_path_for(
                 true,
                 win_home,
                 std::path::Path::new(r"C:\Users\u\.speedwave"),
@@ -2905,7 +2904,8 @@ mod tests {
 
         #[cfg(unix)]
         {
-            let expected = speedwave_runtime::consts::cli_install_path_for(false, &home, &data_dir);
+            let expected =
+                speedwave_runtime::api::consts::cli_install_path_for(false, &home, &data_dir);
             assert_eq!(
                 dest.to_string_lossy(),
                 expected,
@@ -3055,11 +3055,11 @@ services:
             .collect();
         let error_msg = format!(
             "{}\n{}",
-            speedwave_runtime::consts::SYSTEM_CHECK_FAILED_PREFIX,
+            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
             msgs.join("\n")
         );
         assert!(
-            error_msg.contains(speedwave_runtime::consts::SYSTEM_CHECK_FAILED_PREFIX),
+            error_msg.contains(speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX),
             "Error message should contain system check failed prefix"
         );
         assert!(
@@ -3336,7 +3336,7 @@ networks:
     }
 
     mod reset_vm_factory_reset_contract {
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
         #[test]
         fn reset_vm_error_is_non_fatal() {

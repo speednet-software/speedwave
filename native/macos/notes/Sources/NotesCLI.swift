@@ -9,6 +9,7 @@ struct NotesCLI {
     static let commandList =
         "check_permission, list_folders, list_notes, get_note, search_notes, create_note, update_note, delete_note"
 
+    // swiftlint:disable:next unused_declaration
     static func main() {
         runCLI(
             cliName: "notes-cli",

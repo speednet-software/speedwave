@@ -1,6 +1,3 @@
-//! A directory opened beneath a trusted root without following a symlink or junction, and held
-//! so the container cannot swap it for a link while the host writes in it (ADR-094 decision 9).
-
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +42,7 @@ impl PinnedDir {
     pub fn persist(&self, file: File, from: &str, to: &str) -> Result<(), String> {
         check_name(from)?;
         check_name(to)?;
-        speedwave_fs::perms::fsync_file_durable(&file)
+        speedwave_fs::fsync_file_durable(&file)
             .map_err(|e| format!("failed to sync {}: {e}", self.path.join(from).display()))?;
         drop(file);
         imp::rename(self, from, to)?;
@@ -227,7 +224,7 @@ mod imp {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .open(&path)
             .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
-        if let Err(e) = speedwave_fs::perms::set_owner_only(&path) {
+        if let Err(e) = speedwave_fs::set_owner_only(&path) {
             drop(file);
             let _ = std::fs::remove_file(&path);
             return Err(format!("failed to restrict {}: {e}", path.display()));

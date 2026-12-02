@@ -44,6 +44,9 @@ jobs:
       - name: Format check
         run: make check-fmt
 
+      - name: Unused code check
+        run: make check-unused
+
       - name: MCP type-check (build shared first)
         working-directory: mcp-servers
         run: |
