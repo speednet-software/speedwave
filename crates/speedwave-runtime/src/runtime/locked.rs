@@ -265,6 +265,11 @@ impl LockedRuntime {
         self.inner.prune_unused_images()
     }
 
+    /// Lists `repository:tag` of every tagged image in the VM.
+    pub fn list_images(&self) -> anyhow::Result<Vec<String>> {
+        self.inner.list_images()
+    }
+
     /// Restarts the container engine inside the VM.
     pub fn restart_container_engine(&self) -> anyhow::Result<()> {
         self.inner.restart_container_engine()

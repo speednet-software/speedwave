@@ -748,9 +748,11 @@ fn build_images_for_bundle_in(
     let vm_root = runtime.prepare_build_context(root)?;
     let needs_cleanup = vm_root != root;
 
-    let result = with_build_recovery(runtime, || {
-        try_build_images(runtime, images, &vm_root, manifest)
-    });
+    let result = with_build_recovery(
+        runtime,
+        || disk_full_keep_tags(manifest),
+        || try_build_images(runtime, images, &vm_root, manifest),
+    );
 
     let result = result.map_err(|err| {
         if is_disk_full_error(&err) {
@@ -789,15 +791,61 @@ fn build_images_for_bundle_in(
     result
 }
 
+pub(crate) fn disk_full_keep_tags(
+    manifest: &bundle::BundleManifest,
+) -> anyhow::Result<Vec<String>> {
+    let mut keep = IMAGES
+        .iter()
+        .map(|img| manifest.image_tag(img.name))
+        .collect::<anyhow::Result<Vec<String>>>()?;
+    keep.extend(crate::plugin::installed_plugin_image_tags()?);
+    Ok(keep)
+}
+
+fn is_speedwave_image(tag: &str) -> bool {
+    let repo = tag.rsplit_once(':').map_or(tag, |(repo, _)| repo);
+    repo.starts_with("speedwave-mcp-") || IMAGES.iter().any(|img| img.name == repo)
+}
+
+pub(crate) fn prune_images_outside_keep_set(
+    runtime: &crate::runtime::LockedRuntime,
+    keep: &[String],
+) -> anyhow::Result<()> {
+    let stale: Vec<String> = runtime
+        .list_images()?
+        .into_iter()
+        .filter(|tag| is_speedwave_image(tag) && !keep.contains(tag))
+        .collect();
+    if stale.is_empty() {
+        return Ok(());
+    }
+    log::info!("Disk full: removing {} image tag(s) outside the keep set", stale.len());
+    runtime.remove_images(&stale, false)
+}
+
 pub(crate) fn with_build_recovery<T>(
     runtime: &crate::runtime::LockedRuntime,
+    keep_tags: impl FnOnce() -> anyhow::Result<Vec<String>>,
     mut attempt: impl FnMut() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     attempt().or_else(|first_err| {
         if is_disk_full_error(&first_err) {
             log::warn!(
-                "build failed with disk-full error, pruning unused images and retrying: {first_err}"
+                "build failed with disk-full error, pruning containers, images and cache and retrying: {first_err}"
             );
+            if let Err(prune_err) = runtime.system_prune() {
+                log::warn!("system prune failed: {prune_err}");
+            }
+            match keep_tags() {
+                Ok(keep) => {
+                    if let Err(prune_err) = prune_images_outside_keep_set(runtime, &keep) {
+                        log::warn!("pruning images outside the keep set failed: {prune_err}");
+                    }
+                }
+                Err(keep_err) => {
+                    log::warn!("keep set unavailable, tagged images stay: {keep_err}");
+                }
+            }
             if let Err(prune_err) = runtime.prune_unused_images() {
                 log::warn!("prune_unused_images failed: {prune_err}");
             }
@@ -2385,6 +2433,10 @@ mod tests {
         b.build()
     }
 
+    fn no_keep_tags() -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     fn count_prunes(handles: &crate::runtime::mock_runtime::MockHandles) -> usize {
         handles
             .prune_calls
@@ -2596,8 +2648,8 @@ mod tests {
         );
         assert_eq!(
             count_prunes(&handles),
-            0,
-            "system_prune (snapshotter recovery) must NOT be called on disk-full path"
+            1,
+            "disk-full recovery removes stopped containers first (system_prune)"
         );
     }
 
@@ -3017,7 +3069,7 @@ mod tests {
     fn with_build_recovery_returns_ok_without_pruning_on_success() {
         let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut calls = 0u32;
-        let result = with_build_recovery(&rt, || {
+        let result = with_build_recovery(&rt, no_keep_tags, || {
             calls += 1;
             Ok(42u32)
         });
@@ -3031,7 +3083,7 @@ mod tests {
     fn with_build_recovery_snapshotter_prunes_system_and_buildkit_then_retries() {
         let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut calls = 0u32;
-        let result = with_build_recovery(&rt, || {
+        let result = with_build_recovery(&rt, no_keep_tags, || {
             calls += 1;
             if calls == 1 {
                 anyhow::bail!(
@@ -3054,7 +3106,7 @@ mod tests {
     #[test]
     fn with_build_recovery_snapshotter_unrecovered_wraps_as_recovery_failed() {
         let (rt, _handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
-        let result: anyhow::Result<()> = with_build_recovery(&rt, || {
+        let result: anyhow::Result<()> = with_build_recovery(&rt, no_keep_tags, || {
             anyhow::bail!(
                 "failed to stat parent: stat /.../snapshots/9/fs: no such file or directory"
             )
@@ -3070,7 +3122,7 @@ mod tests {
     fn with_build_recovery_unrelated_error_is_not_retried() {
         let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut calls = 0u32;
-        let result: anyhow::Result<()> = with_build_recovery(&rt, || {
+        let result: anyhow::Result<()> = with_build_recovery(&rt, no_keep_tags, || {
             calls += 1;
             anyhow::bail!("permission denied");
         });
@@ -3084,7 +3136,7 @@ mod tests {
     fn with_build_recovery_disk_full_prunes_unused_and_buildkit_then_retries() {
         let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut calls = 0u32;
-        let result = with_build_recovery(&rt, || {
+        let result = with_build_recovery(&rt, no_keep_tags, || {
             calls += 1;
             if calls == 1 {
                 anyhow::bail!(
@@ -3103,16 +3155,93 @@ mod tests {
         );
         assert_eq!(
             count_prunes(&handles),
-            0,
-            "system_prune is the snapshotter path, not disk-full"
+            1,
+            "stopped containers pin layers, so system_prune runs first"
         );
+    }
+
+    #[test]
+    fn with_build_recovery_disk_full_removes_only_speedwave_images_outside_keep_set() {
+        let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new()
+            .with_listed_images(&[
+                "speedwave-claude:old",
+                "speedwave-claude:cur",
+                "proxy:old",
+                "speedwave-mcp-slack:old",
+                "speedwave-mcp-acme:old-1",
+                "speedwave-mcp-acme:cur-1",
+                "docker.io/library/node:22",
+            ])
+            .build();
+        let mut calls = 0u32;
+        let result = with_build_recovery(
+            &rt,
+            || {
+                Ok(vec![
+                    "speedwave-claude:cur".to_string(),
+                    "speedwave-mcp-acme:cur-1".to_string(),
+                ])
+            },
+            || {
+                calls += 1;
+                if calls == 1 {
+                    anyhow::bail!("write /var/lib/containerd: no space left on device");
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        let removed = handles.remove_images_calls.lock().unwrap().clone();
+        assert_eq!(removed.len(), 1, "one batched removal: {removed:?}");
+        let (tags, force) = &removed[0];
+        assert!(!force, "running containers' images must survive: no force");
+        assert_eq!(
+            tags,
+            &[
+                "speedwave-claude:old".to_string(),
+                "proxy:old".to_string(),
+                "speedwave-mcp-slack:old".to_string(),
+                "speedwave-mcp-acme:old-1".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_build_recovery_disk_full_keeps_tagged_images_when_keep_set_is_unavailable() {
+        let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new()
+            .with_listed_images(&["speedwave-claude:old"])
+            .build();
+        let mut calls = 0u32;
+        let result = with_build_recovery(
+            &rt,
+            || anyhow::bail!("plugins dir unreadable"),
+            || {
+                calls += 1;
+                if calls == 1 {
+                    anyhow::bail!("no space left on device");
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert!(handles.remove_images_calls.lock().unwrap().is_empty());
+        assert_eq!(count_buildkit_prunes(&handles), 1);
+    }
+
+    #[test]
+    fn is_speedwave_image_matches_catalogue_and_plugin_repos_only() {
+        assert!(is_speedwave_image("speedwave-claude:abc"));
+        assert!(is_speedwave_image("proxy:abc"));
+        assert!(is_speedwave_image("speedwave-mcp-acme:1.0-abc"));
+        assert!(!is_speedwave_image("docker.io/library/node:22"));
+        assert!(!is_speedwave_image("proxy-other:abc"));
     }
 
     #[test]
     fn with_build_recovery_transient_retries_until_success() {
         let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut calls = 0u32;
-        let result = with_build_recovery(&rt, || {
+        let result = with_build_recovery(&rt, no_keep_tags, || {
             calls += 1;
             if calls < 3 {
                 anyhow::bail!("dial tcp: i/o timeout");
@@ -3134,7 +3263,7 @@ mod tests {
     fn with_build_recovery_transient_exhausted_returns_last_error() {
         let (rt, _handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut calls = 0u32;
-        let result: anyhow::Result<()> = with_build_recovery(&rt, || {
+        let result: anyhow::Result<()> = with_build_recovery(&rt, no_keep_tags, || {
             calls += 1;
             anyhow::bail!("connection reset by peer");
         });

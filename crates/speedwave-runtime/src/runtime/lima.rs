@@ -748,6 +748,24 @@ impl ContainerRuntime for LimaRuntime {
         Ok(())
     }
 
+    fn list_images(&self) -> anyhow::Result<Vec<String>> {
+        self.require_running()?;
+        let output = self.runner.run(
+            "limactl",
+            &[
+                "shell",
+                consts::lima_vm_name(),
+                "--",
+                "sudo",
+                "nerdctl",
+                "images",
+                "--format",
+                "{{.Repository}}:{{.Tag}}",
+            ],
+        )?;
+        Ok(super::parse_image_listing(&output))
+    }
+
     fn restart_container_engine(&self) -> anyhow::Result<()> {
         self.require_running()?;
         let vm = consts::lima_vm_name();

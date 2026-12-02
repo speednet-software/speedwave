@@ -101,8 +101,13 @@ Cache is pruned only by the recovery ladder in `with_build_recovery` (shared by
 bundle and plugin builds), in two unrecoverable states — disk-full and
 containerd snapshotter corruption (`failed to stat parent`) — where cache reuse
 is impossible anyway; `nerdctl system prune` does not clear BuildKit cache
-mounts (unverified), so both branches call `builder prune` explicitly[^5]. Routine updates never
-prune the cache. Bounded cache growth is accepted: nerdctl exposes no
+mounts (unverified), so both branches call `builder prune` explicitly[^5]. The
+disk-full branch runs in this order before the retry: `system prune` (stopped
+containers pin layers), removal of every Speedwave image tag outside the keep
+set (current bundle tags, the current and applied tags of all installed MCP
+plugins; a non-forced `rmi`, so the engine keeps images of running
+containers), `image prune`, `builder prune`. Routine updates never prune the
+cache. Bounded cache growth is accepted: nerdctl exposes no
 `--keep-storage` budget for `builder prune` (only `--all`/`--force`)[^2], so a
 threshold-based prune is deferred.
 
