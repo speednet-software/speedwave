@@ -2523,6 +2523,36 @@ mod tests {
     }
 
     #[test]
+    fn test_list_images_lists_repository_and_tag_and_drops_untagged() {
+        let (recorded, runner) = make_recording_runner();
+        let rt = LimaRuntime::with_runner(runner);
+        assert!(rt.list_images().unwrap().is_empty());
+        let commands = recorded.lock().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert!(
+            commands[0].contains("nerdctl images --format {{.Repository}}:{{.Tag}}"),
+            "list_images should run nerdctl images with a repository:tag format, got: {}",
+            commands[0]
+        );
+    }
+
+    #[test]
+    fn test_list_images_fails_when_vm_stopped() {
+        let runner = MockRunner::new()
+            .with_response("limactl --version", "limactl version 1.0.0")
+            .with_response(
+                &format!(
+                    "limactl list --format {{{{.Status}}}} {}",
+                    consts::lima_vm_name()
+                ),
+                "Stopped",
+            );
+        let rt = LimaRuntime::with_runner(Box::new(runner));
+        let err = rt.list_images().unwrap_err();
+        assert!(err.to_string().contains("not running"), "got: {err}");
+    }
+
+    #[test]
     fn test_prune_unused_images_uses_image_prune_not_system_prune_all() {
         let (recorded, runner) = make_recording_runner();
         let rt = LimaRuntime::with_runner(runner);

@@ -791,38 +791,6 @@ fn build_images_for_bundle_in(
     result
 }
 
-pub(crate) fn disk_full_keep_tags(
-    manifest: &bundle::BundleManifest,
-) -> anyhow::Result<Vec<String>> {
-    let mut keep = IMAGES
-        .iter()
-        .map(|img| manifest.image_tag(img.name))
-        .collect::<anyhow::Result<Vec<String>>>()?;
-    keep.extend(crate::plugin::installed_plugin_image_tags()?);
-    Ok(keep)
-}
-
-fn is_speedwave_image(tag: &str) -> bool {
-    let repo = tag.rsplit_once(':').map_or(tag, |(repo, _)| repo);
-    repo.starts_with("speedwave-mcp-") || IMAGES.iter().any(|img| img.name == repo)
-}
-
-pub(crate) fn prune_images_outside_keep_set(
-    runtime: &crate::runtime::LockedRuntime,
-    keep: &[String],
-) -> anyhow::Result<()> {
-    let stale: Vec<String> = runtime
-        .list_images()?
-        .into_iter()
-        .filter(|tag| is_speedwave_image(tag) && !keep.contains(tag))
-        .collect();
-    if stale.is_empty() {
-        return Ok(());
-    }
-    log::info!("Disk full: removing {} image tag(s) outside the keep set", stale.len());
-    runtime.remove_images(&stale, false)
-}
-
 pub(crate) fn with_build_recovery<T>(
     runtime: &crate::runtime::LockedRuntime,
     keep_tags: impl FnOnce() -> anyhow::Result<Vec<String>>,
@@ -885,6 +853,38 @@ pub(crate) fn with_build_recovery<T>(
             Err(first_err)
         }
     })
+}
+
+pub(crate) fn disk_full_keep_tags(
+    manifest: &bundle::BundleManifest,
+) -> anyhow::Result<Vec<String>> {
+    let mut keep = IMAGES
+        .iter()
+        .map(|img| manifest.image_tag(img.name))
+        .collect::<anyhow::Result<Vec<String>>>()?;
+    keep.extend(crate::plugin::installed_plugin_image_tags()?);
+    Ok(keep)
+}
+
+fn prune_images_outside_keep_set(
+    runtime: &crate::runtime::LockedRuntime,
+    keep: &[String],
+) -> anyhow::Result<()> {
+    let stale: Vec<String> = runtime
+        .list_images()?
+        .into_iter()
+        .filter(|tag| is_speedwave_image(tag) && !keep.contains(tag))
+        .collect();
+    if stale.is_empty() {
+        return Ok(());
+    }
+    log::info!("Disk full: removing {} image tag(s) outside the keep set", stale.len());
+    runtime.remove_images(&stale, false)
+}
+
+fn is_speedwave_image(tag: &str) -> bool {
+    let repo = tag.rsplit_once(':').map_or(tag, |(repo, _)| repo);
+    repo.starts_with(MCP_IMAGE_PREFIX) || IMAGES.iter().any(|img| img.name == repo)
 }
 
 fn try_build_images(
@@ -3226,6 +3226,15 @@ mod tests {
         assert!(result.is_ok());
         assert!(handles.remove_images_calls.lock().unwrap().is_empty());
         assert_eq!(count_buildkit_prunes(&handles), 1);
+    }
+
+    #[test]
+    fn disk_full_keep_tags_hold_every_current_bundle_tag() {
+        let manifest = bundle::BundleManifest::for_tests("h1");
+        let keep = disk_full_keep_tags(&manifest).unwrap();
+        for img in IMAGES.iter() {
+            assert!(keep.contains(&image_ref(img.name, "h1")), "missing {}", img.name);
+        }
     }
 
     #[test]

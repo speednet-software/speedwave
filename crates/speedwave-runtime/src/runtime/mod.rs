@@ -620,7 +620,7 @@ pub(crate) fn is_missing_or_stopped_container_error(err: &anyhow::Error) -> bool
 
 const NO_SUCH_IMAGE_FRAGMENT: &str = "no such image";
 
-pub(crate) fn parse_image_listing(output: &str) -> Vec<String> {
+fn parse_image_listing(output: &str) -> Vec<String> {
     output
         .lines()
         .map(str::trim)
@@ -1729,7 +1729,6 @@ pub(crate) mod test_support {
     reason = "test code asserts via unwrap/expect"
 )]
 mod tests {
-    use super::parse_image_listing;
     use super::test_support::{decode_payload, TermGuard};
     use super::*;
     use crate::runtime::mock_runtime::MockRuntimeBuilder;

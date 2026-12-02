@@ -8266,18 +8266,21 @@ mod tests {
     fn installed_image_tags_cover_every_mcp_plugin_with_current_and_applied_tags() {
         let _g = UnsignedBypassGuard::new();
         let tmp = tempfile::tempdir().unwrap();
-        make_mcp_plugin_dir(tmp.path(), "alpha", "1.0.0");
-        make_mcp_plugin_dir(tmp.path(), "beta", "2.0.0");
-        let state = plugin_state_dir_for(tmp.path(), "beta");
+        let plugins_dir = nested_plugins_dir(tmp.path());
+        make_mcp_plugin_dir(&plugins_dir, "alpha", "1.0.0");
+        make_mcp_plugin_dir(&plugins_dir, "beta", "2.0.0");
+        write_plugin_dir(&plugins_dir, "plain", false);
+        let state = plugin_state_dir_for(&plugins_dir, "beta");
         std::fs::create_dir_all(&state).unwrap();
         let applied = "speedwave-mcp-beta:applied";
         std::fs::write(state.join(APPLIED_IMAGE_TAG_MARKER), applied).unwrap();
 
-        let tags = installed_image_tags_in(tmp.path()).unwrap();
+        let tags = installed_image_tags_in(&plugins_dir).unwrap();
 
-        assert!(tags.contains(&expected_tag_for(tmp.path(), "alpha")));
-        assert!(tags.contains(&expected_tag_for(tmp.path(), "beta")));
+        assert!(tags.contains(&expected_tag_for(&plugins_dir, "alpha")));
+        assert!(tags.contains(&expected_tag_for(&plugins_dir, "beta")));
         assert!(tags.contains(&applied.to_string()));
+        assert_eq!(tags.len(), 3, "a plugin without service_id has no image: {tags:?}");
     }
 
     fn nested_plugins_dir(tmp: &Path) -> PathBuf {

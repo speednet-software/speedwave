@@ -101,13 +101,8 @@ Cache is pruned only by the recovery ladder in `with_build_recovery` (shared by
 bundle and plugin builds), in two unrecoverable states — disk-full and
 containerd snapshotter corruption (`failed to stat parent`) — where cache reuse
 is impossible anyway; `nerdctl system prune` does not clear BuildKit cache
-mounts (unverified), so both branches call `builder prune` explicitly[^5]. The
-disk-full branch runs in this order before the retry: `system prune` (stopped
-containers pin layers), removal of every Speedwave image tag outside the keep
-set (current bundle tags, the current and applied tags of all installed MCP
-plugins; a non-forced `rmi`, so the engine keeps images of running
-containers), `image prune`, `builder prune`. Routine updates never prune the
-cache. Bounded cache growth is accepted: nerdctl exposes no
+mounts (unverified), so both branches call `builder prune` explicitly[^5]. Routine updates never
+prune the cache. Bounded cache growth is accepted: nerdctl exposes no
 `--keep-storage` budget for `builder prune` (only `--all`/`--force`)[^2], so a
 threshold-based prune is deferred.
 
@@ -185,3 +180,29 @@ outside compose locks). The CLI remains a **non-writer** of `bundle-state.json`
     nerdctl FAQ, "How to clean cache in BuildKit?" — documents
     `nerdctl builder prune` as the command to remove cached BuildKit build
     objects: <https://github.com/containerd/nerdctl/blob/main/docs/faq.md>
+
+## Amendment (SPEED-268, 2026-12-02): disk-full sweep by repository name
+
+The rule "never sweeps by repository name" holds for routine pruning and stays.
+The disk-full branch of `with_build_recovery` is the one exception. When a build
+fails with `no space left on device`, tagged generations of the catalogue and
+plugin repositories are the only reclaimable space left, and the diff against
+the applied history never runs because it follows a successful build (a ratchet:
+old generations accumulate without limit). The branch therefore runs `system
+prune`, lists the images of the VM, and removes with a non-forced `nerdctl rmi`
+every tag of a catalogue repository (`build::IMAGES`) or of a `speedwave-mcp-*`
+repository that is not in the keep set: the current bundle tags and the current
+and applied tags of all installed MCP plugins (enabled in the current project or
+not). A non-forced `rmi` leaves images of running containers in place (engine
+behaviour not verified against nerdctl's source). The VM belongs to one data dir
+(a `DEV_INSTANCE` has its own VM), so the other-installs risk that motivated the
+rule does not apply to it. When the keep set cannot be built (plugin tree digest
+or manifest unreadable), no tag is removed.
+
+Accepted: the bundle's applied tags are not in the keep set, so after a disk-full
+recovery a rollback to the previous generation can need a pull or rebuild. A
+repository named `proxy` is a catalogue name; an unrelated image of that name in
+the VM would be removed too.
+
+Not covered: containers that `nerdctl rm` cannot remove (`nil spec.Annotations`,
+SPEED-268) are not verified to go with `system prune`; that needs a live VM.
