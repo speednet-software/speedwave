@@ -184,6 +184,7 @@ pub struct MockRuntimeBuilder {
     restart_engine_result: Result<(), String>,
     buildkit_prune_result: Result<(), String>,
     remove_images_result: Result<(), String>,
+    listed_images: Vec<String>,
     prepare_build_context_root: Option<std::path::PathBuf>,
     engine_teardown_check: fn() -> bool,
     ensure_network_error: Option<String>,
@@ -264,6 +265,7 @@ impl MockRuntimeBuilder {
             restart_engine_result: Ok(()),
             buildkit_prune_result: Ok(()),
             remove_images_result: Ok(()),
+            listed_images: Vec::new(),
             prepare_build_context_root: None,
             engine_teardown_check: || false,
             ensure_network_error: None,
@@ -414,6 +416,11 @@ impl MockRuntimeBuilder {
         self.remove_images_result = Err(msg.to_string());
         self
     }
+    /// Make `list_images` return the given `repository:tag` entries.
+    pub fn with_listed_images(mut self, tags: &[&str]) -> Self {
+        self.listed_images = tags.iter().map(|t| t.to_string()).collect();
+        self
+    }
     /// Make `container_exec_piped` return a `Command` whose stdout is `script`.
     /// Used by tests that drive a real reader over the returned `Command`'s output.
     pub fn with_exec_piped_script(mut self, script: &str) -> Self {
@@ -559,6 +566,7 @@ impl MockRuntimeBuilder {
             restart_engine_result: self.restart_engine_result,
             buildkit_prune_result: self.buildkit_prune_result,
             remove_images_result: self.remove_images_result,
+            listed_images: self.listed_images,
             prepare_build_context_root: self.prepare_build_context_root,
             ensure_network_error: self.ensure_network_error,
             remove_network_error: self.remove_network_error,
@@ -614,6 +622,7 @@ struct MockRuntime {
     restart_engine_result: Result<(), String>,
     buildkit_prune_result: Result<(), String>,
     remove_images_result: Result<(), String>,
+    listed_images: Vec<String>,
     prepare_build_context_root: Option<std::path::PathBuf>,
     ensure_network_error: Option<String>,
     remove_network_error: Option<String>,
@@ -965,6 +974,10 @@ impl ContainerRuntime for MockRuntime {
     fn prune_unused_images(&self) -> anyhow::Result<()> {
         self.handles.prune_calls.lock().unwrap().push("unused");
         Ok(())
+    }
+
+    fn list_images(&self) -> anyhow::Result<Vec<String>> {
+        Ok(self.listed_images.clone())
     }
 
     fn restart_container_engine(&self) -> anyhow::Result<()> {

@@ -180,3 +180,44 @@ outside compose locks). The CLI remains a **non-writer** of `bundle-state.json`
     nerdctl FAQ, "How to clean cache in BuildKit?" — documents
     `nerdctl builder prune` as the command to remove cached BuildKit build
     objects: <https://github.com/containerd/nerdctl/blob/main/docs/faq.md>
+
+## Amendment (SPEED-268, 2026-12-02): disk-full sweep by repository name
+
+The rule "never sweeps by repository name" holds for routine pruning and stays.
+The disk-full branch of `with_build_recovery` is the one exception. When a build
+fails with `no space left on device`, tagged generations of the catalogue and
+plugin repositories are the only reclaimable space left, and the diff against
+the applied history never runs because it follows a successful build (a ratchet:
+old generations accumulate without limit). The branch therefore runs `system
+prune`[^6], lists the images of the VM, and removes with a non-forced `nerdctl rmi`
+every tag of a catalogue repository (`build::IMAGES`) or of a `speedwave-mcp-*`
+repository that is not in the keep set: the current bundle tags and the current
+and applied tags of all installed MCP plugins (enabled in the current project or
+not). A non-forced `rmi` refuses an image used by a running container and goes on
+with the remaining arguments[^7]. The VM belongs to one data dir (a
+`DEV_INSTANCE` has its own VM), so installs with different data dirs never
+share it. When the keep set cannot be built (plugin tree digest
+or manifest unreadable), no tag is removed.
+
+Accepted: the bundle's applied tags are not in the keep set, so after a disk-full
+recovery a rollback to the previous generation can need a pull or rebuild. Two
+worktrees on the same `DEV_INSTANCE` share one VM with different bundle
+manifests, so a sweep in one removes the other's current tags while its
+containers are not running; the cost is a rebuild. A
+repository named `proxy` is a catalogue name; an unrelated image of that name in
+the VM would be removed too.
+
+Not covered: containers that `nerdctl rm` cannot remove (`nil spec.Annotations`,
+SPEED-268) are not verified to go with `system prune`; that needs a live VM.
+
+[^6]:
+    nerdctl command reference, `nerdctl system prune` — removes all stopped
+    containers, unused networks and dangling images:
+    <https://github.com/containerd/nerdctl/blob/main/docs/command-reference.md#nerdctl-system-prune>
+
+[^7]:
+    nerdctl source, `pkg/cmd/image/remove.go` — without `--force` an image used
+    by a running container fails with a conflict error, the loop over the
+    arguments continues and returns the errors at the end (checked on `main`
+    and v1.7.7; the pinned v2.2.2 was not read):
+    <https://github.com/containerd/nerdctl/blob/main/pkg/cmd/image/remove.go>

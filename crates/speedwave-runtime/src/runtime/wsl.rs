@@ -718,6 +718,23 @@ impl ContainerRuntime for WslRuntime {
         Ok(())
     }
 
+    fn list_images(&self) -> anyhow::Result<Vec<String>> {
+        let distro = self.distro();
+        let output = self.runner.run(
+            "wsl.exe",
+            &[
+                "-d",
+                distro,
+                "--",
+                "nerdctl",
+                "images",
+                "--format",
+                "{{.Repository}}:{{.Tag}}",
+            ],
+        )?;
+        Ok(super::parse_image_listing(&output))
+    }
+
     fn restart_container_engine(&self) -> anyhow::Result<()> {
         let distro = self.distro();
 
@@ -2214,6 +2231,22 @@ mod tests {
         let result = rt.system_prune();
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("prune failed"));
+    }
+
+    #[test]
+    fn test_list_images_parses_nerdctl_listing() {
+        let distro = consts::wsl_distro_name();
+        let runner = MockRunner::new().with_response(
+            &format!(
+                "wsl.exe -d {distro} -- nerdctl images --format {{{{.Repository}}}}:{{{{.Tag}}}}"
+            ),
+            "proxy:abc\n<none>:<none>\nspeedwave-claude:def\n",
+        );
+        let rt = WslRuntime::with_runner(Box::new(runner));
+        assert_eq!(
+            rt.list_images().unwrap(),
+            vec!["proxy:abc".to_string(), "speedwave-claude:def".to_string()]
+        );
     }
 
     #[test]

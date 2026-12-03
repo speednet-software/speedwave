@@ -2293,9 +2293,14 @@ fn build_single_plugin_image_locked(
         plugin_dir.display()
     );
     let build_target = root_str.trim_end_matches('/');
-    crate::build::with_build_recovery(runtime, || {
-        runtime.build_image(&tag, build_target, &containerfile, &[])
-    })?;
+    crate::build::with_build_recovery(
+        runtime,
+        || {
+            let manifest = crate::bundle::load_current_bundle_manifest()?;
+            crate::build::disk_full_keep_tags(&manifest)
+        },
+        || runtime.build_image(&tag, build_target, &containerfile, &[]),
+    )?;
 
     record_applied_image_tag_and_prune(
         runtime,
@@ -2405,6 +2410,34 @@ fn record_applied_image_tag_and_prune(
     if let Err(e) = std::fs::write(&marker, tag) {
         log::warn!("failed to record applied image tag for '{slug}': {e}");
     }
+}
+
+pub(crate) fn installed_plugin_image_tags() -> anyhow::Result<Vec<String>> {
+    installed_image_tags_in(&plugins_base_dir()?)
+}
+
+fn installed_image_tags_in(plugins_dir: &Path) -> anyhow::Result<Vec<String>> {
+    let mut tags = Vec::new();
+    for manifest in list_installed_from_dir(plugins_dir)? {
+        if manifest.service_id.is_none() {
+            continue;
+        }
+        let plugin_dir = plugins_dir.join(&manifest.slug);
+        let digest_hex = signing::plugin_tree_digest_hex(&plugin_dir)?;
+        tags.push(plugin_image_tag(&manifest, &digest_hex));
+        tags.push(effective_plugin_image_tag(&manifest, &digest_hex, &plugin_dir));
+        let state_dir = plugin_state_dir_for(plugins_dir, &manifest.slug);
+        let marker = state_dir.join(APPLIED_IMAGE_TAG_MARKER);
+        if let Ok(applied) = std::fs::read_to_string(marker) {
+            let applied = applied.trim();
+            if is_safe_image_ref(applied) {
+                tags.push(applied.to_string());
+            }
+        }
+    }
+    tags.sort_unstable();
+    tags.dedup();
+    Ok(tags)
 }
 
 fn plugin_legacy_image_tag(manifest: &PluginManifest) -> String {
@@ -8227,6 +8260,27 @@ mod tests {
                 .unwrap();
         let digest = signing::plugin_tree_digest_hex(&dir).unwrap();
         plugin_image_tag(&manifest, &digest)
+    }
+
+    #[test]
+    fn installed_image_tags_cover_every_mcp_plugin_with_current_and_applied_tags() {
+        let _g = UnsignedBypassGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_dir = nested_plugins_dir(tmp.path());
+        make_mcp_plugin_dir(&plugins_dir, "alpha", "1.0.0");
+        make_mcp_plugin_dir(&plugins_dir, "beta", "2.0.0");
+        write_plugin_dir(&plugins_dir, "plain", false);
+        let state = plugin_state_dir_for(&plugins_dir, "beta");
+        std::fs::create_dir_all(&state).unwrap();
+        let applied = "speedwave-mcp-beta:applied";
+        std::fs::write(state.join(APPLIED_IMAGE_TAG_MARKER), applied).unwrap();
+
+        let tags = installed_image_tags_in(&plugins_dir).unwrap();
+
+        assert!(tags.contains(&expected_tag_for(&plugins_dir, "alpha")));
+        assert!(tags.contains(&expected_tag_for(&plugins_dir, "beta")));
+        assert!(tags.contains(&applied.to_string()));
+        assert_eq!(tags.len(), 3, "a plugin without service_id has no image: {tags:?}");
     }
 
     fn nested_plugins_dir(tmp: &Path) -> PathBuf {

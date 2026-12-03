@@ -104,6 +104,11 @@ pub(crate) trait ContainerRuntime: Send + Sync {
         Ok(())
     }
 
+    fn list_images(&self) -> anyhow::Result<Vec<String>> {
+        log::debug!("listing images is not implemented for this runtime, skipping");
+        Ok(Vec::new())
+    }
+
     fn restart_container_engine(&self) -> anyhow::Result<()>;
 
     fn stop_vm(&self) -> anyhow::Result<()> {
@@ -614,6 +619,15 @@ pub(crate) fn is_missing_or_stopped_container_error(err: &anyhow::Error) -> bool
 }
 
 const NO_SUCH_IMAGE_FRAGMENT: &str = "no such image";
+
+fn parse_image_listing(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("<none>"))
+        .map(str::to_string)
+        .collect()
+}
 
 pub(crate) fn image_inspect_verdict(inspect: anyhow::Result<String>) -> anyhow::Result<bool> {
     let Err(e) = inspect else {
@@ -1720,6 +1734,15 @@ mod tests {
     use crate::runtime::mock_runtime::MockRuntimeBuilder;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn parse_image_listing_drops_blank_and_untagged_lines() {
+        let listing = "speedwave-claude:abc\n\n<none>:<none>\n  proxy:def  \n";
+        assert_eq!(
+            parse_image_listing(listing),
+            vec!["speedwave-claude:abc".to_string(), "proxy:def".to_string()]
+        );
+    }
 
     struct NoopRuntime;
 

@@ -748,6 +748,24 @@ impl ContainerRuntime for LimaRuntime {
         Ok(())
     }
 
+    fn list_images(&self) -> anyhow::Result<Vec<String>> {
+        self.require_running()?;
+        let output = self.runner.run(
+            "limactl",
+            &[
+                "shell",
+                consts::lima_vm_name(),
+                "--",
+                "sudo",
+                "nerdctl",
+                "images",
+                "--format",
+                "{{.Repository}}:{{.Tag}}",
+            ],
+        )?;
+        Ok(super::parse_image_listing(&output))
+    }
+
     fn restart_container_engine(&self) -> anyhow::Result<()> {
         self.require_running()?;
         let vm = consts::lima_vm_name();
@@ -2502,6 +2520,36 @@ mod tests {
             "system_prune should run nerdctl system prune --force, got: {}",
             commands[0]
         );
+    }
+
+    #[test]
+    fn test_list_images_runs_nerdctl_images_with_repository_tag_format() {
+        let (recorded, runner) = make_recording_runner();
+        let rt = LimaRuntime::with_runner(runner);
+        assert!(rt.list_images().unwrap().is_empty());
+        let commands = recorded.lock().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert!(
+            commands[0].contains("nerdctl images --format {{.Repository}}:{{.Tag}}"),
+            "list_images should run nerdctl images with a repository:tag format, got: {}",
+            commands[0]
+        );
+    }
+
+    #[test]
+    fn test_list_images_fails_when_vm_stopped() {
+        let runner = MockRunner::new()
+            .with_response("limactl --version", "limactl version 1.0.0")
+            .with_response(
+                &format!(
+                    "limactl list --format {{{{.Status}}}} {}",
+                    consts::lima_vm_name()
+                ),
+                "Stopped",
+            );
+        let rt = LimaRuntime::with_runner(Box::new(runner));
+        let err = rt.list_images().unwrap_err();
+        assert!(err.to_string().contains("not running"), "got: {err}");
     }
 
     #[test]
