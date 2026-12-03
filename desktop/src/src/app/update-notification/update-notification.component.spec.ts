@@ -298,10 +298,16 @@ describe('UpdateNotificationComponent', () => {
       });
     });
 
-    it('never renders Confirm Update or Cancel', () => {
+    it('never renders Confirm Update or Cancel, before or after the click', async () => {
       const root = showBanner();
-
+      mockTauri.invokeHandler = () => createDeferred().promise;
       expect(buttonLabels(root)).toEqual(['Update now', 'Later']);
+
+      root.querySelector('button')!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(buttonLabels(root)).toEqual(['Updating...', 'Later']);
       expect(root.textContent).not.toContain('Confirm Update');
       expect(root.textContent).not.toContain('Cancel');
     });
