@@ -49,12 +49,6 @@ describe('UpdateNotificationComponent', () => {
       component.dismiss();
       expect(component.dismissed).toBe(true);
     });
-
-    it('resets confirmUpdate to false', () => {
-      component.confirmUpdate = true;
-      component.dismiss();
-      expect(component.confirmUpdate).toBe(false);
-    });
   });
 
   describe('installAndRestart()', () => {
@@ -85,9 +79,8 @@ describe('UpdateNotificationComponent', () => {
       expect(component.error).toBe('');
     });
 
-    it('sets error and resets confirmUpdate on failure', async () => {
+    it('sets error on failure', async () => {
       component.updateInfo = { version: '1.0.0', body: null, date: null, is_critical: false };
-      component.confirmUpdate = true;
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'install_update_and_reconcile') throw new Error('install failed');
         return null;
@@ -97,7 +90,6 @@ describe('UpdateNotificationComponent', () => {
 
       expect(component.installing).toBe(false);
       expect(component.error).toBe('install failed');
-      expect(component.confirmUpdate).toBe(false);
     });
 
     it('passes expectedVersion to install_update_and_reconcile', async () => {
@@ -131,12 +123,11 @@ describe('UpdateNotificationComponent', () => {
       await component.installAndRestart();
 
       expect(component.updateInfo?.version).toBe('1.2.4');
-      expect(component.confirmUpdate).toBe(false);
       expect(component.error).toBe('');
       expect(component.newerVersionNotice).toBe('A newer version v1.2.4 is available');
     });
 
-    it('passes the newer version to a subsequent Confirm Update', async () => {
+    it('passes the newer version to a subsequent Update now', async () => {
       component.updateInfo = { version: '1.2.3', body: null, date: null, is_critical: false };
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'install_update_and_reconcile') throw new Error('version mismatch');
@@ -215,9 +206,8 @@ describe('UpdateNotificationComponent', () => {
   });
 
   describe('setupListeners() via the update_available event', () => {
-    it('keeps the failing install error and does not flip confirmUpdate when the listener repeats the same version mid-install', async () => {
+    it('keeps the failing install error when the listener repeats the same version mid-install', async () => {
       component.updateInfo = { version: '1.2.3', body: null, date: null, is_critical: false };
-      component.confirmUpdate = true;
       const pendingInstall = createDeferred();
       mockTauri.invokeHandler = (cmd: string) => {
         if (cmd === 'install_update_and_reconcile') return pendingInstall.promise;
@@ -234,7 +224,6 @@ describe('UpdateNotificationComponent', () => {
         is_critical: false,
       });
 
-      expect(component.confirmUpdate).toBe(true);
       expect(component.dismissed).toBe(false);
 
       pendingInstall.reject(new Error('install failed'));
@@ -249,7 +238,6 @@ describe('UpdateNotificationComponent', () => {
       component.dismissed = true;
       component.newerVersionNotice = 'A newer version v1.2.4 is available';
       component.error = 'stale error';
-      component.confirmUpdate = true;
 
       mockTauri.dispatchEvent('update_available', {
         version: '1.3.0',
@@ -261,7 +249,6 @@ describe('UpdateNotificationComponent', () => {
       expect(component.updateInfo?.version).toBe('1.3.0');
       expect(component.dismissed).toBe(false);
       expect(component.error).toBe('');
-      expect(component.confirmUpdate).toBe(false);
       expect(component.newerVersionNotice).toBe('');
     });
 
@@ -277,6 +264,89 @@ describe('UpdateNotificationComponent', () => {
       });
 
       expect(component.dismissed).toBe(true);
+    });
+  });
+
+  describe('banner buttons', () => {
+    function showBanner(isCritical = false): HTMLElement {
+      mockTauri.dispatchEvent('update_available', {
+        version: '1.2.3',
+        body: null,
+        date: null,
+        is_critical: isCritical,
+      });
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    }
+
+    function buttonLabels(root: HTMLElement): string[] {
+      return [...root.querySelectorAll('button')].map((b) => b.textContent?.trim() ?? '');
+    }
+
+    it('starts the install on the first Update now click, with no confirm step', async () => {
+      const root = showBanner();
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+      mockTauri.invokeHandler = async () => undefined;
+
+      [...root.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Update now')!
+        .click();
+      await fixture.whenStable();
+
+      expect(invokeSpy).toHaveBeenCalledWith('install_update_and_reconcile', {
+        expectedVersion: '1.2.3',
+      });
+    });
+
+    it('never renders Confirm Update or Cancel, before or after the click', async () => {
+      const root = showBanner();
+      mockTauri.invokeHandler = () => createDeferred().promise;
+      expect(buttonLabels(root)).toEqual(['Update now', 'Later']);
+
+      root.querySelector('button')!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(buttonLabels(root)).toEqual(['Updating...', 'Later']);
+      expect(root.textContent).not.toContain('Confirm Update');
+      expect(root.textContent).not.toContain('Cancel');
+    });
+
+    it('disables the button and shows Updating... while the install runs', () => {
+      const root = showBanner();
+      mockTauri.invokeHandler = () => createDeferred().promise;
+
+      void component.installAndRestart();
+      fixture.detectChanges();
+
+      const [install] = [...root.querySelectorAll('button')];
+      expect(install.textContent?.trim()).toBe('Updating...');
+      expect(install.disabled).toBe(true);
+    });
+
+    it('hides Later for a critical update', () => {
+      expect(buttonLabels(showBanner(true))).toEqual(['Update now']);
+    });
+
+    it('warns about running containers next to Update now', async () => {
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'list_projects'
+          ? { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' }
+          : cmd === 'check_containers_running'
+            ? true
+            : undefined;
+      mockTauri.dispatchEvent('update_available', {
+        version: '1.2.3',
+        body: null,
+        date: null,
+        is_critical: false,
+      });
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+        'Running containers will be interrupted'
+      );
     });
   });
 
@@ -301,7 +371,6 @@ describe('UpdateNotificationComponent', () => {
       mockTauri.invokeHandler = (cmd: string) =>
         cmd === 'install_update_and_reconcile' ? pendingInstall.promise : Promise.resolve();
       component.updateInfo = { version: '1.2.3', body: null, date: null, is_critical: false };
-      component.confirmUpdate = true;
       const done = component.installAndRestart();
       return { pendingInstall, done };
     }
