@@ -8,6 +8,8 @@ const SCHEDULED_LIST_PAGE_LIMIT = 100;
 const SCHEDULED_LIST_MAX_PAGES = 20;
 const ISO_WITH_ZONE_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const NOT_ISO_WITH_ZONE =
+  'Pass an ISO 8601 date and time with a time zone, e.g. "2026-12-05T09:00:00+01:00" or "2026-12-05T08:00:00Z"; ask the user for the zone if it is unknown.';
 
 type ScheduledEntry = NonNullable<ChatScheduledMessagesListResponse['scheduled_messages']>[number];
 
@@ -78,7 +80,7 @@ export async function listScheduledMessages(
     }
   }
 
-  const usable = pending.filter((message) => message.id && message.post_at);
+  const usable = pending.filter(isUsable);
   if (usable.length === 0) {
     return { messages: [], count: 0 };
   }
@@ -88,10 +90,10 @@ export async function listScheduledMessages(
   const messages = usable.map((message) => {
     const channelName = names.get(message.channel_id ?? '');
     return {
-      scheduled_message_id: message.id ?? '',
+      scheduled_message_id: message.id,
       channel: message.channel_id ?? '',
       ...(channelName ? { channel_name: channelName } : {}),
-      post_at: new Date((message.post_at ?? 0) * 1000).toISOString(),
+      post_at: new Date(message.post_at * 1000).toISOString(),
       text: message.text ?? '',
     };
   });
@@ -119,11 +121,16 @@ export async function deleteScheduledMessage(
 }
 
 function parsePostAt(postAt: string): number {
-  const epochMs = hasValidCalendarFields(postAt) ? Date.parse(postAt) : NaN;
+  const fields = ISO_WITH_ZONE_RE.exec(postAt);
+  if (!fields) {
+    throw invalidPostAt(NOT_ISO_WITH_ZONE);
+  }
+  if (!hasValidCalendarFields(fields)) {
+    throw invalidPostAt('This date or time does not exist. Pass a real date and time.');
+  }
+  const epochMs = Date.parse(postAt);
   if (Number.isNaN(epochMs)) {
-    throw invalidPostAt(
-      'Pass an ISO 8601 date and time with a time zone, e.g. "2026-12-05T09:00:00+01:00" or "2026-12-05T08:00:00Z"; ask the user for the zone if it is unknown.'
-    );
+    throw invalidPostAt(NOT_ISO_WITH_ZONE);
   }
   const secondsAhead = Math.floor(epochMs / 1000) - Math.floor(Date.now() / 1000);
   if (secondsAhead <= 0) {
@@ -137,11 +144,7 @@ function parsePostAt(postAt: string): number {
   return Math.floor(epochMs / 1000);
 }
 
-function hasValidCalendarFields(postAt: string): boolean {
-  const match = ISO_WITH_ZONE_RE.exec(postAt);
-  if (!match) {
-    return false;
-  }
+function hasValidCalendarFields(match: RegExpExecArray): boolean {
   const [year, month, day, hour, minute, second] = match
     .slice(1)
     .map((field) => Number(field ?? 0));
@@ -173,4 +176,10 @@ function fetchScheduledPage(
       ...(cursor ? { cursor } : {}),
     })
   );
+}
+
+function isUsable(
+  message: ScheduledEntry
+): message is ScheduledEntry & { id: string; post_at: number } {
+  return Boolean(message.id && message.post_at);
 }

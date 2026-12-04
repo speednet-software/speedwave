@@ -127,6 +127,17 @@ describe('scheduled message tools', () => {
       ['no time zone', '2026-12-06T07:30:00'],
       ['a date only', '2031-03-07'],
       ['free text', 'tomorrow at nine'],
+      ['an out-of-range offset', '2026-12-05T09:00:00+99:99'],
+    ])('rejects post_at with %s before calling Slack', async (_label, postAt) => {
+      const body = await rejectedPostAt(postAt);
+
+      expect(body.code).toBe('INVALID_PARAM');
+      expect(body.message).toMatch(/^Invalid post_at\./);
+      expect(body.message).toContain('time zone');
+      expect(body.message).not.toContain(postAt);
+    });
+
+    it.each([
       ['an impossible time', '2026-12-05T25:00:00Z'],
       ['hour 24', '2026-12-05T24:00:00Z'],
       ['minute 60', '2026-12-05T09:60:00Z'],
@@ -136,13 +147,22 @@ describe('scheduled message tools', () => {
       ['Nov 31 with an offset', '2026-11-31T09:00:00+01:00'],
       ['day 00', '2026-12-00T09:00:00Z'],
       ['month 13', '2026-13-05T09:00:00Z'],
-    ])('rejects post_at with %s before calling Slack', async (_label, postAt) => {
+    ])('rejects post_at with %s as a date that does not exist', async (_label, postAt) => {
       const body = await rejectedPostAt(postAt);
 
       expect(body.code).toBe('INVALID_PARAM');
       expect(body.message).toMatch(/^Invalid post_at\./);
-      expect(body.message).toContain('time zone');
+      expect(body.message).toContain('does not exist');
+      expect(body.message).not.toContain('time zone');
       expect(body.message).not.toContain(postAt);
+    });
+
+    it('accepts a time without seconds', async () => {
+      await schedule({ post_at: '2026-12-05T09:00+01:00' });
+
+      expect(api.chat.scheduleMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ post_at: Date.parse('2026-12-05T08:00:00Z') / 1000 })
+      );
     });
 
     it('accepts Feb 29 in a leap year', async () => {
@@ -309,9 +329,7 @@ describe('scheduled message tools', () => {
 
       const body = listBodyOf(await call('listScheduledMessages', {}));
 
-      expect(
-        body.messages.map((m: { scheduled_message_id: string }) => m.scheduled_message_id)
-      ).toEqual(['Q1', 'Q2']);
+      expect(body.messages.map((m) => m.scheduled_message_id)).toEqual(['Q1', 'Q2']);
       expect(api.chat.scheduledMessages.list).toHaveBeenNthCalledWith(2, {
         limit: 100,
         cursor: 'page2',
