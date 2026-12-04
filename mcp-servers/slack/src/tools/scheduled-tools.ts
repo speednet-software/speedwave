@@ -130,6 +130,7 @@ const listScheduledMessagesTool: Tool = {
     type: 'object',
     properties: {
       success: { type: 'boolean' },
+      count: { type: 'number', description: 'Number of messages returned' },
       messages: {
         type: 'array',
         items: {
@@ -196,8 +197,8 @@ const deleteScheduledMessageTool: Tool = {
 };
 
 /**
- * Tool definitions for scheduling, listing and cancelling scheduled messages.
- * @param clients - Slack client instances (non-null; null check via _tokensStatus)
+ * Scheduled-message tool definitions.
+ * @param clients - Slack client instances.
  */
 export function createScheduledTools(clients: SlackClients): ToolDefinition[] {
   const gate = withClients(clients);

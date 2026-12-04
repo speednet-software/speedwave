@@ -36,8 +36,16 @@ function presentClients(api: ReturnType<typeof slackApi>): SlackClients {
   };
 }
 
+interface ListBody {
+  messages: { scheduled_message_id: string; channel: string; channel_name?: string }[];
+  count: number;
+}
+
 const bodyOf = (result: ToolsCallResult) =>
-  JSON.parse((result.content[0] as { text: string }).text) as Record<string, any>;
+  JSON.parse((result.content[0] as { text: string }).text) as Record<string, unknown>;
+
+const listBodyOf = (result: ToolsCallResult) =>
+  JSON.parse((result.content[0] as { text: string }).text) as ListBody;
 
 describe('scheduled message tools', () => {
   let api: ReturnType<typeof slackApi>;
@@ -245,9 +253,9 @@ describe('scheduled message tools', () => {
     });
 
     it('returns an empty list without looking up channels when nothing is pending', async () => {
-      const body = bodyOf(await call('listScheduledMessages', {}));
+      const body = listBodyOf(await call('listScheduledMessages', {}));
 
-      expect(body).toEqual({ messages: [] });
+      expect(body).toEqual({ messages: [], count: 0 });
       expect(api.chat.scheduledMessages.list).toHaveBeenCalledWith({ limit: 100 });
       expect(api.conversations.list).not.toHaveBeenCalled();
     });
@@ -262,9 +270,10 @@ describe('scheduled message tools', () => {
         channels: [{ id: 'C0123ABC456', name: 'team', is_member: true }],
       });
 
-      const body = bodyOf(await call('listScheduledMessages', {}));
+      const body = listBodyOf(await call('listScheduledMessages', {}));
 
       expect(body).toEqual({
+        count: 1,
         messages: [
           {
             scheduled_message_id: 'Q1',
@@ -283,7 +292,7 @@ describe('scheduled message tools', () => {
         scheduled_messages: [pending('Q1', 'D0123ABC456')],
       });
 
-      const body = bodyOf(await call('listScheduledMessages', {}));
+      const body = listBodyOf(await call('listScheduledMessages', {}));
 
       expect(body.messages[0]).not.toHaveProperty('channel_name');
       expect(body.messages[0].channel).toBe('D0123ABC456');
@@ -298,7 +307,7 @@ describe('scheduled message tools', () => {
         })
         .mockResolvedValueOnce({ ok: true, scheduled_messages: [pending('Q2')] });
 
-      const body = bodyOf(await call('listScheduledMessages', {}));
+      const body = listBodyOf(await call('listScheduledMessages', {}));
 
       expect(
         body.messages.map((m: { scheduled_message_id: string }) => m.scheduled_message_id)
@@ -335,19 +344,42 @@ describe('scheduled message tools', () => {
       });
     });
 
-    it('tolerates a pending entry without fields', async () => {
+    it.each([
+      ['an id', { channel_id: 'C0123ABC456', post_at: FUTURE_EPOCH, text: 'no id' }],
+      ['a send time', { id: 'Q9', channel_id: 'C0123ABC456', text: 'no time' }],
+      ['any field', {}],
+    ])('skips a pending entry without %s and counts only the rest', async (_label, broken) => {
+      api.chat.scheduledMessages.list.mockResolvedValue({
+        ok: true,
+        scheduled_messages: [broken, pending('Q1')],
+      });
+
+      const body = listBodyOf(await call('listScheduledMessages', {}));
+
+      expect(body.messages.map((m) => m.scheduled_message_id)).toEqual(['Q1']);
+      expect(body.count).toBe(1);
+    });
+
+    it('returns an empty list when every pending entry is unusable', async () => {
       api.chat.scheduledMessages.list.mockResolvedValue({ ok: true, scheduled_messages: [{}] });
 
-      const body = bodyOf(await call('listScheduledMessages', {}));
+      const body = listBodyOf(await call('listScheduledMessages', {}));
 
-      expect(body.messages).toEqual([
-        {
-          scheduled_message_id: '',
-          channel: '',
-          post_at: '1970-01-01T00:00:00.000Z',
-          text: '',
-        },
-      ]);
+      expect(body).toEqual({ messages: [], count: 0 });
+    });
+
+    it('counts every message across pages', async () => {
+      api.chat.scheduledMessages.list
+        .mockResolvedValueOnce({
+          ok: true,
+          scheduled_messages: [pending('Q1'), pending('Q2')],
+          response_metadata: { next_cursor: 'page2' },
+        })
+        .mockResolvedValueOnce({ ok: true, scheduled_messages: [pending('Q3')] });
+
+      const body = listBodyOf(await call('listScheduledMessages', {}));
+
+      expect(body.count).toBe(3);
     });
 
     it('reports a Slack failure under its own code', async () => {
@@ -387,6 +419,58 @@ describe('scheduled message tools', () => {
       expect(body.message).toContain('already sent');
       expect(body.message).toContain('60 seconds');
       expect(body.message).toContain('listScheduledMessages');
+    });
+  });
+
+  describe('outputSchema', () => {
+    const schemaKeys = (name: string) => {
+      const tool = createToolDefinitions(presentClients(api)).find((d) => d.tool.name === name)!;
+      return Object.keys(tool.tool.outputSchema?.properties as object).sort();
+    };
+
+    it('lists the fields scheduleMessage emits', async () => {
+      const body = bodyOf(
+        await call('scheduleMessage', {
+          channel: 'C0123ABC456',
+          message: 'hi',
+          post_at: FUTURE,
+        })
+      );
+
+      expect(schemaKeys('scheduleMessage')).toEqual(
+        [...Object.keys(body), 'error', 'success'].sort()
+      );
+    });
+
+    it('lists the fields listScheduledMessages emits, entries included', async () => {
+      api.chat.scheduledMessages.list.mockResolvedValue({
+        ok: true,
+        scheduled_messages: [
+          { id: 'Q1', channel_id: 'C0123ABC456', post_at: FUTURE_EPOCH, text: 't' },
+        ],
+      });
+      api.conversations.list.mockResolvedValue({
+        ok: true,
+        channels: [{ id: 'C0123ABC456', name: 'team', is_member: true }],
+      });
+      const body = listBodyOf(await call('listScheduledMessages', {}));
+      const tool = createToolDefinitions(presentClients(api)).find(
+        (d) => d.tool.name === 'listScheduledMessages'
+      )!.tool;
+      const properties = tool.outputSchema?.properties as {
+        messages: { items: { properties: object } };
+      };
+
+      expect(schemaKeys('listScheduledMessages')).toEqual(
+        [...Object.keys(body), 'error', 'success'].sort()
+      );
+      expect(Object.keys(properties.messages.items.properties).sort()).toEqual(
+        Object.keys(body.messages[0]).sort()
+      );
+    });
+
+    it('lists no fields for deleteScheduledMessage beyond success and error', () => {
+      expect(schemaKeys('deleteScheduledMessage')).toEqual(['error', 'success']);
     });
   });
 });

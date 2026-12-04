@@ -9,6 +9,8 @@ const SCHEDULED_LIST_MAX_PAGES = 20;
 const ISO_WITH_ZONE_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
+type ScheduledEntry = NonNullable<ChatScheduledMessagesListResponse['scheduled_messages']>[number];
+
 interface SlackScheduledMessage {
   scheduled_message_id: string;
   channel: string;
@@ -18,7 +20,7 @@ interface SlackScheduledMessage {
 }
 
 /**
- * Schedule a message to a channel, DM or thread as the signed-in user; throws a teaching error when `post_at` is not an ISO 8601 time with a zone between now and 120 days ahead, or when the thread placement is malformed.
+ * Schedule a message as the signed-in user.
  * @param clients - The Slack client container.
  * @param params - Message target, body, send time and optional thread placement.
  * @param params.channel - Channel name (with or without `#`) or channel/DM ID.
@@ -54,7 +56,7 @@ export async function scheduleMessage(
 }
 
 /**
- * List the signed-in user's pending messages scheduled through the API, across all pages; channels are named when the user is a member of them.
+ * List the signed-in user's pending scheduled messages.
  * @param clients - The Slack client container.
  * @param params - Optional channel filter.
  * @param params.channel - Channel name (with or without `#`) or channel/DM ID; omit to list all.
@@ -62,10 +64,10 @@ export async function scheduleMessage(
 export async function listScheduledMessages(
   clients: SlackClients,
   params: { channel?: string }
-): Promise<{ messages: SlackScheduledMessage[] }> {
+): Promise<{ messages: SlackScheduledMessage[]; count: number }> {
   const channelId = params.channel ? await resolveChannelId(clients, params.channel) : undefined;
 
-  const pending: NonNullable<ChatScheduledMessagesListResponse['scheduled_messages']> = [];
+  const pending: ScheduledEntry[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < SCHEDULED_LIST_MAX_PAGES; page += 1) {
     const result = await fetchScheduledPage(clients, channelId, cursor);
@@ -76,28 +78,28 @@ export async function listScheduledMessages(
     }
   }
 
-  if (pending.length === 0) {
-    return { messages: [] };
+  const usable = pending.filter((message) => message.id && message.post_at);
+  if (usable.length === 0) {
+    return { messages: [], count: 0 };
   }
   const names = new Map(
     (await getChannels(clients)).channels.map((channel) => [channel.id, channel.name])
   );
-  return {
-    messages: pending.map((message) => {
-      const channelName = names.get(message.channel_id ?? '');
-      return {
-        scheduled_message_id: message.id ?? '',
-        channel: message.channel_id ?? '',
-        ...(channelName ? { channel_name: channelName } : {}),
-        post_at: new Date((message.post_at ?? 0) * 1000).toISOString(),
-        text: message.text ?? '',
-      };
-    }),
-  };
+  const messages = usable.map((message) => {
+    const channelName = names.get(message.channel_id ?? '');
+    return {
+      scheduled_message_id: message.id ?? '',
+      channel: message.channel_id ?? '',
+      ...(channelName ? { channel_name: channelName } : {}),
+      post_at: new Date((message.post_at ?? 0) * 1000).toISOString(),
+      text: message.text ?? '',
+    };
+  });
+  return { messages, count: messages.length };
 }
 
 /**
- * Cancel one pending scheduled message; throws if Slack no longer knows it (already sent, or less than 60 seconds from sending).
+ * Cancel one pending scheduled message.
  * @param clients - The Slack client container.
  * @param params - Which scheduled message to cancel.
  * @param params.channel - Channel name (with or without `#`) or channel/DM ID the message was scheduled in.

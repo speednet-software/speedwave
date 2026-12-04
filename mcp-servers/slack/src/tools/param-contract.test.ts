@@ -409,6 +409,11 @@ describe('Slack tool parameter contract', () => {
         'scheduleMessage',
         { channel: 'nonexistent-secret', message: 'hi', post_at: ONE_HOUR_AHEAD },
       ],
+      [
+        'deleteScheduledMessage',
+        { channel: 'nonexistent-secret', scheduled_message_id: 'Q0123ABC' },
+      ],
+      ['listScheduledMessages', { channel: 'nonexistent-secret' }],
       ['getChannelMessages', { channel: 'nonexistent-secret' }],
       ['getThreadMessages', { channel: 'nonexistent-secret', thread_ts: VALID_TS }],
       ['uploadFile', { channel: 'nonexistent-secret', filePaths: ['report.txt'] }],
@@ -423,6 +428,9 @@ describe('Slack tool parameter contract', () => {
       expect(rejection.message).not.toContain('nonexistent-secret');
       expect(rejection.message).not.toContain(EM_DASH);
       expect(api.chat.postMessage).not.toHaveBeenCalled();
+      expect(api.chat.scheduleMessage).not.toHaveBeenCalled();
+      expect(api.chat.deleteScheduledMessage).not.toHaveBeenCalled();
+      expect(api.chat.scheduledMessages.list).not.toHaveBeenCalled();
       expect(api.files.getUploadURLExternal).not.toHaveBeenCalled();
     });
   });

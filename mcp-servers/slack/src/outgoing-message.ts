@@ -2,7 +2,15 @@ import { InvalidParamError } from './invalid-param.js';
 
 const SLACK_TS_RE = /^\d+\.\d{6}$/;
 
-/** Validate a message's thread placement, resolve its channel and return the Slack message arguments. */
+/**
+ * Build the Slack arguments of an outgoing message.
+ * @param params - Target, text and thread placement.
+ * @param params.channel - Channel name or ID.
+ * @param params.message - Message text.
+ * @param params.thread_ts - Thread parent's Slack timestamp.
+ * @param params.reply_broadcast - Also surface the thread reply in the channel.
+ * @param resolveChannel - Resolves a channel name or ID to a channel ID.
+ */
 export async function buildOutgoingMessage(
   params: { channel: string; message: string; thread_ts?: string; reply_broadcast?: boolean },
   resolveChannel: (channel: string) => Promise<string>
