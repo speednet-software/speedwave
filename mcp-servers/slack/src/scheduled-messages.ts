@@ -6,7 +6,8 @@ import { getChannels, resolveChannelId, slackCall, type SlackClients } from './c
 const MAX_SCHEDULE_AHEAD_SECONDS = 120 * 24 * 60 * 60;
 const SCHEDULED_LIST_PAGE_LIMIT = 100;
 const SCHEDULED_LIST_MAX_PAGES = 20;
-const ISO_WITH_ZONE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_WITH_ZONE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 interface SlackScheduledMessage {
   scheduled_message_id: string;
@@ -120,7 +121,7 @@ export async function deleteScheduledMessage(
 }
 
 function parsePostAt(postAt: string): number {
-  const epochMs = ISO_WITH_ZONE_RE.test(postAt) ? Date.parse(postAt) : NaN;
+  const epochMs = hasValidCalendarFields(postAt) ? Date.parse(postAt) : NaN;
   if (Number.isNaN(epochMs)) {
     throw invalidPostAt(
       'Pass an ISO 8601 date and time with a time zone, e.g. "2026-12-05T09:00:00+01:00" or "2026-12-05T08:00:00Z"; ask the user for the zone if it is unknown.'
@@ -136,6 +137,26 @@ function parsePostAt(postAt: string): number {
     );
   }
   return Math.floor(epochMs / 1000);
+}
+
+function hasValidCalendarFields(postAt: string): boolean {
+  const match = ISO_WITH_ZONE_RE.exec(postAt);
+  if (!match) {
+    return false;
+  }
+  const [year, month, day, hour, minute, second] = match
+    .slice(1)
+    .map((field) => Number(field ?? 0));
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return (
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= daysInMonth &&
+    hour <= 23 &&
+    minute <= 59 &&
+    second <= 59
+  );
 }
 
 function invalidPostAt(nextStep: string): InvalidParamError {

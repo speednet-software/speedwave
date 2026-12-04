@@ -120,6 +120,14 @@ describe('scheduled message tools', () => {
       ['a date only', '2031-03-07'],
       ['free text', 'tomorrow at nine'],
       ['an impossible time', '2026-12-05T25:00:00Z'],
+      ['hour 24', '2026-12-05T24:00:00Z'],
+      ['minute 60', '2026-12-05T09:60:00Z'],
+      ['second 60', '2026-12-05T09:00:60Z'],
+      ['a day Feb 30 in UTC', '2027-02-30T09:00:00Z'],
+      ['Feb 29 in a non-leap year', '2027-02-29T09:00:00Z'],
+      ['Nov 31 with an offset', '2026-11-31T09:00:00+01:00'],
+      ['day 00', '2026-12-00T09:00:00Z'],
+      ['month 13', '2026-13-05T09:00:00Z'],
     ])('rejects post_at with %s before calling Slack', async (_label, postAt) => {
       const body = await rejectedPostAt(postAt);
 
@@ -127,6 +135,24 @@ describe('scheduled message tools', () => {
       expect(body.message).toMatch(/^Invalid post_at\./);
       expect(body.message).toContain('time zone');
       expect(body.message).not.toContain(postAt);
+    });
+
+    it('accepts Feb 29 in a leap year', async () => {
+      vi.setSystemTime(new Date('2028-02-01T10:00:00Z'));
+
+      await schedule({ post_at: '2028-02-29T09:00:00Z' });
+
+      expect(api.chat.scheduleMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ post_at: Date.parse('2028-02-29T09:00:00Z') / 1000 })
+      );
+    });
+
+    it('rejects Feb 29 in 2100, a non-leap century year', async () => {
+      vi.setSystemTime(new Date('2100-02-01T10:00:00Z'));
+
+      const body = await rejectedPostAt('2100-02-29T09:00:00Z');
+
+      expect(body.message).toMatch(/^Invalid post_at\./);
     });
 
     it('rejects a time in the past', async () => {
