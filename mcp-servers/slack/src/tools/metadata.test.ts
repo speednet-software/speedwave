@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { createChannelTools } from './channel-tools.js';
 import { createDmTools } from './dm-tools.js';
 import { createFileTools } from './file-tools.js';
+import { createScheduledTools } from './scheduled-tools.js';
 import { createUserTools } from './user-tools.js';
 import {
   ToolDefinition,
@@ -27,12 +28,16 @@ const allTools: ToolDefinition[] = [
   ...createChannelTools(stubClients),
   ...createDmTools(stubClients),
   ...createFileTools(stubClients),
+  ...createScheduledTools(stubClients),
   ...createUserTools(stubClients),
 ];
 
 /** Every tool that MUST declare speedwave.pl/user-scoped: true. */
 const userScopedToolNames = new Set([
   'sendChannel',
+  'scheduleMessage',
+  'listScheduledMessages',
+  'deleteScheduledMessage',
   'getChannelMessages',
   'getThreadMessages',
   'listChannelIds',
@@ -136,11 +141,18 @@ const READ_ONLY_TOOL_NAMES = [
   'getUsers',
   'findUsers',
   'getCurrentUser',
+  'listScheduledMessages',
 ];
 
 const WORKSPACE_WRITE_TOOL_NAMES = ['downloadFile'];
 
-const CHANGING_TOOL_NAMES = ['sendChannel', 'openDirectMessage', 'uploadFile'];
+const CHANGING_TOOL_NAMES = [
+  'sendChannel',
+  'openDirectMessage',
+  'uploadFile',
+  'scheduleMessage',
+  'deleteScheduledMessage',
+];
 
 describe('Slack read-only access annotations', () => {
   const tools = allTools.map((td) => td.tool);
