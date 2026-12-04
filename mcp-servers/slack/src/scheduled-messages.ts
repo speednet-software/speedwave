@@ -1,6 +1,6 @@
 import type { ChatScheduledMessagesListResponse } from '@slack/web-api';
 import { InvalidParamError } from './invalid-param.js';
-import { threadPlacementArgs } from './message-target.js';
+import { buildOutgoingMessage } from './outgoing-message.js';
 import { getChannels, resolveChannelId, slackCall, type SlackClients } from './client.js';
 
 const MAX_SCHEDULE_AHEAD_SECONDS = 120 * 24 * 60 * 60;
@@ -38,16 +38,12 @@ export async function scheduleMessage(
   }
 ): Promise<{ scheduled_message_id?: string; channel?: string; post_at: string }> {
   const postAtSeconds = parsePostAt(params.post_at);
-  const threadArgs = threadPlacementArgs(params);
-  const channelId = await resolveChannelId(clients, params.channel);
+  const outgoing = await buildOutgoingMessage(params, (channel) =>
+    resolveChannelId(clients, channel)
+  );
 
   const result = await slackCall(clients, (c) =>
-    c.chat.scheduleMessage({
-      channel: channelId,
-      text: params.message,
-      post_at: postAtSeconds,
-      ...threadArgs,
-    })
+    c.chat.scheduleMessage({ ...outgoing, post_at: postAtSeconds })
   );
 
   return {

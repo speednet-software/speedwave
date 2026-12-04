@@ -8,7 +8,7 @@ import { mkdir, writeFile } from 'fs/promises';
 import { Readable } from 'stream';
 import type { UserDirectoryCache } from './user-directory.js';
 import { InvalidParamError } from './invalid-param.js';
-import { assertThreadTsShape, threadPlacementArgs } from './message-target.js';
+import { assertThreadTsShape, buildOutgoingMessage } from './outgoing-message.js';
 import path from 'path';
 import {
   WebClient,
@@ -408,15 +408,12 @@ export async function sendChannel(
   clients: SlackClients,
   params: { channel: string; message: string; thread_ts?: string; reply_broadcast?: boolean }
 ): Promise<{ ok: boolean; ts?: string; channel?: string }> {
-  const threadArgs = threadPlacementArgs(params);
-  const channelId = await resolveChannelId(clients, params.channel);
+  const outgoing = await buildOutgoingMessage(params, (channel) =>
+    resolveChannelId(clients, channel)
+  );
 
   const result = (await slackCall(clients, (c) =>
-    c.chat.postMessage({
-      channel: channelId,
-      text: params.message,
-      ...threadArgs,
-    })
+    c.chat.postMessage(outgoing)
   )) as ChatPostMessageResponse;
 
   return {
