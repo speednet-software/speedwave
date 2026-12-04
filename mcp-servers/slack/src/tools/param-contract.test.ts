@@ -9,10 +9,13 @@ import { MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, type SlackClients } from '../client
 
 const VALID_TS = '1717000000.000100';
 const EM_DASH = String.fromCharCode(0x2014);
+const ONE_HOUR_AHEAD = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
 const VALID_REQUIRED: Record<string, unknown> = {
   channel: 'C12345678',
   message: 'hi',
+  post_at: ONE_HOUR_AHEAD,
+  scheduled_message_id: 'Q0123ABC',
   thread_ts: VALID_TS,
   filePaths: ['report.txt'],
   users: ['U0123ABCD456'],
@@ -37,6 +40,9 @@ function slackApi() {
   return {
     chat: {
       postMessage: vi.fn().mockResolvedValue({ ok: true, ts: VALID_TS, channel: 'C12345678' }),
+      scheduleMessage: vi.fn().mockResolvedValue({ ok: true }),
+      deleteScheduledMessage: vi.fn().mockResolvedValue({ ok: true }),
+      scheduledMessages: { list: vi.fn().mockResolvedValue({ ok: true }) },
     },
     conversations: {
       list: vi.fn().mockResolvedValue({ ok: true, channels: [] }),
@@ -60,7 +66,9 @@ function slackApi() {
 
 function apiCallCount(api: ReturnType<typeof slackApi>): number {
   const spies = [
-    ...Object.values(api.chat),
+    ...Object.values(api.chat).flatMap((entry) =>
+      typeof entry === 'function' ? [entry] : Object.values(entry)
+    ),
     ...Object.values(api.conversations),
     ...Object.values(api.files),
     ...Object.values(api.users),
@@ -149,6 +157,10 @@ describe('Slack tool parameter contract', () => {
 
     it.each([
       ['sendChannel', { channel: 'C12345678', message: 'hi', thread_ts: badTs }],
+      [
+        'scheduleMessage',
+        { channel: 'C12345678', message: 'hi', post_at: ONE_HOUR_AHEAD, thread_ts: badTs },
+      ],
       ['getThreadMessages', { channel: 'C12345678', thread_ts: badTs }],
       ['uploadFile', { channel: 'C12345678', filePaths: ['report.txt'], thread_ts: badTs }],
     ])('%s rejects a malformed thread_ts with a teaching error', async (name, params) => {
@@ -393,6 +405,10 @@ describe('Slack tool parameter contract', () => {
   describe('channel', () => {
     it.each([
       ['sendChannel', { channel: 'nonexistent-secret', message: 'hi' }],
+      [
+        'scheduleMessage',
+        { channel: 'nonexistent-secret', message: 'hi', post_at: ONE_HOUR_AHEAD },
+      ],
       ['getChannelMessages', { channel: 'nonexistent-secret' }],
       ['getThreadMessages', { channel: 'nonexistent-secret', thread_ts: VALID_TS }],
       ['uploadFile', { channel: 'nonexistent-secret', filePaths: ['report.txt'] }],
