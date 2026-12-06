@@ -9,12 +9,8 @@ import {
   type ToolResult,
   type ToolsCallResult,
 } from '@speedwave/mcp-shared';
-import {
-  InvalidParamError,
-  UploadTransferError,
-  formatSlackError,
-  type SlackClients,
-} from '../client.js';
+import { UploadTransferError, formatSlackError, type SlackClients } from '../client.js';
+import { InvalidParamError } from '../invalid-param.js';
 
 export type { ToolResult };
 

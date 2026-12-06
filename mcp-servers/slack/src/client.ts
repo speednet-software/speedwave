@@ -7,6 +7,8 @@ import { createReadStream } from 'fs';
 import { mkdir, writeFile } from 'fs/promises';
 import { Readable } from 'stream';
 import type { UserDirectoryCache } from './user-directory.js';
+import { InvalidParamError } from './invalid-param.js';
+import { assertThreadTsShape, buildOutgoingMessage } from './outgoing-message.js';
 import path from 'path';
 import {
   WebClient,
@@ -31,10 +33,8 @@ import {
   resolveWorkspaceFile,
   sanitizeFilename,
   workspaceRoot,
-  buildTeachingMessage,
   WorkspaceFileError,
   type AuthedTokenState,
-  type TeachingErrorParams,
   type WorkspaceFile,
   type WorkspaceFileErrorKind,
 } from '@speedwave/mcp-shared';
@@ -278,6 +278,12 @@ const SLACK_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
     'The signed-in user is not a member of this channel; use listChannelIds to see channels you can post to.',
   cant_dm_bot:
     'Slack apps/bots cannot receive DMs. Use findUsers to confirm the recipient is a real person.',
+  time_in_past: 'The scheduled time is in the past. Pass a time in the future.',
+  time_too_far: 'Slack schedules at most 120 days ahead. Pass an earlier time.',
+  restricted_too_many:
+    'Slack allows at most 30 scheduled messages per 5 minutes to one channel. Wait and try again.',
+  invalid_scheduled_message_id:
+    'Slack does not know this scheduled message: it was already sent, or it is less than 60 seconds from sending. Check listScheduledMessages.',
   no_text: MALFORMED_FIELD_MESSAGE,
   invalid_arguments: MALFORMED_FIELD_MESSAGE,
 });
@@ -307,20 +313,6 @@ export function formatSlackError(error: unknown): string {
   }
 
   return e.message || 'Slack API error';
-}
-
-/** Thrown when a tool parameter is rejected; the tool layer turns it into a teaching error. */
-export class InvalidParamError extends Error {
-  readonly teaching: TeachingErrorParams;
-
-  /**
-   * Build the error from the teaching-error fields of the rejected parameter.
-   * @param teaching - What was wrong, where a correct value comes from, and what to do next.
-   */
-  constructor(teaching: TeachingErrorParams) {
-    super(buildTeachingMessage(teaching));
-    this.teaching = teaching;
-  }
 }
 
 const CHANNEL_LIST_PAGE_LIMIT = 1000;
@@ -365,7 +357,7 @@ function nextCursorOf(result: ConversationsListResponse): string | undefined {
  * @param clients - The Slack client container.
  * @param channel - Channel name (with or without `#`) or channel ID.
  */
-async function resolveChannelId(clients: SlackClients, channel: string): Promise<string> {
+export async function resolveChannelId(clients: SlackClients, channel: string): Promise<string> {
   if (/^[CDG][A-Z0-9]+$/.test(channel)) {
     return channel;
   }
@@ -416,38 +408,12 @@ export async function sendChannel(
   clients: SlackClients,
   params: { channel: string; message: string; thread_ts?: string; reply_broadcast?: boolean }
 ): Promise<{ ok: boolean; ts?: string; channel?: string }> {
-  assertThreadTsShape(params.thread_ts);
-  const broadcast = params.reply_broadcast ?? false;
-  if (typeof broadcast !== 'boolean') {
-    throw new InvalidParamError({
-      paramName: 'reply_broadcast',
-      nextStep:
-        'Pass true or false; the string "false" would be read as true and surface the reply to the whole channel.',
-    });
-  }
-  if (broadcast && !params.thread_ts) {
-    throw new InvalidParamError({
-      paramName: 'reply_broadcast',
-      nextStep:
-        'reply_broadcast surfaces a thread reply in the channel, so it needs thread_ts: pass the thread ' +
-        'parent ts copied from getChannelMessages or getThreadMessages, or drop reply_broadcast to post at channel level.',
-    });
-  }
-
-  const channelId = await resolveChannelId(clients, params.channel);
-
-  const threadArgs = params.thread_ts
-    ? broadcast
-      ? { thread_ts: params.thread_ts, reply_broadcast: true }
-      : { thread_ts: params.thread_ts }
-    : {};
+  const outgoing = await buildOutgoingMessage(params, (channel) =>
+    resolveChannelId(clients, channel)
+  );
 
   const result = (await slackCall(clients, (c) =>
-    c.chat.postMessage({
-      channel: channelId,
-      text: params.message,
-      ...threadArgs,
-    })
+    c.chat.postMessage(outgoing)
   )) as ChatPostMessageResponse;
 
   return {
@@ -743,34 +709,6 @@ function toHistoryPage(
     has_more: result.has_more ?? Boolean(nextCursor),
     limit_used: limitUsed,
   };
-}
-
-/** Shape of a genuine Slack message timestamp — seconds dot 6-digit microseconds. */
-const SLACK_TS_RE = /^\d+\.\d{6}$/;
-
-/**
- * True when `value` looks like a real Slack `ts` (e.g. "1717000000.000100"); guards against a reformatted/rounded copy.
- * @param value - The candidate timestamp string.
- */
-function looksLikeSlackTs(value: string): boolean {
-  return SLACK_TS_RE.test(value);
-}
-
-/**
- * Throw a teaching error when `value` is set but is not a genuine Slack `ts`.
- * @param value - The candidate thread timestamp, or undefined.
- */
-function assertThreadTsShape(value: string | undefined): void {
-  if (value && !looksLikeSlackTs(value)) {
-    throw new InvalidParamError({
-      paramName: 'thread_ts',
-      correctValueTool: 'getChannelMessages',
-      nextStep:
-        'Slack silently accepts a malformed thread_ts and posts to the channel instead of the thread. ' +
-        'Copy the ts exactly as returned by getChannelMessages or getThreadMessages ' +
-        '(e.g. "1717000000.000100"); never reformat or round it.',
-    });
-  }
 }
 
 /**
