@@ -527,6 +527,9 @@ pub struct IntegrationsConfig {
     /// Plugin toggles keyed by slug / service_id.
     #[serde(default)]
     pub plugins: Option<HashMap<String, IntegrationConfig>>,
+    /// User choice for the Slack message footer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack_message_footer: Option<bool>,
 }
 
 impl IntegrationsConfig {
@@ -1068,6 +1071,14 @@ pub struct ManagedPiiPolicyConfig {
     /// Policy ids forced on regardless of the user's own selection.
     #[serde(default)]
     pub forced_policies: Vec<String>,
+}
+
+/// MDM-layer Slack policy.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedSlackConfig {
+    /// Forces the message footer on or off.
+    pub message_footer: Option<bool>,
 }
 
 /// MDM-forced access policy.
@@ -5793,6 +5804,7 @@ mod tests {
                 notes: None,
             }),
             plugins: None,
+            slack_message_footer: None,
         };
         let json = serde_json::to_string(&config).unwrap();
         let parsed: IntegrationsConfig = serde_json::from_str(&json).unwrap();
@@ -5845,6 +5857,7 @@ mod tests {
                     context7: None,
                     os: None,
                     plugins: None,
+                    slack_message_footer: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -5919,6 +5932,7 @@ mod tests {
                         notes: None,
                     }),
                     plugins: None,
+                    slack_message_footer: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -5961,6 +5975,7 @@ mod tests {
                     context7: None,
                     os: None,
                     plugins: None,
+                    slack_message_footer: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -6914,6 +6929,7 @@ mod tests {
                             ..Default::default()
                         },
                     )])),
+                    slack_message_footer: None,
                 }),
                 plugin_settings: None,
                 policy: None,

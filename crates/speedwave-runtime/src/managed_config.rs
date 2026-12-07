@@ -1,4 +1,6 @@
-use crate::config::{ManagedAccessConfig, ManagedPiiPolicyConfig, ManagedTelemetryConfig};
+use crate::config::{
+    ManagedAccessConfig, ManagedPiiPolicyConfig, ManagedSlackConfig, ManagedTelemetryConfig,
+};
 use std::path::{Path, PathBuf};
 
 /// Root policy object read from the system-level managed-config file. Rejects
@@ -12,6 +14,8 @@ pub struct ManagedConfig {
     pub pii_policy: Option<ManagedPiiPolicyConfig>,
     /// MDM-forced access policy.
     pub access: Option<ManagedAccessConfig>,
+    /// MDM-forced Slack settings.
+    pub slack: Option<ManagedSlackConfig>,
 }
 
 fn managed_config_path() -> anyhow::Result<Option<PathBuf>> {
@@ -172,6 +176,51 @@ mod tests {
         std::fs::write(&p, r#"{"access":{"read_only":true}}"#).unwrap();
         let c = load_managed_config_from(&p).unwrap().unwrap();
         assert_eq!(c.access, Some(ManagedAccessConfig { read_only: true }));
+    }
+
+    fn slack_policy(body: &str) -> anyhow::Result<Option<ManagedConfig>> {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("managed-config.json");
+        std::fs::write(&p, body).unwrap();
+        load_managed_config_from(&p)
+    }
+
+    #[test]
+    fn slack_message_footer_true_is_parsed() {
+        let c = slack_policy(r#"{"slack":{"message_footer":true}}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.slack.unwrap().message_footer, Some(true));
+    }
+
+    #[test]
+    fn slack_message_footer_false_is_parsed_as_a_forced_off() {
+        let c = slack_policy(r#"{"slack":{"message_footer":false}}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.slack.unwrap().message_footer, Some(false));
+    }
+
+    #[test]
+    fn slack_key_is_absent_by_default() {
+        let c = slack_policy(r#"{"telemetry":{"enabled":false}}"#)
+            .unwrap()
+            .unwrap();
+        assert!(c.slack.is_none());
+    }
+
+    #[test]
+    fn empty_slack_object_forces_nothing() {
+        let c = slack_policy(r#"{"slack":{}}"#).unwrap().unwrap();
+        assert_eq!(c.slack.unwrap().message_footer, None);
+    }
+
+    #[test]
+    fn unknown_slack_key_is_hard_error() {
+        assert!(
+            slack_policy(r#"{"slack":{"message_fotter":true}}"#).is_err(),
+            "an unknown slack key must fail-closed, not leave the footer user-editable"
+        );
     }
 
     #[test]

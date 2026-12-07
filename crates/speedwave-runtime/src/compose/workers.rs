@@ -94,6 +94,7 @@ fn worker_credentials(
 const VOLATILE_CREDENTIAL_FILES: &[&str] = &[
     "access_token",
     crate::consts::SLACK_FEATURES_FILE,
+    crate::consts::SLACK_MESSAGE_FOOTER_FILE,
     crate::consts::OAUTH_REFRESH_STATUS_FILE,
     crate::consts::OAUTH_SERVICE_NAME_FILE,
 ];
@@ -809,6 +810,28 @@ mod credentials_digest_tests {
             env_of(&before, "mcp-slack"),
             env_of(&after, "mcp-slack"),
             "enabling a Slack feature must not recreate the worker"
+        );
+    }
+
+    #[test]
+    fn slack_message_footer_file_does_not_change_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        put_file(tmp.path(), "slack", "team_id", "T1");
+        let before = digests(YAML, tmp.path());
+        assert!(env_of(&before, "mcp-slack").is_some());
+
+        put_file(
+            tmp.path(),
+            "slack",
+            crate::consts::SLACK_MESSAGE_FOOTER_FILE,
+            r#"{"enabled":false}"#,
+        );
+
+        let after = digests(YAML, tmp.path());
+        assert_eq!(
+            env_of(&before, "mcp-slack"),
+            env_of(&after, "mcp-slack"),
+            "toggling the Slack footer must not recreate the worker"
         );
     }
 
