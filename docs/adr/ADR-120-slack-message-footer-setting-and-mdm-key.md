@@ -15,11 +15,11 @@
 1. **The user's choice is stored per project in `config.json`.** `IntegrationsConfig::slack_message_footer: Option<bool>`, absent means on. A separate field of the integrations entry keeps `IntegrationConfig`, which every service shares, unchanged.
 2. **One rule computes the effective value.** `crates/speedwave-runtime/src/message_footer.rs`: the MDM value when set, else the user's choice, else on. `locked` is true when MDM sets the key.
 3. **MDM key `slack.message_footer` (`ManagedSlackConfig`, `deny_unknown_fields`).** It forces the value in both directions and overrides the user's choice in all projects. Presence is the lock; there is no `locked` flag.
-4. **Desktop writes the effective value to `message_footer.json`** (`consts::SLACK_MESSAGE_FOOTER_FILE`, `{"enabled": bool}`, written with `oauth_flow::save_credential_file`) in the Slack token directory at every Slack sign-in and every toggle. The toggle also restages the container secrets so a running worker sees the file. The file holds no secret, is listed in `credential_files` so a disconnect removes it, and is listed in `VOLATILE_CREDENTIAL_FILES` so a toggle does not recreate the worker.
+4. **Desktop writes the effective value to `message_footer.json`** (`consts::SLACK_MESSAGE_FOOTER_FILE`, `{"enabled": bool}`, written with `oauth_flow::save_credential_file`) in the Slack token directory at every Slack sign-in, every toggle and every Desktop start (for each project that has a Slack token directory; a project that fails is logged and skipped). The toggle also restages the container secrets so a running worker sees the file. The file holds no secret, is listed in `credential_files` so a disconnect removes it, and is listed in `VOLATILE_CREDENTIAL_FILES` so a toggle does not recreate the worker.
 5. **Tauri commands `get_slack_message_footer` and `set_slack_message_footer`.** The set command refuses a change while MDM locks the value.
 
 ## Consequences
 
-- A changed MDM value reaches the worker at the next Slack sign-in or toggle. Desktop does not rewrite the file at start.
+- A changed MDM value reaches the file at the next Desktop start, Slack sign-in or toggle. A container that is already running reads it after its secrets are restaged, which every container start does; Desktop start does not restage a running project.
 - A Speedwave version that does not know the `slack` key rejects the whole `managed-config.json` (`deny_unknown_fields` on `ManagedConfig`) and does not start. An admin adds `slack` only after Speedwave is updated on all machines.
 - If `message_footer.json` is removed or damaged, the footer is on, which is the direction that marks the message as agent-made.

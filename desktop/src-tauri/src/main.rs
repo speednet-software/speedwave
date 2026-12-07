@@ -718,6 +718,10 @@ fn main() {
                 show_audit_failure_dialog_and_exit(app.handle(), "Organization policy error", body);
             }
 
+            slack_message_footer::write_effective_files_at_start(
+                speedwave_runtime::api::consts::data_dir(),
+            );
+
             if setup_started {
                 init_and_start_ide_bridge(&ide_bridge, app.handle());
 

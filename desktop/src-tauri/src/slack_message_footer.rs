@@ -54,6 +54,41 @@ pub(crate) fn write_effective_file_for_sign_in(
     write_effective_file_in(data_dir, project, &user_config, managed.as_ref())
 }
 
+pub(crate) fn write_effective_files_at_start(data_dir: &Path) {
+    let loaded = config::load_user_config_from(&data_dir.join("config.json"))
+        .map_err(|e| e.to_string())
+        .and_then(|user_config| {
+            let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
+            Ok((user_config, managed))
+        });
+    match loaded {
+        Ok((user_config, managed)) => {
+            write_effective_files_in(data_dir, &user_config, managed.as_ref())
+        }
+        Err(e) => log::warn!("Slack message footer files not refreshed at start: {e}"),
+    }
+}
+
+fn write_effective_files_in(
+    data_dir: &Path,
+    user_config: &SpeedwaveUserConfig,
+    managed: Option<&ManagedConfig>,
+) {
+    for project in &user_config.projects {
+        let slack_dir =
+            speedwave_runtime::api::plugin::token_dir_in(data_dir, &project.name, "slack");
+        if !slack_dir.is_dir() {
+            continue;
+        }
+        if let Err(e) = write_effective_file_in(data_dir, &project.name, user_config, managed) {
+            log::warn!(
+                "Slack message footer file not refreshed project={}: {e}",
+                project.name
+            );
+        }
+    }
+}
+
 fn write_effective_file_in(
     data_dir: &Path,
     project: &str,
@@ -158,6 +193,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
+    }
+
+    fn two_projects(first: Option<bool>, second: Option<bool>) -> SpeedwaveUserConfig {
+        let mut config = user_config(first);
+        let mut other = config.projects[0].clone();
+        other.name = "other".to_string();
+        other.integrations = second.map(|value| IntegrationsConfig {
+            slack_message_footer: Some(value),
+            ..Default::default()
+        });
+        config.projects.push(other);
+        config
+    }
+
+    fn slack_dir(data_dir: &Path, project: &str) -> std::path::PathBuf {
+        speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack")
+    }
+
+    fn written_body_of(data_dir: &Path, project: &str) -> String {
+        std::fs::read_to_string(
+            slack_dir(data_dir, project).join(consts::SLACK_MESSAGE_FOOTER_FILE),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn start_rewrites_a_footer_the_user_switched_off_when_the_org_forces_it_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_effective_file_in(tmp.path(), "proj", &user_config(Some(false)), None).unwrap();
+        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
+        write_effective_files_in(tmp.path(), &user_config(Some(false)), Some(&mdm(true)));
+        assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
+    }
+
+    #[test]
+    fn start_rewrites_a_footer_the_user_switched_on_when_the_org_forces_it_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_effective_file_in(tmp.path(), "proj", &user_config(Some(true)), None).unwrap();
+        write_effective_files_in(tmp.path(), &user_config(Some(true)), Some(&mdm(false)));
+        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
+    }
+
+    #[test]
+    fn start_skips_a_project_without_a_slack_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_effective_file_in(tmp.path(), "proj", &user_config(None), None).unwrap();
+        write_effective_files_in(tmp.path(), &two_projects(Some(false), Some(false)), None);
+        assert_eq!(written_body_of(tmp.path(), "proj"), r#"{"enabled":false}"#);
+        assert!(!slack_dir(tmp.path(), "other").exists());
+    }
+
+    #[test]
+    fn a_project_that_fails_does_not_stop_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(
+            slack_dir(tmp.path(), "proj").join(consts::SLACK_MESSAGE_FOOTER_FILE),
+        )
+        .unwrap();
+        std::fs::create_dir_all(slack_dir(tmp.path(), "other")).unwrap();
+        write_effective_files_in(tmp.path(), &two_projects(Some(true), Some(false)), None);
+        assert_eq!(written_body_of(tmp.path(), "other"), r#"{"enabled":false}"#);
     }
 
     #[test]
