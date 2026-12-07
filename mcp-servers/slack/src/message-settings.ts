@@ -10,7 +10,7 @@ const BODY_VARIANT_FILE = 'body_variant';
 
 const BODY_VARIANTS: readonly string[] = ['rich_text', 'section', 'markdown'];
 
-/** True unless the footer setting file holds `{"enabled": false}`; a missing, unreadable or malformed file leaves the footer on. */
+/** Whether the footer is on. */
 export async function isMessageFooterEnabled(): Promise<boolean> {
   const raw = await readSetting(SLACK_MESSAGE_FOOTER_FILE);
   try {
@@ -20,7 +20,7 @@ export async function isMessageFooterEnabled(): Promise<boolean> {
   }
 }
 
-/** The body block variant named in the `body_variant` file; `rich_text` when the file is missing, unreadable or names no variant. */
+/** The body block variant. */
 export async function readBodyVariant(): Promise<BodyVariant> {
   const raw = (await readSetting(BODY_VARIANT_FILE)).trim();
   return BODY_VARIANTS.includes(raw) ? (raw as BodyVariant) : 'rich_text';

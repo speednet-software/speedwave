@@ -34,6 +34,10 @@ function blockText(block: RawBlockNode): string {
   }
 }
 
+function elementTexts(node: RawBlockNode): string[] {
+  return (node.elements ?? []).map(elementText);
+}
+
 function elementText(node: RawBlockNode): string {
   switch (node.type) {
     case 'text':
@@ -55,10 +59,6 @@ function elementText(node: RawBlockNode): string {
     default:
       return elementTexts(node).join('');
   }
-}
-
-function elementTexts(node: RawBlockNode): string[] {
-  return (node.elements ?? []).map(elementText);
 }
 
 function plain(text: RawBlockNode['text']): string {

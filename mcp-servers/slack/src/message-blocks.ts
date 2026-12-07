@@ -60,7 +60,7 @@ export interface FooterBlock {
 }
 
 /**
- * Convert Slack mrkdwn into the body blocks of one variant; no blocks for a blank message.
+ * Convert Slack mrkdwn into body blocks.
  * @param message - The message in Slack mrkdwn.
  * @param variant - Which block type carries the body.
  */

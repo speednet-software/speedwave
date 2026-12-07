@@ -32,7 +32,7 @@ export async function buildOutgoingMessage(
 }
 
 /**
- * Build the comment arguments of a file share: `initial_comment` as before, or blocks with the footer when it is on.
+ * Build the comment arguments of a file share.
  * @param initialComment - Comment text, if any.
  */
 export async function buildUploadComment(initialComment?: string) {
