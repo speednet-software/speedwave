@@ -1,0 +1,216 @@
+use crate::integrations_cmd::restage_container_secrets_now;
+use crate::oauth_flow;
+use crate::types::check_project;
+use serde::Serialize;
+use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::managed_config::{self, ManagedConfig};
+use speedwave_runtime::api::message_footer::{message_footer_state, set_message_footer};
+use std::path::Path;
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct SlackMessageFooterView {
+    enabled: bool,
+    locked_by_org: bool,
+}
+
+#[tauri::command]
+pub fn get_slack_message_footer(project: String) -> Result<SlackMessageFooterView, String> {
+    check_project(&project)?;
+    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
+    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
+    view_of(&user_config, &project, managed.as_ref())
+}
+
+#[tauri::command]
+pub fn set_slack_message_footer(
+    project: String,
+    enabled: bool,
+) -> Result<SlackMessageFooterView, String> {
+    check_project(&project)?;
+    log::info!("setting Slack message footer project={project} enabled={enabled}");
+    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
+    let view = config::with_config_lock(|| {
+        let mut user_config = config::load_user_config()?;
+        set_message_footer(&mut user_config, &project, enabled, managed.as_ref())
+            .map_err(anyhow::Error::msg)?;
+        config::save_user_config(&user_config)?;
+        write_effective_file_in(consts::data_dir(), &project, &user_config, managed.as_ref())
+            .map_err(anyhow::Error::msg)?;
+        view_of(&user_config, &project, managed.as_ref()).map_err(anyhow::Error::msg)
+    })
+    .map_err(|e| e.to_string())?;
+    restage_container_secrets_now(&project)?;
+    Ok(view)
+}
+
+pub(crate) fn write_effective_file_for_sign_in(
+    data_dir: &Path,
+    project: &str,
+) -> Result<(), String> {
+    let user_config =
+        config::load_user_config_from(&data_dir.join("config.json")).map_err(|e| e.to_string())?;
+    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
+    write_effective_file_in(data_dir, project, &user_config, managed.as_ref())
+}
+
+fn write_effective_file_in(
+    data_dir: &Path,
+    project: &str,
+    user_config: &SpeedwaveUserConfig,
+    managed: Option<&ManagedConfig>,
+) -> Result<(), String> {
+    let state = message_footer_state(user_config, project, managed);
+    let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack");
+    let body = serde_json::json!({ "enabled": state.enabled }).to_string();
+    oauth_flow::save_credential_file(&svc_dir, consts::SLACK_MESSAGE_FOOTER_FILE, &body)
+}
+
+fn view_of(
+    user_config: &SpeedwaveUserConfig,
+    project: &str,
+    managed: Option<&ManagedConfig>,
+) -> Result<SlackMessageFooterView, String> {
+    user_config
+        .require_project(project)
+        .map_err(|e| e.to_string())?;
+    let state = message_footer_state(user_config, project, managed);
+    Ok(SlackMessageFooterView {
+        enabled: state.enabled,
+        locked_by_org: state.locked,
+    })
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test fixture setup and assertions unwrap"
+)]
+mod tests {
+    use super::*;
+    use speedwave_runtime::api::config::{
+        IntegrationsConfig, ManagedSlackConfig, ProjectUserEntry,
+    };
+
+    fn user_config(own: Option<bool>) -> SpeedwaveUserConfig {
+        SpeedwaveUserConfig {
+            projects: vec![ProjectUserEntry {
+                name: "proj".to_string(),
+                dir: "/tmp/proj".to_string(),
+                claude: None,
+                integrations: own.map(|value| IntegrationsConfig {
+                    slack_message_footer: Some(value),
+                    ..Default::default()
+                }),
+                plugin_settings: None,
+                policy: None,
+                effort_pin: None,
+                read_only: false,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn mdm(message_footer: bool) -> ManagedConfig {
+        ManagedConfig {
+            slack: Some(ManagedSlackConfig {
+                message_footer: Some(message_footer),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn written_body(data_dir: &Path) -> String {
+        let dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, "proj", "slack");
+        std::fs::read_to_string(dir.join(consts::SLACK_MESSAGE_FOOTER_FILE)).unwrap()
+    }
+
+    #[test]
+    fn the_file_says_enabled_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_effective_file_in(tmp.path(), "proj", &user_config(None), None).unwrap();
+        assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
+    }
+
+    #[test]
+    fn the_file_carries_the_user_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_effective_file_in(tmp.path(), "proj", &user_config(Some(false)), None).unwrap();
+        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
+    }
+
+    #[test]
+    fn the_file_carries_the_mdm_value_over_the_user_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_effective_file_in(
+            tmp.path(),
+            "proj",
+            &user_config(Some(true)),
+            Some(&mdm(false)),
+        )
+        .unwrap();
+        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
+        write_effective_file_in(
+            tmp.path(),
+            "proj",
+            &user_config(Some(false)),
+            Some(&mdm(true)),
+        )
+        .unwrap();
+        assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
+    }
+
+    #[test]
+    fn sign_in_writes_the_value_stored_in_the_data_dir_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        config::save_user_config_to(&user_config(Some(false)), &tmp.path().join("config.json"))
+            .unwrap();
+        write_effective_file_for_sign_in(tmp.path(), "proj").unwrap();
+        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
+    }
+
+    #[test]
+    fn view_reports_the_effective_value_and_the_lock() {
+        let own = view_of(&user_config(Some(false)), "proj", None).unwrap();
+        assert_eq!(
+            own,
+            SlackMessageFooterView {
+                enabled: false,
+                locked_by_org: false
+            }
+        );
+        let forced = view_of(&user_config(Some(false)), "proj", Some(&mdm(true))).unwrap();
+        assert_eq!(
+            forced,
+            SlackMessageFooterView {
+                enabled: true,
+                locked_by_org: true
+            }
+        );
+    }
+
+    #[test]
+    fn view_fails_for_an_unknown_project() {
+        assert!(view_of(&user_config(None), "other", None).is_err());
+    }
+
+    #[test]
+    fn commands_reject_an_invalid_project_name() {
+        assert!(get_slack_message_footer("../x".to_string()).is_err());
+        assert!(set_slack_message_footer("../x".to_string(), false).is_err());
+    }
+
+    #[test]
+    fn view_matches_ts_mirror() {
+        use crate::ts_mirror::{rust_fields, ts_interface_fields};
+        let ts = include_str!("../../src/src/app/models/integration.ts");
+        let sample = SlackMessageFooterView {
+            enabled: true,
+            locked_by_org: false,
+        };
+        assert_eq!(
+            rust_fields(&sample),
+            ts_interface_fields(ts, "SlackMessageFooterView")
+        );
+    }
+}

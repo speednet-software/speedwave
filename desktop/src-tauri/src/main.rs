@@ -63,6 +63,7 @@ mod session_model;
 mod session_refresh;
 mod setup_wizard;
 mod slack_features;
+mod slack_message_footer;
 mod slack_oauth_cmd;
 mod slash_cmd;
 mod system_settings_cmd;
@@ -1090,6 +1091,8 @@ fn main() {
             slack_oauth_cmd::start_slack_oauth,
             slack_oauth_cmd::cancel_slack_oauth,
             slack_features::get_slack_features,
+            slack_message_footer::get_slack_message_footer,
+            slack_message_footer::set_slack_message_footer,
             redmine_api_cmd::validate_redmine_credentials,
             redmine_api_cmd::fetch_redmine_enumerations,
             plugin_cmd::get_plugins,

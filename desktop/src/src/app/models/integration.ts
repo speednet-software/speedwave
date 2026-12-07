@@ -50,6 +50,12 @@ export interface SlackFeatureStatus {
   enabled: boolean;
 }
 
+/** Footer under agent messages in Slack (`get_slack_message_footer`). */
+export interface SlackMessageFooterView {
+  enabled: boolean;
+  locked_by_org: boolean;
+}
+
 /** Result of starting a loopback (authorization_code) flow — Slack, plugins. */
 export interface LoopbackFlowStart {
   request_id: string;

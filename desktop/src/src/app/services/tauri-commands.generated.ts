@@ -156,6 +156,8 @@ export type CommandName =
   | 'start_slack_oauth'
   | 'cancel_slack_oauth'
   | 'get_slack_features'
+  | 'get_slack_message_footer'
+  | 'set_slack_message_footer'
   | 'validate_redmine_credentials'
   | 'fetch_redmine_enumerations'
   | 'get_plugins'
@@ -1068,6 +1070,20 @@ export function getSlackFeatures<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('get_slack_features', ...rest);
+}
+
+export function getSlackMessageFooter<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('get_slack_message_footer', ...rest);
+}
+
+export function setSlackMessageFooter<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('set_slack_message_footer', ...rest);
 }
 
 export function validateRedmineCredentials<T = unknown>(
