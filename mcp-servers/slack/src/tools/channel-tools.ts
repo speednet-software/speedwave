@@ -141,7 +141,7 @@ const sendChannelTool: Tool = {
       channel: { type: 'string', description: 'Channel ID where message was sent' },
       error: { type: 'string' },
     },
-    required: ['success', 'ok'],
+    required: ['success'],
   },
   inputExamples: [
     {

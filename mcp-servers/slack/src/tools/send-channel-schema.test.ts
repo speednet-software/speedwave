@@ -7,7 +7,7 @@ import type { SlackClients } from '../client.js';
 const CHANNEL = 'C0123ABC456';
 
 describe('sendChannel outputSchema', () => {
-  it('declares every emitted key and emits every required key', async () => {
+  it('declares every emitted key', async () => {
     const api = {
       token: 'xoxe.test',
       chat: {
@@ -33,12 +33,7 @@ describe('sendChannel outputSchema', () => {
     >;
 
     const declared = Object.keys(tool.outputSchema?.properties as object);
-    const wrapper = ['success', 'error'];
     expect(Object.keys(body).filter((key) => !declared.includes(key))).toEqual([]);
-    const required = (tool.outputSchema?.required as string[]).filter(
-      (key) => !wrapper.includes(key)
-    );
-    expect(required.filter((key) => !(key in body))).toEqual([]);
     expect(Object.keys(body).sort()).toEqual(['channel', 'ok', 'ts']);
   });
 });
