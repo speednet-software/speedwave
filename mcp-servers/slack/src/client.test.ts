@@ -58,6 +58,11 @@ vi.mock('fs/promises', () => ({
   writeFile: writeFileMock,
 }));
 
+vi.mock('./message-settings.js', () => ({
+  isMessageFooterEnabled: async () => false,
+  readBodyVariant: async () => 'rich_text',
+}));
+
 /** Configured client container whose user mock keeps per-test method stubs. */
 function presentClients(): SlackClients {
   return {

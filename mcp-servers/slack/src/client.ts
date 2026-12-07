@@ -8,7 +8,11 @@ import { mkdir, writeFile } from 'fs/promises';
 import { Readable } from 'stream';
 import type { UserDirectoryCache } from './user-directory.js';
 import { InvalidParamError } from './invalid-param.js';
-import { assertThreadTsShape, buildOutgoingMessage } from './outgoing-message.js';
+import {
+  assertThreadTsShape,
+  buildOutgoingMessage,
+  buildUploadComment,
+} from './outgoing-message.js';
 import path from 'path';
 import {
   WebClient,
@@ -476,12 +480,13 @@ export async function uploadFile(
     staged.push({ id: target.file_id, name: file.name });
   }
 
+  const comment = await buildUploadComment(params.initial_comment);
   const result = await slackCall(clients, (c) =>
     c.files.completeUploadExternal({
       files: toCompletionFiles(staged),
       channel_id: channelId,
       ...(params.thread_ts ? { thread_ts: params.thread_ts } : {}),
-      ...(params.initial_comment ? { initial_comment: params.initial_comment } : {}),
+      ...comment,
     })
   );
 
