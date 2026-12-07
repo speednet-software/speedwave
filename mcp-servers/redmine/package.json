@@ -25,18 +25,18 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@speedwave/mcp-shared": "file:../shared",
-    "axios": "^1.21.1"
+    "axios": "^1.22.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.2",
-    "eslint": "^10.15.0",
-    "eslint-config-prettier": "^10.1.8",
-    "eslint-plugin-jsdoc": "^65.5.6",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-jsdoc": "^65.7.0",
     "eslint-plugin-prettier": "^5.5.7",
-    "globals": "^17.14.0",
-    "prettier": "^3.10.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.74.0",
     "vitest": "^5.0.0"
