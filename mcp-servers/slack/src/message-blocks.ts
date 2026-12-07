@@ -1,10 +1,6 @@
-/** Block type that carries the message body. */
-export type BodyVariant = 'rich_text' | 'section' | 'markdown';
-
 export const FOOTER_PLAIN_TEXT = 'Sent using Speedwave';
 
 const FOOTER_MRKDWN = '*Sent using* Speedwave';
-const SECTION_TEXT_LIMIT = 3000;
 const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&' };
 const QUOTE_RE = /^>\s?(.*)$/;
 const LIST_ITEM_RE = /^\s*(?:([-•]|\*(?=\s))|\d+\.)\s+(.*)$/;
@@ -48,10 +44,10 @@ type RichTextPart =
   | { type: 'rich_text_list'; style: 'bullet' | 'ordered'; elements: RichTextSection[] };
 
 /** One block of the message body. */
-export type BodyBlock =
-  | { type: 'rich_text'; elements: RichTextPart[] }
-  | { type: 'section'; text: { type: 'mrkdwn'; text: string } }
-  | { type: 'markdown'; text: string };
+export interface BodyBlock {
+  type: 'rich_text';
+  elements: RichTextPart[];
+}
 
 /** Context block of the footer. */
 export interface FooterBlock {
@@ -62,48 +58,17 @@ export interface FooterBlock {
 /**
  * Convert Slack mrkdwn into body blocks.
  * @param message - The message in Slack mrkdwn.
- * @param variant - Which block type carries the body.
  */
-export function bodyBlocks(message: string, variant: BodyVariant): BodyBlock[] {
+export function bodyBlocks(message: string): BodyBlock[] {
   if (message.trim() === '') {
     return [];
   }
-  if (variant === 'section') {
-    return sectionChunks(message).map((text) => ({
-      type: 'section',
-      text: { type: 'mrkdwn', text },
-    }));
-  }
-  const parts = parseParts(message);
-  if (variant === 'markdown') {
-    return [{ type: 'markdown', text: parts.map(renderMarkdownPart).join('\n\n') }];
-  }
-  return [{ type: 'rich_text', elements: parts }];
+  return [{ type: 'rich_text', elements: parseParts(message) }];
 }
 
 /** The grey context block shown under an agent message. */
 export function footerBlock(): FooterBlock {
   return { type: 'context', elements: [{ type: 'mrkdwn', text: FOOTER_MRKDWN }] };
-}
-
-function sectionChunks(message: string): string[] {
-  const chunks: string[] = [];
-  for (const line of message.split('\n').flatMap(cutLine)) {
-    const last = chunks.length - 1;
-    if (last >= 0 && chunks[last].length + 1 + line.length <= SECTION_TEXT_LIMIT) {
-      chunks[last] += `\n${line}`;
-    } else {
-      chunks.push(line);
-    }
-  }
-  return chunks;
-}
-
-function cutLine(line: string): string[] {
-  const pieces = Math.max(1, Math.ceil(line.length / SECTION_TEXT_LIMIT));
-  return Array.from({ length: pieces }, (_, n) =>
-    line.slice(n * SECTION_TEXT_LIMIT, (n + 1) * SECTION_TEXT_LIMIT)
-  );
 }
 
 function parseParts(message: string): RichTextPart[] {
@@ -229,56 +194,4 @@ function styled(element: Inline, style: Style): Inline {
 
 function decodeEntities(text: string): string {
   return text.replace(/&(lt|gt|amp);/g, (_, name: string) => ENTITIES[name]);
-}
-
-function renderMarkdownPart(part: RichTextPart): string {
-  switch (part.type) {
-    case 'rich_text_section':
-      return renderMarkdownInline(part.elements);
-    case 'rich_text_quote':
-      return renderMarkdownInline(part.elements)
-        .split('\n')
-        .map((line) => `> ${line}`)
-        .join('\n');
-    case 'rich_text_preformatted':
-      return `\`\`\`\n${renderMarkdownInline(part.elements)}\n\`\`\``;
-    case 'rich_text_list':
-      return part.elements
-        .map(
-          (item, n) =>
-            `${part.style === 'bullet' ? '-' : `${n + 1}.`} ${renderMarkdownInline(item.elements)}`
-        )
-        .join('\n');
-  }
-}
-
-function renderMarkdownInline(elements: Inline[]): string {
-  return elements.map(renderMarkdownElement).join('');
-}
-
-function renderMarkdownElement(element: Inline): string {
-  const style = element.style ?? {};
-  let out = markdownBase(element);
-  if (style.code) out = `\`${out}\``;
-  if (style.italic) out = `_${out}_`;
-  if (style.strike) out = `~~${out}~~`;
-  if (style.bold) out = `**${out}**`;
-  return out;
-}
-
-function markdownBase(element: Inline): string {
-  switch (element.type) {
-    case 'text':
-      return element.text;
-    case 'link':
-      return element.text === undefined ? element.url : `[${element.text}](${element.url})`;
-    case 'user':
-      return `<@${element.user_id}>`;
-    case 'channel':
-      return `<#${element.channel_id}>`;
-    case 'broadcast':
-      return `<!${element.range}>`;
-    case 'emoji':
-      return `:${element.name}:`;
-  }
 }

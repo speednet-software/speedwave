@@ -10,7 +10,7 @@ const text = (value: string, style?: Record<string, boolean>) => ({
 });
 
 describe('bodyBlocks rich_text', () => {
-  const convert = (message: string) => bodyBlocks(message, 'rich_text');
+  const convert = (message: string) => bodyBlocks(message);
 
   it('turns a plain line into one rich_text section', () => {
     expect(convert('Hej, zaraz kogoś wyznaczę.')).toEqual(
@@ -184,65 +184,6 @@ describe('bodyBlocks rich_text', () => {
     expect(convert('*bold* first')).toEqual(
       richText(section(text('bold', { bold: true }), text(' first')))
     );
-  });
-});
-
-describe('bodyBlocks section', () => {
-  const convert = (message: string) => bodyBlocks(message, 'section');
-  const mrkdwnSection = (value: string) => ({
-    type: 'section',
-    text: { type: 'mrkdwn', text: value },
-  });
-
-  it('passes the mrkdwn through in one section', () => {
-    expect(convert('*bold* <@U1>')).toEqual([mrkdwnSection('*bold* <@U1>')]);
-  });
-
-  it('splits a long message on line breaks into sections of at most 3000 characters', () => {
-    const line = 'x'.repeat(1000);
-    const blocks = convert([line, line, line, line].join('\n'));
-    expect(blocks).toEqual([
-      mrkdwnSection([line, line].join('\n')),
-      mrkdwnSection([line, line].join('\n')),
-    ]);
-  });
-
-  it('cuts a single line longer than 3000 characters', () => {
-    const blocks = convert('y'.repeat(6500));
-    expect(blocks).toEqual([
-      mrkdwnSection('y'.repeat(3000)),
-      mrkdwnSection('y'.repeat(3000)),
-      mrkdwnSection('y'.repeat(500)),
-    ]);
-  });
-
-  it('returns no section for an empty message', () => {
-    expect(convert('')).toEqual([]);
-  });
-});
-
-describe('bodyBlocks markdown', () => {
-  const convert = (message: string) => bodyBlocks(message, 'markdown');
-  const markdown = (value: string) => [{ type: 'markdown', text: value }];
-
-  it('converts Slack mrkdwn styles to markdown', () => {
-    expect(convert('*b* _i_ ~s~ `c` *_bi_*')).toEqual(markdown('**b** _i_ ~~s~~ `c` **_bi_**'));
-  });
-
-  it('converts links and keeps mentions, emoji and broadcasts', () => {
-    expect(
-      convert('<https://a.test|site> <https://b.test> <@U1> <#C1|x> <!here> :tada: a &lt; b')
-    ).toEqual(markdown('[site](https://a.test) https://b.test <@U1> <#C1> <!here> :tada: a < b'));
-  });
-
-  it('renders code blocks, quotes and lists as blocks separated by blank lines', () => {
-    expect(convert('intro\n```\ncode\n```\n> q1\n> q2\n- a\n- b\n1. c\n2. d')).toEqual(
-      markdown('intro\n\n```\ncode\n```\n\n> q1\n> q2\n\n- a\n- b\n\n1. c\n2. d')
-    );
-  });
-
-  it('returns no block for an empty message', () => {
-    expect(convert('')).toEqual([]);
   });
 });
 

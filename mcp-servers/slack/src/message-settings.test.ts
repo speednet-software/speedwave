@@ -2,11 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, writeFile, mkdir } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
-import {
-  SLACK_MESSAGE_FOOTER_FILE,
-  isMessageFooterEnabled,
-  readBodyVariant,
-} from './message-settings.js';
+import { SLACK_MESSAGE_FOOTER_FILE, isMessageFooterEnabled } from './message-settings.js';
 
 describe('message settings', () => {
   let dir: string;
@@ -52,27 +48,6 @@ describe('message settings', () => {
     it('is on when the file cannot be read', async () => {
       await mkdir(path.join(dir, SLACK_MESSAGE_FOOTER_FILE));
       expect(await isMessageFooterEnabled()).toBe(true);
-    });
-  });
-
-  describe('readBodyVariant', () => {
-    it('is rich_text when the file is absent', async () => {
-      expect(await readBodyVariant()).toBe('rich_text');
-    });
-
-    it.each(['rich_text', 'section', 'markdown'] as const)('reads %s', async (variant) => {
-      await writeFile(path.join(dir, 'body_variant'), `${variant}\n`);
-      expect(await readBodyVariant()).toBe(variant);
-    });
-
-    it('is rich_text for an unknown value', async () => {
-      await writeFile(path.join(dir, 'body_variant'), 'blocks');
-      expect(await readBodyVariant()).toBe('rich_text');
-    });
-
-    it('is rich_text when the file cannot be read', async () => {
-      await mkdir(path.join(dir, 'body_variant'));
-      expect(await readBodyVariant()).toBe('rich_text');
     });
   });
 });

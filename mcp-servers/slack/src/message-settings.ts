@@ -1,14 +1,9 @@
 import { readFile } from 'fs/promises';
 import path from 'path';
 import { tokensDir } from '@speedwave/mcp-shared';
-import type { BodyVariant } from './message-blocks.js';
 
 /** Filename of the footer setting JSON. SSOT mirror of Rust `consts::SLACK_MESSAGE_FOOTER_FILE` in `crates/speedwave-runtime/src/consts.rs`. */
 export const SLACK_MESSAGE_FOOTER_FILE = 'message_footer.json';
-
-const BODY_VARIANT_FILE = 'body_variant';
-
-const BODY_VARIANTS: readonly string[] = ['rich_text', 'section', 'markdown'];
 
 /** Whether the footer is on. */
 export async function isMessageFooterEnabled(): Promise<boolean> {
@@ -18,12 +13,6 @@ export async function isMessageFooterEnabled(): Promise<boolean> {
   } catch {
     return true;
   }
-}
-
-/** The body block variant. */
-export async function readBodyVariant(): Promise<BodyVariant> {
-  const raw = (await readSetting(BODY_VARIANT_FILE)).trim();
-  return BODY_VARIANTS.includes(raw) ? (raw as BodyVariant) : 'rich_text';
 }
 
 async function readSetting(file: string): Promise<string> {

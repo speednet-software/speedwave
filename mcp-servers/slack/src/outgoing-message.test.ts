@@ -40,7 +40,6 @@ describe('outgoing message footer', () => {
     postMessage.mockResolvedValue({ ok: true, ts: VALID_TS, channel: CHANNEL });
     scheduleApi.mockResolvedValue({ ok: true, scheduled_message_id: 'Q1', channel: CHANNEL });
     await setting('message_footer.json');
-    await setting('body_variant');
   });
 
   describe('sendChannel', () => {
@@ -101,40 +100,24 @@ describe('outgoing message footer', () => {
       });
     });
 
-    it('formats the body with the variant named in body_variant', async () => {
-      await setting('body_variant', 'section');
-      await sendChannel(clients, { channel: CHANNEL, message: '*bold*' });
-      await setting('body_variant', 'markdown');
-      await sendChannel(clients, { channel: CHANNEL, message: '*bold*' });
+    it('sends a long message in full', async () => {
+      const message = `${'a'.repeat(2000)}\n${'b'.repeat(2000)}`;
 
-      expect(postMessage).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({
-          blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '*bold*' } }, FOOTER],
-        })
-      );
-      expect(postMessage).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ blocks: [{ type: 'markdown', text: '**bold**' }, FOOTER] })
-      );
+      await sendChannel(clients, { channel: CHANNEL, message });
+
+      expect(postMessage).toHaveBeenCalledWith({
+        channel: CHANNEL,
+        text: `${message}\n\nSent using Speedwave`,
+        blocks: [body(message), FOOTER],
+      });
     });
 
-    it('sends a message over 3000 characters in full in every variant', async () => {
-      const message = `${'a'.repeat(2000)}\n${'b'.repeat(2000)}`;
-      const sent = async (variant: string) => {
-        await setting('body_variant', variant);
-        postMessage.mockClear();
-        await sendChannel(clients, { channel: CHANNEL, message });
-        return postMessage.mock.calls[0][0];
-      };
+    it('sends the exact fallback text next to the blocks', async () => {
+      await sendChannel(clients, { channel: CHANNEL, message: 'treść' });
 
-      expect((await sent('rich_text')).blocks).toEqual([body(message), FOOTER]);
-      expect((await sent('section')).blocks).toHaveLength(3);
-      expect((await sent('markdown')).blocks).toEqual([
-        { type: 'markdown', text: message },
-        FOOTER,
-      ]);
-      expect((await sent('markdown')).text).toBe(`${message}\n\nSent using Speedwave`);
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'treść\n\nSent using Speedwave' })
+      );
     });
 
     it('sends only the footer block for a blank message', async () => {

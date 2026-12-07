@@ -1,6 +1,6 @@
 import { InvalidParamError } from './invalid-param.js';
 import { FOOTER_PLAIN_TEXT, bodyBlocks, footerBlock } from './message-blocks.js';
-import { isMessageFooterEnabled, readBodyVariant } from './message-settings.js';
+import { isMessageFooterEnabled } from './message-settings.js';
 
 const SLACK_TS_RE = /^\d+\.\d{6}$/;
 
@@ -22,7 +22,7 @@ export async function buildOutgoingMessage(
   if (!(await isMessageFooterEnabled())) {
     return { channel, text: params.message, ...threadArgs };
   }
-  const blocks = [...bodyBlocks(params.message, await readBodyVariant()), footerBlock()];
+  const blocks = [...bodyBlocks(params.message), footerBlock()];
   return {
     channel,
     text: `${params.message}\n\n${FOOTER_PLAIN_TEXT}`,
@@ -40,7 +40,7 @@ export async function buildUploadComment(initialComment?: string) {
     return initialComment ? { initial_comment: initialComment } : {};
   }
   return {
-    blocks: [...bodyBlocks(initialComment ?? '', await readBodyVariant()), footerBlock()],
+    blocks: [...bodyBlocks(initialComment ?? ''), footerBlock()],
   };
 }
 
