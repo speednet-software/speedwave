@@ -1,4 +1,4 @@
-use crate::integrations_cmd::restage_container_secrets_now;
+use crate::integrations_cmd::{is_service_configured_in, restage_container_secrets_now};
 use crate::oauth_flow;
 use crate::types::check_project;
 use serde::Serialize;
@@ -75,9 +75,7 @@ fn write_effective_files_in(
     managed: Option<&ManagedConfig>,
 ) {
     for project in &user_config.projects {
-        let slack_dir =
-            speedwave_runtime::api::plugin::token_dir_in(data_dir, &project.name, "slack");
-        if !slack_dir.is_dir() {
+        if !is_service_configured_in(data_dir, &project.name, "slack") {
             continue;
         }
         if let Err(e) = write_effective_file_in(data_dir, &project.name, user_config, managed) {
@@ -126,6 +124,7 @@ mod tests {
     use speedwave_runtime::api::config::{
         IntegrationsConfig, ManagedSlackConfig, ProjectUserEntry,
     };
+    use speedwave_secret_store::{SecretName, SecretStore};
 
     fn user_config(own: Option<bool>) -> SpeedwaveUserConfig {
         SpeedwaveUserConfig {
@@ -197,9 +196,33 @@ mod tests {
         .unwrap()
     }
 
+    fn connect_slack(data_dir: &Path, project: &str) {
+        let state = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, "slack");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(
+            &state,
+            serde_json::json!({
+                "provider": "slack",
+                "grantType": "refresh_token",
+                "providerData": {"clientId": "1.2"},
+                "grantedScopes": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let store = SecretStore::open(data_dir).unwrap();
+        for name in [
+            SecretName::integration(project, "slack", "access_token").unwrap(),
+            SecretName::oauth_refresh_token(project, "slack").unwrap(),
+        ] {
+            store.write(&name, "secret").unwrap();
+        }
+    }
+
     #[test]
     fn start_rewrites_a_footer_the_user_switched_off_when_the_org_forces_it_on() {
         let tmp = tempfile::tempdir().unwrap();
+        connect_slack(tmp.path(), "proj");
         write_effective_file_in(tmp.path(), "proj", &user_config(Some(false)), None).unwrap();
         assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
         write_effective_files_in(tmp.path(), &user_config(Some(false)), Some(&mdm(true)));
@@ -209,29 +232,43 @@ mod tests {
     #[test]
     fn start_rewrites_a_footer_the_user_switched_on_when_the_org_forces_it_off() {
         let tmp = tempfile::tempdir().unwrap();
+        connect_slack(tmp.path(), "proj");
         write_effective_file_in(tmp.path(), "proj", &user_config(Some(true)), None).unwrap();
         write_effective_files_in(tmp.path(), &user_config(Some(true)), Some(&mdm(false)));
         assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
     }
 
     #[test]
-    fn start_skips_a_project_without_a_slack_dir() {
+    fn start_skips_a_project_whose_slack_dir_is_left_after_a_disconnect() {
         let tmp = tempfile::tempdir().unwrap();
-        write_effective_file_in(tmp.path(), "proj", &user_config(None), None).unwrap();
+        connect_slack(tmp.path(), "proj");
+        std::fs::create_dir_all(slack_dir(tmp.path(), "other")).unwrap();
         write_effective_files_in(tmp.path(), &two_projects(Some(false), Some(false)), None);
         assert_eq!(written_body_of(tmp.path(), "proj"), r#"{"enabled":false}"#);
-        assert!(!slack_dir(tmp.path(), "other").exists());
+        assert!(!slack_dir(tmp.path(), "other")
+            .join(consts::SLACK_MESSAGE_FOOTER_FILE)
+            .exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_project_that_fails_does_not_stop_the_others() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(
-            slack_dir(tmp.path(), "proj").join(consts::SLACK_MESSAGE_FOOTER_FILE),
-        )
-        .unwrap();
-        std::fs::create_dir_all(slack_dir(tmp.path(), "other")).unwrap();
-        write_effective_files_in(tmp.path(), &two_projects(Some(true), Some(false)), None);
+        connect_slack(tmp.path(), "proj");
+        connect_slack(tmp.path(), "other");
+        let locked = slack_dir(tmp.path(), "proj");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let blocked = std::fs::write(locked.join("probe"), "").is_err();
+        if blocked {
+            write_effective_files_in(tmp.path(), &two_projects(Some(true), Some(false)), None);
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !blocked {
+            return;
+        }
+        assert!(!locked.join(consts::SLACK_MESSAGE_FOOTER_FILE).exists());
         assert_eq!(written_body_of(tmp.path(), "other"), r#"{"enabled":false}"#);
     }
 
