@@ -7,7 +7,7 @@ const LIST_ITEM_RE = /^\s*(?:([-•]|\*(?=\s))|\d+\.)\s+(.*)$/;
 const INLINE_RE = new RegExp(
   [
     '`(?<code>[^`\\n]+)`',
-    '<(?:@(?<user>[A-Z0-9]+)(?:\\|[^>]*)?|#(?<channel>[A-Z0-9]+)(?:\\|[^>]*)?|!(?<broadcast>here|channel|everyone)|(?![!@#])(?<url>[^>|\\s]+)(?:\\|(?<label>[^>]*))?)>',
+    '<(?:@(?<user>[A-Z0-9]+)(?:\\|[^>]*)?|#(?<channel>[A-Z0-9]+)(?:\\|[^>]*)?|!(?<broadcast>here|channel|everyone)|!subteam\\^(?<usergroup>[A-Z0-9]+)(?:\\|[^>]*)?|(?![!@#])(?<url>[^>|\\s]+)(?:\\|(?<label>[^>]*))?)>',
     ':(?<emoji>[a-z][a-z0-9_+-]*):',
     '(?<![A-Za-z0-9])\\*(?=\\S)(?<bold>[^*\\n]*?[^*\\s])\\*(?![A-Za-z0-9])',
     '(?<![A-Za-z0-9])_(?=\\S)(?<italic>[^_\\n]*?[^_\\s])_(?![A-Za-z0-9])',
@@ -29,6 +29,7 @@ type Inline = { style?: Style } & (
   | { type: 'user'; user_id: string }
   | { type: 'channel'; channel_id: string }
   | { type: 'broadcast'; range: string }
+  | { type: 'usergroup'; usergroup_id: string }
   | { type: 'emoji'; name: string }
 );
 
@@ -162,6 +163,9 @@ function tokenElements(token: Record<string, string | undefined>, style: Style):
   }
   if (token.broadcast !== undefined) {
     return [styled({ type: 'broadcast', range: token.broadcast }, style)];
+  }
+  if (token.usergroup !== undefined) {
+    return [styled({ type: 'usergroup', usergroup_id: token.usergroup }, style)];
   }
   if (token.url !== undefined) {
     const link = { type: 'link', url: decodeEntities(token.url) } as const;

@@ -102,9 +102,20 @@ describe('bodyBlocks rich_text', () => {
     );
   });
 
+  it('renders user group mentions with and without a label', () => {
+    expect(convert('<!subteam^S1|@team> <!subteam^S2>')).toEqual(
+      richText(
+        section({ type: 'usergroup', usergroup_id: 'S1' }, text(' '), {
+          type: 'usergroup',
+          usergroup_id: 'S2',
+        })
+      )
+    );
+  });
+
   it('leaves unknown angle tokens as text', () => {
-    expect(convert('<!subteam^S1|@team> and <>')).toEqual(
-      richText(section(text('<!subteam^S1|@team> and <>')))
+    expect(convert('<!date^1717000000^{date}|today> and <>')).toEqual(
+      richText(section(text('<!date^1717000000^{date}|today> and <>')))
     );
   });
 
