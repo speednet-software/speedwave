@@ -57,7 +57,7 @@ cpal = { version = "0.18", optional = true }
 wasapi = { version = "0.24", optional = true }
 whisper-rs = { version = "0.16", optional = true, features = ["vulkan"] }
 ash = { version = "0.38", optional = true, default-features = false, features = ["loaded"] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

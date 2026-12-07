@@ -34,7 +34,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 tauri-plugin-webdriver = { git = "https://github.com/Choochmeque/tauri-plugin-webdriver", rev = "b94eb81c9d4359cefdde15bd74d0f7d8a00065b6", optional = true }
 url = "2"
 tokio-tungstenite = "0.30"
@@ -82,7 +82,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 ] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Threading",
@@ -95,7 +95,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications"] }
 
 [features]
 e2e = ["dep:tauri-plugin-webdriver"]
