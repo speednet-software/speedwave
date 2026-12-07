@@ -794,7 +794,9 @@ mod tests {
     fn error_not_found_hresult_matches_the_windows_sdk() {
         assert_eq!(
             HRESULT_ERROR_NOT_FOUND,
-            windows::core::HRESULT::from_win32(windows_sys::Win32::Foundation::ERROR_NOT_FOUND).0
+            windows::core::WIN32_ERROR(windows_sys::Win32::Foundation::ERROR_NOT_FOUND)
+                .to_hresult()
+                .0
         );
     }
 
