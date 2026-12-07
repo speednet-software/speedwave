@@ -2,7 +2,7 @@ import { readFile } from 'fs/promises';
 import path from 'path';
 import { tokensDir } from '@speedwave/mcp-shared';
 
-export const SLACK_MESSAGE_FOOTER_FILE = 'message_footer.json';
+const SLACK_MESSAGE_FOOTER_FILE = 'message_footer.json';
 
 /** Whether the footer is on. */
 export async function isMessageFooterEnabled(): Promise<boolean> {
