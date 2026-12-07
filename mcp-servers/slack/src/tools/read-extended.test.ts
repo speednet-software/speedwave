@@ -178,6 +178,7 @@ describe('extended message read', () => {
                 { type: 'user', user_id: 'U1' },
                 { type: 'channel', channel_id: 'C1' },
                 { type: 'broadcast', range: 'here' },
+                { type: 'usergroup', usergroup_id: 'S1' },
                 { type: 'emoji', name: 'tada' },
               ],
             },
@@ -197,7 +198,7 @@ describe('extended message read', () => {
       ]);
 
       expect(text).toBe(
-        'rich_text: hi site https://b.test<@U1><#C1><!here>:tada:\none\ntwo\ncode\nquoted\nrich_text: '
+        'rich_text: hi site https://b.test<@U1><#C1><!here><!subteam^S1>:tada:\none\ntwo\ncode\nquoted\nrich_text: '
       );
     });
 

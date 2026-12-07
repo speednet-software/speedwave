@@ -6,6 +6,7 @@ export interface RawBlockNode {
   url?: string;
   user_id?: string;
   channel_id?: string;
+  usergroup_id?: string;
   name?: string;
   range?: string;
 }
@@ -52,6 +53,8 @@ function elementText(node: RawBlockNode): string {
       return `<#${node.channel_id}>`;
     case 'broadcast':
       return `<!${node.range}>`;
+    case 'usergroup':
+      return `<!subteam^${node.usergroup_id}>`;
     case 'emoji':
       return `:${node.name}:`;
     case 'rich_text_list':
