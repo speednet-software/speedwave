@@ -1,6 +1,6 @@
 # Managed (MDM/org) Policy Config
 
-Speedwave supports organization-forced policy that a user cannot bypass. Today this drives OTLP telemetry (`telemetry`), the PII policy (`pii_policy`: `forced_policies` for policy ids) and the global read-only mode (`access`: `{"read_only": true}`); the mechanism is general, reuse it for any future org policy rather than inventing a second channel.
+Speedwave supports organization-forced policy that a user cannot bypass. Today this drives OTLP telemetry (`telemetry`), the PII policy (`pii_policy`: `forced_policies` for policy ids) and the global read-only mode (`access`: `{"read_only": true}`) and the footer under agent messages in Slack (`slack`: `{"message_footer": true|false}`); the mechanism is general, reuse it for any future org policy rather than inventing a second channel.
 
 ## Where the policy lives
 
@@ -18,6 +18,12 @@ There is no separate `locked` flag. Any field the MDM file sets is authoritative
 ## The `access` key (read-only mode)
 
 `access.read_only: true` forces the project's global read-only mode on for every project (ADR-108). Presence is the lock: Desktop shows the switch on and disabled with "Set by your organization", and `access_policy::set_read_only` refuses a change server-side. `read_only: false` is a load error, because the file has no way to force the mode off and a `false` would otherwise read as an editable default. Composition is in Rust (`speedwave_access_policy::compose_access_policy`: MDM, then the project's global switch, then per-service modes; the most restrictive wins; the per-service modes are the `access` field of the integration entries in the user config, which MDM does not set) and the hub receives only the result in `access.json` and the proxy in `proxy.json`. The key adds no mount and no `SecurityCheck` rule.
+
+## The `slack` key (message footer)
+
+`slack.message_footer` forces the footer under agent messages in Slack on or off in every project, in both directions like `telemetry.enabled` (ADR-120). Presence is the lock: Desktop shows the checkbox disabled with "Set by your organization", and `message_footer::set_message_footer` refuses a change server-side. The rule is `message_footer::message_footer_state` (MDM, then the user's `slack_message_footer`, then on). Desktop writes the result to `message_footer.json` in the Slack token dir at every Slack sign-in and every toggle, so a changed MDM value reaches the worker at the next sign-in or toggle, not at Desktop start. The key adds no mount and no `SecurityCheck` rule.
+
+`ManagedSlackConfig` has `deny_unknown_fields` like every MDM struct, and so has `ManagedConfig`: a Speedwave version that does not know `slack` rejects the whole file and does not start. An admin adds `slack` only after Speedwave is updated on all machines.
 
 ## Enforcement is two layers (one load-bearing), gated by a boot check
 

@@ -122,6 +122,7 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-117](ADR-117-secret-store-and-file-primitives-in-own-crates.md)   | Secret store and file primitives in their own crates (`speedwave-secret-store`, `speedwave-fs`)                             | Accepted                                                                           |
 | [ADR-118](ADR-118-explicit-library-api-and-unreachable-pub.md)         | Explicit library API: private modules, `pub use` in `lib.rs`, `unreachable_pub`; the runtime API in `api`                  | Accepted                                                                           |
 | [ADR-119](ADR-119-generated-tauri-command-functions.md)                | Generated TypeScript functions for Tauri commands (`crates/tauri-commands`); `@internal`                                   | Accepted                                                                           |
+| [ADR-120](ADR-120-slack-message-footer-setting-and-mdm-key.md)         | Slack message footer setting and the `slack.message_footer` MDM key                                                        | Accepted                                                                           |
 
 ## Creating a New ADR
 
