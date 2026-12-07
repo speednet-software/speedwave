@@ -60,7 +60,6 @@ vi.mock('fs/promises', () => ({
 
 vi.mock('./message-settings.js', () => ({
   isMessageFooterEnabled: async () => false,
-  readBodyVariant: async () => 'rich_text',
 }));
 
 /** Configured client container whose user mock keeps per-test method stubs. */
