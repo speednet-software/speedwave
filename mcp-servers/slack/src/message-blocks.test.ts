@@ -171,6 +171,15 @@ describe('bodyBlocks rich_text', () => {
     );
   });
 
+  it('starts a new list after a blank line and drops the blank paragraph', () => {
+    expect(convert('- a\n\n- b')).toEqual(
+      richText(
+        { type: 'rich_text_list', style: 'bullet', elements: [section(text('a'))] },
+        { type: 'rich_text_list', style: 'bullet', elements: [section(text('b'))] }
+      )
+    );
+  });
+
   it('does not take bold at line start for a bullet', () => {
     expect(convert('*bold* first')).toEqual(
       richText(section(text('bold', { bold: true }), text(' first')))

@@ -8,6 +8,7 @@ import { mkdir, writeFile } from 'fs/promises';
 import { Readable } from 'stream';
 import type { UserDirectoryCache } from './user-directory.js';
 import { InvalidParamError } from './invalid-param.js';
+import { flattenBlocks, type RawBlockNode } from './blocks-text.js';
 import {
   assertThreadTsShape,
   buildOutgoingMessage,
@@ -80,6 +81,14 @@ export interface SlackMessage {
   files?: SlackFileMeta[];
   /** Flattened text of legacy attachments (Jira/app messages often have empty `text`). */
   attachments_text?: string;
+  /** Slack message subtype (e.g. a system message such as a huddle); absent for ordinary messages. */
+  subtype?: string;
+  /** ID of the Slack app that posted the message. */
+  app_id?: string;
+  /** ID of the bot that posted the message. */
+  bot_id?: string;
+  /** One line per block, `<block type>: <text>`; absent when the message has no text-bearing blocks. */
+  blocks_text?: string;
 }
 
 /** Metadata of a file shared in a message. */
@@ -649,6 +658,10 @@ interface RawMessage {
   reply_count?: number;
   files?: RawFile[];
   attachments?: RawAttachment[];
+  subtype?: string;
+  app_id?: string;
+  bot_id?: string;
+  blocks?: RawBlockNode[];
 }
 
 /**
@@ -705,6 +718,10 @@ function toHistoryPage(
     reply_count: msg.reply_count,
     files: mapFiles(msg.files),
     attachments_text: flattenAttachments(msg.attachments),
+    subtype: msg.subtype,
+    app_id: msg.app_id,
+    bot_id: msg.bot_id,
+    blocks_text: flattenBlocks(msg.blocks),
   }));
 
   const nextCursor = result.response_metadata?.next_cursor || undefined;

@@ -35,6 +35,59 @@ interface GetThreadMessagesParams {
   cursor?: string;
 }
 
+const MESSAGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    ts: { type: 'string', description: 'Message timestamp/ID' },
+    user: { type: 'string', description: 'User ID who sent the message' },
+    author: {
+      type: 'string',
+      description: 'Human-readable sender name; absent if unresolvable — fall back to the user ID',
+    },
+    text: { type: 'string', description: 'Message text content' },
+    username: { type: 'string', description: 'Sender name set by an app, when present' },
+    type: { type: 'string' },
+    thread_ts: {
+      type: 'string',
+      description: 'Present when the message belongs to a thread (parent ts)',
+    },
+    reply_count: {
+      type: 'number',
+      description: 'On a thread parent: reply count — expand via getThreadMessages',
+    },
+    files: {
+      type: 'array',
+      description: 'Files uploaded with the message — read text ones via getFileContent',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          title: { type: 'string' },
+          mimetype: { type: 'string' },
+          size: { type: 'number' },
+        },
+      },
+    },
+    attachments_text: {
+      type: 'string',
+      description: 'Flattened legacy-attachment text (app messages often have empty text)',
+    },
+    subtype: {
+      type: 'string',
+      description:
+        'Slack message subtype, present on system and app messages (e.g. a huddle has empty text and a subtype)',
+    },
+    app_id: { type: 'string', description: 'ID of the Slack app that posted the message' },
+    bot_id: { type: 'string', description: 'ID of the bot that posted the message' },
+    blocks_text: {
+      type: 'string',
+      description:
+        'Text of the message blocks, one line per block as "<block type>: <text>" (footers and app messages carry text only here)',
+    },
+  },
+};
+
 const sendChannelTool: Tool = {
   name: 'sendChannel',
   description:
@@ -151,46 +204,7 @@ const getChannelMessagesTool: Tool = {
       success: { type: 'boolean' },
       messages: {
         type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            ts: { type: 'string', description: 'Message timestamp/ID' },
-            user: { type: 'string', description: 'User ID who sent the message' },
-            author: {
-              type: 'string',
-              description:
-                'Human-readable sender name; absent if unresolvable — fall back to the user ID',
-            },
-            text: { type: 'string', description: 'Message text content' },
-            type: { type: 'string' },
-            thread_ts: {
-              type: 'string',
-              description: 'Present when the message belongs to a thread (parent ts)',
-            },
-            reply_count: {
-              type: 'number',
-              description: 'On a thread parent: reply count — expand via getThreadMessages',
-            },
-            files: {
-              type: 'array',
-              description: 'Files uploaded with the message — read text ones via getFileContent',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string' },
-                  name: { type: 'string' },
-                  title: { type: 'string' },
-                  mimetype: { type: 'string' },
-                  size: { type: 'number' },
-                },
-              },
-            },
-            attachments_text: {
-              type: 'string',
-              description: 'Flattened legacy-attachment text (app messages often have empty text)',
-            },
-          },
-        },
+        items: MESSAGE_SCHEMA,
       },
       next_cursor: {
         type: 'string',
@@ -258,22 +272,7 @@ const getThreadMessagesTool: Tool = {
       success: { type: 'boolean' },
       messages: {
         type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            ts: { type: 'string', description: 'Message timestamp/ID' },
-            user: { type: 'string', description: 'User ID who sent the message' },
-            author: {
-              type: 'string',
-              description:
-                'Human-readable sender name; absent if unresolvable — fall back to the user ID',
-            },
-            text: { type: 'string', description: 'Message text content' },
-            type: { type: 'string' },
-            thread_ts: { type: 'string', description: 'Parent ts of the thread' },
-            reply_count: { type: 'number', description: 'Reply count (on the parent item)' },
-          },
-        },
+        items: MESSAGE_SCHEMA,
       },
       next_cursor: {
         type: 'string',
