@@ -46,6 +46,7 @@ import { IntegrationAccessComponent } from '../shared/integration-access/integra
 import { RedmineConfigComponent } from './redmine-config/redmine-config.component';
 import { GitRepositoriesComponent } from './git-repositories/git-repositories.component';
 import { IdeBridgeComponent } from './ide-bridge/ide-bridge.component';
+import { SlackMessageFooterComponent } from './slack-message-footer/slack-message-footer.component';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
 
 /** Per-service dot colour cycle used in the table. */
@@ -76,6 +77,7 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
     GitRepositoriesComponent,
     IntegrationAccessComponent,
     IdeBridgeComponent,
+    SlackMessageFooterComponent,
     ProjectPillComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -369,6 +371,9 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
                       }
                     </div>
                   }
+                }
+                @if (svc.service === 'slack' && svc.configured && activeProject) {
+                  <app-slack-message-footer [project]="activeProject" />
                 }
                 @if (activeProject) {
                   <div class="px-5 py-3">

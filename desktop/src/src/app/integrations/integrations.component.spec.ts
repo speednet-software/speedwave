@@ -1581,6 +1581,144 @@ describe('IntegrationsComponent', () => {
     });
   });
 
+  describe('Slack message footer', () => {
+    let footer: { enabled: boolean; locked_by_org: boolean };
+    let setError: string | null;
+
+    function setup(configured: boolean): void {
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        switch (cmd) {
+          case 'list_projects':
+            return {
+              projects: [{ name: 'test-project', dir: '/tmp/test' }],
+              active_project: 'test-project',
+            };
+          case 'get_integrations':
+            return {
+              services: [
+                {
+                  service: 'slack',
+                  enabled: true,
+                  configured,
+                  display_name: 'Slack',
+                  description: 'Team messaging',
+                  auth_fields: [],
+                  current_values: {},
+                  oauth_provider_label: 'Slack',
+                },
+              ],
+              os: [],
+            };
+          case 'get_slack_features':
+            return [];
+          case 'get_slack_message_footer':
+            return footer;
+          case 'set_slack_message_footer':
+            if (setError) throw new Error(setError);
+            footer = { ...footer, enabled: args?.['enabled'] as boolean };
+            return footer;
+          default:
+            return base(cmd, args);
+        }
+      };
+    }
+
+    async function render(): Promise<void> {
+      await component.ngOnInit();
+      component.toggleExpand('slack');
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    function testId(id: string): HTMLElement | null {
+      return fixture.nativeElement.querySelector(`[data-testid="${id}"]`);
+    }
+
+    function checkbox(): HTMLInputElement {
+      return testId('slack-message-footer-checkbox') as HTMLInputElement;
+    }
+
+    beforeEach(() => {
+      footer = { enabled: true, locked_by_org: false };
+      setError = null;
+    });
+
+    it('shows the checkbox checked and editable by default', async () => {
+      setup(true);
+      await render();
+
+      expect(testId('slack-message-footer')?.textContent).toContain('Footer under agent messages');
+      expect(checkbox().checked).toBe(true);
+      expect(checkbox().disabled).toBe(false);
+      expect(testId('slack-message-footer-locked-note')).toBeNull();
+    });
+
+    it('shows the checkbox unchecked when the stored choice is off', async () => {
+      footer = { enabled: false, locked_by_org: false };
+      setup(true);
+      await render();
+
+      expect(checkbox().checked).toBe(false);
+    });
+
+    it('disables the checkbox and names the organization when the policy locks it', async () => {
+      footer = { enabled: false, locked_by_org: true };
+      setup(true);
+      await render();
+
+      expect(checkbox().checked).toBe(false);
+      expect(checkbox().disabled).toBe(true);
+      expect(testId('slack-message-footer-locked-note')?.textContent).toContain(
+        'Set by your organization'
+      );
+    });
+
+    it('is not shown while Slack is not signed in', async () => {
+      setup(false);
+      await render();
+
+      expect(testId('slack-message-footer')).toBeNull();
+    });
+
+    it('stores the new choice for the project when the box is unchecked', async () => {
+      setup(true);
+      await render();
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      checkbox().click();
+
+      await vi.waitFor(() =>
+        expect(invokeSpy).toHaveBeenCalledWith('set_slack_message_footer', {
+          project: 'test-project',
+          enabled: false,
+        })
+      );
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(checkbox().checked).toBe(false);
+      });
+    });
+
+    it('shows the refusal and reloads the stored value when saving fails', async () => {
+      setup(true);
+      setError = 'The Slack message footer is set by your organization and cannot be changed here.';
+      await render();
+
+      checkbox().click();
+
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(testId('slack-message-footer-error')?.textContent).toContain(
+          'set by your organization'
+        );
+      });
+      expect(checkbox().checked).toBe(true);
+    });
+  });
+
   describe('GitHub OAuth flow', () => {
     it('invokes start_github_oauth with project (no client_id/tenant_id)', async () => {
       await component.ngOnInit();
