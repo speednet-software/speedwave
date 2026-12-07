@@ -81,13 +81,9 @@ export interface SlackMessage {
   files?: SlackFileMeta[];
   /** Flattened text of legacy attachments (Jira/app messages often have empty `text`). */
   attachments_text?: string;
-  /** Slack message subtype (e.g. a system message such as a huddle); absent for ordinary messages. */
   subtype?: string;
-  /** ID of the Slack app that posted the message. */
   app_id?: string;
-  /** ID of the bot that posted the message. */
   bot_id?: string;
-  /** One line per block, `<block type>: <text>`; absent when the message has no text-bearing blocks. */
   blocks_text?: string;
 }
 

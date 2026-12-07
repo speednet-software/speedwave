@@ -1,4 +1,4 @@
-/** A Slack block or block element as returned by the read APIs; only the fields the flattening reads. */
+/** A Slack block as returned by the read APIs. */
 export interface RawBlockNode {
   type?: string;
   text?: string | { text?: string };
@@ -13,7 +13,7 @@ export interface RawBlockNode {
 const FLATTENED_BLOCK_TYPES = ['rich_text', 'section', 'context', 'markdown'];
 
 /**
- * One line per rich_text, section, context or markdown block: `<block type>: <text without structure>`.
+ * Flatten blocks to text.
  * @param blocks - Raw blocks of a message.
  */
 export function flattenBlocks(blocks: RawBlockNode[] | undefined): string | undefined {

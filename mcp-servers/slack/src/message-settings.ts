@@ -2,7 +2,6 @@ import { readFile } from 'fs/promises';
 import path from 'path';
 import { tokensDir } from '@speedwave/mcp-shared';
 
-/** Filename of the footer setting JSON. SSOT mirror of Rust `consts::SLACK_MESSAGE_FOOTER_FILE` in `crates/speedwave-runtime/src/consts.rs`. */
 export const SLACK_MESSAGE_FOOTER_FILE = 'message_footer.json';
 
 /** Whether the footer is on. */
