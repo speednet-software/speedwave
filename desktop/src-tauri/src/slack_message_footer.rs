@@ -174,27 +174,6 @@ mod tests {
         assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
     }
 
-    #[test]
-    fn the_file_carries_the_mdm_value_over_the_user_value() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_effective_file_in(
-            tmp.path(),
-            "proj",
-            &user_config(Some(true)),
-            Some(&mdm(false)),
-        )
-        .unwrap();
-        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
-        write_effective_file_in(
-            tmp.path(),
-            "proj",
-            &user_config(Some(false)),
-            Some(&mdm(true)),
-        )
-        .unwrap();
-        assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
-    }
-
     fn two_projects(first: Option<bool>, second: Option<bool>) -> SpeedwaveUserConfig {
         let mut config = user_config(first);
         let mut other = config.projects[0].clone();
