@@ -93,6 +93,7 @@ export class SlackMessageFooterComponent {
       });
       if (this.project() === project && next) this.view.set(next);
     } catch (e: unknown) {
+      (event.target as HTMLInputElement).checked = !enabled;
       this.error.set(errorText(e));
       await this.load(project);
     } finally {

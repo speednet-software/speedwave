@@ -1668,11 +1668,11 @@ mod tests {
     fn slack_message_footer_file_matches_mcp_slack_ts() {
         let src = include_str!("../../../mcp-servers/slack/src/message-settings.ts");
         let file_re = regex::Regex::new(
-            r#"export\s+const\s+SLACK_MESSAGE_FOOTER_FILE\s*=\s*['"]([^'"]+)['"]"#,
+            r#"(?:export\s+)?const\s+SLACK_MESSAGE_FOOTER_FILE\s*=\s*['"]([^'"]+)['"]"#,
         )
         .unwrap();
         let cap = file_re.captures(src).expect(
-            "mcp-servers/slack/src/message-settings.ts must declare `export const SLACK_MESSAGE_FOOTER_FILE`",
+            "mcp-servers/slack/src/message-settings.ts must declare `const SLACK_MESSAGE_FOOTER_FILE`",
         );
         assert_eq!(&cap[1], SLACK_MESSAGE_FOOTER_FILE);
     }
