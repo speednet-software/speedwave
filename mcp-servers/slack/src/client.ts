@@ -287,6 +287,8 @@ const SLACK_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   is_archived:
     'This channel is archived and cannot receive new messages. Choose a different channel.',
   msg_too_long: "Message text exceeds Slack's length limit; shorten it and retry.",
+  msg_blocks_too_long:
+    "Message is too long for Slack's blocks; split it into several shorter messages and retry.",
   not_in_channel:
     'The signed-in user is not a member of this channel; use listChannelIds to see channels you can post to.',
   cant_dm_bot:
