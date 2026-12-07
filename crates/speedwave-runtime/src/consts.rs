@@ -426,7 +426,7 @@ pub const SLACK_FEATURES: &[SlackFeature] = &[SlackFeature {
 /// in `mcp-servers/slack/src/features.ts` (cross-read test).
 pub const SLACK_FEATURES_FILE: &str = "features.json";
 
-/// Mirrored by `SLACK_MESSAGE_FOOTER_FILE` in `mcp-servers/slack/src/message-settings.ts` (cross-read test).
+/// File name of the Slack message footer setting.
 pub const SLACK_MESSAGE_FOOTER_FILE: &str = "message_footer.json";
 
 /// Looks up a Slack feature by id.
