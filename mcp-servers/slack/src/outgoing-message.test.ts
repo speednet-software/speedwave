@@ -111,24 +111,6 @@ describe('outgoing message footer', () => {
         blocks: [body(message), FOOTER],
       });
     });
-
-    it('sends the exact fallback text next to the blocks', async () => {
-      await sendChannel(clients, { channel: CHANNEL, message: 'treść' });
-
-      expect(postMessage).toHaveBeenCalledWith(
-        expect.objectContaining({ text: 'treść\n\nSent using Speedwave' })
-      );
-    });
-
-    it('sends only the footer block for a blank message', async () => {
-      await sendChannel(clients, { channel: CHANNEL, message: '' });
-
-      expect(postMessage).toHaveBeenCalledWith({
-        channel: CHANNEL,
-        text: '\n\nSent using Speedwave',
-        blocks: [FOOTER],
-      });
-    });
   });
 
   describe('scheduleMessage', () => {

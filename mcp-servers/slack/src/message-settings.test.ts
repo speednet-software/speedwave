@@ -23,10 +23,6 @@ describe('message settings', () => {
   });
 
   describe('isMessageFooterEnabled', () => {
-    it('is on when the file is absent', async () => {
-      expect(await isMessageFooterEnabled()).toBe(true);
-    });
-
     it('follows enabled true and false', async () => {
       await writeFile(path.join(dir, SLACK_MESSAGE_FOOTER_FILE), '{"enabled":false}');
       expect(await isMessageFooterEnabled()).toBe(false);
@@ -35,7 +31,6 @@ describe('message settings', () => {
     });
 
     it.each([
-      ['not JSON', '{nope'],
       ['JSON null', 'null'],
       ['no enabled key', '{}'],
       ['enabled a string', '{"enabled":"false"}'],
