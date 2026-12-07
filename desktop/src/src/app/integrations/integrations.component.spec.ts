@@ -1584,8 +1584,10 @@ describe('IntegrationsComponent', () => {
   describe('Slack message footer', () => {
     let footer: { enabled: boolean; locked_by_org: boolean };
     let setError: string | null;
+    let slackConfigured = false;
 
     function setup(configured: boolean): void {
+      slackConfigured = configured;
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         switch (cmd) {
@@ -1631,6 +1633,13 @@ describe('IntegrationsComponent', () => {
       fixture.detectChanges();
       await fixture.whenStable();
       fixture.detectChanges();
+      // The footer loads its value after mounting, outside what whenStable waits for.
+      if (slackConfigured) {
+        await vi.waitFor(() => {
+          fixture.detectChanges();
+          expect(testId('slack-message-footer')).not.toBeNull();
+        });
+      }
     }
 
     function testId(id: string): HTMLElement | null {
