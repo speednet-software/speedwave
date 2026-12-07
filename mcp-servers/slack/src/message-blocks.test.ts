@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bodyBlocks, footerBlock } from './message-blocks.js';
+import { bodyBlocks } from './message-blocks.js';
 
 const richText = (...elements: unknown[]) => [{ type: 'rich_text', elements }];
 const section = (...elements: unknown[]) => ({ type: 'rich_text_section', elements });
@@ -195,14 +195,5 @@ describe('bodyBlocks rich_text', () => {
     expect(convert('*bold* first')).toEqual(
       richText(section(text('bold', { bold: true }), text(' first')))
     );
-  });
-});
-
-describe('footerBlock', () => {
-  it('is a context block with the grey footer text', () => {
-    expect(footerBlock()).toEqual({
-      type: 'context',
-      elements: [{ type: 'mrkdwn', text: '*Sent using* Speedwave' }],
-    });
   });
 });

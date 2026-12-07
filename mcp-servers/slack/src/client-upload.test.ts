@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { RefreshLock } from '@speedwave/mcp-shared';
 import type { WebClient } from '@slack/web-api';
+import { SLACK_MESSAGE_FOOTER_FILE } from './message-settings.js';
 import { uploadFile, UploadTransferError, type SlackClients } from './client.js';
 
 const VALID_TS = '1717000000.000100';
@@ -183,7 +184,8 @@ describe('uploadFile', () => {
       type: 'context',
       elements: [{ type: 'mrkdwn', text: '*Sent using* Speedwave' }],
     };
-    const settingFile = () => path.join(process.env.TOKENS_DIR as string, 'message_footer.json');
+    const settingFile = () =>
+      path.join(process.env.TOKENS_DIR as string, SLACK_MESSAGE_FOOTER_FILE);
 
     afterEach(async () => {
       await fsp.writeFile(settingFile(), '{"enabled":false}');

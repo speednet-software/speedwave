@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { rm, writeFile } from 'fs/promises';
+import { mkdir, rm, writeFile } from 'fs/promises';
 import path from 'path';
 import { RefreshLock } from '@speedwave/mcp-shared';
 import type { WebClient } from '@slack/web-api';
 import { sendChannel, type SlackClients } from './client.js';
 import { scheduleMessage } from './scheduled-messages.js';
+import { SLACK_MESSAGE_FOOTER_FILE } from './message-settings.js';
 
 const CHANNEL = 'C0123ABC456';
 const VALID_TS = '1717000000.000100';
@@ -12,7 +13,9 @@ const FOOTER = { type: 'context', elements: [{ type: 'mrkdwn', text: '*Sent usin
 
 function setting(file: string, content?: string) {
   const target = path.join(process.env.TOKENS_DIR as string, file);
-  return content === undefined ? rm(target, { force: true }) : writeFile(target, content);
+  return content === undefined
+    ? rm(target, { force: true, recursive: true })
+    : writeFile(target, content);
 }
 
 function body(message: string) {
@@ -39,7 +42,7 @@ describe('outgoing message footer', () => {
     vi.clearAllMocks();
     postMessage.mockResolvedValue({ ok: true, ts: VALID_TS, channel: CHANNEL });
     scheduleApi.mockResolvedValue({ ok: true, scheduled_message_id: 'Q1', channel: CHANNEL });
-    await setting('message_footer.json');
+    await setting(SLACK_MESSAGE_FOOTER_FILE);
   });
 
   describe('sendChannel', () => {
@@ -54,15 +57,31 @@ describe('outgoing message footer', () => {
     });
 
     it('sends the payload as before when the footer is switched off', async () => {
-      await setting('message_footer.json', '{"enabled":false}');
+      await setting(SLACK_MESSAGE_FOOTER_FILE, '{"enabled":false}');
 
       await sendChannel(clients, { channel: CHANNEL, message: 'Hej' });
 
       expect(postMessage).toHaveBeenCalledWith({ channel: CHANNEL, text: 'Hej' });
     });
 
-    it('keeps the footer on when the setting file is malformed', async () => {
-      await setting('message_footer.json', '{nope');
+    it.each([
+      ['not JSON', '{nope'],
+      ['JSON null', 'null'],
+      ['without an enabled key', '{}'],
+      ['with enabled as a string', '{"enabled":"false"}'],
+      ['with enabled as a number', '{"enabled":0}'],
+    ])('keeps the footer on when the setting file is %s', async (_name, content) => {
+      await setting(SLACK_MESSAGE_FOOTER_FILE, content);
+
+      await sendChannel(clients, { channel: CHANNEL, message: 'Hej' });
+
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ blocks: [body('Hej'), FOOTER] })
+      );
+    });
+
+    it('keeps the footer on when the setting file cannot be read', async () => {
+      await mkdir(path.join(process.env.TOKENS_DIR as string, SLACK_MESSAGE_FOOTER_FILE));
 
       await sendChannel(clients, { channel: CHANNEL, message: 'Hej' });
 
@@ -73,7 +92,7 @@ describe('outgoing message footer', () => {
 
     it('reads the setting on every send', async () => {
       await sendChannel(clients, { channel: CHANNEL, message: 'one' });
-      await setting('message_footer.json', '{"enabled":false}');
+      await setting(SLACK_MESSAGE_FOOTER_FILE, '{"enabled":false}');
       await sendChannel(clients, { channel: CHANNEL, message: 'two' });
 
       expect(postMessage).toHaveBeenNthCalledWith(
@@ -129,7 +148,7 @@ describe('outgoing message footer', () => {
     });
 
     it('schedules the payload as before when the footer is switched off', async () => {
-      await setting('message_footer.json', '{"enabled":false}');
+      await setting(SLACK_MESSAGE_FOOTER_FILE, '{"enabled":false}');
 
       await scheduleMessage(clients, { channel: CHANNEL, message: 'Reminder', post_at: future });
 
