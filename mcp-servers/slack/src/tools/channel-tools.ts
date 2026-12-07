@@ -136,11 +136,12 @@ const sendChannelTool: Tool = {
     type: 'object',
     properties: {
       success: { type: 'boolean' },
-      message_ts: { type: 'string', description: 'Timestamp/ID of sent message' },
+      ok: { type: 'boolean', description: 'Slack accepted the message' },
+      ts: { type: 'string', description: 'Timestamp/ID of sent message' },
       channel: { type: 'string', description: 'Channel ID where message was sent' },
       error: { type: 'string' },
     },
-    required: ['success'],
+    required: ['success', 'ok'],
   },
   inputExamples: [
     {
