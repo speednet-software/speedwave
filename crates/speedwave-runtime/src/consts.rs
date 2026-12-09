@@ -426,6 +426,9 @@ pub const SLACK_FEATURES: &[SlackFeature] = &[SlackFeature {
 /// in `mcp-servers/slack/src/features.ts` (cross-read test).
 pub const SLACK_FEATURES_FILE: &str = "features.json";
 
+/// File name of the Slack message footer setting.
+pub const SLACK_MESSAGE_FOOTER_FILE: &str = "message_footer.json";
+
 /// Looks up a Slack feature by id.
 pub fn find_slack_feature(id: &str) -> Option<&'static SlackFeature> {
     SLACK_FEATURES.iter().find(|f| f.id == id)
@@ -492,7 +495,11 @@ pub const TOGGLEABLE_MCP_SERVICES: &[McpServiceDescriptor] = &[
                 hint: None,
             },
         ],
-        credential_files: &["access_token", SLACK_FEATURES_FILE],
+        credential_files: &[
+            "access_token",
+            SLACK_FEATURES_FILE,
+            SLACK_MESSAGE_FOOTER_FILE,
+        ],
         oauth_state_fields: Some(&["refresh_token"]),
         badge: None,
         oauth_provider_label: Some("Slack"),
@@ -1565,7 +1572,14 @@ mod tests {
     fn test_slack_descriptor_is_oauth_shaped() {
         let svc = find_mcp_service("slack").unwrap();
         assert!(svc.uses_oauth_refresh);
-        assert_eq!(svc.credential_files, &["access_token", SLACK_FEATURES_FILE]);
+        assert_eq!(
+            svc.credential_files,
+            &[
+                "access_token",
+                SLACK_FEATURES_FILE,
+                SLACK_MESSAGE_FOOTER_FILE
+            ]
+        );
         assert_eq!(svc.oauth_state_fields, Some(&["refresh_token"][..]));
 
         let access = &svc.auth_fields[0];
@@ -1648,6 +1662,19 @@ mod tests {
             Some(&["files:write"][..])
         );
         assert!(find_slack_feature("nope").is_none());
+    }
+
+    #[test]
+    fn slack_message_footer_file_matches_mcp_slack_ts() {
+        let src = include_str!("../../../mcp-servers/slack/src/message-settings.ts");
+        let file_re = regex::Regex::new(
+            r#"(?:export\s+)?const\s+SLACK_MESSAGE_FOOTER_FILE\s*=\s*['"]([^'"]+)['"]"#,
+        )
+        .unwrap();
+        let cap = file_re.captures(src).expect(
+            "mcp-servers/slack/src/message-settings.ts must declare `const SLACK_MESSAGE_FOOTER_FILE`",
+        );
+        assert_eq!(&cap[1], SLACK_MESSAGE_FOOTER_FILE);
     }
 
     #[test]

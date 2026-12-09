@@ -29,6 +29,7 @@ mod log_sanitizer;
 mod log_ts;
 mod managed_config;
 mod mcp_os_process;
+mod message_footer;
 mod model_id;
 mod native_slash;
 mod oauth_persist;
@@ -148,7 +149,7 @@ pub mod api {
             save_user_config_to, sync_llm_legacy_fields, with_config_lock, with_config_lock_in,
             AnthropicEvidence, ClaudeOverrides, IntegrationConfig, IntegrationsConfig, LlmActive,
             LlmConfig, LlmProviderEntry, LlmProviderKind, ManagedAccessConfig,
-            ManagedPiiPolicyConfig, ManagedTelemetryConfig, NotificationPrefs,
+            ManagedPiiPolicyConfig, ManagedSlackConfig, ManagedTelemetryConfig, NotificationPrefs,
             OsIntegrationsConfig, OtlpProtocol, PiiPolicyDefinition, PiiPolicyUserConfig,
             ProjectUserEntry, ResolvedClaudeConfig, ResolvedIntegrationsConfig, ResolvedTelemetry,
             SelectedIde, SpeedwaveUserConfig, TelemetryConfig, ANTHROPIC_PROVIDER_ID,
@@ -175,10 +176,10 @@ pub mod api {
             PII_NER_AUTH_HEADER, PII_NER_AUTH_TOKEN_FILE, PII_NER_LOCK_FILE,
             PLUGIN_INSTRUCTIONS_MAX_BYTES, PLUGIN_SETTINGS_MAX_BYTES, RESOURCES_MARKER,
             SHAREPOINT_OAUTH_SCOPES, SLACK_FEATURES, SLACK_FEATURES_FILE,
-            SLACK_OAUTH_AUTHORIZE_URL, SLACK_OAUTH_BASE_SCOPES, SLACK_OAUTH_CLIENT_ID,
-            SLACK_OAUTH_REDIRECT_PORT, SLACK_OAUTH_TOKEN_URL, SPEEDWAVE_EXEC_WRAPPER,
-            SYSTEM_CHECK_FAILED_PREFIX, TOGGLEABLE_MCP_SERVICES, TOGGLEABLE_OS_SERVICES,
-            UPDATE_CHECK_INTERVAL_HOURS,
+            SLACK_MESSAGE_FOOTER_FILE, SLACK_OAUTH_AUTHORIZE_URL, SLACK_OAUTH_BASE_SCOPES,
+            SLACK_OAUTH_CLIENT_ID, SLACK_OAUTH_REDIRECT_PORT, SLACK_OAUTH_TOKEN_URL,
+            SPEEDWAVE_EXEC_WRAPPER, SYSTEM_CHECK_FAILED_PREFIX, TOGGLEABLE_MCP_SERVICES,
+            TOGGLEABLE_OS_SERVICES, UPDATE_CHECK_INTERVAL_HOURS,
         };
     }
     /// Items of `defaults` that other crates use.
@@ -250,6 +251,10 @@ pub mod api {
     /// Items of `log_ts` that other crates use.
     pub mod log_ts {
         pub use crate::log_ts::{format_log_timestamp, log_timestamp};
+    }
+    /// Items of `message_footer` that other crates use.
+    pub mod message_footer {
+        pub use crate::message_footer::{message_footer_state, set_message_footer};
     }
     /// Items of `managed_config` that other crates use.
     pub mod managed_config {

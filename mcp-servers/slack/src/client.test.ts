@@ -58,6 +58,10 @@ vi.mock('fs/promises', () => ({
   writeFile: writeFileMock,
 }));
 
+vi.mock('./message-settings.js', () => ({
+  isMessageFooterEnabled: async () => false,
+}));
+
 /** Configured client container whose user mock keeps per-test method stubs. */
 function presentClients(): SlackClients {
   return {
@@ -156,6 +160,11 @@ describe('slack client', () => {
       const error = { data: { error: 'msg_too_long' } };
       const message = formatSlackError(error);
       expect(message).toContain("Slack's length limit");
+    });
+
+    it('formats a blocks-too-long error', () => {
+      const error = { data: { error: 'msg_blocks_too_long' } };
+      expect(formatSlackError(error)).toContain('split it into several');
     });
 
     it('formats a not-in-channel error with a listChannelIds pointer', () => {

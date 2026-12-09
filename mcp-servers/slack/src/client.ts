@@ -8,7 +8,12 @@ import { mkdir, writeFile } from 'fs/promises';
 import { Readable } from 'stream';
 import type { UserDirectoryCache } from './user-directory.js';
 import { InvalidParamError } from './invalid-param.js';
-import { assertThreadTsShape, buildOutgoingMessage } from './outgoing-message.js';
+import { flattenBlocks, type RawBlockNode } from './blocks-text.js';
+import {
+  assertThreadTsShape,
+  buildOutgoingMessage,
+  buildUploadComment,
+} from './outgoing-message.js';
 import path from 'path';
 import {
   WebClient,
@@ -76,6 +81,10 @@ export interface SlackMessage {
   files?: SlackFileMeta[];
   /** Flattened text of legacy attachments (Jira/app messages often have empty `text`). */
   attachments_text?: string;
+  subtype?: string;
+  app_id?: string;
+  bot_id?: string;
+  blocks_text?: string;
 }
 
 /** Metadata of a file shared in a message. */
@@ -274,6 +283,8 @@ const SLACK_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   is_archived:
     'This channel is archived and cannot receive new messages. Choose a different channel.',
   msg_too_long: "Message text exceeds Slack's length limit; shorten it and retry.",
+  msg_blocks_too_long:
+    "Message is too long for Slack's blocks; split it into several shorter messages and retry.",
   not_in_channel:
     'The signed-in user is not a member of this channel; use listChannelIds to see channels you can post to.',
   cant_dm_bot:
@@ -476,12 +487,13 @@ export async function uploadFile(
     staged.push({ id: target.file_id, name: file.name });
   }
 
+  const comment = await buildUploadComment(params.initial_comment);
   const result = await slackCall(clients, (c) =>
     c.files.completeUploadExternal({
       files: toCompletionFiles(staged),
       channel_id: channelId,
       ...(params.thread_ts ? { thread_ts: params.thread_ts } : {}),
-      ...(params.initial_comment ? { initial_comment: params.initial_comment } : {}),
+      ...comment,
     })
   );
 
@@ -644,6 +656,10 @@ interface RawMessage {
   reply_count?: number;
   files?: RawFile[];
   attachments?: RawAttachment[];
+  subtype?: string;
+  app_id?: string;
+  bot_id?: string;
+  blocks?: RawBlockNode[];
 }
 
 /**
@@ -700,6 +716,10 @@ function toHistoryPage(
     reply_count: msg.reply_count,
     files: mapFiles(msg.files),
     attachments_text: flattenAttachments(msg.attachments),
+    subtype: msg.subtype,
+    app_id: msg.app_id,
+    bot_id: msg.bot_id,
+    blocks_text: flattenBlocks(msg.blocks),
   }));
 
   const nextCursor = result.response_metadata?.next_cursor || undefined;

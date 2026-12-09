@@ -1,4 +1,6 @@
 import { InvalidParamError } from './invalid-param.js';
+import { FOOTER_PLAIN_TEXT, bodyBlocks, footerBlock } from './message-blocks.js';
+import { isMessageFooterEnabled } from './message-settings.js';
 
 const SLACK_TS_RE = /^\d+\.\d{6}$/;
 
@@ -17,7 +19,29 @@ export async function buildOutgoingMessage(
 ) {
   const threadArgs = threadPlacementArgs(params);
   const channel = await resolveChannel(params.channel);
-  return { channel, text: params.message, ...threadArgs };
+  if (!(await isMessageFooterEnabled())) {
+    return { channel, text: params.message, ...threadArgs };
+  }
+  const blocks = [...bodyBlocks(params.message), footerBlock()];
+  return {
+    channel,
+    text: `${params.message}\n\n${FOOTER_PLAIN_TEXT}`,
+    blocks,
+    ...threadArgs,
+  };
+}
+
+/**
+ * Build the comment arguments of a file share.
+ * @param initialComment - Comment text, if any.
+ */
+export async function buildUploadComment(initialComment?: string) {
+  if (!(await isMessageFooterEnabled())) {
+    return initialComment ? { initial_comment: initialComment } : {};
+  }
+  return {
+    blocks: [...bodyBlocks(initialComment ?? ''), footerBlock()],
+  };
 }
 
 /**

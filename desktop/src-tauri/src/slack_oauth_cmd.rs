@@ -1,6 +1,7 @@
 use crate::oauth_flow::{self, FlowRegistry, ProgressStatus};
 use crate::oauth_loopback::{build_authorize_url, wait_for_callback, CallbackFailure};
 use crate::slack_features;
+use crate::slack_message_footer;
 use crate::types::check_project;
 use serde::Deserialize;
 use speedwave_runtime::api::consts::{self, SlackFeature};
@@ -454,6 +455,7 @@ fn persist_slack_tokens_in(
 
     let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack");
     slack_features::write_features_file_in(&svc_dir, &token.granted_scopes)?;
+    slack_message_footer::write_effective_file_for_sign_in(data_dir, project)?;
 
     speedwave_runtime::api::oauth_persist::write_oauth_state(
         data_dir,
@@ -906,6 +908,19 @@ mod tests {
         assert!(
             !speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack")
                 .exists()
+        );
+    }
+
+    #[test]
+    fn persist_writes_the_message_footer_file_with_the_stored_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc_dir = speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack");
+
+        persist_slack_tokens_in(tmp.path(), "proj", &sample_token(), &requested()).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(svc_dir.join(consts::SLACK_MESSAGE_FOOTER_FILE)).unwrap(),
+            r#"{"enabled":true}"#
         );
     }
 

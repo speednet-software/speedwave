@@ -178,6 +178,80 @@ describe('uploadFile', () => {
     expect(result.thread_ts).toBe(VALID_TS);
   });
 
+  describe('footer', () => {
+    const FOOTER = {
+      type: 'context',
+      elements: [{ type: 'mrkdwn', text: '*Sent using* Speedwave' }],
+    };
+    const settingFile = () => path.join(process.env.TOKENS_DIR as string, 'message_footer.json');
+
+    afterEach(async () => {
+      await fsp.writeFile(settingFile(), '{"enabled":false}');
+    });
+
+    it('sends the comment as blocks followed by the footer when the footer is on', async () => {
+      await fsp.rm(settingFile());
+      const { clients, completeUploadExternal } = uploadClients();
+
+      await uploadFile(clients, {
+        channel: 'C12345678',
+        filePaths: ['report.txt'],
+        thread_ts: VALID_TS,
+        initial_comment: 'Raport za *listopad*',
+      });
+
+      expect(completeUploadExternal.mock.calls[0][0]).toEqual({
+        files: [{ id: 'F1', title: 'report.txt' }],
+        channel_id: 'C12345678',
+        thread_ts: VALID_TS,
+        blocks: [
+          {
+            type: 'rich_text',
+            elements: [
+              {
+                type: 'rich_text_section',
+                elements: [
+                  { type: 'text', text: 'Raport za ' },
+                  { type: 'text', text: 'listopad', style: { bold: true } },
+                ],
+              },
+            ],
+          },
+          FOOTER,
+        ],
+      });
+    });
+
+    it('sends only the footer block when there is no comment', async () => {
+      await fsp.rm(settingFile());
+      const { clients, completeUploadExternal } = uploadClients();
+
+      await uploadFile(clients, { channel: 'C12345678', filePaths: ['report.txt'] });
+
+      expect(completeUploadExternal.mock.calls[0][0]).toEqual({
+        files: [{ id: 'F1', title: 'report.txt' }],
+        channel_id: 'C12345678',
+        blocks: [FOOTER],
+      });
+    });
+
+    it('keeps initial_comment as before when the footer is off', async () => {
+      const { clients, completeUploadExternal } = uploadClients();
+
+      await uploadFile(clients, {
+        channel: 'C12345678',
+        filePaths: ['report.txt'],
+        initial_comment: 'Raport',
+      });
+
+      expect(completeUploadExternal.mock.calls[0][0]).toEqual({
+        files: [{ id: 'F1', title: 'report.txt' }],
+        channel_id: 'C12345678',
+        initial_comment: 'Raport',
+      });
+    });
+  });
+
   it('names the file and says nothing was shared when the upload POST fails', async () => {
     const { clients, completeUploadExternal } = uploadClients();
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
