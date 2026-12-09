@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream as StdTcpStream};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use http::{HeaderValue, Request, Response};
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Semaphore};
 use tokio_tungstenite::tungstenite::handshake::server::ErrorResponse;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
@@ -21,6 +21,9 @@ use speedwave_fs::{
     ensure_owner_only_dir, set_owner_only, set_owner_only_dir, write_restricted_file,
 };
 use speedwave_runtime::api::consts;
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_IN_FLIGHT_HANDSHAKES: usize = 16;
 
 #[derive(Clone, Debug)]
 pub enum AuthScheme {
@@ -332,6 +335,7 @@ pub struct HostBridge {
     lock_file_path: Arc<Mutex<PathBuf>>,
     tcp_port: u16,
     tcp_listener: Option<std::net::TcpListener>,
+    handshake_timeout: Duration,
     shutdown_tx: Option<broadcast::Sender<()>>,
     accept_thread: Option<JoinHandle<()>>,
     watchdog_thread: Option<JoinHandle<()>>,
@@ -365,6 +369,7 @@ impl HostBridge {
             lock_file_path: Arc::new(Mutex::new(lock_file_path)),
             tcp_port: port,
             tcp_listener: Some(listener),
+            handshake_timeout: HANDSHAKE_TIMEOUT,
             shutdown_tx: None,
             accept_thread: None,
             watchdog_thread: None,
@@ -437,6 +442,7 @@ impl HostBridge {
         let auth = self.auth_state.clone();
         let lock_body_cb = self.config.lock_body.clone();
         let shutdown_rx = shutdown_tx.subscribe();
+        let handshake_timeout = self.handshake_timeout;
 
         let accept_handle = std::thread::Builder::new()
             .name(format!("host_bridge::{}::accept", self.config.name))
@@ -463,12 +469,26 @@ impl HostBridge {
                     let _ = ready_tx.send(Ok(()));
                     match handler {
                         StartHandler::Endpoint(h) => {
-                            run_endpoint_loop(async_listener, auth, config_arc, h, shutdown_rx)
-                                .await
+                            run_endpoint_loop(
+                                async_listener,
+                                auth,
+                                config_arc,
+                                h,
+                                shutdown_rx,
+                                handshake_timeout,
+                            )
+                            .await
                         }
                         StartHandler::Pairing(cb) => {
-                            run_pairing_loop(async_listener, auth, config_arc, cb, shutdown_rx)
-                                .await
+                            run_pairing_loop(
+                                async_listener,
+                                auth,
+                                config_arc,
+                                cb,
+                                shutdown_rx,
+                                handshake_timeout,
+                            )
+                            .await
                         }
                     }
                 });
@@ -754,131 +774,31 @@ async fn run_endpoint_loop(
     auth: Arc<Mutex<AuthState>>,
     config: Arc<HostBridgeConfig>,
     handler: ConnectionHandler,
-    mut shutdown_rx: broadcast::Receiver<()>,
+    shutdown_rx: broadcast::Receiver<()>,
+    handshake_timeout: Duration,
 ) {
-    let endpoint_auth = match &config.auth {
-        Some(a) => a.clone(),
-        None => {
-            log::error!(
-                target: "host_bridge",
-                "endpoint accept loop started without an auth scheme"
-            );
-            return;
-        }
+    let Some(scheme) = config.auth.clone() else {
+        log::error!(
+            target: "host_bridge",
+            "endpoint accept loop started without an auth scheme"
+        );
+        return;
     };
-
-    loop {
-        tokio::select! {
-            _ = shutdown_rx.recv() => break,
-            accept_res = listener.accept() => {
-                let (stream, peer_addr) = match accept_res {
-                    Ok(p) => p,
-                    Err(e) => {
-                        log::warn!(target: "host_bridge", "endpoint accept failed: {e}");
-                        continue;
-                    }
-                };
-
-                let auth_for_callback = auth.clone();
-                let scheme_for_callback = endpoint_auth.clone();
-                let origin_policy = config.origin_policy.clone();
-                let subprotocol = config.subprotocol.clone();
-
-                let outcome = Arc::new(Mutex::new(None::<HandshakeOutcome>));
-                let outcome_cb = outcome.clone();
-
-                let ws_config = make_ws_config(config.max_frame_bytes);
-                let upgrade_result = tokio_tungstenite::accept_hdr_async_with_config(
-                    stream,
-                    move |req: &Request<()>, mut resp: Response<()>| {
-                        let Ok(auth_guard) = auth_for_callback.lock() else {
-                            return Err(http_response(500, "auth state poisoned"));
-                        };
-                        let matched_auth = match validate_request_auth_single(
-                            req,
-                            &auth_guard,
-                            &scheme_for_callback,
-                        ) {
-                            Some(m) => m,
-                            None => return Err(http_response(401, "Unauthorized")),
-                        };
-                        drop(auth_guard);
-                        if !check_origin(req, &origin_policy, &matched_auth) {
-                            return Err(http_response(403, "Forbidden origin"));
-                        }
-                        let selected = select_subprotocol(req, &subprotocol);
-                        if let Some(sp) = selected {
-                            resp.headers_mut().insert(
-                                "sec-websocket-protocol",
-                                HeaderValue::from_static(sp),
-                            );
-                        }
-                        let path = req.uri().path().to_string();
-                        let query = req.uri().query().map(|s| s.to_string());
-                        let Ok(mut outcome_guard) = outcome_cb.lock() else {
-                            return Err(http_response(500, "outcome state poisoned"));
-                        };
-                        *outcome_guard = Some(HandshakeOutcome {
-                            matched_auth,
-                            selected_subprotocol: selected.map(|s| s.to_string()),
-                            path,
-                            query,
-                        });
-                        Ok(resp)
-                    },
-                    Some(ws_config),
-                )
-                .await;
-
-                let ws = match upgrade_result {
-                    Ok(ws) => ws,
-                    Err(_) => continue,
-                };
-                let outcome = match outcome.lock() {
-                    Ok(mut guard) => match guard.take() {
-                        Some(o) => o,
-                        None => continue,
-                    },
-                    Err(_) => continue,
-                };
-
-                let ctx = ConnectionContext {
-                    bridge_name: config.name.clone(),
-                    peer_addr,
-                    _path: outcome.path,
-                    _query: outcome.query,
-                    _selected_subprotocol: outcome.selected_subprotocol,
-                    _matched_auth: outcome.matched_auth,
-                    _shutdown: shutdown_rx.resubscribe(),
-                };
-                let fut = (handler)(ws, ctx);
-                tokio::spawn(fut);
-            }
-        }
-    }
-}
-
-struct HandshakeOutcome {
-    matched_auth: AuthMatch,
-    selected_subprotocol: Option<String>,
-    path: String,
-    query: Option<String>,
-}
-
-#[derive(Default)]
-struct PairingState {
-    pending: HashMap<&'static str, PendingSlot>,
-    active: Option<ActivePair>,
-    pair_gen: u64,
-}
-
-struct PendingSlot {
-    ws: WebSocketStream<tokio::net::TcpStream>,
-    occupied_at: Instant,
-}
-
-struct ActivePair {
-    pair_id: u64,
+    let bridge_name = config.name.clone();
+    let acceptor = Arc::new(EndpointAcceptor {
+        auth,
+        scheme,
+        config,
+        handler,
+    });
+    run_accept_loop(
+        listener,
+        bridge_name,
+        handshake_timeout,
+        shutdown_rx,
+        acceptor,
+    )
+    .await;
 }
 
 async fn run_pairing_loop(
@@ -886,7 +806,8 @@ async fn run_pairing_loop(
     auth: Arc<Mutex<AuthState>>,
     config: Arc<HostBridgeConfig>,
     event_cb: Option<PairingEventCallback>,
-    mut shutdown_rx: broadcast::Receiver<()>,
+    shutdown_rx: broadcast::Receiver<()>,
+    handshake_timeout: Duration,
 ) {
     let pairing_cfg = match &config.mode {
         ConnectionMode::Pairing(p) => p.clone(),
@@ -903,6 +824,38 @@ async fn run_pairing_loop(
         )
     });
 
+    let bridge_name = config.name.clone();
+    let acceptor = Arc::new(PairingAcceptor {
+        auth,
+        pairing_cfg,
+        config,
+        event_cb,
+        state,
+    });
+    run_accept_loop(
+        listener,
+        bridge_name,
+        handshake_timeout,
+        shutdown_rx,
+        acceptor,
+    )
+    .await;
+
+    if let Some(h) = timeout_handle {
+        h.abort();
+    }
+}
+
+async fn run_accept_loop<A: ModeAcceptor>(
+    listener: TcpListener,
+    bridge_name: String,
+    handshake_timeout: Duration,
+    mut shutdown_rx: broadcast::Receiver<()>,
+    acceptor: Arc<A>,
+) {
+    let bridge_name: Arc<str> = bridge_name.into();
+    let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT_HANDSHAKES));
+
     loop {
         tokio::select! {
             _ = shutdown_rx.recv() => break,
@@ -910,192 +863,431 @@ async fn run_pairing_loop(
                 let (stream, peer_addr) = match accept_res {
                     Ok(p) => p,
                     Err(e) => {
-                        log::warn!(target: "host_bridge", "pairing accept failed: {e}");
+                        log::warn!(target: "host_bridge", "[{bridge_name}] accept failed: {e}");
                         continue;
                     }
                 };
-                log::debug!(target: "host_bridge", "pairing[{}] tcp accept from {peer_addr}", config.name);
-
-                let auth_for_cb = auth.clone();
-                let pairing_for_cb = pairing_cfg.clone();
-                let origin_policy = config.origin_policy.clone();
-                let subprotocol = config.subprotocol.clone();
-                let state_for_cb = state.clone();
-                let event_cb_for_cb = event_cb.clone();
-                let bridge_name_for_cb = config.name.clone();
-
-                let outcome = Arc::new(Mutex::new(None::<PairingHandshakeOutcome>));
-                let outcome_cb = outcome.clone();
-
-                let ws_config = make_ws_config(config.max_frame_bytes);
-                let upgrade_result = tokio_tungstenite::accept_hdr_async_with_config(
-                    stream,
-                    move |req: &Request<()>, mut resp: Response<()>| {
-                        let Ok(auth_guard) = auth_for_cb.lock() else {
-                            return Err(http_response(500, "auth state poisoned"));
-                        };
-                        let role_and_match =
-                            pairing_for_cb.roles.iter().find_map(|(role, scheme)| {
-                                validate_request_auth_single(req, &auth_guard, scheme)
-                                    .map(|m| (*role, m))
-                            });
-                        drop(auth_guard);
-                        let (role, matched_auth) = match role_and_match {
-                            Some(x) => x,
-                            None => {
-                                log::warn!(
-                                    target: "host_bridge",
-                                    "pairing[{bridge_name_for_cb}] reject {peer_addr}: 401 auth (no role matched)"
-                                );
-                                return Err(http_response(401, "Unauthorized"));
-                            }
-                        };
-                        log::info!(
-                            target: "host_bridge",
-                            "pairing[{bridge_name_for_cb}] accept {peer_addr} as role '{role}'"
-                        );
-                        if !check_origin(req, &origin_policy, &matched_auth) {
-                            log::warn!(
-                                target: "host_bridge",
-                                "pairing[{bridge_name_for_cb}] reject {peer_addr}: 403 origin"
-                            );
-                            return Err(http_response(403, "Forbidden origin"));
-                        }
-                        let selected = select_subprotocol(req, &subprotocol);
-                        if let Some(sp) = selected {
-                            resp.headers_mut().insert(
-                                "sec-websocket-protocol",
-                                HeaderValue::from_static(sp),
-                            );
-                        }
-                        let Ok(mut st) = state_for_cb.lock() else {
-                            return Err(http_response(500, "pairing state poisoned"));
-                        };
-                        if st.active.is_some() {
-                            if let Some(cb) = &event_cb_for_cb {
-                                cb(PairingEvent::PairBusy {
-                                    _peer_addr: peer_addr,
-                                });
-                            }
-                            return Err(http_response(409, "Pair busy"));
-                        }
-                        if st.pending.contains_key(role) {
-                            match pairing_for_cb.on_role_collision {
-                                RoleCollisionPolicy::Reject => {
-                                    if let Some(cb) = &event_cb_for_cb {
-                                        cb(PairingEvent::SameRoleCollision {
-                                            role,
-                                            policy: RoleCollisionPolicy::Reject,
-                                            _peer_addr: peer_addr,
-                                        });
-                                    }
-                                    return Err(http_response(409, "Role already pending"));
-                                }
-                                RoleCollisionPolicy::EvictOlder => {
-                                    if let Some(_old) = st.pending.remove(role) {
-                                        if let Some(cb) = &event_cb_for_cb {
-                                            cb(PairingEvent::SameRoleCollision {
-                                                role,
-                                                policy: RoleCollisionPolicy::EvictOlder,
-                                                _peer_addr: peer_addr,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        drop(st);
-
-                        let Ok(mut outcome_guard) = outcome_cb.lock() else {
-                            return Err(http_response(500, "outcome state poisoned"));
-                        };
-                        let _ = matched_auth;
-                        *outcome_guard = Some(PairingHandshakeOutcome { role });
-                        Ok(resp)
-                    },
-                    Some(ws_config),
-                )
-                .await;
-
-                let ws = match upgrade_result {
-                    Ok(ws) => ws,
-                    Err(_) => continue,
-                };
-                let outcome = match outcome.lock() {
-                    Ok(mut guard) => match guard.take() {
-                        Some(o) => o,
-                        None => continue,
-                    },
-                    Err(_) => continue,
-                };
-
-                let Ok(mut st) = state.lock() else {
-                    log::warn!(
+                let Ok(permit) = in_flight.clone().try_acquire_owned() else {
+                    log::debug!(
                         target: "host_bridge",
-                        "pairing state lock poisoned, skipping connection"
+                        "[{bridge_name}] in-flight handshake limit reached, connection closed"
                     );
                     continue;
                 };
-                st.pending.insert(
-                    outcome.role,
-                    PendingSlot {
-                        ws,
-                        occupied_at: Instant::now(),
-                    },
-                );
-                if let Some(cb) = &event_cb {
-                    cb(PairingEvent::SlotOccupied {
-                        role: outcome.role,
-                        _peer_addr: peer_addr,
-                    });
-                }
 
-                if st.pending.len() == pairing_cfg.roles.len() {
-                    let pending = std::mem::take(&mut st.pending);
-                    let roles: Vec<&'static str> = pending.keys().copied().collect();
-                    let streams: Vec<WebSocketStream<tokio::net::TcpStream>> =
-                        pending.into_values().map(|p| p.ws).collect();
-
-                    st.pair_gen += 1;
-                    let pair_id = st.pair_gen;
-                    st.active = Some(ActivePair { pair_id });
-                    drop(st);
-
-                    let state_clone = state.clone();
-                    let event_cb_clone = event_cb.clone();
-                    let shutdown_rx_clone = shutdown_rx.resubscribe();
-                    let max_frame_bytes = config.max_frame_bytes;
-                    let roles_for_event = roles.clone();
-                    tokio::spawn(async move {
-                        if let Some(cb) = &event_cb_clone {
-                            cb(PairingEvent::Paired {
-                                roles: roles_for_event,
-                            });
+                let acceptor = acceptor.clone();
+                let bridge_name = bridge_name.clone();
+                let connection_shutdown_rx = shutdown_rx.resubscribe();
+                tokio::spawn(async move {
+                    let upgraded = tokio::time::timeout(
+                        handshake_timeout,
+                        acceptor.clone().upgrade(stream, peer_addr),
+                    )
+                    .await;
+                    drop(permit);
+                    match upgraded {
+                        Ok(Some(upgraded)) => {
+                            acceptor.serve(upgraded, peer_addr, connection_shutdown_rx).await
                         }
-                        let reason = run_relay(streams, shutdown_rx_clone, max_frame_bytes).await;
-                        if let Ok(mut st) = state_clone.lock() {
-                            if let Some(active) = &st.active {
-                                if active.pair_id == pair_id {
-                                    st.active = None;
-                                }
-                            }
-                        }
-                        if let Some(cb) = &event_cb_clone {
-                            cb(PairingEvent::PairClosed { reason });
-                        }
-                    });
-                }
+                        Ok(None) => {}
+                        Err(_) => log::debug!(
+                            target: "host_bridge",
+                            "[{bridge_name}] handshake timed out, connection closed"
+                        ),
+                    }
+                });
             }
         }
     }
+}
 
-    if let Some(h) = timeout_handle {
-        h.abort();
+trait ModeAcceptor: Send + Sync + 'static {
+    type Upgraded: Send + 'static;
+
+    fn upgrade(
+        self: Arc<Self>,
+        stream: tokio::net::TcpStream,
+        peer_addr: SocketAddr,
+    ) -> BoxFuture<'static, Option<Self::Upgraded>>;
+
+    fn serve(
+        self: Arc<Self>,
+        upgraded: Self::Upgraded,
+        peer_addr: SocketAddr,
+        shutdown_rx: broadcast::Receiver<()>,
+    ) -> BoxFuture<'static, ()>;
+}
+
+struct EndpointAcceptor {
+    auth: Arc<Mutex<AuthState>>,
+    scheme: AuthScheme,
+    config: Arc<HostBridgeConfig>,
+    handler: ConnectionHandler,
+}
+
+impl ModeAcceptor for EndpointAcceptor {
+    type Upgraded = (WebSocketStream<tokio::net::TcpStream>, HandshakeOutcome);
+
+    fn upgrade(
+        self: Arc<Self>,
+        stream: tokio::net::TcpStream,
+        _peer_addr: SocketAddr,
+    ) -> BoxFuture<'static, Option<Self::Upgraded>> {
+        Box::pin(async move {
+            let auth_for_callback = self.auth.clone();
+            let scheme_for_callback = self.scheme.clone();
+            let origin_policy = self.config.origin_policy.clone();
+            let subprotocol = self.config.subprotocol.clone();
+
+            let outcome = Arc::new(Mutex::new(None::<HandshakeOutcome>));
+            let outcome_cb = outcome.clone();
+
+            let ws_config = make_ws_config(self.config.max_frame_bytes);
+            let ws = tokio_tungstenite::accept_hdr_async_with_config(
+                stream,
+                move |req: &Request<()>, mut resp: Response<()>| {
+                    let Ok(auth_guard) = auth_for_callback.lock() else {
+                        return Err(http_response(500, "auth state poisoned"));
+                    };
+                    let matched_auth = match validate_request_auth_single(
+                        req,
+                        &auth_guard,
+                        &scheme_for_callback,
+                    ) {
+                        Some(m) => m,
+                        None => return Err(http_response(401, "Unauthorized")),
+                    };
+                    drop(auth_guard);
+                    if !check_origin(req, &origin_policy, &matched_auth) {
+                        return Err(http_response(403, "Forbidden origin"));
+                    }
+                    let selected = select_subprotocol(req, &subprotocol);
+                    if let Some(sp) = selected {
+                        resp.headers_mut()
+                            .insert("sec-websocket-protocol", HeaderValue::from_static(sp));
+                    }
+                    let path = req.uri().path().to_string();
+                    let query = req.uri().query().map(|s| s.to_string());
+                    let Ok(mut outcome_guard) = outcome_cb.lock() else {
+                        return Err(http_response(500, "outcome state poisoned"));
+                    };
+                    *outcome_guard = Some(HandshakeOutcome {
+                        matched_auth,
+                        selected_subprotocol: selected.map(|s| s.to_string()),
+                        path,
+                        query,
+                    });
+                    Ok(resp)
+                },
+                Some(ws_config),
+            )
+            .await
+            .ok()?;
+
+            let taken = outcome.lock().ok()?.take();
+            Some((ws, taken?))
+        })
     }
+
+    fn serve(
+        self: Arc<Self>,
+        upgraded: Self::Upgraded,
+        peer_addr: SocketAddr,
+        shutdown_rx: broadcast::Receiver<()>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let (ws, outcome) = upgraded;
+            let ctx = ConnectionContext {
+                bridge_name: self.config.name.clone(),
+                peer_addr,
+                _path: outcome.path,
+                _query: outcome.query,
+                _selected_subprotocol: outcome.selected_subprotocol,
+                _matched_auth: outcome.matched_auth,
+                _shutdown: shutdown_rx,
+            };
+            (self.handler)(ws, ctx).await;
+        })
+    }
+}
+
+struct HandshakeOutcome {
+    matched_auth: AuthMatch,
+    selected_subprotocol: Option<String>,
+    path: String,
+    query: Option<String>,
+}
+
+#[derive(Default)]
+struct PairingState {
+    pending: HashMap<&'static str, PendingSlot>,
+    reserved: HashSet<&'static str>,
+    active: Option<ActivePair>,
+    pair_gen: u64,
+}
+
+struct PendingSlot {
+    ws: WebSocketStream<tokio::net::TcpStream>,
+    occupied_at: Instant,
+}
+
+struct ActivePair {
+    pair_id: u64,
+}
+
+struct RoleReservation {
+    state: Arc<Mutex<PairingState>>,
+    role: &'static str,
+}
+
+impl Drop for RoleReservation {
+    fn drop(&mut self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reserved
+            .remove(&self.role);
+    }
+}
+
+struct PairingAcceptor {
+    auth: Arc<Mutex<AuthState>>,
+    pairing_cfg: PairingConfig,
+    config: Arc<HostBridgeConfig>,
+    event_cb: Option<PairingEventCallback>,
+    state: Arc<Mutex<PairingState>>,
+}
+
+impl ModeAcceptor for PairingAcceptor {
+    type Upgraded = PairingUpgrade;
+
+    fn upgrade(
+        self: Arc<Self>,
+        stream: tokio::net::TcpStream,
+        peer_addr: SocketAddr,
+    ) -> BoxFuture<'static, Option<Self::Upgraded>> {
+        Box::pin(async move {
+            log::debug!(
+                target: "host_bridge",
+                "pairing[{}] tcp accept from {peer_addr}", self.config.name
+            );
+
+            let auth_for_cb = self.auth.clone();
+            let pairing_for_cb = self.pairing_cfg.clone();
+            let origin_policy = self.config.origin_policy.clone();
+            let subprotocol = self.config.subprotocol.clone();
+            let state_for_cb = self.state.clone();
+            let event_cb_for_cb = self.event_cb.clone();
+            let bridge_name_for_cb = self.config.name.clone();
+
+            let outcome = Arc::new(Mutex::new(None::<PairingHandshakeOutcome>));
+            let outcome_cb = outcome.clone();
+
+            let ws_config = make_ws_config(self.config.max_frame_bytes);
+            let ws = tokio_tungstenite::accept_hdr_async_with_config(
+                stream,
+                move |req: &Request<()>, mut resp: Response<()>| {
+                    let Ok(auth_guard) = auth_for_cb.lock() else {
+                        return Err(http_response(500, "auth state poisoned"));
+                    };
+                    let role_and_match = pairing_for_cb.roles.iter().find_map(|(role, scheme)| {
+                        validate_request_auth_single(req, &auth_guard, scheme).map(|m| (*role, m))
+                    });
+                    drop(auth_guard);
+                    let (role, matched_auth) = match role_and_match {
+                        Some(x) => x,
+                        None => {
+                            log::warn!(
+                                target: "host_bridge",
+                                "pairing[{bridge_name_for_cb}] reject {peer_addr}: 401 auth (no role matched)"
+                            );
+                            return Err(http_response(401, "Unauthorized"));
+                        }
+                    };
+                    log::info!(
+                        target: "host_bridge",
+                        "pairing[{bridge_name_for_cb}] accept {peer_addr} as role '{role}'"
+                    );
+                    if !check_origin(req, &origin_policy, &matched_auth) {
+                        log::warn!(
+                            target: "host_bridge",
+                            "pairing[{bridge_name_for_cb}] reject {peer_addr}: 403 origin"
+                        );
+                        return Err(http_response(403, "Forbidden origin"));
+                    }
+                    let selected = select_subprotocol(req, &subprotocol);
+                    if let Some(sp) = selected {
+                        resp.headers_mut()
+                            .insert("sec-websocket-protocol", HeaderValue::from_static(sp));
+                    }
+                    let Ok(mut st) = state_for_cb.lock() else {
+                        return Err(http_response(500, "pairing state poisoned"));
+                    };
+                    if st.active.is_some() {
+                        if let Some(cb) = &event_cb_for_cb {
+                            cb(PairingEvent::PairBusy {
+                                _peer_addr: peer_addr,
+                            });
+                        }
+                        return Err(http_response(409, "Pair busy"));
+                    }
+                    if st.pending.contains_key(role) || st.reserved.contains(role) {
+                        match pairing_for_cb.on_role_collision {
+                            RoleCollisionPolicy::Reject => {
+                                if let Some(cb) = &event_cb_for_cb {
+                                    cb(PairingEvent::SameRoleCollision {
+                                        role,
+                                        policy: RoleCollisionPolicy::Reject,
+                                        _peer_addr: peer_addr,
+                                    });
+                                }
+                                return Err(http_response(409, "Role already pending"));
+                            }
+                            RoleCollisionPolicy::EvictOlder => {
+                                if let Some(_old) = st.pending.remove(role) {
+                                    if let Some(cb) = &event_cb_for_cb {
+                                        cb(PairingEvent::SameRoleCollision {
+                                            role,
+                                            policy: RoleCollisionPolicy::EvictOlder,
+                                            _peer_addr: peer_addr,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    st.reserved.insert(role);
+                    let reservation = RoleReservation {
+                        state: state_for_cb.clone(),
+                        role,
+                    };
+                    drop(st);
+
+                    let Ok(mut outcome_guard) = outcome_cb.lock() else {
+                        return Err(http_response(500, "outcome state poisoned"));
+                    };
+                    *outcome_guard = Some(PairingHandshakeOutcome { role, reservation });
+                    Ok(resp)
+                },
+                Some(ws_config),
+            )
+            .await
+            .ok()?;
+
+            let taken = outcome.lock().ok()?.take();
+            let outcome = taken?;
+            Some(PairingUpgrade {
+                ws,
+                role: outcome.role,
+                reservation: outcome.reservation,
+            })
+        })
+    }
+
+    fn serve(
+        self: Arc<Self>,
+        upgraded: Self::Upgraded,
+        peer_addr: SocketAddr,
+        shutdown_rx: broadcast::Receiver<()>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let Some(pair) = self.occupy_slot(upgraded, peer_addr) else {
+                return;
+            };
+            if let Some(cb) = &self.event_cb {
+                cb(PairingEvent::Paired { roles: pair.roles });
+            }
+            let reason = run_relay(pair.streams, shutdown_rx, self.config.max_frame_bytes).await;
+            if let Ok(mut st) = self.state.lock() {
+                if let Some(active) = &st.active {
+                    if active.pair_id == pair.pair_id {
+                        st.active = None;
+                    }
+                }
+            }
+            if let Some(cb) = &self.event_cb {
+                cb(PairingEvent::PairClosed { reason });
+            }
+        })
+    }
+}
+
+impl PairingAcceptor {
+    fn occupy_slot(&self, upgraded: PairingUpgrade, peer_addr: SocketAddr) -> Option<FormedPair> {
+        let PairingUpgrade {
+            ws,
+            role,
+            reservation,
+        } = upgraded;
+        let formed = {
+            let Ok(mut st) = self.state.lock() else {
+                log::warn!(
+                    target: "host_bridge",
+                    "pairing state lock poisoned, skipping connection"
+                );
+                return None;
+            };
+            let replaced = st.pending.insert(
+                role,
+                PendingSlot {
+                    ws,
+                    occupied_at: Instant::now(),
+                },
+            );
+            if replaced.is_some() {
+                if let Some(cb) = &self.event_cb {
+                    cb(PairingEvent::SameRoleCollision {
+                        role,
+                        policy: RoleCollisionPolicy::EvictOlder,
+                        _peer_addr: peer_addr,
+                    });
+                }
+            }
+            if let Some(cb) = &self.event_cb {
+                cb(PairingEvent::SlotOccupied {
+                    role,
+                    _peer_addr: peer_addr,
+                });
+            }
+
+            if st.pending.len() == self.pairing_cfg.roles.len() {
+                let pending = std::mem::take(&mut st.pending);
+                let roles: Vec<&'static str> = pending.keys().copied().collect();
+                let streams: Vec<WebSocketStream<tokio::net::TcpStream>> =
+                    pending.into_values().map(|p| p.ws).collect();
+
+                st.pair_gen += 1;
+                let pair_id = st.pair_gen;
+                st.active = Some(ActivePair { pair_id });
+                Some(FormedPair {
+                    roles,
+                    streams,
+                    pair_id,
+                })
+            } else {
+                None
+            }
+        };
+        drop(reservation);
+        formed
+    }
+}
+
+struct PairingUpgrade {
+    ws: WebSocketStream<tokio::net::TcpStream>,
+    role: &'static str,
+    reservation: RoleReservation,
+}
+
+struct FormedPair {
+    roles: Vec<&'static str>,
+    streams: Vec<WebSocketStream<tokio::net::TcpStream>>,
+    pair_id: u64,
 }
 
 struct PairingHandshakeOutcome {
     role: &'static str,
+    reservation: RoleReservation,
 }
 
 fn spawn_pending_slot_watcher(
@@ -1373,6 +1565,8 @@ fn cleanup_stale_lock_files(dir: &Path, probe_timeout: Duration, container_facin
 mod tests {
     use super::*;
     use http::Uri;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
     fn endpoint_config(name: &str) -> HostBridgeConfig {
         HostBridgeConfig::builder(name)
@@ -3223,5 +3417,199 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    const UPGRADE_WITHOUT_TOKEN: &str = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+
+    #[derive(Debug)]
+    enum Reply {
+        Data(String),
+        Closed,
+        Silent,
+    }
+
+    impl Reply {
+        fn starts_with(&self, prefix: &str) -> bool {
+            matches!(self, Reply::Data(d) if d.starts_with(prefix))
+        }
+    }
+
+    fn reject_collisions_pairing_config(name: &str) -> HostBridgeConfig {
+        let roles = HashMap::from([
+            ("worker", AuthScheme::Header("x-test-worker-auth")),
+            ("plugin", AuthScheme::QueryParam("token")),
+        ]);
+        HostBridgeConfig::builder(name)
+            .pairing(PairingConfig {
+                roles,
+                on_role_collision: RoleCollisionPolicy::Reject,
+                pending_slot_timeout: None,
+            })
+            .origin_policy(OriginPolicy::AcceptIfAuthIsQueryParam)
+            .lock_body(|ctx| serde_json::json!({ "port": ctx.port }))
+            .build()
+            .unwrap()
+    }
+
+    fn bridges_in_both_modes(handshake_timeout: Duration) -> Vec<(&'static str, HostBridge)> {
+        let mut endpoint = HostBridge::new(endpoint_config("ide")).unwrap();
+        endpoint.handshake_timeout = handshake_timeout;
+        let handler: ConnectionHandler = Arc::new(|_, _| Box::pin(async {}));
+        endpoint.start_endpoint(handler).unwrap();
+
+        let mut pairing = HostBridge::new(pairing_config("example-plugin")).unwrap();
+        pairing.handshake_timeout = handshake_timeout;
+        pairing.start_pairing(None).unwrap();
+
+        vec![("endpoint", endpoint), ("pairing", pairing)]
+    }
+
+    async fn connect(port: u16) -> TcpStream {
+        TcpStream::connect(("127.0.0.1", port)).await.unwrap()
+    }
+
+    async fn reply_within(stream: &mut TcpStream, wait: Duration) -> Reply {
+        let mut buf = [0u8; 512];
+        match tokio::time::timeout(wait, stream.read(&mut buf)).await {
+            Err(_) => Reply::Silent,
+            Ok(Ok(0) | Err(_)) => Reply::Closed,
+            Ok(Ok(n)) => Reply::Data(String::from_utf8_lossy(&buf[..n]).into_owned()),
+        }
+    }
+
+    async fn reply_to_upgrade_without_token(port: u16) -> Reply {
+        let mut client = connect(port).await;
+        let _ = client.write_all(UPGRADE_WITHOUT_TOKEN.as_bytes()).await;
+        reply_within(&mut client, Duration::from_secs(2)).await
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn silent_connection_does_not_delay_next_client() {
+        for (mode, bridge) in bridges_in_both_modes(Duration::from_secs(30)) {
+            let port = bridge.port();
+            tokio_rt().block_on(async move {
+                let _silent = connect(port).await;
+                let reply = reply_to_upgrade_without_token(port).await;
+                assert!(reply.starts_with("HTTP/1.1 401"), "{mode}: got {reply:?}");
+            });
+        }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn partial_request_does_not_delay_next_client() {
+        for (mode, bridge) in bridges_in_both_modes(Duration::from_secs(30)) {
+            let port = bridge.port();
+            tokio_rt().block_on(async move {
+                let mut partial = connect(port).await;
+                partial.write_all(b"GET / HTT").await.unwrap();
+                let reply = reply_to_upgrade_without_token(port).await;
+                assert!(reply.starts_with("HTTP/1.1 401"), "{mode}: got {reply:?}");
+            });
+        }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn silent_connection_is_closed_after_handshake_timeout() {
+        for (mode, bridge) in bridges_in_both_modes(Duration::from_millis(200)) {
+            let port = bridge.port();
+            tokio_rt().block_on(async move {
+                let mut silent = connect(port).await;
+                let started = Instant::now();
+                let reply = reply_within(&mut silent, Duration::from_secs(5)).await;
+                assert!(matches!(reply, Reply::Closed), "{mode}: got {reply:?}");
+                assert!(
+                    started.elapsed() >= Duration::from_millis(100),
+                    "{mode}: closed before the timeout"
+                );
+            });
+        }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn handshake_over_limit_is_rejected_and_next_client_served_after_slot_frees() {
+        for (mode, bridge) in bridges_in_both_modes(Duration::from_secs(30)) {
+            let port = bridge.port();
+            tokio_rt().block_on(async move {
+                let mut silent = Vec::new();
+                for _ in 0..MAX_IN_FLIGHT_HANDSHAKES {
+                    silent.push(connect(port).await);
+                }
+                let mut over_limit = connect(port).await;
+                let reply = reply_within(&mut over_limit, Duration::from_secs(1)).await;
+                assert!(matches!(reply, Reply::Closed), "{mode}: got {reply:?}");
+
+                drop(silent.remove(0));
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let served = loop {
+                    if reply_to_upgrade_without_token(port)
+                        .await
+                        .starts_with("HTTP/1.1 401")
+                    {
+                        break true;
+                    }
+                    if Instant::now() > deadline {
+                        break false;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                };
+                assert!(served, "{mode}: no client served after a slot freed up");
+            });
+        }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn stop_returns_while_silent_connection_is_open() {
+        for (mode, mut bridge) in bridges_in_both_modes(Duration::from_secs(30)) {
+            let _silent = std::net::TcpStream::connect(("127.0.0.1", bridge.port())).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = bridge.stop();
+                let _ = done_tx.send(());
+            });
+            assert!(
+                done_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+                "{mode}: stop() blocked on a pending handshake"
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn pairing_parallel_handshakes_with_same_role_give_one_upgrade_and_one_409() {
+        let mut bridge =
+            HostBridge::new(reject_collisions_pairing_config("example-plugin")).unwrap();
+        bridge.start_pairing(None).unwrap();
+        let port = bridge.port();
+        let token = bridge.auth_token();
+        let request = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nx-test-worker-auth: {token}\r\n\r\n"
+        );
+
+        tokio_rt().block_on(async move {
+            let mut first = connect(port).await;
+            let mut second = connect(port).await;
+            first.write_all(request.as_bytes()).await.unwrap();
+            second.write_all(request.as_bytes()).await.unwrap();
+            let (a, b) = tokio::join!(
+                reply_within(&mut first, Duration::from_secs(2)),
+                reply_within(&mut second, Duration::from_secs(2))
+            );
+            let replies = [a, b];
+            let upgraded = replies
+                .iter()
+                .filter(|r| r.starts_with("HTTP/1.1 101"))
+                .count();
+            let conflicts = replies
+                .iter()
+                .filter(|r| r.starts_with("HTTP/1.1 409"))
+                .count();
+            assert_eq!((upgraded, conflicts), (1, 1), "got {replies:?}");
+        });
     }
 }
