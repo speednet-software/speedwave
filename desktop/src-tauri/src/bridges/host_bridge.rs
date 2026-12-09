@@ -3651,10 +3651,11 @@ mod tests {
             let (plugin, mut plugin_client) = upgrade_for(&acceptor, "plugin").await;
             assert!(acceptor.occupy_slot(plugin, peer).is_none());
 
-            let st = acceptor.state.lock().unwrap();
-            assert_eq!(st.active.as_ref().map(|a| a.pair_id), Some(99));
-            assert_eq!(st.pending.keys().copied().collect::<Vec<_>>(), ["worker"]);
-            drop(st);
+            {
+                let st = acceptor.state.lock().unwrap();
+                assert_eq!(st.active.as_ref().map(|a| a.pair_id), Some(99));
+                assert_eq!(st.pending.keys().copied().collect::<Vec<_>>(), ["worker"]);
+            }
 
             let next = tokio::time::timeout(Duration::from_secs(2), plugin_client.next())
                 .await
