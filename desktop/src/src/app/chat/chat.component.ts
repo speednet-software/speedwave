@@ -531,22 +531,18 @@ export class ChatComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Intercept anchor clicks so http(s) links open in the system browser, not in-app.
-   * @param event - the click event; preventDefault is called when we route to open_url.
+   * Intercept anchor clicks so http(s) links open in the system browser and other links do nothing.
+   * @param event - the click event; preventDefault is called for every link except in-page fragments.
    */
   onLinkClick(event: MouseEvent): void {
     const target = (event.target as HTMLElement).closest('a');
     if (!target) return;
 
     const href = target.getAttribute('href');
-    if (!href) return;
-
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(href);
-    if (!schemeMatch) return;
+    if (href === null || href.startsWith('#')) return;
 
     event.preventDefault();
-    const scheme = schemeMatch[1].toLowerCase();
-    if (scheme === 'http' || scheme === 'https') {
+    if (/^https?:/i.test(href)) {
       openUrl(this.tauri, { url: href });
     }
   }
