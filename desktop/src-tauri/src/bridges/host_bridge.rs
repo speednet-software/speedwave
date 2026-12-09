@@ -1227,6 +1227,14 @@ impl PairingAcceptor {
                 );
                 return None;
             };
+            if st.active.is_some() {
+                if let Some(cb) = &self.event_cb {
+                    cb(PairingEvent::PairBusy {
+                        _peer_addr: peer_addr,
+                    });
+                }
+                return None;
+            }
             let replaced = st.pending.insert(
                 role,
                 PendingSlot {
@@ -3451,13 +3459,16 @@ mod tests {
             .unwrap()
     }
 
-    fn bridges_in_both_modes(handshake_timeout: Duration) -> Vec<(&'static str, HostBridge)> {
-        let mut endpoint = HostBridge::new(endpoint_config("ide")).unwrap();
+    fn bridges_in_both_modes(
+        name: &str,
+        handshake_timeout: Duration,
+    ) -> Vec<(&'static str, HostBridge)> {
+        let mut endpoint = HostBridge::new(endpoint_config(&format!("{name}-endpoint"))).unwrap();
         endpoint.handshake_timeout = handshake_timeout;
         let handler: ConnectionHandler = Arc::new(|_, _| Box::pin(async {}));
         endpoint.start_endpoint(handler).unwrap();
 
-        let mut pairing = HostBridge::new(pairing_config("example-plugin")).unwrap();
+        let mut pairing = HostBridge::new(pairing_config(&format!("{name}-pairing"))).unwrap();
         pairing.handshake_timeout = handshake_timeout;
         pairing.start_pairing(None).unwrap();
 
@@ -3483,10 +3494,21 @@ mod tests {
         reply_within(&mut client, Duration::from_secs(2)).await
     }
 
+    async fn hold_all_handshake_slots(port: u16, mode: &str) -> Vec<TcpStream> {
+        let mut silent = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT_HANDSHAKES {
+            silent.push(connect(port).await);
+        }
+        let mut over_limit = connect(port).await;
+        let reply = reply_within(&mut over_limit, Duration::from_secs(2)).await;
+        assert!(matches!(reply, Reply::Closed), "{mode}: got {reply:?}");
+        silent
+    }
+
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn silent_connection_does_not_delay_next_client() {
-        for (mode, bridge) in bridges_in_both_modes(Duration::from_secs(30)) {
+        for (mode, bridge) in bridges_in_both_modes("silent-delay", Duration::from_secs(30)) {
             let port = bridge.port();
             tokio_rt().block_on(async move {
                 let _silent = connect(port).await;
@@ -3499,7 +3521,7 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn partial_request_does_not_delay_next_client() {
-        for (mode, bridge) in bridges_in_both_modes(Duration::from_secs(30)) {
+        for (mode, bridge) in bridges_in_both_modes("partial-delay", Duration::from_secs(30)) {
             let port = bridge.port();
             tokio_rt().block_on(async move {
                 let mut partial = connect(port).await;
@@ -3513,7 +3535,7 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn silent_connection_is_closed_after_handshake_timeout() {
-        for (mode, bridge) in bridges_in_both_modes(Duration::from_millis(200)) {
+        for (mode, bridge) in bridges_in_both_modes("silent-timeout", Duration::from_millis(200)) {
             let port = bridge.port();
             tokio_rt().block_on(async move {
                 let mut silent = connect(port).await;
@@ -3531,16 +3553,10 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn handshake_over_limit_is_rejected_and_next_client_served_after_slot_frees() {
-        for (mode, bridge) in bridges_in_both_modes(Duration::from_secs(30)) {
+        for (mode, bridge) in bridges_in_both_modes("slot-limit", Duration::from_secs(30)) {
             let port = bridge.port();
             tokio_rt().block_on(async move {
-                let mut silent = Vec::new();
-                for _ in 0..MAX_IN_FLIGHT_HANDSHAKES {
-                    silent.push(connect(port).await);
-                }
-                let mut over_limit = connect(port).await;
-                let reply = reply_within(&mut over_limit, Duration::from_secs(1)).await;
-                assert!(matches!(reply, Reply::Closed), "{mode}: got {reply:?}");
+                let mut silent = hold_all_handshake_slots(port, mode).await;
 
                 drop(silent.remove(0));
                 let deadline = Instant::now() + Duration::from_secs(3);
@@ -3564,9 +3580,9 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn stop_returns_while_silent_connection_is_open() {
-        for (mode, mut bridge) in bridges_in_both_modes(Duration::from_secs(30)) {
-            let _silent = std::net::TcpStream::connect(("127.0.0.1", bridge.port())).unwrap();
-            std::thread::sleep(Duration::from_millis(100));
+        for (mode, mut bridge) in bridges_in_both_modes("stop-silent", Duration::from_secs(30)) {
+            let rt = tokio_rt();
+            let _silent = rt.block_on(hold_all_handshake_slots(bridge.port(), mode));
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = bridge.stop();
@@ -3579,11 +3595,79 @@ mod tests {
         }
     }
 
+    fn evict_older_acceptor() -> PairingAcceptor {
+        let config = Arc::new(pairing_config("occupy-slot").clone_without_callbacks());
+        let ConnectionMode::Pairing(pairing_cfg) = &config.mode else {
+            panic!("pairing config expected");
+        };
+        PairingAcceptor {
+            auth: Arc::new(Mutex::new(AuthState::new("token".to_string()))),
+            pairing_cfg: pairing_cfg.clone(),
+            config,
+            event_cb: None,
+            state: Arc::new(Mutex::new(PairingState::default())),
+        }
+    }
+
+    async fn upgrade_for(
+        acceptor: &PairingAcceptor,
+        role: &'static str,
+    ) -> (PairingUpgrade, WebSocketStream<TcpStream>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (server, client) = tokio::join!(
+            async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await },
+            async {
+                tokio_tungstenite::client_async(
+                    format!("ws://{addr}/"),
+                    TcpStream::connect(addr).await.unwrap(),
+                )
+                .await
+            }
+        );
+        let upgrade = PairingUpgrade {
+            ws: server.unwrap(),
+            role,
+            reservation: RoleReservation {
+                state: acceptor.state.clone(),
+                role,
+            },
+        };
+        (upgrade, client.unwrap().0)
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn occupy_slot_refuses_a_second_pair_while_one_is_active() {
+        let acceptor = evict_older_acceptor();
+        let peer: SocketAddr = ([127, 0, 0, 1], 1).into();
+        tokio_rt().block_on(async {
+            let (worker, _worker_client) = upgrade_for(&acceptor, "worker").await;
+            assert!(acceptor.occupy_slot(worker, peer).is_none());
+            acceptor.state.lock().unwrap().active = Some(ActivePair { pair_id: 99 });
+
+            let (plugin, mut plugin_client) = upgrade_for(&acceptor, "plugin").await;
+            assert!(acceptor.occupy_slot(plugin, peer).is_none());
+
+            let st = acceptor.state.lock().unwrap();
+            assert_eq!(st.active.as_ref().map(|a| a.pair_id), Some(99));
+            assert_eq!(st.pending.keys().copied().collect::<Vec<_>>(), ["worker"]);
+            drop(st);
+
+            let next = tokio::time::timeout(Duration::from_secs(2), plugin_client.next())
+                .await
+                .expect("refused connection was not closed");
+            assert!(!matches!(next, Some(Ok(_))), "got {next:?}");
+        });
+    }
+
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn pairing_parallel_handshakes_with_same_role_give_one_upgrade_and_one_409() {
         let mut bridge =
-            HostBridge::new(reject_collisions_pairing_config("example-plugin")).unwrap();
+            HostBridge::new(reject_collisions_pairing_config("same-role-race")).unwrap();
         bridge.start_pairing(None).unwrap();
         let port = bridge.port();
         let token = bridge.auth_token();
