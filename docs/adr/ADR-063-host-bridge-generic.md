@@ -15,6 +15,7 @@ Extract the shared bridge skeleton — loopback TCP listener, `0o600` lock file 
 - The lock file uses an atomic create-temp-then-rename write, which closes the short window where a partial write could expose the file if directory permissions were ever weakened. A watchdog re-creates the lock file (default every 5 s) if it is deleted, mirroring the IDE Bridge's behaviour.
 - Pairing collisions are refused at the HTTP layer with 409 Conflict[^2] before the upgrade, because WebSocket Close frames are only meaningful after a successful opening handshake[^3] — so a third or same-role connection cannot be refused with a close code.
 - A `pair_id` generation counter prevents a race where a very fast pair disconnect would clear the active slot after the main loop had already recorded a new pair.
+- The skeleton accepts each TCP connection and runs its WebSocket handshake in a separate task with a 5 s timeout and at most 16 handshakes in flight per bridge (`HANDSHAKE_TIMEOUT`, `MAX_IN_FLIGHT_HANDSHAKES` in `desktop/src-tauri/src/bridges/host_bridge.rs`), so one silent connection blocks neither later clients nor `stop()`; the same-role 409 check reserves the role under the pairing-state mutex, so parallel handshakes of one role yield one pair slot and one 409.
 
 ## Manifest options (stable port and persistent token)
 
