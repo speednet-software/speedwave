@@ -3427,7 +3427,7 @@ mod tests {
         }
     }
 
-    const UPGRADE_WITHOUT_TOKEN: &str = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    const UPGRADE_WITHOUT_TOKEN: &str = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n";
 
     #[derive(Debug)]
     enum Reply {
@@ -3672,7 +3672,7 @@ mod tests {
         let port = bridge.port();
         let token = bridge.auth_token();
         let request = format!(
-            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nx-test-worker-auth: {token}\r\n\r\n"
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nx-test-worker-auth: {token}\r\n\r\n"
         );
 
         tokio_rt().block_on(async move {
