@@ -539,9 +539,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     if (!target) return;
 
     const href = target.getAttribute('href');
-    if (!href) return;
-
-    if (href.startsWith('#')) return;
+    if (href === null || href.startsWith('#')) return;
 
     event.preventDefault();
     if (/^https?:/i.test(href)) {

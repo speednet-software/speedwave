@@ -1390,7 +1390,7 @@ describe('ChatComponent', () => {
     });
 
     it('blocks scheme-less hrefs without opening anything', () => {
-      for (const href of ['/workspace/a.md', 'a.md', './a.md', '../up']) {
+      for (const href of ['/workspace/a.md', 'a.md', './a.md', '../up', '//host/x', '']) {
         const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
         const anchor = document.createElement('a');
         anchor.setAttribute('href', href);
