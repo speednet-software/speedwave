@@ -1389,35 +1389,33 @@ describe('ChatComponent', () => {
       expect(invokeSpy).not.toHaveBeenCalled();
     });
 
-    it('ignores non-http links (e.g. anchor fragments)', () => {
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
-      const anchor = document.createElement('a');
-      anchor.setAttribute('href', '#section');
-      const event = new MouseEvent('click', { bubbles: true });
-      Object.defineProperty(event, 'target', { value: anchor });
-      const preventSpy = vi.spyOn(event, 'preventDefault');
-
-      component.onLinkClick(event);
-
-      expect(preventSpy).not.toHaveBeenCalled();
-      expect(invokeSpy).not.toHaveBeenCalled();
-    });
-
-    it('leaves scheme-less hrefs (fragments, relative links) to the WebView', () => {
-      for (const href of ['#anchor', './relative', 'relative/path', '../up']) {
+    it('blocks scheme-less hrefs without opening anything', () => {
+      for (const href of ['/workspace/a.md', 'a.md', './a.md', '../up']) {
         const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
         const anchor = document.createElement('a');
         anchor.setAttribute('href', href);
-        const event = new MouseEvent('click', { bubbles: true });
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true });
         Object.defineProperty(event, 'target', { value: anchor });
-        const preventSpy = vi.spyOn(event, 'preventDefault');
 
         component.onLinkClick(event);
 
-        expect(preventSpy).not.toHaveBeenCalled();
+        expect(event.defaultPrevented).toBe(true);
         expect(invokeSpy).not.toHaveBeenCalled();
         invokeSpy.mockRestore();
       }
+    });
+
+    it('leaves in-page fragment links to the WebView', () => {
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
+      const anchor = document.createElement('a');
+      anchor.setAttribute('href', '#fn-1');
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'target', { value: anchor });
+
+      component.onLinkClick(event);
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(invokeSpy).not.toHaveBeenCalled();
     });
 
     it('handles clicks on elements inside a link (bubbling)', () => {
