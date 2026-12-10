@@ -40,7 +40,7 @@ pub(crate) struct BrowserStatus {
 struct BrowserService {
     channel: Arc<Channel>,
     bridge: HostBridge,
-    _endpoint: Endpoint,
+    endpoint: Endpoint,
     bridge_mode: Option<BindMode>,
 }
 
@@ -86,6 +86,10 @@ pub(crate) fn sync_with_active_project() {
     }
 }
 
+pub(crate) fn endpoint_port() -> Option<u16> {
+    service().as_ref().map(|running| running.endpoint.port())
+}
+
 pub(crate) fn stop_service() {
     if service().take().is_some() {
         log::info!("browser integration stopped");
@@ -119,7 +123,7 @@ impl BrowserService {
         Ok(Self {
             channel,
             bridge,
-            _endpoint: endpoint,
+            endpoint,
             bridge_mode,
         })
     }

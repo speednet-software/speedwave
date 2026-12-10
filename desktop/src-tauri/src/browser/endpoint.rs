@@ -32,6 +32,7 @@ struct EndpointState {
 }
 
 pub(super) struct Endpoint {
+    port: u16,
     lock_path: PathBuf,
     shutdown_tx: Option<broadcast::Sender<()>>,
     watchdog_stop: Option<std::sync::mpsc::Sender<()>>,
@@ -137,6 +138,7 @@ impl Endpoint {
         log::info!("browser MCP endpoint listening on port {port}");
 
         Ok(Self {
+            port,
             lock_path,
             shutdown_tx: Some(shutdown_tx),
             watchdog_stop: Some(watchdog_stop),
@@ -144,6 +146,10 @@ impl Endpoint {
             watchdog_thread: Some(watchdog_thread),
             relay: Some(relay),
         })
+    }
+
+    pub(super) fn port(&self) -> u16 {
+        self.port
     }
 
     fn stop(&mut self) -> anyhow::Result<()> {

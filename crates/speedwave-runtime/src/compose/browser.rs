@@ -64,6 +64,25 @@ pub(super) fn hub_bearer_file(store: &SecretStore, project: &str) -> anyhow::Res
     ))
 }
 
+/// Whether the hub's rendered `WORKER_BROWSER_URL` targets the browser endpoint on `live_port`.
+pub fn browser_url_state(compose_yaml: &str, live_port: Option<u16>) -> workers::RenderedUrlState {
+    let doc: serde_yaml_ng::Value = match serde_yaml_ng::from_str(compose_yaml) {
+        Ok(doc) => doc,
+        Err(e) => {
+            log::warn!("compose is not parsable ({e}); treating WORKER_BROWSER_URL as stale");
+            return workers::RenderedUrlState::Stale;
+        }
+    };
+    let rendered = workers::service_env_value(&doc, HUB_SERVICE, WORKER_BROWSER_URL);
+    match (rendered, live_port) {
+        (None, None) => workers::RenderedUrlState::Absent,
+        (Some(url), Some(port)) if url == workers::worker_gateway_url(port) => {
+            workers::RenderedUrlState::Current
+        }
+        _ => workers::RenderedUrlState::Stale,
+    }
+}
+
 /// The bearer the hub of `project` presents to the Desktop browser endpoint.
 pub fn browser_endpoint_bearer(store: &SecretStore, project: &str) -> anyhow::Result<String> {
     workers::derived_worker_bearer(store, project, BROWSER_SERVICE)
@@ -202,6 +221,19 @@ mod tests {
                 Some("browser")
             );
         }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_browser_url_state_matches_exactly() {
+        use workers::RenderedUrlState::{Absent, Current, Stale};
+        let wired = apply_browser_wiring(HUB_AND_CLAUDE, Some(50555)).unwrap();
+        assert_eq!(browser_url_state(&wired, Some(50555)), Current);
+        assert_eq!(browser_url_state(&wired, Some(5055)), Stale);
+        assert_eq!(browser_url_state(&wired, None), Stale);
+        assert_eq!(browser_url_state(HUB_AND_CLAUDE, Some(50555)), Stale);
+        assert_eq!(browser_url_state(HUB_AND_CLAUDE, None), Absent);
+        assert_eq!(browser_url_state("services: [unclosed", None), Stale);
     }
 
     #[test]
