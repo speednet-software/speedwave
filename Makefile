@@ -105,7 +105,7 @@ dev-config: guard-dev-instance
 
 .PHONY: all build test check clean dev dev-config install-deps setup-dev setup-dev-windows guard-not-prod-data-dir guard-dev-instance guard-dev-port guard-python \
         build-runtime build-cli build-desktop build-tauri build-mcp build-angular \
-        build-native-macos build-os-cli bundle-native-assets bundle-static-licenses verify-bundled-assets stage-vulkan-windows \
+        build-native-macos build-os-cli bundle-native-assets bundle-static-licenses verify-bundled-assets stage-vulkan-windows stage-browser-host-dev \
         test-rust test-transcription test-cli test-desktop test-angular test-mcp test-os test-swift test-e2e test-entrypoint test-ci test-desktop-build test-desktop-build-portable test-desktop-build-macos \
         test-build-phase test-rust-run test-angular-run test-mcp-run test-desktop-build-run test-desktop-run test-run-lanes test-proxy \
         test-e2e-desktop _e2e-macos _e2e-windows test-e2e-all test-e2e-audio setup-e2e-vms \
@@ -264,6 +264,14 @@ build-runtime:
 
 build-cli:
 	cargo build -p speedwave-cli
+
+BROWSER_HOST_EXE := speedwave-browser-host$(if $(filter Windows_NT,$(OS)),.exe,)
+
+stage-browser-host-dev:
+	cargo build -p speedwave-browser-host
+	@src="$$(bash scripts/cargo-target-dir.sh .)/debug/$(BROWSER_HOST_EXE)"; \
+	dest="$$(bash scripts/cargo-target-dir.sh desktop/src-tauri)/debug"; \
+	mkdir -p "$$dest" && cp "$$src" "$$dest/$(BROWSER_HOST_EXE)"
 
 build-cli-release:
 	cargo build -p speedwave-cli --release
@@ -999,7 +1007,7 @@ clean-wsl-resources:
 
 ifeq ($(OS),Windows_NT)
 dev: guard-not-prod-data-dir guard-dev-port download-nodejs download-wsl-resources generate-installer-nsh prepare-pii-ner-model $(ANGULAR_NPM_INSTALL)
-	@"$(MAKE)" build-cli && "$(MAKE)" build-os-cli && "$(MAKE)" build-mcp
+	@"$(MAKE)" build-cli && "$(MAKE)" build-os-cli && "$(MAKE)" build-mcp && "$(MAKE)" stage-browser-host-dev
 	@echo "Preparing build context..."
 	@bash scripts/bundle-build-context.sh
 	mkdir -p desktop/src-tauri/cli
@@ -1009,7 +1017,7 @@ dev: guard-not-prod-data-dir guard-dev-port download-nodejs download-wsl-resourc
 	@"$(MAKE)" verify-bundled-assets
 	@bash scripts/dev-tauri-windows.sh
 else
-dev: guard-not-prod-data-dir guard-dev-port build-cli build-os-cli build-mcp download-nodejs generate-installer-nsh prepare-pii-ner-model $(ANGULAR_NPM_INSTALL)
+dev: guard-not-prod-data-dir guard-dev-port build-cli build-os-cli build-mcp stage-browser-host-dev download-nodejs generate-installer-nsh prepare-pii-ner-model $(ANGULAR_NPM_INSTALL)
 	@if [ "$$(uname)" = "Darwin" ]; then "$(MAKE)" download-lima; fi
 	@echo "Preparing build context..."
 	@bash scripts/bundle-build-context.sh
