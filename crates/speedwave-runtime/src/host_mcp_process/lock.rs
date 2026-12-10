@@ -11,6 +11,8 @@ pub enum LockService {
     McpOs,
     /// The in-process PII NER detector service of the Desktop app (ADR-096).
     PiiNer,
+    /// The Desktop browser MCP endpoint; its lock carries no token.
+    BrowserMcp,
 }
 
 impl LockService {
@@ -19,6 +21,7 @@ impl LockService {
         match self {
             LockService::McpOs => "mcp-os",
             LockService::PiiNer => "pii-ner",
+            LockService::BrowserMcp => "browser-mcp",
         }
     }
 }
@@ -102,6 +105,7 @@ mod tests {
     fn lockservice_tags_are_stable() {
         assert_eq!(LockService::McpOs.tag(), "mcp-os");
         assert_eq!(LockService::PiiNer.tag(), "pii-ner");
+        assert_eq!(LockService::BrowserMcp.tag(), "browser-mcp");
     }
 
     #[test]

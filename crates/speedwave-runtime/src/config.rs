@@ -1912,6 +1912,7 @@ pub(crate) fn resolve_project_config_in_with_managed(
             apply_integrations_layer(&mut integrations, user_integrations);
         }
     }
+    integrations.browser &= user_config.feature_enabled(crate::feature_flags::Feature::Browser);
 
     match &resolved_tel {
         Ok(tel) => {
@@ -5918,7 +5919,7 @@ mod tests {
 
     fn user_config_with_browser(browser: &str) -> SpeedwaveUserConfig {
         serde_json::from_str(&format!(
-            r#"{{"projects":[{{"name":"test-project","dir":"/tmp/test","integrations":{{"browser":{browser}}}}}]}}"#
+            r#"{{"projects":[{{"name":"test-project","dir":"/tmp/test","integrations":{{"browser":{browser}}}}}],"ui":{{"features":{{"browser":true}}}}}}"#
         ))
         .unwrap()
     }
@@ -5943,14 +5944,19 @@ mod tests {
     }
 
     #[test]
+    fn the_browser_stays_off_while_its_feature_flag_is_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut user = user_config_with_browser(r#"{"enabled":true}"#);
+        user.set_feature_enabled(crate::feature_flags::Feature::Browser, false);
+        assert!(!resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
+    }
+
+    #[test]
     fn a_repo_config_cannot_enable_the_browser() {
         let tmp = tempfile::tempdir().unwrap();
         write_repo_browser_toggle(tmp.path(), true);
-        let resolved = resolve_integrations_for_test(
-            tmp.path(),
-            &SpeedwaveUserConfig::default(),
-            "test-project",
-        );
+        let user = user_config_with_browser("{}");
+        let resolved = resolve_integrations_for_test(tmp.path(), &user, "test-project");
         assert!(!resolved.browser);
         assert!(resolved.slack, "the rest of the repo layer still applies");
     }
