@@ -250,6 +250,56 @@ test("Add this tab opens a session, groups the tab, attaches the debugger and re
   });
 });
 
+test("Add this tab clicked again before session.open sends one session.request and adds every tab to the opened session", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/a", title: "A" });
+  fake.addTab({ id: 8, url: "https://example.org/b", title: "B" });
+  const answers = await Promise.all([
+    controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 }),
+    controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 }),
+    controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 }),
+  ]);
+  assert.deepEqual(
+    answers.map((a) => (a.ok ? a.detail : a.error)),
+    ["session_requested", "queued_for_session", "queued_for_session"],
+  );
+  assert.deepEqual(fake.session.data.get("pending_tabs"), [7, 8]);
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 2);
+  assert.deepEqual(desktop.events, [
+    { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "A" },
+    { kind: "tab.added", tab: "t2", origin: "https://example.org", title: "B" },
+  ]);
+  assert.deepEqual(
+    session()?.tabs.map((t) => [t.ref, t.tabId]),
+    [
+      ["t1", 7],
+      ["t2", 8],
+    ],
+  );
+  assert.equal(fake.tabs.get(8)?.groupId, fake.tabs.get(7)?.groupId);
+  assert.equal(fake.session.data.get("pending_tabs"), undefined);
+  assert.equal(desktop.received.filter((f) => f.type === "session.request").length, 1);
+});
+
+test("losing the connection while a session request is pending clears it", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.port.disconnect();
+  await waitFor(() => status().state === "disconnected" && fake.session.data.get("pending_tabs") === undefined);
+  controller.connect();
+  const next = latestDesktop({}, desktop.pairings);
+  await waitFor(() => next.authenticated && status().state === "ready");
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 }), {
+    ok: true,
+    detail: "session_requested",
+  });
+  await waitFor(() => next.sessionRequests === 1);
+});
+
 async function sessionWithTabs(): Promise<FakeDesktop> {
   const desktop = await pairedAndReady();
   fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
@@ -431,8 +481,13 @@ test("NO_PROJECT from Desktop clears the pending tab and shows the code", async 
   await waitFor(() => desktop.sessionRequests === 1);
   desktop.send("error", { code: "NO_PROJECT" });
   await waitFor(() => status().error === "NO_PROJECT");
-  assert.equal(fake.session.data.get("pending_tab"), undefined);
+  assert.equal(fake.session.data.get("pending_tabs"), undefined);
   assert.equal(status().state, "ready");
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 }), {
+    ok: true,
+    detail: "session_requested",
+  });
+  await waitFor(() => desktop.sessionRequests === 2);
 });
 
 test("pairing with the fixture keys and nonces shows the fixture code and stores the fixture K", async () => {

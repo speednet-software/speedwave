@@ -1,7 +1,7 @@
 import { attachTab, detachTab, sendCommand } from "./debugger.ts";
 import { webOrigin } from "./origin.ts";
 import type { Bodies } from "./protocol.ts";
-import { addLostSession, getPendingTab, getSession, setPendingTab, setSession } from "./state.ts";
+import { addLostSession, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
 export const GROUP_TITLE_PREFIX = "Speedwave: ";
@@ -91,7 +91,7 @@ async function addToSession(session: SessionState, tabId: number, link: SessionL
   return tab;
 }
 
-export type AddTabOutcome = "added" | "already_in_session" | "session_requested";
+export type AddTabOutcome = "added" | "already_in_session" | "session_requested" | "queued_for_session";
 
 export function addTab(tabId: number, link: SessionLink | null): Promise<AddTabOutcome> {
   return serialized(async () => {
@@ -104,8 +104,20 @@ export function addTab(tabId: number, link: SessionLink | null): Promise<AddTabO
       if (link?.isReady !== true) {
         throw new Error("Speedwave Desktop is not connected");
       }
-      await setPendingTab(tabId);
-      await link.requestSession();
+      const pending = await getPendingTabs();
+      if (pending !== null) {
+        if (!pending.includes(tabId)) {
+          await setPendingTabs([...pending, tabId]);
+        }
+        return "queued_for_session";
+      }
+      await setPendingTabs([tabId]);
+      try {
+        await link.requestSession();
+      } catch (error) {
+        await setPendingTabs(null);
+        throw error;
+      }
       return "session_requested";
     }
     if (session.tabs.some((t) => t.tabId === tabId)) {
@@ -131,10 +143,18 @@ export function openSession(id: string, body: Bodies["session.open"], link: Sess
       tabs: [],
     };
     await setSession(session);
-    const pending = await getPendingTab();
-    await setPendingTab(null);
-    if (pending !== null) {
-      await addToSession(session, pending, link);
+    const pending = (await getPendingTabs()) ?? [];
+    await setPendingTabs(null);
+    let failure: unknown = null;
+    for (const tabId of pending) {
+      try {
+        await addToSession(session, tabId, link);
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure !== null) {
+      throw failure;
     }
   });
 }
@@ -158,7 +178,7 @@ export function closeSession(id: string | null): Promise<void> {
 
 export function abandonSession(): Promise<void> {
   return serialized(async () => {
-    await setPendingTab(null);
+    await setPendingTabs(null);
     const session = await getSession();
     if (session !== null) {
       await releaseTabs(session);
@@ -168,8 +188,8 @@ export function abandonSession(): Promise<void> {
   });
 }
 
-export function clearPendingTab(): Promise<void> {
-  return serialized(() => setPendingTab(null));
+export function clearPendingTabs(): Promise<void> {
+  return serialized(() => setPendingTabs(null));
 }
 
 async function dropTab(tabId: number): Promise<{ session: SessionState; tab: SessionTab } | null> {

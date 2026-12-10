@@ -71,9 +71,10 @@ async function render(): Promise<void> {
   if (root === null) {
     return;
   }
-  const items = await chrome.storage.session.get([SESSION_KEYS.link, SESSION_KEYS.session]);
+  const items = await chrome.storage.session.get([SESSION_KEYS.link, SESSION_KEYS.session, SESSION_KEYS.pendingTabs]);
   const link = (items[SESSION_KEYS.link] as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
   const session = (items[SESSION_KEYS.session] as SessionState | undefined) ?? null;
+  const waiting = session === null && items[SESSION_KEYS.pendingTabs] !== undefined;
 
   const children: HTMLElement[] = [el("h1", "Speedwave")];
 
@@ -93,12 +94,14 @@ async function render(): Promise<void> {
   }
 
   children.push(el("h2", "Session"));
-  if (session === null) {
+  if (waiting) {
+    children.push(el("p", "Waiting for Speedwave Desktop to open a session.", "muted"));
+  } else if (session === null) {
     children.push(el("p", "No session. Adding a tab asks Speedwave Desktop to open one for the active project.", "muted"));
   } else {
     children.push(el("p", `Project: ${session.projectLabel}`));
   }
-  children.push(button("Add this tab", link.state === "ready", addThisTab));
+  children.push(button("Add this tab", link.state === "ready" && !waiting, addThisTab));
 
   if (session !== null) {
     const list = el("ul");

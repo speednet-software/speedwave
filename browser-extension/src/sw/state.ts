@@ -30,15 +30,15 @@ export async function setSession(session: SessionState | null): Promise<void> {
   }
 }
 
-export async function getPendingTab(): Promise<number | null> {
-  return readSession<number | null>(SESSION_KEYS.pendingTab, null);
+export async function getPendingTabs(): Promise<number[] | null> {
+  return readSession<number[] | null>(SESSION_KEYS.pendingTabs, null);
 }
 
-export async function setPendingTab(tabId: number | null): Promise<void> {
-  if (tabId === null) {
-    await chrome.storage.session.remove(SESSION_KEYS.pendingTab);
+export async function setPendingTabs(tabIds: number[] | null): Promise<void> {
+  if (tabIds === null) {
+    await chrome.storage.session.remove(SESSION_KEYS.pendingTabs);
   } else {
-    await chrome.storage.session.set({ [SESSION_KEYS.pendingTab]: tabId });
+    await chrome.storage.session.set({ [SESSION_KEYS.pendingTabs]: tabIds });
   }
 }
 

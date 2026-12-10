@@ -44,7 +44,7 @@ export type PanelResponse = { ok: true; detail: string } | { ok: false; error: s
 export const SESSION_KEYS = {
   link: "link",
   session: "session",
-  pendingTab: "pending_tab",
+  pendingTabs: "pending_tabs",
   lostSessions: "lost_sessions",
 } as const;
 

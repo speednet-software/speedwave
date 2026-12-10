@@ -6,7 +6,7 @@ import type { Channel } from "./protocol.ts";
 import {
   abandonSession,
   addTab,
-  clearPendingTab,
+  clearPendingTabs,
   closeSession,
   debuggerDetached,
   openSession,
@@ -70,7 +70,7 @@ export function createController(deps: ControllerDeps): Controller {
         },
         onSessionClose: (id) => closeSession(id),
         onOpCall: runOp,
-        onDesktopError: () => clearPendingTab(),
+        onDesktopError: () => clearPendingTabs(),
         onClosed: async () => {
           await abandonSession();
           const status = await getLinkStatus();
