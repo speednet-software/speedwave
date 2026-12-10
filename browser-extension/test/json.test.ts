@@ -4,7 +4,7 @@ import { JsonError, parseStrictJson } from "../src/sw/json.ts";
 
 test("parses the JSON grammar like JSON.parse", () => {
   const samples = [
-    '{"a":1,"b":[true,false,null],"c":"x\\u00e9\\n","d":{"e":-1.5e3}}',
+    '{"a":1,"b":[true,false,null],"c":"x\\u00e9\\n","d":{"e":-15}}',
     "[]",
     '""',
     "0",
@@ -36,4 +36,19 @@ test("keeps __proto__ as a plain key without touching the prototype", () => {
 
 test("limits nesting depth", () => {
   assert.throws(() => parseStrictJson("[".repeat(100) + "]".repeat(100)), JsonError);
+});
+
+test("accepts integers only, like serde for the protocol's integer fields", () => {
+  assert.equal(parseStrictJson("4294967295"), 4294967295);
+  assert.equal(parseStrictJson("-7"), -7);
+  for (const bad of ["1.0", "1e0", "1E3", "-1.5e3", "0.5", "-0"]) {
+    assert.throws(() => parseStrictJson(bad), JsonError, bad);
+  }
+});
+
+test("rejects lone surrogates, escaped or raw, and keeps surrogate pairs", () => {
+  assert.equal(parseStrictJson('"\\ud83d\\ude00"'), "\u{1f600}");
+  for (const bad of ['"\\ud800"', '"\\udc00"', '"\\ud800x"', '"\\ude00\\ud83d"', '"\ud800"', '{"\\ud800":1}']) {
+    assert.throws(() => parseStrictJson(bad), JsonError, bad);
+  }
 });

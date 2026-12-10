@@ -307,6 +307,25 @@ test("a navigation to another origin reports nav.navigated", async () => {
   });
 });
 
+test("a navigation to an origin longer than Desktop accepts sends no event and read_page gives TAB_UNAVAILABLE", async () => {
+  const desktop = await sessionWithTabs();
+  const longUrl = `https://${"a".repeat(293)}/page`;
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = longUrl;
+  fake.onUpdated.fire(7, { status: "complete" });
+  const snapshot = structuredClone(snapshotSample) as { strings: string[] };
+  snapshot.strings[0] = longUrl;
+  fake.snapshots.set(7, snapshot);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), {
+    result: null,
+    error: "TAB_UNAVAILABLE",
+  });
+  assert.equal(desktop.events.length, 2);
+  assert.equal(status().state, "ready");
+  assert.equal(session()?.tabs[0]?.origin, "https://example.com");
+});
+
 test("losing the connection ends the session and reports it in the next ext.hello", async () => {
   const desktop = await sessionWithTabs();
   desktop.port.disconnect();

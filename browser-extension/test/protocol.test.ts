@@ -137,6 +137,23 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
   assert.equal(await code(() => decodeValue(envelope("auth.ok", "not json"))), "BAD_FRAME");
 });
 
+test("an origin is at most 300 characters, as Desktop's Origin type requires", async () => {
+  const at = (length: number) => `https://${"a".repeat(length - "https://".length)}`;
+  const event = (origin: string) => envelope("event", { kind: "nav.navigated", tab: "t1", origin, title: null });
+  assert.equal((await decodeValue(event(at(300)))).type, "event");
+  assert.equal(await code(() => decodeValue(event(at(301)))), "BAD_FRAME");
+});
+
+test("a non-integer number or a lone surrogate in a body is BAD_FRAME, as serde rejects them", async () => {
+  const hello = JSON.stringify(BODIES["desktop.hello"]);
+  for (const body of [hello.replace('"protocol_min":1', '"protocol_min":1.0'), hello.replace('"protocol_min":1', '"protocol_min":1e0')]) {
+    assert.notEqual(body, hello);
+    assert.equal(await code(() => decodeValue(envelope("desktop.hello", body))), "BAD_FRAME", body);
+  }
+  const label = '{"project_label":"\\ud800","level":"view"}';
+  assert.equal(await code(() => decodeValue(envelope("session.open", label))), "BAD_FRAME");
+});
+
 test("unknown capability strings are accepted", async () => {
   const body = { ...(BODIES["desktop.hello"] as object), capabilities: ["chunk", "something.new"] };
   assert.equal((await decodeValue(envelope("desktop.hello", body))).type, "desktop.hello");

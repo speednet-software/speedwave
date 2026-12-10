@@ -5,6 +5,8 @@ export interface JsonObject {
 
 const MAX_DEPTH = 32;
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+const INTEGER = /^-?(?:0|[1-9][0-9]*)$/;
+const LONE_SURROGATE = /\p{Cs}/u;
 
 export class JsonError extends Error {}
 
@@ -122,6 +124,9 @@ class StrictParser {
       }
       if (code === 0x22) {
         this.pos++;
+        if (LONE_SURROGATE.test(out)) {
+          throw new JsonError("lone surrogate in string");
+        }
         return out;
       }
       if (code < 0x20) {
@@ -176,6 +181,9 @@ class StrictParser {
       throw new JsonError("unexpected character");
     }
     this.pos += match[0].length;
+    if (!INTEGER.test(match[0]) || match[0] === "-0") {
+      throw new JsonError("only integers are allowed");
+    }
     const value = Number(match[0]);
     if (!Number.isFinite(value)) {
       throw new JsonError("number out of range");

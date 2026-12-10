@@ -1,4 +1,4 @@
-import { ORIGIN_PATTERN } from "./protocol.ts";
+import { isOrigin } from "./protocol.ts";
 
 export function webOrigin(url: string): string | null {
   let parsed: URL;
@@ -7,5 +7,5 @@ export function webOrigin(url: string): string | null {
   } catch {
     return null;
   }
-  return ORIGIN_PATTERN.test(parsed.origin) ? parsed.origin : null;
+  return isOrigin(parsed.origin) ? parsed.origin : null;
 }

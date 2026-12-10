@@ -219,7 +219,12 @@ function isObject(value: JsonValue | undefined): value is JsonObject {
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const ORIGIN_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/([a-z0-9._-]+|\[[0-9a-f:]+\])(:[0-9]{1,5})?$/;
+export const ORIGIN_MAX_LENGTH = 300;
 export const BROWSER_BRAND_PATTERN = /^[A-Za-z0-9 ._-]{1,64}$/;
+
+export function isOrigin(value: string): boolean {
+  return value.length <= ORIGIN_MAX_LENGTH && ORIGIN_PATTERN.test(value);
+}
 
 const str: Check = (value, path) => {
   if (typeof value !== "string") {
@@ -308,7 +313,11 @@ const obj =
   };
 
 const idString = pattern(ID_PATTERN, "an id");
-const origin = pattern(ORIGIN_PATTERN, "an origin");
+const origin: Check = (value, path) => {
+  if (typeof value !== "string" || !isOrigin(value)) {
+    badFrame(`${path} must be an origin`);
+  }
+};
 const nonce = b64(32);
 const proof = b64(32);
 const pairingId = b64(16);
