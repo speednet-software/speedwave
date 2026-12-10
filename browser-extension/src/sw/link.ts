@@ -105,6 +105,7 @@ export class Link {
   private outbound: Promise<void> = Promise.resolve();
   private finalState: LinkState | null = null;
   private finalError: string | null = null;
+  private closing: Promise<void> | null = null;
 
   constructor(port: NativePort, deps: LinkDeps) {
     this.port = port;
@@ -141,7 +142,7 @@ export class Link {
     const extPub = await exportRawPublicKey(keyPair.publicKey);
     const extNonce = this.deps.randomBytes(NONCE_LENGTH);
     this.attempt = { keyPair, extPub, extNonce, tPair: null, pairingKey: null, pairingId: null };
-    this.phase = "pair_requested";
+    this.enter("pair_requested");
     await this.status("pairing");
     await this.send("pair.request", { commitment: base64urlEncode(await commitment(extPub, extNonce)) });
   }
@@ -156,11 +157,18 @@ export class Link {
     await this.send("event", body, { session });
   }
 
-  close(): void {
+  close(): Promise<void> {
     if (this.phase !== "closed") {
       this.port.disconnect();
-      void this.closed();
     }
+    return this.closed();
+  }
+
+  private enter(phase: Exclude<Phase, "closed">): void {
+    if (this.phase === "closed") {
+      throw new LinkClosed();
+    }
+    this.phase = phase;
   }
 
   private requireReady(): void {
@@ -220,7 +228,7 @@ export class Link {
       case "auth_response_sent":
         if (frame.type === "auth.ok" && this.directionKeys !== null) {
           this.writer.authenticate(this.directionKeys.extensionToDesktop);
-          this.phase = "ready";
+          this.enter("ready");
           return this.status("ready");
         }
         break;
@@ -280,7 +288,7 @@ export class Link {
     if (!negotiated.ok) {
       this.finalState = negotiated.update === "UPDATE_EXTENSION" ? "update_extension" : "update_desktop";
       await this.send("bye", { reason: "update" }, { v: LOCAL_RANGE.max });
-      this.close();
+      void this.close();
       throw new LinkClosed();
     }
     this.version = negotiated.version;
@@ -290,7 +298,7 @@ export class Link {
       this.pairingKey = pairingKey;
       await this.sendAuthHello();
     } else {
-      this.phase = "unpaired";
+      this.enter("unpaired");
       await this.status("unpaired");
     }
   }
@@ -325,7 +333,7 @@ export class Link {
     z.fill(0);
     attempt.tPair = tPair;
     attempt.pairingId = body.pairing_id;
-    this.phase = "pair_revealed";
+    this.enter("pair_revealed");
     await this.status("code", await pairingCode(tPair));
   }
 
@@ -350,7 +358,7 @@ export class Link {
     if (pairingId === null) {
       throw new ProtocolError("INTERNAL", "no pairing id");
     }
-    this.phase = "auth_hello_sent";
+    this.enter("auth_hello_sent");
     await this.status("authenticating");
     const extNonce = base64urlEncode(this.deps.randomBytes(NONCE_LENGTH));
     this.authHello = await this.send("auth.hello", { pairing_id: pairingId, ext_nonce: extNonce });
@@ -368,7 +376,7 @@ export class Link {
     await this.send("auth.response", { proof });
     this.directionKeys = await deriveDirectionKeys(this.pairingKey, tAuth);
     this.reader.authenticate(this.directionKeys.desktopToExtension);
-    this.phase = "auth_response_sent";
+    this.enter("auth_response_sent");
   }
 
   private async onError(code: ErrorCode): Promise<void> {
@@ -384,7 +392,7 @@ export class Link {
     }
     if (this.phase === "pair_requested" || this.phase === "pair_revealed") {
       this.attempt = null;
-      this.phase = "unpaired";
+      this.enter("unpaired");
       await this.status("unpaired", null, code);
       return;
     }
@@ -395,7 +403,7 @@ export class Link {
     }
     this.finalState = "failed";
     this.finalError = code;
-    this.close();
+    void this.close();
   }
 
   private async onBye(reason: ByeReason): Promise<void> {
@@ -405,7 +413,7 @@ export class Link {
     } else if (reason === "update") {
       this.finalState = "update_desktop";
     }
-    this.close();
+    void this.close();
   }
 
   private async onRevoke(pairingId: string): Promise<void> {
@@ -414,7 +422,7 @@ export class Link {
     }
     await this.forgetPairing();
     this.finalState = "unpaired";
-    this.close();
+    void this.close();
   }
 
   private async forgetPairing(): Promise<void> {
@@ -428,7 +436,7 @@ export class Link {
     this.finalState = "failed";
     this.finalError = code;
     await this.send("bye", { reason });
-    this.close();
+    void this.close();
     throw new LinkClosed();
   }
 
@@ -441,10 +449,10 @@ export class Link {
     try {
       await this.send("error", { code });
     } catch {
-      this.close();
+      void this.close();
       return;
     }
-    this.close();
+    void this.close();
   }
 
   private profileLabel(): string {
@@ -495,10 +503,12 @@ export class Link {
     }
   }
 
-  private async closed(): Promise<void> {
-    if (this.phase === "closed") {
-      return;
-    }
+  private closed(): Promise<void> {
+    this.closing ??= this.finish();
+    return this.closing;
+  }
+
+  private async finish(): Promise<void> {
     this.phase = "closed";
     this.attempt = null;
     this.directionKeys = null;
