@@ -39,7 +39,7 @@ pub enum FrameError {
     Malformed,
     /// The frame type does not travel in this direction.
     WrongDirection,
-    /// The sender already used this id on the connection.
+    /// The sender already used this id before authentication.
     DuplicateId,
     /// `v` is not the negotiated version, or not `protocol_max` in a hello.
     WrongVersion,
@@ -148,6 +148,7 @@ impl FrameReceiver {
     pub fn authenticate(&mut self, key: DirectionKey) {
         self.key = Some(key);
         self.next_seq = 0;
+        self.seen_ids = HashSet::new();
     }
 
     /// Parses and checks one frame.
@@ -174,11 +175,10 @@ impl FrameReceiver {
         if !version_ok {
             return Err(FrameError::WrongVersion);
         }
-        if !self.seen_ids.insert(envelope.id.clone()) {
-            return Err(FrameError::DuplicateId);
-        }
         if self.key.is_some() {
             self.next_seq += 1;
+        } else if !self.seen_ids.insert(envelope.id.clone()) {
+            return Err(FrameError::DuplicateId);
         }
         Ok(Frame {
             version: envelope.v,

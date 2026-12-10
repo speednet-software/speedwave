@@ -21,7 +21,7 @@ use super::pairing::{PairingRecord, WINDOW};
 
 const HOST_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_FRAMES_PER_CONNECTION: usize = 16_384;
+const MAX_FRAMES_BEFORE_AUTH: usize = 16_384;
 
 enum End {
     Closed,
@@ -52,7 +52,7 @@ where
         rx: FrameReceiver::new(Direction::ExtensionToDesktop),
         tx: FrameSender::new(Direction::DesktopToExtension),
         next_id: 0,
-        frames_in: 0,
+        frames_before_auth: Some(0),
     };
     let end = match connection.run().await {
         Ok(()) => End::Closed,
@@ -68,7 +68,7 @@ struct Connection<S> {
     rx: FrameReceiver,
     tx: FrameSender,
     next_id: u64,
-    frames_in: usize,
+    frames_before_auth: Option<usize>,
 }
 
 impl<S> Connection<S>
@@ -292,6 +292,7 @@ where
         let keys = session_keys(&key, &t_auth);
         self.rx.authenticate(keys.extension_to_desktop);
         self.tx.authenticate(keys.desktop_to_extension);
+        self.frames_before_auth = None;
         self.send(Body::AuthOk(EmptyBody {}), Some(frame.id), None)
             .await?;
         self.channel.touch(&record.pairing_id);
@@ -419,10 +420,14 @@ where
         loop {
             match self.ws.next().await {
                 Some(Ok(Message::Text(text))) => {
-                    self.frames_in += 1;
-                    if self.frames_in > MAX_FRAMES_PER_CONNECTION {
-                        log::info!("browser connection reached its frame limit; closing it");
-                        return Err(End::Closed);
+                    if let Some(count) = self.frames_before_auth.as_mut() {
+                        *count += 1;
+                        if *count > MAX_FRAMES_BEFORE_AUTH {
+                            log::info!(
+                                "browser connection reached its frame limit before authentication; closing it"
+                            );
+                            return Err(End::Closed);
+                        }
                     }
                     return Ok(text.to_string());
                 }
@@ -1020,6 +1025,28 @@ mod tests {
         assert!(pending.take(&FrameId::new("d1").unwrap()).is_none());
         assert!(pending.take(&FrameId::new("d2").unwrap()).is_some());
         drop(waited.1);
+    }
+
+    #[tokio::test]
+    async fn an_authenticated_link_has_no_frame_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        channel.start_pairing().unwrap();
+        let mut ext = Ext::hello(&channel, None, 1).await;
+        let (pairing_id, key, _) = ext.pair(&channel, 0).await;
+        ext.recv().await;
+        ext.authenticate(pairing_id, &key).await;
+        for _ in 0..=MAX_FRAMES_BEFORE_AUTH {
+            ext.send(Body::Event(EventBody {
+                kind: EventKind::TabRemoved,
+                tab: Some(TabRef::new("t1").unwrap()),
+                origin: None,
+                title: None,
+            }))
+            .await;
+        }
+        ext.send(Body::SessionRequest(EmptyBody {})).await;
+        assert_eq!(ext.recv().await.frame_type().as_str(), "session.open");
     }
 
     #[tokio::test]

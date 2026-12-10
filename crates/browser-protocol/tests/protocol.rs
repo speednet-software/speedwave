@@ -361,3 +361,36 @@ fn after_version_negotiation_another_v_is_refused() {
         Some(ErrorCode::BadFrame)
     );
 }
+
+#[test]
+fn after_authentication_the_counter_not_the_id_rules_out_a_replay() {
+    let key = || DirectionKey::from_bytes([7; 32]);
+    let mut out = FrameSender::new(Direction::ExtensionToDesktop);
+    let mut inbound = FrameReceiver::new(Direction::ExtensionToDesktop);
+    let bye = Body::Bye(speedwave_browser_protocol::ByeBody {
+        reason: speedwave_browser_protocol::ByeReason::Shutdown,
+    });
+    let plain = out
+        .send(FrameId::new("x").unwrap(), None, None, &bye)
+        .unwrap();
+    inbound.receive(plain.as_bytes()).unwrap();
+    assert_eq!(
+        inbound.receive(plain.as_bytes()).err().map(|e| e.code()),
+        Some(ErrorCode::BadFrame)
+    );
+
+    out.authenticate(key());
+    inbound.authenticate(key());
+    let first = out
+        .send(FrameId::new("x").unwrap(), None, None, &bye)
+        .unwrap();
+    let second = out
+        .send(FrameId::new("x").unwrap(), None, None, &bye)
+        .unwrap();
+    assert_eq!(inbound.receive(first.as_bytes()).unwrap().seq, Some(0));
+    assert_eq!(inbound.receive(second.as_bytes()).unwrap().seq, Some(1));
+    assert_eq!(
+        inbound.receive(second.as_bytes()).err().map(|e| e.code()),
+        Some(ErrorCode::BadMac)
+    );
+}
