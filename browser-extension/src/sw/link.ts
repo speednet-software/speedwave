@@ -193,8 +193,6 @@ export class Link {
         return this.onError(frame.body.code);
       case "bye":
         return this.onBye(frame.body.reason);
-      case "pair.revoke":
-        return this.onRevoke(frame.body.pairing_id);
       default:
         break;
     }
@@ -238,6 +236,9 @@ export class Link {
         }
         if (frame.type === "op.call") {
           return this.answerOpCall(frame.envelope, frame.body);
+        }
+        if (frame.type === "pair.revoke") {
+          return this.onRevoke(frame.body.pairing_id);
         }
         break;
       default:

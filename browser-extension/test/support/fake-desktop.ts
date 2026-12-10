@@ -111,7 +111,9 @@ export class FakeDesktop {
       env.mac = createHmac("sha256", this.keyD2E).update(wireMacInput(env)).digest("base64url");
     }
     this.sent.push(env);
-    this.port.postMessage(env);
+    if (this.port.connected) {
+      this.port.postMessage(env);
+    }
     return env;
   }
 

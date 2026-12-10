@@ -143,6 +143,20 @@ test("pair.revoke from Desktop deletes the key", async () => {
   await waitFor(() => keyStore.key === null && fake.local.data.get("pairing_id") === undefined);
 });
 
+test("pair.revoke before auth closes the connection and keeps the key", async () => {
+  const first = await pairedAndReady();
+  const pairingId = fake.local.data.get("pairing_id");
+  first.port.disconnect();
+  await waitFor(() => status().state === "disconnected");
+  controller.connect();
+  const impostor = latestDesktop();
+  impostor.send("pair.revoke", { pairing_id: pairingId });
+  await waitFor(() => status().state === "failed");
+  assert.equal(status().error, "BAD_FRAME");
+  assert.ok(keyStore.key !== null);
+  assert.equal(fake.local.data.get("pairing_id"), pairingId);
+});
+
 test("a frame with a bad MAC or a wrong seq closes the connection with BAD_MAC", async () => {
   const desktop = await pairedAndReady();
   const valid = desktop.send("session.close", { reason: "closed" });
