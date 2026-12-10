@@ -843,6 +843,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
         }
 
         crate::pii_ner_service::start_if_active_wants();
+        crate::browser::sync_with_active_project();
 
         let data_dir = speedwave_runtime::api::consts::data_dir();
         let lock_path = data_dir.join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
@@ -1025,6 +1026,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
             }
             Err(e) => log::warn!("pii-ner cleanup skipped, mutex poisoned: {e}"),
         }
+        crate::browser::stop_service();
         match mcp_os.lock() {
             Ok(mut guard) => {
                 if let Some(proc) = guard.take() {

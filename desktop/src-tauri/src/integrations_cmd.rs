@@ -24,6 +24,7 @@ fn required_scopes_for(service: &str) -> Option<Vec<String>> {
     }
 }
 
+const BROWSER_SERVICE: &str = "browser";
 const SLACK_REFRESH_TOKEN_MAX_AGE_DAYS: i64 = 30;
 
 fn slack_refresh_token_expired(oauth_json_raw: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
@@ -478,7 +479,7 @@ pub(crate) fn is_service_configured_in(
     project: &str,
     service: &str,
 ) -> bool {
-    if service == "browser" {
+    if service == BROWSER_SERVICE {
         return true;
     }
     let svc_desc = match speedwave_runtime::api::consts::find_mcp_service(service) {
@@ -593,7 +594,11 @@ pub fn set_integration_enabled(
 
         config::save_user_config(&user_config)
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if service == BROWSER_SERVICE {
+        crate::browser::sync_with_active_project();
+    }
+    Ok(())
 }
 
 fn resolve_native_cli_binary_in(

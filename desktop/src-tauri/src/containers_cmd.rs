@@ -310,6 +310,7 @@ pub(crate) fn project_llm_is_unconfigured_in(
 pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
     crate::secret_store_cmd::ensure_ready_for_start()?;
     crate::pii_ner_service::start_if_active_wants();
+    crate::browser::sync_with_active_project();
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
     let project_dir = user_config
         .find_project(project)
@@ -540,6 +541,7 @@ pub async fn add_project(
                 return Ok(());
             }
             crate::pii_ner_service::start_if_active_wants();
+            crate::browser::sync_with_active_project();
             log::info!("starting containers for project={proj}");
             setup_wizard::start_containers(proj).map_err(|e| {
                 log::error!("failed to start containers: {e:#}");
@@ -572,6 +574,7 @@ pub async fn add_project(
         spawn_background_teardown(prev);
     }
     crate::pii_ner_service::stop_unless_active_wants();
+    crate::browser::sync_with_active_project();
 
     let _ = app.emit(
         "project_switch_succeeded",
@@ -669,6 +672,7 @@ pub async fn start_containers(
         ensure_images_ready()?;
         check_project(&project)?;
         crate::pii_ner_service::sync_with_active_project();
+        crate::browser::sync_with_active_project();
         if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
             if let Some(p) = cfg.find_project(&project) {
                 speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
@@ -808,6 +812,7 @@ pub async fn factory_reset(
     }
 
     crate::pii_ner_service::stop_service();
+    crate::browser::stop_service();
 
     let wipe = tokio::task::spawn_blocking(|| {
         let (tx, rx) = std::sync::mpsc::channel();

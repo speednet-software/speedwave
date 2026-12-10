@@ -24,7 +24,12 @@ pub async fn set_feature_flag(flag: String, enabled: bool, app: AppHandle) -> Re
     let feature =
         Feature::from_key(&flag).ok_or_else(|| format!("unknown feature flag: {flag}"))?;
     let changed = tokio::task::spawn_blocking(move || {
-        store_feature_flag_in(speedwave_runtime::api::consts::data_dir(), feature, enabled)
+        let changed =
+            store_feature_flag_in(speedwave_runtime::api::consts::data_dir(), feature, enabled);
+        if feature == Feature::Browser {
+            crate::browser::sync_with_active_project();
+        }
+        changed
     })
     .await
     .map_err(|e| e.to_string())?
