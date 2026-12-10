@@ -6,6 +6,7 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 const INFO_PREFIX: &[u8] = b"speedwave-token-v1";
+const INSTALL_INFO_PREFIX: &[u8] = b"speedwave-install-secret-v1";
 
 /// Derives a 64-char lowercase hex token bound to purpose, project and service (HKDF-SHA256).
 pub fn derive_token(
@@ -23,6 +24,22 @@ pub fn derive_token(
     hkdf.expand(&info, okm.as_mut_slice())
         .map_err(|_| CryptoError::Crypto)?;
     Ok(hex::encode(okm.as_slice()))
+}
+
+/// Derives 32 install-scoped bytes bound to purpose and context (HKDF-SHA256), apart from every `derive_token` value.
+pub fn derive_install_secret(
+    key: &Key,
+    purpose: &str,
+    context: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let mut info = INSTALL_INFO_PREFIX.to_vec();
+    push_length_prefixed(&mut info, purpose.as_bytes())?;
+    push_length_prefixed(&mut info, context)?;
+    let hkdf = Hkdf::<Sha256>::new(None, key.as_bytes());
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hkdf.expand(&info, okm.as_mut_slice())
+        .map_err(|_| CryptoError::Crypto)?;
+    Ok(okm)
 }
 
 fn push_length_prefixed(info: &mut Vec<u8>, part: &[u8]) -> Result<(), CryptoError> {
@@ -92,6 +109,53 @@ mod tests {
         assert!(derived
             .chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+    }
+
+    fn install(purpose: &str, context: &[u8]) -> [u8; 32] {
+        *derive_install_secret(&test_key(), purpose, context).unwrap()
+    }
+
+    #[test]
+    fn install_secrets_match_the_frozen_vector() {
+        assert_eq!(
+            hex::encode(&install("browser-instance", b"")),
+            "68ecff986df60092739f7a9d24a4da2bbd5aa1d48a2206527aede14e8be1f46e"
+        );
+    }
+
+    #[test]
+    fn install_secrets_are_stable_and_differ_per_purpose_and_context() {
+        let base = install("browser-pairing-ecdh", b"abc\x00");
+        assert_eq!(base, install("browser-pairing-ecdh", b"abc\x00"));
+        assert_ne!(base, install("browser-pairing-ecdh", b"abc\x01"));
+        assert_ne!(base, install("browser-instance", b"abc\x00"));
+        assert_ne!(install("ab", b"c"), install("a", b"bc"));
+        let other = derive_install_secret(
+            &Key::from_bytes([8u8; 32]),
+            "browser-pairing-ecdh",
+            b"abc\x00",
+        )
+        .unwrap();
+        assert_ne!(*other, base);
+    }
+
+    #[test]
+    fn install_secrets_never_equal_a_token_for_related_inputs() {
+        for (purpose, project, service) in [
+            ("bearer", "demo", "slack"),
+            ("browser-instance", "", ""),
+            ("browser-pairing-ecdh", "demo", ""),
+            ("", "", ""),
+        ] {
+            let token = token(purpose, project, service);
+            for context in [
+                project.as_bytes().to_vec(),
+                format!("{project}{service}").into_bytes(),
+                Vec::new(),
+            ] {
+                assert_ne!(hex::encode(&install(purpose, &context)), token);
+            }
+        }
     }
 
     #[test]

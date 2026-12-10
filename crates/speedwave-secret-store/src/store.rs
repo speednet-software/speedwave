@@ -129,6 +129,18 @@ impl SecretStore {
             .map_err(|_| operation_failure("derive token"))
     }
 
+    /// Derives 32 install-scoped bytes for `purpose` and `context` from the install key, apart from every derived token.
+    pub fn derive_install_secret(
+        &self,
+        purpose: &str,
+        context: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, SecretStoreError> {
+        let mut guard = self.lock_key();
+        let key = self.key_or_create(&mut guard)?;
+        speedwave_crypto::derive_install_secret(key, purpose, context)
+            .map_err(|_| operation_failure("derive install secret"))
+    }
+
     /// Decrypts one secret; `Ok(None)` when it was never written.
     pub fn read(&self, name: &SecretName) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
         let line = match std::fs::read_to_string(self.path_of(name)) {
@@ -1172,6 +1184,74 @@ mod tests {
         );
         assert_eq!(token.len(), 64);
         assert!(key_path(tmp.path()).is_file());
+    }
+
+    #[test]
+    fn install_secrets_are_stable_per_install_and_differ_per_purpose_and_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = SecretStore::open(tmp.path()).unwrap();
+        let secret = first
+            .derive_install_secret("browser-instance", b"")
+            .unwrap();
+        let second = SecretStore::open(tmp.path()).unwrap();
+
+        assert_eq!(
+            *second
+                .derive_install_secret("browser-instance", b"")
+                .unwrap(),
+            *secret
+        );
+        assert_ne!(
+            *second
+                .derive_install_secret("browser-pairing-ecdh", b"")
+                .unwrap(),
+            *secret
+        );
+        assert_ne!(
+            *second
+                .derive_install_secret("browser-instance", b"x")
+                .unwrap(),
+            *secret
+        );
+        let other_install = tempfile::tempdir().unwrap();
+        let other = SecretStore::open(other_install.path()).unwrap();
+        assert_ne!(
+            *other
+                .derive_install_secret("browser-instance", b"")
+                .unwrap(),
+            *secret
+        );
+        assert!(key_path(tmp.path()).is_file());
+    }
+
+    #[test]
+    fn an_install_secret_never_equals_a_derived_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SecretStore::open(tmp.path()).unwrap();
+        let token = store.derive_token("bearer", "demo", "browser").unwrap();
+        for context in [&b"demo"[..], b"demobrowser", b""] {
+            let secret = store.derive_install_secret("bearer", context).unwrap();
+            assert_ne!(speedwave_crypto::hex_encode(&*secret), *token);
+        }
+    }
+
+    #[test]
+    fn an_install_secret_needs_the_key_when_secrets_exist_without_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("secrets").join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("slack.token.enc"), "x").unwrap();
+        let store = SecretStore {
+            secrets_dir: tmp.path().join("secrets"),
+            source: Box::new(FileKeySource::new(key_path(tmp.path()))),
+            key: Mutex::new(None),
+        };
+
+        assert!(matches!(
+            store.derive_install_secret("browser-instance", b""),
+            Err(SecretStoreError::KeyMissing)
+        ));
+        assert!(!key_path(tmp.path()).exists());
     }
 
     #[test]
