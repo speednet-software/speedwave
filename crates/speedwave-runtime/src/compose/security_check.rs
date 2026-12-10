@@ -1866,9 +1866,6 @@ impl SecurityCheck {
         .filter_map(|p| to_engine_path(p).ok())
         .map(|p| normalize_mount_target(&p))
         .collect();
-        let data_root = to_engine_path(data_dir)
-            .ok()
-            .map(|p| normalize_mount_target(&p));
         for (name, service) in services {
             let Some(vols) = service.get("volumes").and_then(|v| v.as_sequence()) else {
                 continue;
@@ -1878,10 +1875,10 @@ impl SecurityCheck {
                     continue;
                 };
                 let normalized = normalize_mount_target(&host);
-                let exposes = data_root.as_deref() == Some(normalized.as_str())
-                    || areas
-                        .iter()
-                        .any(|area| is_mount_area_target(&normalized, area));
+                let exposes = areas.iter().any(|area| {
+                    is_mount_area_target(&normalized, area)
+                        || is_mount_area_target(area, normalized.trim_end_matches('/'))
+                });
                 if exposes {
                     violations.push(SecurityViolation::new(
                         name.clone(),
@@ -4238,6 +4235,36 @@ mod tests {
         let mount = format!("{data}:/x:ro");
         let doc = service_doc("proxy", &[&mount], &[]);
         assert_eq!(browser_bridge_violations(&doc).len(), 1);
+    }
+
+    #[test]
+    fn every_ancestor_of_the_data_dir_is_rejected() {
+        let data_dir = std::path::Path::new("/home/a/.speedwave");
+        let data = to_engine_path(data_dir).unwrap();
+        let (home, _) = data.rsplit_once('/').unwrap();
+        let (above_home, _) = home.rsplit_once('/').unwrap();
+        for source in [
+            home.to_string(),
+            format!("{home}/"),
+            format!("{home}/project/.."),
+            above_home.to_string(),
+            "/".to_string(),
+        ] {
+            let mount = format!("{source}:/workspace:rw");
+            let doc = service_doc("claude", &[&mount], &[]);
+            let v = SecurityCheck::check_no_browser_bridge_mount(&doc, data_dir);
+            assert_eq!(v.len(), 1, "{mount}: {v:?}");
+        }
+        for source in [
+            format!("{home}/project"),
+            format!("{home}/.speedwave-dev"),
+            format!("{home}/.speedwave/ide-bridge"),
+        ] {
+            let mount = format!("{source}:/workspace:rw");
+            let doc = service_doc("claude", &[&mount], &[]);
+            let v = SecurityCheck::check_no_browser_bridge_mount(&doc, data_dir);
+            assert!(v.is_empty(), "{mount}: {v:?}");
+        }
     }
 
     #[test]
