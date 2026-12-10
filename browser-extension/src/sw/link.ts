@@ -107,6 +107,7 @@ export class Link {
   private finalError: string | null = null;
   private closing: Promise<void> | null = null;
   private pairingRequested = false;
+  private reportedLostSessions: string[] = [];
 
   constructor(port: NativePort, deps: LinkDeps) {
     this.port = port;
@@ -240,7 +241,8 @@ export class Link {
         if (frame.type === "auth.ok" && this.directionKeys !== null) {
           this.writer.authenticate(this.directionKeys.extensionToDesktop);
           this.enter("ready");
-          return this.status("ready");
+          await this.status("ready");
+          return clearLostSessions(this.reportedLostSessions);
         }
         break;
       case "ready":
@@ -295,7 +297,7 @@ export class Link {
       lost_sessions: lostSessions,
     };
     this.extHello = await this.send("ext.hello", extHello, { v: LOCAL_RANGE.max });
-    await clearLostSessions(lostSessions);
+    this.reportedLostSessions = lostSessions;
     const negotiated = negotiate(LOCAL_RANGE, { min: body.protocol_min, max: body.protocol_max });
     if (!negotiated.ok) {
       this.finalState = negotiated.update === "UPDATE_EXTENSION" ? "update_extension" : "update_desktop";

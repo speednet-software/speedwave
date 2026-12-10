@@ -568,7 +568,26 @@ test("losing the connection ends the session and reports it in the next ext.hell
   const next = latestDesktop({}, desktop.pairings);
   await waitFor(() => next.authenticated);
   assert.deepEqual(body(next, "ext.hello")["lost_sessions"], ["s1"]);
-  assert.deepEqual(fake.session.data.get("lost_sessions"), []);
+  await waitFor(() => status().state === "ready" && (fake.session.data.get("lost_sessions") as string[]).length === 0);
+});
+
+test("lost sessions stay stored until auth.ok, so a connection that ends before it reports them again", async () => {
+  const desktop = await sessionWithTabs();
+  desktop.port.disconnect();
+  await waitFor(() => session() === null && status().state === "disconnected");
+  assert.deepEqual(fake.session.data.get("lost_sessions"), ["s1"]);
+  const stalledLink = controller.connect();
+  const stalled = latestDesktop({ ignore: ["auth.hello"] }, desktop.pairings);
+  await waitFor(() => stalled.received.some((f) => f.type === "auth.hello"));
+  assert.deepEqual(body(stalled, "ext.hello")["lost_sessions"], ["s1"]);
+  assert.deepEqual(fake.session.data.get("lost_sessions"), ["s1"]);
+  stalled.port.disconnect();
+  await waitFor(() => stalledLink.isClosed);
+  controller.connect();
+  const next = latestDesktop({}, desktop.pairings);
+  await waitFor(() => next.authenticated && status().state === "ready");
+  assert.deepEqual(body(next, "ext.hello")["lost_sessions"], ["s1"]);
+  await waitFor(() => (fake.session.data.get("lost_sessions") as string[]).length === 0);
 });
 
 test("NO_PROJECT from Desktop clears the pending tab and shows the code", async () => {
