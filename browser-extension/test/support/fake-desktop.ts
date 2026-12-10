@@ -227,6 +227,11 @@ export class FakeDesktop {
     return true;
   }
 
+  reject(): void {
+    this.pending = null;
+    this.end("AUTH_FAILED");
+  }
+
   openSession(session: string, projectLabel: string, re: string | null = null): void {
     this.send("session.open", { project_label: projectLabel, level: "view" }, { session, re });
   }
@@ -269,7 +274,7 @@ export class FakeDesktop {
       case "pair.request":
         this.stopStep();
         if (this.options.pairingWindowOpen !== true) {
-          this.send("error", { code: "PAIRING_NOT_STARTED" }, { re: env.id });
+          this.end("PAIRING_NOT_STARTED");
           return;
         }
         this.commitmentValue = String(body["commitment"]);
@@ -318,7 +323,7 @@ export class FakeDesktop {
     const extPub = Buffer.from(String(body["ext_pub"]), "base64url");
     const extNonce = Buffer.from(String(body["ext_nonce"]), "base64url");
     if (sha256(extPub, extNonce).toString("base64url") !== this.commitmentValue) {
-      this.send("error", { code: "BAD_FRAME" });
+      this.end("BAD_FRAME");
       return;
     }
     const offer = this.lastOffer();
@@ -344,8 +349,7 @@ export class FakeDesktop {
   private onAuthHello(env: WireEnvelope, body: Record<string, unknown>): void {
     const record = this.pairings.get(String(body["pairing_id"]));
     if (record === undefined || this.desktopHello === null || this.extHello === null) {
-      this.send("error", { code: "PAIRING_REVOKED" }, { re: env.id });
-      this.send("bye", { reason: "revoked" });
+      this.end("PAIRING_REVOKED", "revoked");
       return;
     }
     this.authHello = env;

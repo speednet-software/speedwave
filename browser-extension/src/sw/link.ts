@@ -66,7 +66,6 @@ export interface LinkDeps {
 
 type Phase =
   | "await_desktop_hello"
-  | "unpaired"
   | "pair_requested"
   | "pair_revealed"
   | "auth_hello_sent"
@@ -400,8 +399,9 @@ export class Link {
     }
     if (this.phase === "pair_requested" || this.phase === "pair_revealed") {
       this.attempt = null;
-      this.enter("unpaired");
-      await this.status("unpaired", null, code);
+      this.finalState = "unpaired";
+      this.finalError = code;
+      void this.close();
       return;
     }
     if (this.phase === "ready") {

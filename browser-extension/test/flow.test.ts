@@ -166,13 +166,34 @@ test("a paired extension authenticates on the next connection", async () => {
   );
 });
 
-test("pairing without an open Desktop window reports PAIRING_NOT_STARTED", async () => {
+async function pairingEndsWith(code: string, end: (desktop: FakeDesktop) => void): Promise<void> {
   await unpairedAndClosed();
   await controller.handlePanelRequest({ cmd: "pair" });
-  latestDesktop({ pairingWindowOpen: false });
-  await waitFor(() => status().error === "PAIRING_NOT_STARTED");
-  assert.equal(status().state, "unpaired");
+  const link = controller.link;
+  const desktop = latestDesktop({ pairingWindowOpen: true });
+  await waitFor(() => status().state === "code");
+  end(desktop);
+  await waitFor(() => link?.isClosed === true && !desktop.port.connected);
+  assert.deepEqual(status(), { state: "unpaired", code: null, error: code });
   assert.equal(keyStore.key, null);
+}
+
+test("pairing without an open Desktop window shows PAIRING_NOT_STARTED after Desktop closes the connection", async () => {
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
+  const link = controller.link;
+  const desktop = latestDesktop({ pairingWindowOpen: false });
+  await waitFor(() => link?.isClosed === true && !desktop.port.connected);
+  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  assert.equal(keyStore.key, null);
+});
+
+test("a code rejected in Desktop shows AUTH_FAILED after Desktop closes the connection", async () => {
+  await pairingEndsWith("AUTH_FAILED", (desktop) => desktop.reject());
+});
+
+test("a pairing window that expires while the code is shown shows TIMEOUT after Desktop closes the connection", async () => {
+  await pairingEndsWith("TIMEOUT", (desktop) => desktop.end("TIMEOUT"));
 });
 
 test("PAIRING_REVOKED deletes the key and the pairing id and shows unpaired", async () => {
