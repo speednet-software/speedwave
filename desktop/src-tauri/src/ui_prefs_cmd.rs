@@ -72,7 +72,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             flags,
-            BTreeMap::from([("office", true), ("telemetry_settings", false)])
+            BTreeMap::from([
+                ("browser", false),
+                ("office", true),
+                ("telemetry_settings", false)
+            ])
         );
         let reloaded = config::load_user_config_from(&dir.path().join("config.json")).unwrap();
         assert!(reloaded.feature_enabled(Feature::Office));
@@ -105,7 +109,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             flags,
-            BTreeMap::from([("office", false), ("telemetry_settings", true)])
+            BTreeMap::from([
+                ("browser", false),
+                ("office", false),
+                ("telemetry_settings", true)
+            ])
         );
     }
 
@@ -122,7 +130,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             flags,
-            BTreeMap::from([("office", false), ("telemetry_settings", true)])
+            BTreeMap::from([
+                ("browser", true),
+                ("office", false),
+                ("telemetry_settings", true)
+            ])
         );
         assert!(!stored_json(dir.path()).contains("beta_enabled"));
     }
@@ -140,7 +152,7 @@ mod tests {
         let flags: FeatureFlags = config::SpeedwaveUserConfig::default().feature_flags();
         assert_eq!(
             serde_json::to_string(&flags).unwrap(),
-            r#"{"office":false,"telemetry_settings":false}"#
+            r#"{"browser":false,"office":false,"telemetry_settings":false}"#
         );
     }
 }

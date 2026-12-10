@@ -2767,6 +2767,7 @@ mod tests {
         assert_eq!(flags.len(), Feature::ALL.len());
         assert!(!flags["office"]);
         assert!(flags["telemetry_settings"]);
+        assert!(!flags["browser"]);
     }
 
     #[test]

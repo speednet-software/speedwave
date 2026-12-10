@@ -9,15 +9,22 @@ pub enum Feature {
     Office,
     /// The Telemetry section in Settings.
     TelemetrySettings,
+    /// The browser integration (Chrome extension through the Desktop bridge).
+    Browser,
 }
 
 impl Feature {
-    pub(crate) const ALL: [Feature; 2] = [Feature::Office, Feature::TelemetrySettings];
+    pub(crate) const ALL: [Feature; 3] = [
+        Feature::Office,
+        Feature::TelemetrySettings,
+        Feature::Browser,
+    ];
 
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Office => "office",
             Self::TelemetrySettings => "telemetry_settings",
+            Self::Browser => "browser",
         }
     }
 
@@ -72,6 +79,7 @@ mod tests {
     fn keys_are_the_documented_config_keys() {
         assert_eq!(Feature::Office.key(), "office");
         assert_eq!(Feature::TelemetrySettings.key(), "telemetry_settings");
+        assert_eq!(Feature::Browser.key(), "browser");
     }
 
     #[test]
@@ -126,6 +134,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_true_turns_the_browser_flag_on_like_the_others() {
+        let migrated = migrate_legacy_beta(None, Some(true));
+        assert!(on(&migrated, Feature::Browser));
+    }
+
+    #[test]
+    fn the_browser_flag_is_off_by_default() {
+        assert!(!FeatureFlagsConfig::default().enabled(Feature::Browser));
+    }
+
+    #[test]
     fn legacy_false_leaves_both_flags_off() {
         let migrated = migrate_legacy_beta(None, Some(false));
         for feature in Feature::ALL {
@@ -158,7 +177,7 @@ mod tests {
         let migrated = migrate_legacy_beta(Some(stored(&[("future_flag", true)])), Some(true));
         assert_eq!(
             serde_json::to_string(&migrated).unwrap(),
-            r#"{"future_flag":true,"office":true,"telemetry_settings":true}"#
+            r#"{"browser":true,"future_flag":true,"office":true,"telemetry_settings":true}"#
         );
     }
 }
