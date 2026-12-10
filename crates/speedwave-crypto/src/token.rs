@@ -26,7 +26,7 @@ pub fn derive_token(
     Ok(hex::encode(okm.as_slice()))
 }
 
-/// Derives 32 install-scoped bytes bound to purpose and context (HKDF-SHA256), apart from every `derive_token` value.
+/// Derives install-scoped bytes.
 pub fn derive_install_secret(
     key: &Key,
     purpose: &str,

@@ -5,14 +5,14 @@ use crate::catalogue::Tool;
 use crate::session::Session;
 use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
 
-/// Most characters of page text one `readPage` returns.
+/// Page text limit of `readPage`, in characters.
 pub const READ_PAGE_MAX_CHARS: usize = 48_000;
 
 const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
 const TIMEOUT_HINT: &str = "The browser did not answer in time. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
 const RETRY_HINT: &str = "The browser could not complete the call. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
 
-/// Outcome of the access decision for one tool call.
+/// Outcome of a tool call decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     /// Send `op` to the extension.
@@ -28,7 +28,7 @@ pub enum Decision {
     Deny(Denial),
 }
 
-/// A refused call: the code for logs and the teaching text for the model.
+/// A refused call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Denial {
     /// Error code.
@@ -37,7 +37,7 @@ pub struct Denial {
     pub message: String,
 }
 
-/// Decides one `tools/call` of `tool` with `args` against the browser link and the session of the project.
+/// Decides one tool call.
 pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Session>) -> Decision {
     let Some(tool) = Tool::from_name(tool) else {
         return deny(
@@ -96,7 +96,7 @@ pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Sessio
     }
 }
 
-/// `structuredContent` of `listTabs`: the reported tabs the session holds.
+/// `structuredContent` of `listTabs`.
 pub fn list_tabs_output(tabs: &[TabInfo], session: &Session) -> Value {
     let tabs: Vec<Value> = tabs
         .iter()
@@ -112,7 +112,7 @@ pub fn list_tabs_output(tabs: &[TabInfo], session: &Session) -> Value {
     json!({ "count": tabs.len(), "tabs": tabs })
 }
 
-/// `structuredContent` of `readPage`, with the text cut at [`READ_PAGE_MAX_CHARS`].
+/// `structuredContent` of `readPage`.
 pub fn read_page_output(page: &ReadPageOutput) -> Value {
     let text: String = page.text.chars().take(READ_PAGE_MAX_CHARS).collect();
     json!({
@@ -123,7 +123,7 @@ pub fn read_page_output(page: &ReadPageOutput) -> Value {
     })
 }
 
-/// The denial of an allowed call that failed in the browser or on the way to it.
+/// The denial of a failed call.
 pub fn failure(code: ErrorCode) -> Denial {
     let next_step = match code {
         ErrorCode::BrowserNotConnected | ErrorCode::BrowserNotPaired => NOT_CONNECTED_HINT,

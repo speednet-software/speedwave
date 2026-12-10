@@ -9,7 +9,7 @@ pub enum Feature {
     Office,
     /// The Telemetry section in Settings.
     TelemetrySettings,
-    /// The browser integration (Chrome extension through the Desktop bridge).
+    /// Browser integration.
     Browser,
 }
 

@@ -1,4 +1,4 @@
-//! Policy of the Speedwave browser integration: the MCP tool catalogue, the session of added tabs and the access decision.
+//! Policy of the Speedwave browser integration.
 
 mod catalogue;
 mod decide;

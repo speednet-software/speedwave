@@ -524,7 +524,7 @@ pub struct IntegrationsConfig {
     pub context7: Option<IntegrationConfig>,
     /// macOS native integration toggles.
     pub os: Option<OsIntegrationsConfig>,
-    /// Browser integration toggle; user config only, a repo config cannot set it.
+    /// Browser integration toggle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<IntegrationConfig>,
     /// Plugin toggles keyed by slug / service_id.

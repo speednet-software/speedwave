@@ -1,4 +1,4 @@
-//! The files the hub contract tests read from `mcp-servers/hub/src/contracts/`.
+//! Hub contract files.
 
 use std::path::Path;
 

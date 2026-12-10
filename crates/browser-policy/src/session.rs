@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 
 use speedwave_browser_protocol::{Level, Origin, SessionId, TabRef};
 
-/// A tab the person added to the session.
+/// An added tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTab {
-    /// Current origin of the tab.
+    /// Origin.
     pub origin: Origin,
-    /// Title the extension reported when the tab was added.
+    /// Title.
     pub title: String,
 }
 
-/// The tabs the person added, bound to one project.
+/// The added tabs of one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     id: SessionId,
@@ -21,7 +21,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// An empty session of `project` at level View.
+    /// An empty session.
     pub fn new(id: SessionId, project: impl Into<String>) -> Self {
         Self {
             id,
@@ -36,7 +36,7 @@ impl Session {
         &self.id
     }
 
-    /// Project the session is bound to.
+    /// Project.
     pub fn project(&self) -> &str {
         &self.project
     }
@@ -46,7 +46,7 @@ impl Session {
         self.level
     }
 
-    /// Adds `tab`, or replaces what the session knew about it.
+    /// Adds or replaces `tab`.
     pub fn add_tab(&mut self, tab: TabRef, origin: Origin, title: impl Into<String>) {
         self.tabs.insert(
             tab,
@@ -57,12 +57,12 @@ impl Session {
         );
     }
 
-    /// Removes `tab`; false when the session did not hold it.
+    /// Removes `tab`.
     pub fn remove_tab(&mut self, tab: &TabRef) -> bool {
         self.tabs.remove(tab).is_some()
     }
 
-    /// Records a navigation of `tab` to `origin`; false when the session does not hold it.
+    /// Records a navigation of `tab`.
     pub fn navigate(&mut self, tab: &TabRef, origin: Origin) -> bool {
         match self.tabs.get_mut(tab) {
             Some(entry) => {
@@ -73,12 +73,12 @@ impl Session {
         }
     }
 
-    /// The tab `tab`, when the session holds it.
+    /// Looks up `tab`.
     pub fn tab(&self, tab: &TabRef) -> Option<&SessionTab> {
         self.tabs.get(tab)
     }
 
-    /// Every tab, ordered by reference.
+    /// Every tab.
     pub fn tabs(&self) -> impl Iterator<Item = (&TabRef, &SessionTab)> {
         self.tabs.iter()
     }

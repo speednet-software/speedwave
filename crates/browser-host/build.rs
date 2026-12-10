@@ -1,4 +1,4 @@
-//! Build script: emits `SPEEDWAVE_VERSION` for the host binary.
+//! Build script of the native host.
 
 use std::path::PathBuf;
 

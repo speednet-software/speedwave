@@ -1,17 +1,17 @@
 use crate::codes::ErrorCode;
 use crate::consts::{PROTOCOL_CURRENT, PROTOCOL_PREVIOUS};
 
-/// Inclusive range of protocol versions one side speaks.
+/// Protocol version range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VersionRange {
-    /// Lowest version spoken.
+    /// Lowest version.
     pub min: u32,
-    /// Highest version spoken.
+    /// Highest version.
     pub max: u32,
 }
 
 impl VersionRange {
-    /// The range of this build: the previous version when there is one, up to the current one.
+    /// The range of this build.
     pub fn local() -> Self {
         Self {
             min: PROTOCOL_PREVIOUS.unwrap_or(PROTOCOL_CURRENT),
@@ -20,17 +20,17 @@ impl VersionRange {
     }
 }
 
-/// The side that must be updated when the two ranges share no version.
+/// Side to update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateSide {
-    /// The extension speaks only older versions.
+    /// The extension.
     Extension,
-    /// Desktop speaks only older versions.
+    /// Desktop.
     Desktop,
 }
 
 impl UpdateSide {
-    /// The error code that tells the person which side to update.
+    /// The error code.
     pub fn error_code(self) -> ErrorCode {
         match self {
             Self::Extension => ErrorCode::UpdateExtension,
@@ -39,7 +39,7 @@ impl UpdateSide {
     }
 }
 
-/// Highest version both sides speak, or the side to update.
+/// Negotiates the version.
 pub fn negotiate(desktop: VersionRange, extension: VersionRange) -> Result<u32, UpdateSide> {
     let low = desktop.min.max(extension.min);
     let high = desktop.max.min(extension.max);

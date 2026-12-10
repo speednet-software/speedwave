@@ -8,43 +8,43 @@ use crate::wire::{
     nullable, BrowserBrand, Bytes, InstallId, InstanceId, Origin, SessionId, TabRef,
 };
 
-/// Random pairing id, 16 bytes.
+/// Pairing id.
 pub type PairingId = Bytes<16>;
-/// A 32-byte nonce.
+/// Nonce.
 pub type Nonce = Bytes<32>;
-/// An uncompressed SEC1 P-256 public key, 65 bytes.
+/// P-256 public key.
 pub type PublicKey = Bytes<65>;
-/// An HMAC-SHA-256 or SHA-256 value, 32 bytes.
+/// SHA-256 or HMAC value.
 pub type Digest = Bytes<32>;
 
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
 
-/// Frame size limits a side announces.
+/// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    /// Largest frame to the extension, in bytes.
+    /// To the extension, in bytes.
     pub max_frame_to_extension: u64,
-    /// Largest frame to Desktop, in bytes.
+    /// To Desktop, in bytes.
     pub max_frame_to_desktop: u64,
 }
 
-/// Browser the extension runs in.
+/// Browser.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserInfo {
-    /// Brand name.
+    /// Brand.
     pub brand: BrowserBrand,
     /// Major version.
     pub major: u32,
 }
 
-/// Enterprise policy state the extension reports.
+/// Enterprise policy state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtPolicy {
-    /// Whether an administrator manages the extension's policy.
+    /// Managed by an administrator.
     pub managed: bool,
 }
 
@@ -52,9 +52,9 @@ pub struct ExtPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HostHelloBody {
-    /// Version of the native host binary.
+    /// Host version.
     pub host_version: String,
-    /// Caller origin Chrome passed to the host, for display only.
+    /// Caller origin.
     #[schemars(length(max = MAX_HOST_ORIGIN_CHARS))]
     pub origin: String,
 }
@@ -63,17 +63,17 @@ pub struct HostHelloBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DesktopHelloBody {
-    /// Lowest protocol version Desktop speaks.
+    /// Lowest protocol version.
     pub protocol_min: u32,
-    /// Highest protocol version Desktop speaks.
+    /// Highest protocol version.
     pub protocol_max: u32,
     /// Desktop version.
     pub desktop_version: String,
-    /// Capabilities; an unknown one is ignored.
+    /// Capabilities.
     pub capabilities: Vec<String>,
-    /// Fresh Desktop nonce.
+    /// Desktop nonce.
     pub desktop_nonce: Nonce,
-    /// Install-scoped Desktop instance id.
+    /// Instance id.
     pub instance: InstanceId,
     /// Frame limits.
     pub limits: Limits,
@@ -83,19 +83,19 @@ pub struct DesktopHelloBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtHelloBody {
-    /// Lowest protocol version the extension speaks.
+    /// Lowest protocol version.
     pub protocol_min: u32,
-    /// Highest protocol version the extension speaks.
+    /// Highest protocol version.
     pub protocol_max: u32,
     /// Extension version.
     pub ext_version: String,
     /// Release channel.
     pub channel: Channel,
-    /// Capabilities; an unknown one is ignored.
+    /// Capabilities.
     pub capabilities: Vec<String>,
-    /// Installation id of the extension.
+    /// Install id.
     pub ext_install_id: InstallId,
-    /// Pairing the extension holds, or null.
+    /// Pairing id.
     #[serde(deserialize_with = "nullable")]
     pub pairing_id: Option<PairingId>,
     /// Browser.
@@ -104,9 +104,9 @@ pub struct ExtHelloBody {
     pub limits: Limits,
     /// Enterprise policy state.
     pub policy: ExtPolicy,
-    /// Whether the person halted the extension.
+    /// Halted.
     pub halted: bool,
-    /// Sessions the extension lost since the last connection.
+    /// Lost sessions.
     pub lost_sessions: Vec<SessionId>,
 }
 
@@ -114,7 +114,7 @@ pub struct ExtHelloBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PairRequestBody {
-    /// SHA-256 over `ext_pub` and `ext_nonce`.
+    /// Commitment.
     pub commitment: Digest,
 }
 
@@ -122,11 +122,11 @@ pub struct PairRequestBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PairOfferBody {
-    /// New pairing id.
+    /// Pairing id.
     pub pairing_id: PairingId,
     /// Desktop public key.
     pub desktop_pub: PublicKey,
-    /// Fresh pairing nonce.
+    /// Pairing nonce.
     pub pair_nonce: Nonce,
 }
 
@@ -147,7 +147,7 @@ pub struct PairRevealBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProofBody {
-    /// HMAC proof.
+    /// Proof.
     pub proof: Digest,
 }
 
@@ -155,7 +155,7 @@ pub struct ProofBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PairRevokeBody {
-    /// Pairing to revoke.
+    /// Pairing id.
     pub pairing_id: PairingId,
 }
 
@@ -163,9 +163,9 @@ pub struct PairRevokeBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthHelloBody {
-    /// Pairing the extension authenticates with.
+    /// Pairing id.
     pub pairing_id: PairingId,
-    /// Fresh extension nonce.
+    /// Extension nonce.
     pub ext_nonce: Nonce,
 }
 
@@ -178,7 +178,7 @@ pub struct EmptyBody {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionOpenBody {
-    /// Project name shown in the tab group.
+    /// Project label.
     pub project_label: String,
     /// Access level.
     pub level: Level,
@@ -188,7 +188,7 @@ pub struct SessionOpenBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCloseBody {
-    /// Why the session closed.
+    /// Reason.
     pub reason: SessionCloseReason,
 }
 
@@ -198,12 +198,12 @@ pub struct SessionCloseBody {
 pub struct OpCallBody {
     /// Operation.
     pub op: Op,
-    /// Target tab; null for `list_tabs`, set for `read_page`.
+    /// Target tab.
     #[serde(deserialize_with = "nullable")]
     pub tab: Option<TabRef>,
 }
 
-/// One tab of a `list_tabs` result.
+/// A listed tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TabInfo {
@@ -219,7 +219,7 @@ pub struct TabInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListTabsOutput {
-    /// Tabs of the session.
+    /// Tabs.
     pub tabs: Vec<TabInfo>,
 }
 
@@ -235,7 +235,7 @@ pub struct ReadPageOutput {
     pub text: String,
 }
 
-/// Result of an operation.
+/// Operation output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum OpOutput {
@@ -245,14 +245,14 @@ pub enum OpOutput {
     ReadPage(ReadPageOutput),
 }
 
-/// Body of `op.result`: exactly one of `result` and `error` is set.
+/// Body of `op.result`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OpResultBody {
-    /// Output, or null on error.
+    /// Output.
     #[serde(deserialize_with = "nullable")]
     pub result: Option<OpOutput>,
-    /// Error code, or null on success.
+    /// Error code.
     #[serde(deserialize_with = "nullable")]
     pub error: Option<ErrorCode>,
 }
@@ -263,13 +263,13 @@ pub struct OpResultBody {
 pub struct EventBody {
     /// Event kind.
     pub kind: EventKind,
-    /// Tab concerned, or null.
+    /// Tab.
     #[serde(deserialize_with = "nullable")]
     pub tab: Option<TabRef>,
-    /// Origin concerned, or null.
+    /// Origin.
     #[serde(deserialize_with = "nullable")]
     pub origin: Option<Origin>,
-    /// Page title, only with `tab.added`.
+    /// Page title.
     #[serde(deserialize_with = "nullable")]
     pub title: Option<String>,
 }
@@ -286,20 +286,20 @@ pub struct ErrorBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ByeBody {
-    /// Why the connection ends.
+    /// Reason.
     pub reason: ByeReason,
 }
 
 macro_rules! bodies {
     ($($variant:ident($ty:ty),)+) => {
-        /// A frame body, one variant per frame type.
+        /// A frame body.
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub enum Body {
             $(#[doc = stringify!($variant)] $variant($ty),)+
         }
 
         impl Body {
-            /// The frame type this body belongs to.
+            /// The frame type.
             pub fn frame_type(&self) -> FrameType {
                 match self {
                     $(Self::$variant(_) => FrameType::$variant,)+

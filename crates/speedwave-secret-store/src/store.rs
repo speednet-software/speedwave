@@ -129,7 +129,7 @@ impl SecretStore {
             .map_err(|_| operation_failure("derive token"))
     }
 
-    /// Derives 32 install-scoped bytes for `purpose` and `context` from the install key, apart from every derived token.
+    /// Derives install-scoped bytes.
     pub fn derive_install_secret(
         &self,
         purpose: &str,

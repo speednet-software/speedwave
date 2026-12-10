@@ -1,4 +1,4 @@
-//! Leaf cryptography crate: AES-SIV sealing and HKDF token and install-secret derivation, no I/O.
+//! AES-SIV sealing and HKDF derivation.
 
 mod error;
 mod hex;

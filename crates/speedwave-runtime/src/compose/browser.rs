@@ -64,7 +64,7 @@ pub(super) fn hub_bearer_file(store: &SecretStore, project: &str) -> anyhow::Res
     ))
 }
 
-/// Whether the hub's rendered `WORKER_BROWSER_URL` targets the browser endpoint on `live_port`.
+/// Verdict on the rendered `WORKER_BROWSER_URL`.
 pub fn browser_url_state(compose_yaml: &str, live_port: Option<u16>) -> workers::RenderedUrlState {
     let doc: serde_yaml_ng::Value = match serde_yaml_ng::from_str(compose_yaml) {
         Ok(doc) => doc,
@@ -83,7 +83,7 @@ pub fn browser_url_state(compose_yaml: &str, live_port: Option<u16>) -> workers:
     }
 }
 
-/// The bearer the hub of `project` presents to the Desktop browser endpoint.
+/// Hub bearer of the browser endpoint.
 pub fn browser_endpoint_bearer(store: &SecretStore, project: &str) -> anyhow::Result<String> {
     workers::derived_worker_bearer(store, project, BROWSER_SERVICE)
 }

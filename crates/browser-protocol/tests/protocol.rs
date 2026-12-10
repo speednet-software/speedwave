@@ -1,4 +1,4 @@
-//! Frames, pairing and authentication run against the committed fixtures.
+//! Protocol tests over the fixtures.
 
 #![expect(
     clippy::unwrap_used,

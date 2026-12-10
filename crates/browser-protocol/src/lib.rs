@@ -1,4 +1,4 @@
-//! Protocol v1 of the channel between Speedwave Desktop and the browser extension: frames, versions, pairing and authentication.
+//! Protocol v1 between Speedwave Desktop and the browser extension.
 
 mod body;
 mod codes;

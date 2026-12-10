@@ -97,11 +97,11 @@ pub fn host_bind_address() -> anyhow::Result<String> {
     Ok(host_addressing()?.bind_address)
 }
 
-/// Bind address of a listener that only host processes reach.
+/// Host-only IPv6 bind address.
 pub const HOST_ONLY_BIND_IPV6: std::net::IpAddr =
     std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
 
-/// Bind address of a host-only listener when the IPv6 bind fails.
+/// Host-only IPv4 fallback bind address.
 pub const HOST_ONLY_BIND_IPV4_FALLBACK: std::net::IpAddr =
     std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1));
 

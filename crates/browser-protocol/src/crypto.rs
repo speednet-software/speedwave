@@ -11,9 +11,9 @@ use crate::body::{Digest, Nonce, PairingId, PublicKey};
 use crate::frame::push_lp;
 use crate::wire::{InstallId, InstanceId};
 
-/// Install-secret purpose of the Desktop pairing scalar.
+/// Install-secret purpose of the pairing scalar.
 pub const PAIRING_ECDH_PURPOSE: &str = "browser-pairing-ecdh";
-/// Install-secret purpose of the Desktop instance id.
+/// Install-secret purpose of the instance id.
 pub const INSTANCE_PURPOSE: &str = "browser-instance";
 
 const PAIR_LABEL: &[u8] = b"speedwave-browser-pair-v1";
@@ -26,7 +26,7 @@ const AUTH_EXTENSION_LABEL: &[u8] = b"speedwave-browser-auth-extension-v1";
 const SESSION_D2E_LABEL: &[u8] = b"speedwave-browser-session-d2e-v1";
 const SESSION_E2D_LABEL: &[u8] = b"speedwave-browser-session-e2d-v1";
 
-/// A private scalar or a public key that is not valid on P-256.
+/// An invalid P-256 key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidKey;
 
@@ -38,12 +38,12 @@ impl fmt::Display for InvalidKey {
 
 impl std::error::Error for InvalidKey {}
 
-/// Failure to derive the Desktop pairing key.
+/// Pairing key derivation failure.
 #[derive(Debug)]
 pub enum PairingKeyError<E> {
-    /// The install secret could not be derived.
+    /// No install secret.
     InstallSecret(E),
-    /// No counter value gave a valid scalar.
+    /// No valid scalar.
     NoValidScalar,
 }
 
@@ -70,14 +70,14 @@ impl fmt::Debug for EcdhKeyPair {
 }
 
 impl EcdhKeyPair {
-    /// Builds the pair from a big-endian private scalar in `[1, n)`.
+    /// Builds the pair from a private scalar.
     pub fn from_scalar(scalar: &[u8; 32]) -> Result<Self, InvalidKey> {
         p256::SecretKey::from_slice(scalar)
             .map(|secret| Self { secret })
             .map_err(|_| InvalidKey)
     }
 
-    /// Derives the Desktop pairing key of `pairing_id` from install secrets, retrying the counter on an out-of-range scalar.
+    /// Derives the Desktop pairing key pair.
     pub fn desktop_pairing<E>(
         pairing_id: &PairingId,
         mut install_secret: impl FnMut(&str, &[u8]) -> Result<Zeroizing<[u8; 32]>, E>,
@@ -96,7 +96,7 @@ impl EcdhKeyPair {
         Err(PairingKeyError::NoValidScalar)
     }
 
-    /// The uncompressed SEC1 public key.
+    /// The public key.
     pub fn public_key(&self) -> PublicKey {
         let point = self.secret.public_key().to_sec1_point(false);
         let mut out = [0u8; 65];
@@ -104,7 +104,7 @@ impl EcdhKeyPair {
         PublicKey::new(out)
     }
 
-    /// The ECDH shared x-coordinate with `peer`.
+    /// The shared secret with `peer`.
     pub fn shared_secret(&self, peer: &PublicKey) -> Result<SharedSecret, InvalidKey> {
         if peer.as_bytes()[0] != 0x04 {
             return Err(InvalidKey);
@@ -151,7 +151,7 @@ secret_bytes!(
     PairingKey
 );
 secret_bytes!(
-    /// MAC key of one direction of an authenticated connection.
+    /// Direction MAC key.
     DirectionKey
 );
 
@@ -165,23 +165,23 @@ impl DirectionKey {
     }
 }
 
-/// Both direction keys of an authenticated connection.
+/// Direction keys.
 #[derive(Debug)]
 pub struct SessionKeys {
-    /// Key of frames from Desktop to the extension.
+    /// To the extension.
     pub desktop_to_extension: DirectionKey,
-    /// Key of frames from the extension to Desktop.
+    /// To Desktop.
     pub extension_to_desktop: DirectionKey,
 }
 
-/// Values of one pairing that the transcript hash `T_pair` binds.
+/// Inputs of `T_pair`.
 #[derive(Debug, Clone, Copy)]
 pub struct PairTranscript<'a> {
     /// Pairing id.
     pub pairing_id: &'a PairingId,
     /// Extension installation id.
     pub ext_install_id: &'a InstallId,
-    /// Extension origin `chrome-extension://<id>/`.
+    /// Extension origin.
     pub origin: &'a str,
     /// Nonce of `desktop.hello`.
     pub desktop_nonce: &'a Nonce,
@@ -195,7 +195,7 @@ pub struct PairTranscript<'a> {
     pub pair_nonce: &'a Nonce,
 }
 
-/// Instance id: the first 8 bytes of the install secret as hex.
+/// Instance id of an install secret.
 pub fn instance_id(install_secret: &[u8; 32]) -> InstanceId {
     let text: String = install_secret[..8]
         .iter()
@@ -204,12 +204,12 @@ pub fn instance_id(install_secret: &[u8; 32]) -> InstanceId {
     InstanceId::new(text).unwrap_or_else(|_| unreachable!("16 lowercase hex characters"))
 }
 
-/// `SHA-256(ext_pub || ext_nonce)`.
+/// Commitment to `ext_pub` and `ext_nonce`.
 pub fn commitment(ext_pub: &PublicKey, ext_nonce: &Nonce) -> Digest {
     sha256(&[ext_pub.as_bytes(), ext_nonce.as_bytes()])
 }
 
-/// Whether `commitment` matches the revealed key and nonce, in constant time.
+/// Checks `commitment`.
 pub fn verify_commitment(
     commitment_value: &Digest,
     ext_pub: &PublicKey,
@@ -239,7 +239,7 @@ pub fn pair_transcript_hash(t: &PairTranscript<'_>) -> Digest {
     sha256(&[&input])
 }
 
-/// Pairing key `K = HKDF-SHA-256(Z, T_pair)`.
+/// Pairing key `K`.
 pub fn pairing_key(z: &SharedSecret, t_pair: &Digest) -> PairingKey {
     let hkdf = Hkdf::<Sha256>::new(Some(t_pair.as_bytes()), z.as_bytes());
     let mut okm = Zeroizing::new([0u8; 32]);
@@ -248,7 +248,7 @@ pub fn pairing_key(z: &SharedSecret, t_pair: &Digest) -> PairingKey {
     PairingKey(okm)
 }
 
-/// Six-digit pairing code both sides show.
+/// Pairing code.
 pub fn pairing_code(t_pair: &Digest) -> String {
     let digest = sha256(&[PAIR_CODE_LABEL, t_pair.as_bytes()]);
     let head = digest.as_bytes();
@@ -261,7 +261,7 @@ pub fn pair_done_proof(k: &PairingKey, t_pair: &Digest) -> Digest {
     Digest::new(hmac(k.as_bytes(), &[PAIR_DONE_LABEL, t_pair.as_bytes()]))
 }
 
-/// Transcript hash `T_auth` over the MAC inputs of the three hello frames.
+/// Transcript hash `T_auth`.
 pub fn auth_transcript_hash(desktop_hello: &[u8], ext_hello: &[u8], auth_hello: &[u8]) -> Digest {
     let mut input = AUTH_LABEL.to_vec();
     for part in [desktop_hello, ext_hello, auth_hello] {
@@ -283,7 +283,7 @@ pub fn extension_auth_proof(k: &PairingKey, t_auth: &Digest) -> Digest {
     ))
 }
 
-/// Both direction keys of the connection `T_auth` describes.
+/// Direction keys of `T_auth`.
 pub fn session_keys(k: &PairingKey, t_auth: &Digest) -> SessionKeys {
     SessionKeys {
         desktop_to_extension: DirectionKey::from_bytes(hmac(
@@ -297,7 +297,7 @@ pub fn session_keys(k: &PairingKey, t_auth: &Digest) -> SessionKeys {
     }
 }
 
-/// Compares two proofs in constant time.
+/// Compares two proofs.
 pub fn proofs_match(expected: &Digest, received: &Digest) -> bool {
     constant_time_eq(expected.as_bytes(), received.as_bytes())
 }

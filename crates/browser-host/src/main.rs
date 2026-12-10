@@ -1,4 +1,4 @@
-//! Native messaging host `dev.speedwave.browser`: relays the Speedwave browser extension to Desktop's browser bridge.
+//! Native messaging host of the browser extension.
 
 mod framing;
 mod locate;

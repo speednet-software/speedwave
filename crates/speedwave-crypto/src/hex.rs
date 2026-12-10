@@ -9,7 +9,7 @@ pub fn encode(bytes: &[u8]) -> String {
     out
 }
 
-/// The bytes of lowercase or uppercase hexadecimal `text`, or `None` for odd length or a non-hex digit.
+/// Decodes hexadecimal text.
 pub fn decode(text: &str) -> Option<Vec<u8>> {
     let digits = text.as_bytes();
     if !digits.len().is_multiple_of(2) {

@@ -1,4 +1,4 @@
-//! Generated files of the protocol: the JSON Schema and the fixtures the extension runs.
+//! Generated protocol files.
 
 #![expect(
     clippy::unwrap_used,

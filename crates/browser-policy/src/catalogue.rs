@@ -6,7 +6,7 @@ use crate::teaching::ADD_TAB_HINT;
 
 const DEFER_LOADING_KEY: &str = "speedwave.pl/defer-loading";
 
-/// A tool of the browser integration, by its MCP name.
+/// A browser tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     /// `listTabs`.
@@ -16,7 +16,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// Every tool, in catalogue order.
+    /// Every tool.
     pub const ALL: &'static [Self] = &[Self::ListTabs, Self::ReadPage];
 
     /// The MCP tool name.
@@ -27,12 +27,12 @@ impl Tool {
         }
     }
 
-    /// The tool with MCP name `name`.
+    /// The tool named `name`.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|tool| tool.name() == name)
     }
 
-    /// The extension operation the tool runs.
+    /// The operation of the tool.
     pub fn op(self) -> Op {
         match self {
             Self::ListTabs => Op::ListTabs,
@@ -40,7 +40,7 @@ impl Tool {
         }
     }
 
-    /// The session level the tool needs.
+    /// The level the tool needs.
     pub fn level(self) -> Level {
         match self {
             Self::ListTabs | Self::ReadPage => Level::View,
@@ -128,7 +128,7 @@ impl Tool {
     }
 }
 
-/// The MCP `tools/list` result of the browser integration.
+/// The `tools/list` result.
 pub fn tools_list() -> Value {
     json!({ "tools": Tool::ALL.iter().map(|tool| tool.definition()).collect::<Vec<_>>() })
 }

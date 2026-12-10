@@ -7,7 +7,7 @@ use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A value that does not satisfy the rule of its wire type.
+/// An invalid wire value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidValue {
     kind: &'static str,
@@ -57,7 +57,7 @@ macro_rules! wire_enum {
         }
 
         impl $name {
-            /// Every value, in declaration order.
+            /// Every value.
             pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
 
             /// The spelling on the wire.
@@ -126,7 +126,7 @@ macro_rules! checked_string {
         pub struct $name(String);
 
         impl $name {
-            /// Checks the value against the wire rule.
+            /// Checks the value.
             pub fn new(value: impl Into<String>) -> Result<Self, $crate::wire::InvalidValue> {
                 let value = value.into();
                 if $check(&value) {
@@ -256,7 +256,7 @@ fn is_port(port: &str) -> bool {
 }
 
 checked_string!(
-    /// Frame id: 1 to 64 characters of `[A-Za-z0-9_-]`.
+    /// Frame id.
     FrameId,
     "frame id",
     "^[A-Za-z0-9_-]{1,64}$",
@@ -264,7 +264,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// Session id, with the frame id rule.
+    /// Session id.
     SessionId,
     "session id",
     "^[A-Za-z0-9_-]{1,64}$",
@@ -272,7 +272,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// Tab reference the extension hands out, with the frame id rule.
+    /// Tab reference.
     TabRef,
     "tab ref",
     "^[A-Za-z0-9_-]{1,64}$",
@@ -280,7 +280,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// Extension installation id: a lowercase hyphenated UUID.
+    /// Extension install id.
     InstallId,
     "install id",
     "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -288,7 +288,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// Install-scoped Desktop instance id: 16 lowercase hex characters.
+    /// Desktop instance id.
     InstanceId,
     "instance id",
     "^[0-9a-f]{16}$",
@@ -296,7 +296,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// Browser brand: 1 to 64 characters of letters, digits, space, dot, underscore and hyphen.
+    /// Browser brand.
     BrowserBrand,
     "browser brand",
     "^[A-Za-z0-9 ._-]{1,64}$",
@@ -304,7 +304,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// Origin `scheme://host[:port]`, lowercase, without path, query or fragment.
+    /// Origin.
     Origin,
     "origin",
     "^[a-z][a-z0-9+.-]*://([a-z0-9._-]+|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?$",
@@ -312,7 +312,7 @@ checked_string!(
     is_origin
 );
 
-/// Fixed-length binary value, base64url without padding on the wire.
+/// Fixed-length binary value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Bytes<const N: usize>([u8; N]);
 
@@ -322,7 +322,7 @@ impl<const N: usize> Bytes<N> {
         Self(bytes)
     }
 
-    /// Decodes base64url without padding of exactly `N` bytes.
+    /// Decodes base64url.
     pub fn from_text(text: &str) -> Result<Self, InvalidValue> {
         b64_decode(text)
             .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())

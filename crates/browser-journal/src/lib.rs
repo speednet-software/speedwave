@@ -1,4 +1,4 @@
-//! Record format of the browser integration journal: one JSON line per record, codes, ids and origins only.
+//! Browser journal record format.
 
 use std::fmt;
 
@@ -7,7 +7,7 @@ use speedwave_browser_protocol::{
     BrowserInfo, ErrorCode, Op, Origin, PairingId, SessionCloseReason, SessionId, TabRef,
 };
 
-/// A value that does not satisfy the rule of its journal field.
+/// An invalid journal value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidField(&'static str);
 
@@ -19,12 +19,12 @@ impl fmt::Display for InvalidField {
 
 impl std::error::Error for InvalidField {}
 
-/// RFC 3339 UTC timestamp, `YYYY-MM-DDTHH:MM:SS[.fraction]Z`.
+/// UTC timestamp.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timestamp(String);
 
 impl Timestamp {
-    /// Checks the shape of `text`.
+    /// Checks `text`.
     pub fn new(text: impl Into<String>) -> Result<Self, InvalidField> {
         let text = text.into();
         if is_timestamp(&text) {
@@ -40,12 +40,12 @@ impl Timestamp {
     }
 }
 
-/// Project name, with the rule of Speedwave project names.
+/// Project name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProjectName(String);
 
 impl ProjectName {
-    /// Checks `name` against the project name rule.
+    /// Checks `name`.
     pub fn new(name: impl Into<String>) -> Result<Self, InvalidField> {
         let name = name.into();
         if is_project_name(&name) {
@@ -61,13 +61,13 @@ impl ProjectName {
     }
 }
 
-/// Address family the browser bridge listens on.
+/// Bridge address family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BindMode {
     /// `[::1]`.
     Ipv6,
-    /// `127.0.0.1` after the IPv6 bind failed.
+    /// `127.0.0.1`.
     Ipv4Fallback,
 }
 
@@ -75,18 +75,18 @@ pub enum BindMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RevokedBy {
-    /// The person revoked it in Desktop.
+    /// Desktop.
     Desktop,
-    /// The extension sent `pair.revoke`.
+    /// The extension.
     Extension,
 }
 
-/// Result of a tool call: `ok` or an error code.
+/// Result of a tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// The call returned a result.
+    /// Success.
     Ok,
-    /// The call failed with this code.
+    /// Failure.
     Error(ErrorCode),
 }
 
@@ -147,11 +147,11 @@ pub enum Event {
     /// The model called a tool.
     #[serde(rename = "tool.call")]
     ToolCall {
-        /// Operation, null for a tool the integration does not have.
+        /// Operation.
         tool: Option<Op>,
-        /// Target tab, or null.
+        /// Target tab.
         tab: Option<TabRef>,
-        /// Origin of the target tab, or null.
+        /// Target origin.
         origin: Option<Origin>,
         /// Result.
         outcome: Outcome,
@@ -164,7 +164,7 @@ pub enum Event {
 pub struct Record {
     /// When it happened.
     pub ts: Timestamp,
-    /// Project it concerns, or null for connection events.
+    /// Project.
     #[serde(deserialize_with = "nullable")]
     pub project: Option<ProjectName>,
     /// What happened.
@@ -183,13 +183,13 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-/// The record as one JSON line, without the newline.
+/// Encodes a record.
 pub fn encode(record: &Record) -> String {
     serde_json::to_string(record)
         .unwrap_or_else(|_| unreachable!("records hold only strings, numbers and booleans"))
 }
 
-/// Reads one JSON line back into a record.
+/// Decodes a record.
 pub fn decode(line: &str) -> Result<Record, DecodeError> {
     serde_json::from_str(line).map_err(DecodeError)
 }

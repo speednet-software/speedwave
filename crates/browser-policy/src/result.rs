@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use crate::decide::Denial;
 
-/// MCP result of a successful call: the output as JSON text and as `structuredContent`.
+/// MCP result of a successful call.
 pub fn success_result(output: Value) -> Value {
     let text = serde_json::to_string_pretty(&output).unwrap_or_default();
     json!({
@@ -11,7 +11,7 @@ pub fn success_result(output: Value) -> Value {
     })
 }
 
-/// MCP result of a denied or failed call, the shape of `errorResult` in mcp-servers/shared.
+/// MCP result of a refused call.
 pub fn error_result(denial: &Denial) -> Value {
     json!({
         "content": [{ "type": "text", "text": format!("Error: {}", denial.message) }],

@@ -24,7 +24,7 @@ import { errorText } from '../../shared/error-text';
 const BROWSER_STATUS_POLL_MS = 2000;
 const FALLBACK_MARKER = 'Channel in fallback mode (IPv6 unavailable)';
 
-/** The "Browser (preview)" block of the Integrations view. */
+/** Browser integration block. */
 @Component({
   selector: 'app-browser-integration',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -139,7 +139,6 @@ export class BrowserIntegrationComponent {
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);
 
-  /** Reloads on a project change and polls the status while the block is shown. */
   constructor() {
     effect(() => {
       this.project();

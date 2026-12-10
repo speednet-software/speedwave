@@ -476,8 +476,7 @@ pub enum SecurityRule {
     #[strum(props(description = "claude has no PII policy or audit directory mount"))]
     NoPolicyOrAuditMountClaude,
 
-    /// No service mounts the browser bridge lock directory or the browser data
-    /// directory, a path below them, or the data directory that holds them.
+    /// No mount reaches the browser bridge locks or the browser data.
     #[strum(to_string = "NO_BROWSER_BRIDGE_MOUNT")]
     #[strum(props(
         description = "no service mounts the browser bridge locks or the browser data directory"

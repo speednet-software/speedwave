@@ -11,7 +11,7 @@ pub enum LockService {
     McpOs,
     /// The in-process PII NER detector service of the Desktop app (ADR-096).
     PiiNer,
-    /// The Desktop browser MCP endpoint; its lock carries no token.
+    /// Desktop browser MCP endpoint.
     BrowserMcp,
 }
 

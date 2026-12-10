@@ -1,16 +1,16 @@
 use crate::wire::wire_enum;
 
-/// Which way a frame travels between Desktop and the extension.
+/// Direction of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
-    /// Desktop to the extension.
+    /// To the extension.
     DesktopToExtension,
-    /// The extension, or the native host, to Desktop.
+    /// To Desktop.
     ExtensionToDesktop,
 }
 
 impl Direction {
-    /// The largest frame in bytes this direction carries.
+    /// Frame limit in bytes.
     pub fn max_frame_bytes(self) -> usize {
         match self {
             Self::DesktopToExtension => crate::consts::MAX_FRAME_TO_EXTENSION,
@@ -20,7 +20,7 @@ impl Direction {
 }
 
 wire_enum!(
-    /// Frame `type`, the closed list of protocol v1.
+    /// Frame type.
     FrameType {
         HostHello => "host.hello",
         DesktopHello => "desktop.hello",
@@ -46,7 +46,7 @@ wire_enum!(
 );
 
 impl FrameType {
-    /// Whether a frame of this type may travel in `direction`.
+    /// Whether the type travels in `direction`.
     pub fn travels(self, direction: Direction) -> bool {
         use Direction::{DesktopToExtension as ToExt, ExtensionToDesktop as ToDesktop};
         match self {
@@ -73,7 +73,7 @@ impl FrameType {
 }
 
 wire_enum!(
-    /// Error code of the channel: the one closed list for frames, logs and teaching texts.
+    /// Error code.
     ErrorCode {
         BadFrame => "BAD_FRAME",
         UnknownType => "UNKNOWN_TYPE",
@@ -135,7 +135,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// Kind of an `event` frame, the closed list of protocol v1.
+    /// Event kind.
     EventKind {
         TabOffered => "tab.offered",
         TabAdded => "tab.added",
@@ -155,7 +155,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// Release channel of the extension build.
+    /// Release channel.
     Channel {
         Dev => "dev",
         Beta => "beta",

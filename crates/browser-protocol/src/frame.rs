@@ -33,24 +33,24 @@ pub(crate) struct Envelope {
 /// Why a frame was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
-    /// The frame exceeds the limit of its direction.
+    /// Too large.
     TooLarge,
-    /// The envelope or the body does not match the protocol.
+    /// Malformed.
     Malformed,
-    /// The frame type does not travel in this direction.
+    /// Wrong direction.
     WrongDirection,
-    /// The sender already used this id before authentication.
+    /// Repeated id before authentication.
     DuplicateId,
-    /// `v` is not the negotiated version, or not `protocol_max` in a hello.
+    /// Wrong version.
     WrongVersion,
-    /// `seq` is not the expected counter value, or set before authentication.
+    /// Wrong `seq`.
     BadSeq,
-    /// The MAC does not verify, is missing after authentication or present before it.
+    /// Wrong MAC.
     BadMac,
 }
 
 impl FrameError {
-    /// The protocol error code of this failure.
+    /// The error code.
     pub fn code(self) -> ErrorCode {
         match self {
             Self::TooLarge => ErrorCode::FrameTooLarge,
@@ -79,16 +79,16 @@ impl fmt::Display for FrameError {
 
 impl std::error::Error for FrameError {}
 
-/// A received frame that passed every check.
+/// A checked frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
-    /// Protocol version of the frame.
+    /// Protocol version.
     pub version: u32,
     /// Frame id.
     pub id: FrameId,
-    /// Id of the frame this one answers.
+    /// Answered frame id.
     pub re: Option<FrameId>,
-    /// Sequence number, set from `auth.ok` on.
+    /// Sequence number.
     pub seq: Option<u64>,
     /// Session id.
     pub session: Option<SessionId>,
@@ -103,7 +103,7 @@ impl Frame {
         self.body.frame_type()
     }
 
-    /// The bytes the frame MAC covers; the hellos' values feed `T_auth`.
+    /// The MAC input.
     pub fn mac_input(&self) -> Vec<u8> {
         mac_input(
             self.version,
@@ -117,7 +117,7 @@ impl Frame {
     }
 }
 
-/// Checks incoming frames of one direction of one connection.
+/// Checks incoming frames.
 #[derive(Debug)]
 pub struct FrameReceiver {
     direction: Direction,
@@ -128,7 +128,7 @@ pub struct FrameReceiver {
 }
 
 impl FrameReceiver {
-    /// A receiver for frames travelling in `direction`.
+    /// A receiver for `direction`.
     pub fn new(direction: Direction) -> Self {
         Self {
             direction,
@@ -139,12 +139,12 @@ impl FrameReceiver {
         }
     }
 
-    /// Requires `version` in every later frame except the hellos.
+    /// Sets the negotiated version.
     pub fn set_version(&mut self, version: u32) {
         self.version = Some(version);
     }
 
-    /// Requires a MAC under `key` and a counter from 0 in every later frame.
+    /// Starts MAC and sequence checks.
     pub fn authenticate(&mut self, key: DirectionKey) {
         self.key = Some(key);
         self.next_seq = 0;
@@ -224,7 +224,7 @@ impl FrameReceiver {
     }
 }
 
-/// Builds outgoing frames of one direction of one connection.
+/// Builds outgoing frames.
 #[derive(Debug)]
 pub struct FrameSender {
     direction: Direction,
@@ -234,7 +234,7 @@ pub struct FrameSender {
 }
 
 impl FrameSender {
-    /// A sender for frames travelling in `direction`, at the current protocol version.
+    /// A sender for `direction`.
     pub fn new(direction: Direction) -> Self {
         Self {
             direction,
@@ -244,12 +244,12 @@ impl FrameSender {
         }
     }
 
-    /// Writes `version` into every later frame except the hellos.
+    /// Sets the negotiated version.
     pub fn set_version(&mut self, version: u32) {
         self.version = version;
     }
 
-    /// MACs every later frame under `key` with a counter from 0.
+    /// Starts MACs and sequence numbers.
     pub fn authenticate(&mut self, key: DirectionKey) {
         self.key = Some(key);
         self.next_seq = 0;

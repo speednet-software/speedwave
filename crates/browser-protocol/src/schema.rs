@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use crate::body::Body;
 use crate::frame::Envelope;
 
-/// JSON Schema of the protocol v1 envelope, with every body under `$defs` and `x-frame-bodies` mapping each type to its body.
+/// JSON Schema of protocol v1.
 pub fn protocol_schema() -> Value {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
     let bodies: Map<String, Value> = Body::schemas(&mut generator)

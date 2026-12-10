@@ -1,13 +1,13 @@
-/** Address family the browser bridge listens on; mirrors `bind_mode_name` in `browser/mod.rs`. */
+/** Bridge address family. */
 export type BrowserBridgeMode = 'ipv6' | 'ipv4_fallback';
 
-/** The pairing window Desktop holds open for a browser; mirrors `PairingWindowView`. */
+/** Pairing window. */
 export interface BrowserPairingWindow {
   pending: boolean;
   expires_in_s: number;
 }
 
-/** A paired browser; mirrors `PairingView`. */
+/** A paired browser. */
 export interface BrowserPairing {
   pairing_id: string;
   label: string;
@@ -16,13 +16,13 @@ export interface BrowserPairing {
   last_seen: string;
 }
 
-/** The open browser session; mirrors `SessionView`. */
+/** The open session. */
 export interface BrowserSession {
   project: string;
   tabs: number;
 }
 
-/** State of the browser integration; mirrors `BrowserStatus` of the `browser_status` command. */
+/** Browser integration state. */
 export interface BrowserStatus {
   running: boolean;
   enabled: boolean;
