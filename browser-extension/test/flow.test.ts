@@ -1,0 +1,331 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { beforeEach, test } from "node:test";
+import { createController, type Controller } from "../src/sw/controller.ts";
+import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
+import { CDP_METHODS } from "../src/sw/debugger.ts";
+import type { LinkStatus, SessionState } from "../src/shared/types.ts";
+import { installFakeChrome, MemoryKeyStore, waitFor, type FakeChrome } from "./support/fake-chrome.ts";
+import { FakeDesktop, type FakeDesktopOptions } from "./support/fake-desktop.ts";
+
+const EXTENSION_ORIGIN = "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/";
+const snapshotSample: unknown = JSON.parse(
+  readFileSync(new URL("./data/domsnapshot-sample.json", import.meta.url), "utf8"),
+);
+
+let fake: FakeChrome;
+let keyStore: MemoryKeyStore;
+let controller: Controller;
+
+beforeEach(() => {
+  fake = installFakeChrome();
+  keyStore = new MemoryKeyStore();
+  controller = createController({
+    channel: "dev",
+    browser: { brand: "Google Chrome", major: 159 },
+    keyStore,
+    randomBytes,
+    generateKeyPair: generateEcdhKeyPair,
+  });
+  fake.onRemoved.addListener((tabId) => void controller.tabRemoved(tabId));
+  fake.onUpdated.addListener((tabId, change) => void controller.tabUpdated(tabId, change));
+  fake.onDetach.addListener((source) => {
+    if (source.tabId !== undefined) {
+      void controller.debuggerDetached(source.tabId);
+    }
+  });
+});
+
+function status(): LinkStatus {
+  return (fake.session.data.get("link") as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
+}
+
+function session(): SessionState | null {
+  return (fake.session.data.get("session") as SessionState | undefined) ?? null;
+}
+
+function latestDesktop(options: Partial<FakeDesktopOptions> = {}, pairings?: FakeDesktop["pairings"]): FakeDesktop {
+  const connection = fake.nativeConnections.at(-1);
+  assert.ok(connection !== undefined, "the extension opened no native port");
+  assert.equal(connection.name, "dev.speedwave.browser");
+  const desktop = new FakeDesktop(connection.hostEnd, { extensionOrigin: EXTENSION_ORIGIN, ...options });
+  for (const [id, record] of pairings ?? []) {
+    desktop.pairings.set(id, record);
+  }
+  desktop.hello();
+  return desktop;
+}
+
+async function pairedAndReady(options: Partial<FakeDesktopOptions> = {}): Promise<FakeDesktop> {
+  await controller.start();
+  const desktop = latestDesktop({ pairingWindowOpen: true, ...options });
+  await waitFor(() => status().state === "unpaired");
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "pair" }), { ok: true, detail: "pairing" });
+  await waitFor(() => status().state === "code");
+  assert.equal(status().code, desktop.code);
+  assert.ok(desktop.confirm(status().code ?? ""));
+  await waitFor(() => status().state === "ready" && desktop.authenticated);
+  return desktop;
+}
+
+function body(desktop: FakeDesktop, type: string): Record<string, unknown> {
+  const frame = desktop.received.find((f) => f.type === type);
+  assert.ok(frame !== undefined, `no ${type} frame`);
+  return JSON.parse(frame.body) as Record<string, unknown>;
+}
+
+test("handshake fills ext.hello and waits for the pairing gesture", async () => {
+  await controller.start();
+  const desktop = latestDesktop();
+  await waitFor(() => status().state === "unpaired" && desktop.received.length === 1);
+  const hello = body(desktop, "ext.hello");
+  assert.equal(hello["channel"], "dev");
+  assert.equal(hello["pairing_id"], null);
+  assert.deepEqual(hello["browser"], { brand: "Google Chrome", major: 159 });
+  assert.deepEqual(hello["limits"], { max_frame_to_extension: 524288, max_frame_to_desktop: 8388608 });
+  assert.match(String(hello["ext_install_id"]), /^[0-9a-f-]{36}$/);
+  assert.equal(fake.local.data.get("ext_install_id"), hello["ext_install_id"]);
+  assert.equal(desktop.received.length, 1, "nothing is sent before the person asks for pairing");
+});
+
+test("pairing shows the code Desktop computes and stores a non-extractable key", async () => {
+  const desktop = await pairedAndReady();
+  assert.ok(keyStore.key !== null);
+  assert.equal(keyStore.key.extractable, false);
+  assert.equal(fake.local.data.get("pairing_id"), [...desktop.pairings.keys()][0]);
+  assert.deepEqual(
+    desktop.received.map((f) => f.type),
+    ["ext.hello", "pair.request", "pair.reveal", "auth.hello", "auth.response"],
+  );
+  assert.equal(status().code, null);
+});
+
+test("a paired extension authenticates on the next connection", async () => {
+  const first = await pairedAndReady();
+  first.port.disconnect();
+  await waitFor(() => status().state === "disconnected");
+  controller.connect();
+  const second = latestDesktop({}, first.pairings);
+  await waitFor(() => second.authenticated && status().state === "ready");
+  assert.equal(body(second, "ext.hello")["pairing_id"], fake.local.data.get("pairing_id"));
+  assert.deepEqual(
+    second.received.map((f) => f.type),
+    ["ext.hello", "auth.hello", "auth.response"],
+  );
+});
+
+test("pairing without an open Desktop window reports PAIRING_NOT_STARTED", async () => {
+  await controller.start();
+  latestDesktop({ pairingWindowOpen: false });
+  await waitFor(() => status().state === "unpaired");
+  await controller.handlePanelRequest({ cmd: "pair" });
+  await waitFor(() => status().error === "PAIRING_NOT_STARTED");
+  assert.equal(status().state, "unpaired");
+  assert.equal(keyStore.key, null);
+});
+
+test("PAIRING_REVOKED deletes the key and the pairing id, then reconnects unpaired", async () => {
+  const first = await pairedAndReady();
+  first.port.disconnect();
+  await waitFor(() => status().state === "disconnected");
+  controller.connect();
+  latestDesktop();
+  await waitFor(() => keyStore.key === null && fake.local.data.get("pairing_id") === undefined);
+  await waitFor(() => fake.nativeConnections.length === 3);
+  latestDesktop();
+  await waitFor(() => status().state === "unpaired");
+});
+
+test("pair.revoke from Desktop deletes the key", async () => {
+  const desktop = await pairedAndReady();
+  desktop.send("pair.revoke", { pairing_id: [...desktop.pairings.keys()][0] });
+  await waitFor(() => keyStore.key === null && fake.local.data.get("pairing_id") === undefined);
+});
+
+test("a frame with a bad MAC or a wrong seq closes the connection with BAD_MAC", async () => {
+  const desktop = await pairedAndReady();
+  const valid = desktop.send("session.close", { reason: "x" });
+  desktop.sendRaw({ ...valid, id: "d999", seq: valid.seq === null ? 0 : valid.seq + 1, mac: "A".repeat(43) });
+  await waitFor(() => status().state === "failed" && desktop.errors.includes("BAD_MAC"));
+  assert.equal(status().error, "BAD_MAC");
+});
+
+test("an unknown frame type closes the connection with BAD_FRAME", async () => {
+  await controller.start();
+  const desktop = latestDesktop();
+  await waitFor(() => status().state === "unpaired");
+  desktop.sendRaw({ v: 1, type: "op.prepare", id: "x1", re: null, seq: null, session: null, body: "{}", mac: null });
+  await waitFor(() => status().state === "failed");
+  assert.equal(status().error, "BAD_FRAME");
+});
+
+test("no common protocol version asks for an extension update", async () => {
+  await controller.start();
+  const desktop = latestDesktop({ protocolMin: 2, protocolMax: 3 });
+  await waitFor(() => status().state === "update_extension" && desktop.received.some((f) => f.type === "bye"));
+  assert.deepEqual(body(desktop, "bye"), { reason: "update" });
+});
+
+test("Add this tab opens a session, groups the tab, attaches the debugger and reports tab.added", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/inbox?id=1#x", title: "Inbox" });
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 }), {
+    ok: true,
+    detail: "session_requested",
+  });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 1);
+  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Inbox" });
+  const groupId = fake.tabs.get(7)?.groupId ?? -1;
+  assert.equal(fake.groupTitles.get(groupId), "Speedwave: speedwave");
+  assert.ok(fake.attached.has(7));
+  assert.equal(session()?.tabs[0]?.ref, "t1");
+
+  fake.addTab({ id: 8, url: "http://localhost:8080/a", title: "Local" });
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 }), { ok: true, detail: "added" });
+  assert.equal(fake.tabs.get(8)?.groupId, groupId);
+  await waitFor(() => desktop.events.length === 2);
+  assert.deepEqual(desktop.events[1], { kind: "tab.added", tab: "t2", origin: "http://localhost:8080", title: "Local" });
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 }), {
+    ok: true,
+    detail: "already_in_session",
+  });
+});
+
+async function sessionWithTabs(): Promise<FakeDesktop> {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
+  fake.addTab({ id: 8, url: "https://docs.example.org/x", title: "Docs" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 1);
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
+  await waitFor(() => desktop.events.length === 2);
+  return desktop;
+}
+
+async function result(desktop: FakeDesktop, id: string): Promise<Record<string, unknown>> {
+  await waitFor(() => desktop.results.has(id));
+  return desktop.results.get(id) ?? {};
+}
+
+test("list_tabs returns the session tabs with their current title and origin", async () => {
+  const desktop = await sessionWithTabs();
+  const tab = fake.tabs.get(8);
+  assert.ok(tab !== undefined);
+  tab.title = "Docs renamed";
+  const res = await result(desktop, desktop.call("s1", "list_tabs", null));
+  assert.deepEqual(res, {
+    result: {
+      tabs: [
+        { tab: "t1", title: "Example page", origin: "https://example.com" },
+        { tab: "t2", title: "Docs renamed", origin: "https://docs.example.org" },
+      ],
+    },
+    error: null,
+  });
+});
+
+test("read_page returns visible text only, never input values or scripts", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, snapshotSample);
+  const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.deepEqual(res, {
+    result: { tab: "t1", origin: "https://example.com", text: "Visible heading Paragraph with spaces Same-origin frame text" },
+    error: null,
+  });
+  assert.doesNotMatch(JSON.stringify(desktop.received), /SECRET/);
+  const snapshotCall = fake.cdpCalls.find((c) => c.method === "DOMSnapshot.captureSnapshot");
+  assert.deepEqual(snapshotCall?.params, { computedStyles: [] });
+  for (const call of fake.cdpCalls) {
+    assert.ok((CDP_METHODS as readonly string[]).includes(call.method), call.method);
+  }
+});
+
+test("a tab outside the session gives TAB_NOT_IN_SESSION and a wrong session gives NO_SESSION", async () => {
+  const desktop = await sessionWithTabs();
+  fake.addTab({ id: 9, url: "https://bank.example/", title: "Bank" });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t9")), {
+    result: null,
+    error: "TAB_NOT_IN_SESSION",
+  });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", null)), {
+    result: null,
+    error: "TAB_NOT_IN_SESSION",
+  });
+  assert.deepEqual(await result(desktop, desktop.call("s2", "list_tabs", null)), { result: null, error: "NO_SESSION" });
+  assert.ok(!fake.cdpCalls.some((c) => c.tabId === 9));
+});
+
+test("op.call before any session gives NO_SESSION", async () => {
+  const desktop = await pairedAndReady();
+  assert.deepEqual(await result(desktop, desktop.call(null, "list_tabs", null)), { result: null, error: "NO_SESSION" });
+});
+
+test("closing, ungrouping or detaching a session tab reports it", async () => {
+  const desktop = await sessionWithTabs();
+  fake.closeTab(8);
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t2", origin: null, title: null });
+
+  fake.addTab({ id: 10, url: "https://example.com/other", title: "Other" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 10 });
+  await waitFor(() => desktop.events.length === 4);
+  fake.setGroup(10, -1);
+  await waitFor(() => desktop.events.length === 5);
+  assert.deepEqual(desktop.events[4], { kind: "tab.removed", tab: "t3", origin: null, title: null });
+  assert.ok(!fake.attached.has(10));
+
+  fake.attached.delete(7);
+  fake.onDetach.fire({ tabId: 7 }, "canceled_by_user");
+  await waitFor(() => desktop.events.length === 6);
+  assert.deepEqual(desktop.events[5], {
+    kind: "debugger.detached",
+    tab: "t1",
+    origin: "https://example.com",
+    title: null,
+  });
+  assert.equal(fake.tabs.get(7)?.groupId, -1);
+  assert.deepEqual(session()?.tabs, []);
+});
+
+test("a navigation to another origin reports nav.navigated", async () => {
+  const desktop = await sessionWithTabs();
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "https://login.example.net/sso?token=abc";
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], {
+    kind: "nav.navigated",
+    tab: "t1",
+    origin: "https://login.example.net",
+    title: null,
+  });
+});
+
+test("losing the connection ends the session and reports it in the next ext.hello", async () => {
+  const desktop = await sessionWithTabs();
+  desktop.port.disconnect();
+  await waitFor(() => session() === null && status().state === "disconnected");
+  assert.equal(fake.attached.size, 0);
+  assert.equal(fake.tabs.get(7)?.groupId, -1);
+  controller.connect();
+  const next = latestDesktop({}, desktop.pairings);
+  await waitFor(() => next.authenticated);
+  assert.deepEqual(body(next, "ext.hello")["lost_sessions"], ["s1"]);
+  assert.deepEqual(fake.session.data.get("lost_sessions"), []);
+});
+
+test("NO_PROJECT from Desktop clears the pending tab and shows the code", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.send("error", { code: "NO_PROJECT" });
+  await waitFor(() => status().error === "NO_PROJECT");
+  assert.equal(fake.session.data.get("pending_tab"), undefined);
+  assert.equal(status().state, "ready");
+});

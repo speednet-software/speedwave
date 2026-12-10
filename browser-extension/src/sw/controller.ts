@@ -1,0 +1,108 @@
+import type { KeyStore } from "./keystore.ts";
+import { Link } from "./link.ts";
+import { openNativePort } from "./native.ts";
+import { runOp } from "./ops.ts";
+import type { Channel } from "./protocol.ts";
+import {
+  abandonSession,
+  addTab,
+  clearPendingTab,
+  closeSession,
+  debuggerDetached,
+  openSession,
+  tabClosed,
+  tabUpdated,
+} from "./session.ts";
+import { getLinkStatus, setLinkStatus } from "./state.ts";
+import type { PanelRequest, PanelResponse } from "../shared/types.ts";
+
+export interface ControllerDeps {
+  channel: Channel;
+  browser: { brand: string; major: number };
+  keyStore: KeyStore;
+  randomBytes(length: number): Uint8Array;
+  generateKeyPair(): Promise<CryptoKeyPair>;
+}
+
+export interface Controller {
+  readonly link: Link | null;
+  start(): Promise<void>;
+  connect(): Link;
+  handlePanelRequest(request: PanelRequest): Promise<PanelResponse>;
+  tabRemoved(tabId: number): Promise<void>;
+  tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo): Promise<void>;
+  debuggerDetached(tabId: number): Promise<void>;
+}
+
+export function isPanelRequest(value: unknown): value is PanelRequest {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const cmd = (value as { cmd?: unknown }).cmd;
+  if (cmd === "add_tab") {
+    return Number.isSafeInteger((value as { tabId?: unknown }).tabId);
+  }
+  return cmd === "connect" || cmd === "pair";
+}
+
+export function createController(deps: ControllerDeps): Controller {
+  let link: Link | null = null;
+
+  const connect = (): Link => {
+    if (link !== null && !link.isClosed) {
+      return link;
+    }
+    const current: Link = new Link(openNativePort(), {
+      channel: deps.channel,
+      extVersion: chrome.runtime.getManifest().version,
+      extensionOrigin: chrome.runtime.getURL(""),
+      browser: deps.browser,
+      keyStore: deps.keyStore,
+      randomBytes: deps.randomBytes,
+      generateKeyPair: deps.generateKeyPair,
+      handlers: {
+        onSessionOpen: (id, body) => openSession(id, body, current),
+        onSessionClose: (id) => closeSession(id),
+        onOpCall: runOp,
+        onDesktopError: () => clearPendingTab(),
+        onClosed: async () => {
+          await abandonSession();
+          const status = await getLinkStatus();
+          if (status.state === "unpaired" && link === current) {
+            connect();
+          }
+        },
+      },
+    });
+    link = current;
+    void current.start();
+    return current;
+  };
+
+  return {
+    get link() {
+      return link;
+    },
+    async start() {
+      await abandonSession();
+      await setLinkStatus({ state: "disconnected", code: null, error: null });
+      connect();
+    },
+    connect,
+    async handlePanelRequest(request) {
+      switch (request.cmd) {
+        case "connect":
+          connect();
+          return { ok: true, detail: "connecting" };
+        case "pair":
+          await connect().startPairing();
+          return { ok: true, detail: "pairing" };
+        case "add_tab":
+          return { ok: true, detail: await addTab(request.tabId, link) };
+      }
+    },
+    tabRemoved: (tabId) => tabClosed(tabId, link),
+    tabUpdated: (tabId, change) => tabUpdated(tabId, change, link),
+    debuggerDetached: (tabId) => debuggerDetached(tabId, link),
+  };
+}
