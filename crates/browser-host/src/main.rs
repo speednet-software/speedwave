@@ -92,4 +92,24 @@ mod tests {
         );
         assert_eq!(out.len(), 4 + relay::not_connected_error().len());
     }
+
+    #[test]
+    fn the_binary_and_the_makefile_use_the_protocol_host_name() {
+        assert_eq!(
+            env!("CARGO_BIN_NAME"),
+            speedwave_browser_protocol::HOST_BINARY
+        );
+        let makefile = include_str!("../../../Makefile");
+        let line = makefile
+            .lines()
+            .find(|line| line.starts_with("BROWSER_HOST_EXE :="))
+            .unwrap();
+        assert_eq!(
+            line,
+            format!(
+                "BROWSER_HOST_EXE := {}$(if $(filter Windows_NT,$(OS)),.exe,)",
+                speedwave_browser_protocol::HOST_BINARY
+            )
+        );
+    }
 }

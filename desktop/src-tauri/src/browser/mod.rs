@@ -268,7 +268,7 @@ fn authorize(data_dir: &Path) -> Authorize {
 }
 
 fn browser_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join(consts::BROWSER_SUBDIR)
+    data_dir.join(speedwave_browser_protocol::BROWSER_SUBDIR)
 }
 
 fn service() -> MutexGuard<'static, Option<BrowserService>> {

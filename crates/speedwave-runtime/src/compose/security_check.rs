@@ -1859,8 +1859,8 @@ impl SecurityCheck {
             return violations;
         };
         let areas: Vec<String> = [
-            data_dir.join(consts::BROWSER_BRIDGE_SUBDIR),
-            data_dir.join(consts::BROWSER_SUBDIR),
+            data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR),
+            data_dir.join(speedwave_browser_protocol::BROWSER_SUBDIR),
         ]
         .iter()
         .filter_map(|p| to_engine_path(p).ok())

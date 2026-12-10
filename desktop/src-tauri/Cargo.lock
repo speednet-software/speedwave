@@ -8383,6 +8383,7 @@ dependencies = [
  "sha2 0.11.3",
  "shlex 2.0.1",
  "speedwave-access-policy",
+ "speedwave-browser-protocol",
  "speedwave-crypto",
  "speedwave-fs",
  "speedwave-pii-engine",

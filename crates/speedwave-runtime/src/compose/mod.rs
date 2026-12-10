@@ -4367,7 +4367,7 @@ services:
         use crate::host_mcp_process::lock::{self, LockFile, LockService};
         lock::write(
             &data_dir
-                .join(consts::BROWSER_SUBDIR)
+                .join(speedwave_browser_protocol::BROWSER_SUBDIR)
                 .join(consts::BROWSER_MCP_LOCK_FILE),
             &LockFile::new(
                 LockService::BrowserMcp,
@@ -4380,7 +4380,7 @@ services:
     }
 
     fn write_browser_bridge_lock(data_dir: &Path) {
-        let dir = data_dir.join(consts::BROWSER_BRIDGE_SUBDIR);
+        let dir = data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR);
         speedwave_fs::ensure_owner_only_dir(&dir).unwrap();
         speedwave_fs::write_restricted_file(
             &dir.join(format!("{BROWSER_BRIDGE_PORT}.lock")),

@@ -19,8 +19,9 @@ pub use codes::{
     ByeReason, Channel, Direction, ErrorCode, EventKind, FrameType, Level, Op, SessionCloseReason,
 };
 pub use consts::{
-    ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
-    NATIVE_HOST_NAME, PROTOCOL_CURRENT, PROTOCOL_PREVIOUS,
+    ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, BRIDGE_LOCK_SUBDIR, BRIDGE_NAME, BROWSER_SUBDIR,
+    HOST_BINARY, HOST_SUBDIR, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, NATIVE_HOST_NAME,
+    PROTOCOL_CURRENT, PROTOCOL_PREVIOUS,
 };
 pub use crypto::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, instance_id,

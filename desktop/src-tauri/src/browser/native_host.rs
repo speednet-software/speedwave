@@ -1,13 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use speedwave_browser_protocol::{ALLOWED_EXTENSION_IDS, NATIVE_HOST_NAME};
-
-const HOST_DIR: &str = "host";
-const HOST_BINARY: &str = if cfg!(windows) {
-    "speedwave-browser-host.exe"
-} else {
-    "speedwave-browser-host"
+use speedwave_browser_protocol::{
+    ALLOWED_EXTENSION_IDS, HOST_BINARY, HOST_SUBDIR, NATIVE_HOST_NAME,
 };
 const DESCRIPTION: &str = "Speedwave Desktop browser channel";
 #[cfg(target_os = "macos")]
@@ -34,8 +29,9 @@ pub(super) fn register(browser_dir: &Path) {
     match register_in(&exe_dir, browser_dir, &manifest_path, register_manifest) {
         Ok(Registration::Registered) => log::info!("browser native host registered"),
         Ok(Registration::HostMissing) => log::warn!(
-            "browser native host binary {HOST_BINARY} is not next to the Desktop executable; \
-             the extension cannot connect until it is"
+            "browser native host binary {} is not next to the Desktop executable; \
+             the extension cannot connect until it is",
+            host_binary()
         ),
         Err(e) => log::warn!("browser native host registration failed: {e}"),
     }
@@ -47,14 +43,14 @@ pub(super) fn register_in(
     manifest_path: &Path,
     register_manifest: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<Registration, String> {
-    let source = exe_dir.join(HOST_BINARY);
+    let source = exe_dir.join(host_binary());
     if !source.is_file() {
         return Ok(Registration::HostMissing);
     }
-    let host_dir = browser_dir.join(HOST_DIR);
+    let host_dir = browser_dir.join(HOST_SUBDIR);
     speedwave_fs::ensure_owner_only_dir(&host_dir)
         .map_err(|_| "creating the host directory failed".to_string())?;
-    let host = host_dir.join(HOST_BINARY);
+    let host = host_dir.join(host_binary());
     if let Err(e) = copy_if_changed(&source, &host) {
         if !host.is_file() {
             return Err(e);
@@ -70,6 +66,10 @@ pub(super) fn register_in(
         .map_err(|_| "writing the manifest failed".to_string())?;
     register_manifest(manifest_path)?;
     Ok(Registration::Registered)
+}
+
+fn host_binary() -> String {
+    format!("{HOST_BINARY}{}", std::env::consts::EXE_SUFFIX)
 }
 
 fn manifest(host: &Path) -> Value {
@@ -97,7 +97,7 @@ fn manifest_location(_browser_dir: &Path) -> Option<PathBuf> {
 
 #[cfg(not(target_os = "macos"))]
 fn manifest_location(browser_dir: &Path) -> Option<PathBuf> {
-    Some(browser_dir.join(HOST_DIR).join(manifest_file_name()))
+    Some(browser_dir.join(HOST_SUBDIR).join(manifest_file_name()))
 }
 
 #[cfg(target_os = "macos")]
@@ -195,12 +195,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let exe = tmp.path().join("exe");
         std::fs::create_dir_all(&exe).unwrap();
-        std::fs::write(exe.join(HOST_BINARY), b"host v1").unwrap();
+        std::fs::write(exe.join(host_binary()), b"host v1").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(
-                exe.join(HOST_BINARY),
+                exe.join(host_binary()),
                 std::fs::Permissions::from_mode(0o755),
             )
             .unwrap();
@@ -216,7 +216,7 @@ mod tests {
             register_in(&exe, &browser, &manifest_path, register).unwrap(),
             Registration::Registered
         );
-        let copy = browser.join("host").join(HOST_BINARY);
+        let copy = browser.join("host").join(host_binary());
         assert_eq!(std::fs::read(&copy).unwrap(), b"host v1");
         #[cfg(unix)]
         {
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(written["path"], copy.to_string_lossy().as_ref());
         assert_eq!(*registered.borrow(), vec![manifest_path.clone()]);
 
-        std::fs::write(exe.join(HOST_BINARY), b"host v2").unwrap();
+        std::fs::write(exe.join(host_binary()), b"host v2").unwrap();
         register_in(&exe, &browser, &manifest_path, register).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"host v2");
     }
@@ -239,7 +239,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let exe = tmp.path().join("exe");
         std::fs::create_dir_all(&exe).unwrap();
-        std::fs::write(exe.join(HOST_BINARY), b"host").unwrap();
+        std::fs::write(exe.join(host_binary()), b"host").unwrap();
         let err = register_in(
             &exe,
             &tmp.path().join("browser"),

@@ -57,9 +57,9 @@ pub(crate) fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::Path
         data_dir.join("tokens"),
         data_dir.join(consts::OAUTH_SUBDIR),
         data_dir.join("ide-bridge"),
-        data_dir.join(consts::BROWSER_BRIDGE_SUBDIR),
+        data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR),
         data_dir
-            .join(consts::BROWSER_SUBDIR)
+            .join(speedwave_browser_protocol::BROWSER_SUBDIR)
             .join(consts::BROWSER_MCP_LOCK_FILE),
         data_dir.join(consts::CLAUDE_MANAGED_SUBDIR),
         data_dir.join(crate::bundle::BUNDLE_STATE_FILE),

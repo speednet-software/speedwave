@@ -48,7 +48,7 @@ impl Endpoint {
     ) -> anyhow::Result<Self> {
         crate::firewall::ensure_firewall_rule();
         let lock_path = data_dir
-            .join(consts::BROWSER_SUBDIR)
+            .join(speedwave_browser_protocol::BROWSER_SUBDIR)
             .join(consts::BROWSER_MCP_LOCK_FILE);
         let preferred = lock::read(&lock_path, LockService::BrowserMcp).map(|l| l.port);
         let listener = match preferred {

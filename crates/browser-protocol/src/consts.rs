@@ -18,3 +18,24 @@ pub const PROTOCOL_CURRENT: u32 = 1;
 
 /// Older protocol version this build still speaks.
 pub const PROTOCOL_PREVIOUS: Option<u32> = None;
+
+macro_rules! bridge_name {
+    () => {
+        "browser"
+    };
+}
+
+/// Directory of the browser integration in the data directory.
+pub const BROWSER_SUBDIR: &str = "browser";
+
+/// Directory of the native host copy inside `BROWSER_SUBDIR`.
+pub const HOST_SUBDIR: &str = "host";
+
+/// Name of the Desktop `HostBridge` instance of the browser channel.
+pub const BRIDGE_NAME: &str = bridge_name!();
+
+/// Directory of the browser bridge locks in the data directory.
+pub const BRIDGE_LOCK_SUBDIR: &str = concat!(bridge_name!(), "-bridge");
+
+/// File name of the native host binary, without the platform executable suffix.
+pub const HOST_BINARY: &str = "speedwave-browser-host";

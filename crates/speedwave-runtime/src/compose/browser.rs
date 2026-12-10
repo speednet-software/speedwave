@@ -22,7 +22,7 @@ pub(super) fn wired_endpoint_port_in(
     }
     let lock = lock::read(
         &data_dir
-            .join(consts::BROWSER_SUBDIR)
+            .join(speedwave_browser_protocol::BROWSER_SUBDIR)
             .join(consts::BROWSER_MCP_LOCK_FILE),
         LockService::BrowserMcp,
     )?;
@@ -97,7 +97,7 @@ mod tests {
     fn write_lock(data_dir: &Path, pid: u32, port: u16) {
         lock::write(
             &data_dir
-                .join(consts::BROWSER_SUBDIR)
+                .join(speedwave_browser_protocol::BROWSER_SUBDIR)
                 .join(consts::BROWSER_MCP_LOCK_FILE),
             &LockFile::new(LockService::BrowserMcp, pid, port, String::new()),
         )
@@ -136,7 +136,7 @@ mod tests {
 
         lock::write(
             &tmp.path()
-                .join(consts::BROWSER_SUBDIR)
+                .join(speedwave_browser_protocol::BROWSER_SUBDIR)
                 .join(consts::BROWSER_MCP_LOCK_FILE),
             &LockFile::new(LockService::McpOs, std::process::id(), 45678, "t".into()),
         )

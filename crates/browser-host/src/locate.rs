@@ -3,10 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::Deserialize;
-
-const HOST_SUBDIR: &str = "host";
-const BROWSER_SUBDIR: &str = "browser";
-const BRIDGE_LOCK_SUBDIR: &str = "browser-bridge";
+use speedwave_browser_protocol::{BRIDGE_LOCK_SUBDIR, BROWSER_SUBDIR, HOST_SUBDIR};
 
 pub(crate) struct BridgeLock {
     pub(crate) addr: SocketAddr,

@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use speedwave_browser_protocol::{BRIDGE_AUTH_HEADER, MAX_FRAME_TO_DESKTOP};
+use speedwave_browser_protocol::{BRIDGE_AUTH_HEADER, BRIDGE_NAME, MAX_FRAME_TO_DESKTOP};
 
 use super::channel::Channel;
 use crate::bridges::host_bridge::{
     AuthScheme, ConnectionHandler, HostBridge, HostBridgeConfig, LockBodyContext, OriginPolicy,
 };
-
-const BRIDGE_NAME: &str = "browser";
 
 pub(super) fn start(channel: Arc<Channel>) -> anyhow::Result<HostBridge> {
     let mut bridge = HostBridge::new(bridge_config()?)?;
@@ -89,7 +87,7 @@ mod tests {
             assert!(bridge.bind_mode().is_some());
             let lock_dir = bridge.lock_file_path();
             let dir_name = lock_dir.parent().unwrap().file_name().unwrap();
-            assert_eq!(dir_name, "browser-bridge");
+            assert_eq!(dir_name, speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR);
         }
     }
 }
