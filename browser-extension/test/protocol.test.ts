@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FrameReader, type Direction } from "../src/sw/frames.ts";
+import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
 import {
   ERROR_CODES,
   FRAME_TYPES,
@@ -172,6 +172,23 @@ test("malformed seq or mac is BAD_MAC", async () => {
   assert.equal(await code(() => decodeValue(envelope("auth.ok", {}, { seq: -1 }))), "BAD_MAC");
   assert.equal(await code(() => decodeValue(envelope("auth.ok", {}, { seq: 1.5 }))), "BAD_MAC");
   assert.equal(await code(() => decodeValue(envelope("auth.ok", {}, { mac: "short" }))), "BAD_MAC");
+});
+
+test("a duplicate id is BAD_FRAME before authentication and accepted after it, as in Desktop", async () => {
+  const reader = new FrameReader("desktop_to_extension");
+  await reader.readMessage(envelope("error", { code: "INTERNAL" }, { id: "d1" }));
+  assert.equal(await code(() => reader.readMessage(envelope("error", { code: "INTERNAL" }, { id: "d1" }))), "BAD_FRAME");
+
+  const key = await crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  const authed = new FrameReader("desktop_to_extension");
+  await authed.readMessage(envelope("error", { code: "INTERNAL" }, { id: "d1" }));
+  authed.authenticate(key);
+  const writer = new FrameWriter("desktop_to_extension");
+  writer.authenticate(key);
+  for (const id of ["d1", "d2", "d2"]) {
+    const frame = await authed.readMessage(await writer.write("session.close", { reason: "closed" }, { id, v: 1 }));
+    assert.equal(frame.envelope.id, id);
+  }
 });
 
 test("frames over the limit are FRAME_TOO_LARGE", async () => {

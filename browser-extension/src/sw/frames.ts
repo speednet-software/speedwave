@@ -64,6 +64,7 @@ export class FrameReader {
   authenticate(key: CryptoKey): void {
     this.key = key;
     this.expectedSeq = 0;
+    this.seenIds.clear();
   }
 
   setVersion(version: number): void {
@@ -98,10 +99,12 @@ export class FrameReader {
     if (!TYPES_BY_DIRECTION[this.direction].has(envelope.type)) {
       throw new ProtocolError("BAD_FRAME", "frame type not allowed in this direction");
     }
-    if (this.seenIds.has(envelope.id)) {
-      throw new ProtocolError("BAD_FRAME", "duplicate id");
+    if (this.key === null) {
+      if (this.seenIds.has(envelope.id)) {
+        throw new ProtocolError("BAD_FRAME", "duplicate id");
+      }
+      this.seenIds.add(envelope.id);
     }
-    this.seenIds.add(envelope.id);
     await this.checkMac(envelope);
     const body = parseBody(envelope.type, envelope.body);
     const frame = { type: envelope.type, envelope, body } as AnyFrame;
