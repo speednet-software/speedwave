@@ -28,9 +28,12 @@ import {
   ERROR_CODES,
   EVENT_KINDS,
   FRAME_TYPES,
+  HOST_ORIGIN_MAX_LENGTH,
+  LABEL_MAX_LENGTH,
   LEVELS,
   macInput,
   OPS,
+  ORIGIN_MAX_LENGTH,
   ORIGIN_PATTERN,
   parseEnvelope,
   ProtocolError,
@@ -87,7 +90,14 @@ const pin = readJson<Pin>("PIN.json");
 const vector = readJson<CryptoVector>("fixtures/crypto-v1.json");
 const validCases = readJson<ValidCase[]>("fixtures/frames-valid.json");
 const invalidCases = readJson<InvalidCase[]>("fixtures/frames-invalid.json");
-const schema = readJson<{ $defs: Record<string, { enum?: string[]; pattern?: string }> }>(
+interface SchemaDef {
+  enum?: string[];
+  pattern?: string;
+  maxLength?: number;
+  properties?: Record<string, { maxLength?: number }>;
+}
+
+const schema = readJson<{ $defs: Record<string, SchemaDef> }>(
   "schema/browser-protocol-v1.schema.json",
 );
 
@@ -139,6 +149,13 @@ test("closed lists and patterns match the pinned schema", () => {
   assert.deepEqual([...SESSION_CLOSE_REASONS], defs["SessionCloseReason"]?.enum);
   assert.equal(ORIGIN_PATTERN.source, new RegExp(defs["Origin"]?.pattern ?? "").source);
   assert.equal(BROWSER_BRAND_PATTERN.source, new RegExp(defs["BrowserBrand"]?.pattern ?? "").source);
+});
+
+test("length limits match the pinned schema", () => {
+  const defs = schema.$defs;
+  assert.equal(ORIGIN_MAX_LENGTH, defs["Origin"]?.maxLength);
+  assert.equal(HOST_ORIGIN_MAX_LENGTH, defs["HostHelloBody"]?.properties?.["origin"]?.maxLength);
+  assert.equal(LABEL_MAX_LENGTH, defs["PairRevealBody"]?.properties?.["label"]?.maxLength);
 });
 
 async function reader(direction: Direction, key: string | null): Promise<FrameReader> {

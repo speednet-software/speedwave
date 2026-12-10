@@ -144,6 +144,15 @@ test("an origin is at most 300 characters, as Desktop's Origin type requires", a
   assert.equal(await code(() => decodeValue(event(at(301)))), "BAD_FRAME");
 });
 
+test("a pair.reveal label over 64 characters or a host.hello origin over 256 is BAD_FRAME", async () => {
+  const reveal = BODIES["pair.reveal"] as object;
+  assert.equal((await decodeValue(envelope("pair.reveal", { ...reveal, label: "\u{1f600}".repeat(64) }))).type, "pair.reveal");
+  assert.equal(await code(() => decodeValue(envelope("pair.reveal", { ...reveal, label: "x".repeat(65) }))), "BAD_FRAME");
+  const host = BODIES["host.hello"] as object;
+  assert.equal((await decodeValue(envelope("host.hello", { ...host, origin: "o".repeat(256) }))).type, "host.hello");
+  assert.equal(await code(() => decodeValue(envelope("host.hello", { ...host, origin: "o".repeat(257) }))), "BAD_FRAME");
+});
+
 test("a non-integer number or a lone surrogate in a body is BAD_FRAME, as serde rejects them", async () => {
   const hello = JSON.stringify(BODIES["desktop.hello"]);
   for (const body of [hello.replace('"protocol_min":1', '"protocol_min":1.0'), hello.replace('"protocol_min":1', '"protocol_min":1e0')]) {

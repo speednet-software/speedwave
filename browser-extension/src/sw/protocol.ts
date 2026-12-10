@@ -220,6 +220,8 @@ function isObject(value: JsonValue | undefined): value is JsonObject {
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const ORIGIN_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/([a-z0-9._-]+|\[[0-9a-f:]+\])(:[0-9]{1,5})?$/;
 export const ORIGIN_MAX_LENGTH = 300;
+export const HOST_ORIGIN_MAX_LENGTH = 256;
+export const LABEL_MAX_LENGTH = 64;
 export const BROWSER_BRAND_PATTERN = /^[A-Za-z0-9 ._-]{1,64}$/;
 
 export function isOrigin(value: string): boolean {
@@ -231,6 +233,14 @@ const str: Check = (value, path) => {
     badFrame(`${path} must be a string`);
   }
 };
+
+const strMax =
+  (max: number): Check =>
+  (value, path) => {
+    if (typeof value !== "string" || [...value].length > max) {
+      badFrame(`${path} must be a string of at most ${max} characters`);
+    }
+  };
 
 const uint =
   (max: number): Check =>
@@ -358,7 +368,7 @@ const eventBody: Check = (value, path) => {
 };
 
 const BODY_SCHEMAS: Record<FrameType, Check> = {
-  "host.hello": obj({ host_version: str, origin: str }),
+  "host.hello": obj({ host_version: str, origin: strMax(HOST_ORIGIN_MAX_LENGTH) }),
   "desktop.hello": obj({
     protocol_min: u32,
     protocol_max: u32,
@@ -384,7 +394,7 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   }),
   "pair.request": obj({ commitment: b64(32) }),
   "pair.offer": obj({ pairing_id: pairingId, desktop_pub: ecPublicKey, pair_nonce: nonce }),
-  "pair.reveal": obj({ ext_pub: ecPublicKey, ext_nonce: nonce, label: str }),
+  "pair.reveal": obj({ ext_pub: ecPublicKey, ext_nonce: nonce, label: strMax(LABEL_MAX_LENGTH) }),
   "pair.done": obj({ proof }),
   "pair.revoke": obj({ pairing_id: pairingId }),
   "auth.hello": obj({ pairing_id: pairingId, ext_nonce: nonce }),
