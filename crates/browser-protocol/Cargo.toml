@@ -21,9 +21,5 @@ sha2 = "0.11"
 subtle = "2.6"
 zeroize = "1"
 
-[dev-dependencies]
-hmac = "0.13"
-sha2 = "0.11"
-
 [lints]
 workspace = true
