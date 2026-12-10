@@ -395,3 +395,17 @@ test("a page without a web origin cannot be added", async () => {
   assert.ok(!fake.attached.has(8));
   assert.equal(session()?.tabs.length, 1);
 });
+
+test("a failed attach on session.open keeps the connection and shows TAB_UNAVAILABLE", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true });
+  fake.attached.add(7);
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => status().error === "TAB_UNAVAILABLE");
+  assert.equal(status().state, "ready");
+  assert.equal(fake.tabs.get(7)?.groupId, -1);
+  assert.deepEqual(session()?.tabs, []);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), { result: { tabs: [] }, error: null });
+});

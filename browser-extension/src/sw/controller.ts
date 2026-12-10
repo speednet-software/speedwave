@@ -61,7 +61,13 @@ export function createController(deps: ControllerDeps): Controller {
       randomBytes: deps.randomBytes,
       generateKeyPair: deps.generateKeyPair,
       handlers: {
-        onSessionOpen: (id, body) => openSession(id, body, current),
+        onSessionOpen: async (id, body) => {
+          try {
+            await openSession(id, body, current);
+          } catch {
+            await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
+          }
+        },
         onSessionClose: (id) => closeSession(id),
         onOpCall: runOp,
         onDesktopError: () => clearPendingTab(),
