@@ -22,6 +22,7 @@ export interface ControllerDeps {
   keyStore: KeyStore;
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
+  cdpTimeoutMs?: number;
 }
 
 export interface Controller {
@@ -69,7 +70,7 @@ export function createController(deps: ControllerDeps): Controller {
           }
         },
         onSessionClose: (id) => closeSession(id),
-        onOpCall: runOp,
+        onOpCall: (session, body) => runOp(session, body, deps.cdpTimeoutMs),
         onDesktopError: () => clearPendingTabs(),
         onClosed: () => abandonSession(),
       },

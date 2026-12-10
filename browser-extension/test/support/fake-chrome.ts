@@ -89,6 +89,7 @@ export interface FakeChrome {
   attached: Set<number>;
   cdpCalls: { tabId: number; method: string; params: unknown }[];
   snapshots: Map<number, unknown>;
+  hung: Set<number>;
   nativeConnections: { name: string; extensionEnd: FakePortEnd; hostEnd: FakePortEnd }[];
   onRemoved: FakeEvent<[number]>;
   onUpdated: FakeEvent<[number, Record<string, unknown>]>;
@@ -106,6 +107,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
   const attached = new Set<number>();
   const cdpCalls: FakeChrome["cdpCalls"] = [];
   const snapshots = new Map<number, unknown>();
+  const hung = new Set<number>();
   const nativeConnections: FakeChrome["nativeConnections"] = [];
   const onRemoved = new FakeEvent<[number]>();
   const onUpdated = new FakeEvent<[number, Record<string, unknown>]>();
@@ -194,6 +196,9 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
         if (!attached.has(target.tabId)) {
           throw new Error("Debugger is not attached to the tab with id: " + target.tabId);
         }
+        if (hung.has(target.tabId)) {
+          return new Promise(() => undefined);
+        }
         const tab = tabs.get(target.tabId);
         if (method === "Target.getTargetInfo" && tab !== undefined) {
           return { targetInfo: { targetId: "T", type: "page", url: tab.url, title: tab.title, attached: true } };
@@ -216,6 +221,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
     attached,
     cdpCalls,
     snapshots,
+    hung,
     nativeConnections,
     onRemoved,
     onUpdated,

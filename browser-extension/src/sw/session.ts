@@ -25,8 +25,8 @@ export interface TargetSummary {
   title: string;
 }
 
-export async function describeTab(tabId: number): Promise<TargetSummary> {
-  const response = (await sendCommand(tabId, "Target.getTargetInfo", {})) as {
+export async function describeTab(tabId: number, timeoutMs?: number): Promise<TargetSummary> {
+  const response = (await sendCommand(tabId, "Target.getTargetInfo", {}, timeoutMs)) as {
     targetInfo?: { url?: unknown; title?: unknown };
   };
   const url = typeof response.targetInfo?.url === "string" ? response.targetInfo.url : "";

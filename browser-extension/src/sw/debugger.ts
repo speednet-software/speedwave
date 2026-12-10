@@ -14,11 +14,28 @@ export async function detachTab(tabId: number): Promise<void> {
   }
 }
 
-export async function sendCommand(tabId: number, method: CdpMethod, params: Record<string, unknown>): Promise<unknown> {
+export const CDP_COMMAND_TIMEOUT_MS = 20_000;
+
+export class CdpTimeout extends Error {}
+
+export async function sendCommand(
+  tabId: number,
+  method: CdpMethod,
+  params: Record<string, unknown>,
+  timeoutMs = CDP_COMMAND_TIMEOUT_MS,
+): Promise<unknown> {
   if (!(CDP_METHODS as readonly string[]).includes(method)) {
     throw new Error("CDP method not in the allowlist");
   }
-  return chrome.debugger.sendCommand({ tabId }, method, params);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new CdpTimeout(`${method} timed out`)), timeoutMs);
+  });
+  try {
+    return await Promise.race([chrome.debugger.sendCommand({ tabId }, method, params), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function onTabDetached(listener: (tabId: number, reason: string) => void): void {

@@ -101,6 +101,7 @@ export class Link {
   private directionKeys: DirectionKeys | null = null;
   private attempt: PairingAttempt | null = null;
   private inbound: Promise<void> = Promise.resolve();
+  private ops: Promise<void> = Promise.resolve();
   private outbound: Promise<void> = Promise.resolve();
   private finalState: LinkState | null = null;
   private finalError: string | null = null;
@@ -188,15 +189,19 @@ export class Link {
     try {
       await this.dispatch(await this.reader.readMessage(message));
     } catch (error) {
-      if (error instanceof LinkClosed) {
-        return;
-      }
-      if (error instanceof ProtocolError) {
-        await this.fail(error.code);
-        return;
-      }
-      await this.fail("INTERNAL");
+      await this.failWith(error);
     }
+  }
+
+  private async failWith(error: unknown): Promise<void> {
+    if (error instanceof LinkClosed) {
+      return;
+    }
+    if (error instanceof ProtocolError) {
+      await this.fail(error.code);
+      return;
+    }
+    await this.fail("INTERNAL");
   }
 
   private async dispatch(frame: AnyFrame): Promise<void> {
@@ -247,7 +252,8 @@ export class Link {
           return this.deps.handlers.onSessionClose(frame.envelope.session, frame.body);
         }
         if (frame.type === "op.call") {
-          return this.answerOpCall(frame.envelope, frame.body);
+          this.queueOpCall(frame.envelope, frame.body);
+          return;
         }
         if (frame.type === "pair.revoke") {
           return this.onRevoke(frame.body.pairing_id);
@@ -471,7 +477,14 @@ export class Link {
     return `${this.deps.browser.brand} ${this.deps.browser.major}`.slice(0, 64);
   }
 
+  private queueOpCall(call: Envelope, body: Bodies["op.call"]): void {
+    this.ops = this.ops.then(() => this.answerOpCall(call, body)).catch((error: unknown) => this.failWith(error));
+  }
+
   private async answerOpCall(call: Envelope, body: Bodies["op.call"]): Promise<void> {
+    if (this.phase === "closed") {
+      return;
+    }
     const address = { re: call.id, session: call.session };
     const result = await this.deps.handlers.onOpCall(call.session, body);
     try {

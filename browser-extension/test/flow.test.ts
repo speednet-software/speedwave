@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, test } from "node:test";
-import { createController, type Controller } from "../src/sw/controller.ts";
+import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
-import { CDP_METHODS } from "../src/sw/debugger.ts";
+import { CDP_COMMAND_TIMEOUT_MS, CDP_METHODS } from "../src/sw/debugger.ts";
 import { serialized } from "../src/sw/session.ts";
 import type { LinkStatus, SessionState } from "../src/shared/types.ts";
 import { installFakeChrome, MemoryKeyStore, waitFor, type FakeChrome } from "./support/fake-chrome.ts";
@@ -24,16 +24,21 @@ let fake: FakeChrome;
 let keyStore: MemoryKeyStore;
 let controller: Controller;
 
-beforeEach(() => {
-  fake = installFakeChrome();
-  keyStore = new MemoryKeyStore();
-  controller = createController({
+function testController(extra: Partial<ControllerDeps> = {}): Controller {
+  return createController({
     channel: "dev",
     browser: { brand: "Google Chrome", major: 159 },
     keyStore,
     randomBytes,
     generateKeyPair: generateEcdhKeyPair,
+    ...extra,
   });
+}
+
+beforeEach(() => {
+  fake = installFakeChrome();
+  keyStore = new MemoryKeyStore();
+  controller = testController();
   fake.onRemoved.addListener((tabId) => void controller.tabRemoved(tabId));
   fake.onUpdated.addListener((tabId, change) => void controller.tabUpdated(tabId, change));
   fake.onDetach.addListener((source) => {
@@ -427,6 +432,35 @@ test("a tab outside the session gives TAB_NOT_IN_SESSION and a wrong session giv
   });
   assert.deepEqual(await result(desktop, desktop.call("s2", "list_tabs", null)), { result: null, error: "NO_SESSION" });
   assert.ok(!fake.cdpCalls.some((c) => c.tabId === 9));
+});
+
+test("a CDP command waits less than Desktop's OP_TIMEOUT (30 s)", () => {
+  assert.ok(CDP_COMMAND_TIMEOUT_MS < 30_000);
+});
+
+test("read_page on a tab whose renderer does not answer gives TIMEOUT once, without a retry", async () => {
+  controller = testController({ cdpTimeoutMs: 50 });
+  const desktop = await sessionWithTabs();
+  fake.hung.add(7);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "TIMEOUT" });
+  assert.equal(fake.cdpCalls.filter((c) => c.tabId === 7 && c.method === "DOMSnapshot.captureSnapshot").length, 1);
+  assert.equal(status().state, "ready");
+  fake.hung.delete(7);
+  fake.snapshots.set(7, snapshotSample);
+  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+});
+
+test("session.close and pair.revoke are handled while an op waits for a tab", async () => {
+  controller = testController({ cdpTimeoutMs: 2_000 });
+  const desktop = await sessionWithTabs();
+  fake.hung.add(7);
+  const id = desktop.call("s1", "read_page", "t1");
+  await waitFor(() => fake.cdpCalls.some((c) => c.tabId === 7 && c.method === "DOMSnapshot.captureSnapshot"));
+  desktop.send("session.close", { reason: "closed" }, { session: "s1" });
+  await waitFor(() => session() === null && fake.attached.size === 0, 1_000);
+  desktop.send("pair.revoke", { pairing_id: [...desktop.pairings.keys()][0] });
+  await waitFor(() => keyStore.key === null && controller.link?.isClosed === true, 1_000);
+  assert.equal(desktop.results.has(id), false);
 });
 
 test("op.call before any session gives NO_SESSION", async () => {
