@@ -47,6 +47,10 @@ A sentinel test pushes a known value through the real logging path and asserts t
 
 A new log statement that could carry a value from the user gets a sentinel case in the nearest of these files, or a new file named `no-user-content-in-logs.test.ts` in the worker that owns it.
 
+## Browser journal
+
+The browser integration's journal (`<data_dir>/browser/journal/` and `<data_dir>/browser/audit/<project>/`, one JSON line per record) follows this rule by construction: `crates/browser-journal` gives every string field a validated type (timestamp, project name, ids, tab refs, closed enums, error codes, origins), so a record holds no page text, no page or tab title, no path, no query and no fragment. An origin is scheme, host and port only, the same reduction the Claude Code HTTP debug collator applies to a URL (below). `a_content_string_fits_no_field` puts a content string into every string slot of every record kind and expects the decode to fail. A new journal field gets a validated type and a case in that test; never a free-form string. The same applies to Desktop's log lines about the browser channel: frame type, error code, tab ref and origin, never page text or a title. `tab.added` carries a title in the protocol (`event` frame) for the panel and the session; the journal record `tab.added` does not.
+
 ## DEBUG= is not allowed in the compose template
 
 `DEBUG=` makes Node libraries print their internals. `DEBUG=pw:mcp:*` made the Playwright worker log every tool argument and result in multi-line blocks. No service of the rendered compose may carry a `DEBUG` environment entry, in the list form (`DEBUG=...`), the map form (`DEBUG: ...`) or bare (`DEBUG`). The guard is `compose/mod.rs`, `test_rendered_compose_has_no_debug_env_outside_the_exceptions`, which renders the template with every worker enabled and reads the result; `DEBUG_ENV_EXCEPTIONS` is the explicit exceptions list and is empty. An exception needs a named service and a reason that the service's debug output holds no user content.
