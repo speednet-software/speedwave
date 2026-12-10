@@ -252,7 +252,7 @@ test("pair.revoke from Desktop deletes the key", async () => {
   await waitFor(() => keyStore.key === null && fake.local.data.get("pairing_id") === undefined);
 });
 
-test("pair.revoke before auth closes the connection and keeps the key", async () => {
+test("only pair.revoke is refused before authentication: it closes the connection with BAD_FRAME and keeps the key", async () => {
   const first = await pairedAndReady();
   const pairingId = fake.local.data.get("pairing_id");
   first.port.disconnect();
