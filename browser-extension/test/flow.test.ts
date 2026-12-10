@@ -145,6 +145,40 @@ test("PAIRING_REVOKED deletes the key and the pairing id, then reconnects unpair
   await waitFor(() => status().state === "unpaired");
 });
 
+test("a port that closes while auth.challenge is handled keeps the link closed when auth.ok follows", async () => {
+  const first = await pairedAndReady();
+  first.port.disconnect();
+  await waitFor(() => status().state === "disconnected");
+
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const subtle = globalThis.crypto.subtle;
+  const importKey = subtle.importKey;
+  let deriving = false;
+  subtle.importKey = (async (...args: Parameters<SubtleCrypto["importKey"]>) => {
+    deriving = true;
+    await gate;
+    return importKey.apply(subtle, args);
+  }) as SubtleCrypto["importKey"];
+  try {
+    const link = controller.connect();
+    const second = latestDesktop({}, first.pairings);
+    await waitFor(() => deriving && second.authenticated);
+    second.port.disconnect();
+    await waitFor(() => link.isClosed && status().state === "disconnected");
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(link.isReady, false);
+    assert.equal(link.isClosed, true);
+    assert.equal(status().state, "disconnected");
+  } finally {
+    subtle.importKey = importKey;
+    release();
+  }
+});
+
 test("pair.revoke from Desktop deletes the key", async () => {
   const desktop = await pairedAndReady();
   desktop.send("pair.revoke", { pairing_id: [...desktop.pairings.keys()][0] });
