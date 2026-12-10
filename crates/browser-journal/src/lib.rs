@@ -1,0 +1,462 @@
+//! Record format of the browser integration journal: one JSON line per record, codes, ids and origins only.
+
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use speedwave_browser_protocol::{
+    BrowserInfo, ErrorCode, Op, Origin, PairingId, SessionCloseReason, SessionId, TabRef,
+};
+
+/// A value that does not satisfy the rule of its journal field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidField(&'static str);
+
+impl fmt::Display for InvalidField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid {}", self.0)
+    }
+}
+
+impl std::error::Error for InvalidField {}
+
+/// RFC 3339 UTC timestamp, `YYYY-MM-DDTHH:MM:SS[.fraction]Z`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Timestamp(String);
+
+impl Timestamp {
+    /// Checks the shape of `text`.
+    pub fn new(text: impl Into<String>) -> Result<Self, InvalidField> {
+        let text = text.into();
+        if is_timestamp(&text) {
+            Ok(Self(text))
+        } else {
+            Err(InvalidField("timestamp"))
+        }
+    }
+
+    /// The timestamp text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Project name, with the rule of Speedwave project names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ProjectName(String);
+
+impl ProjectName {
+    /// Checks `name` against the project name rule.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidField> {
+        let name = name.into();
+        if is_project_name(&name) {
+            Ok(Self(name))
+        } else {
+            Err(InvalidField("project name"))
+        }
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Address family the browser bridge listens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindMode {
+    /// `[::1]`.
+    Ipv6,
+    /// `127.0.0.1` after the IPv6 bind failed.
+    Ipv4Fallback,
+}
+
+/// Side that revoked a pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevokedBy {
+    /// The person revoked it in Desktop.
+    Desktop,
+    /// The extension sent `pair.revoke`.
+    Extension,
+}
+
+/// Result of a tool call: `ok` or an error code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The call returned a result.
+    Ok,
+    /// The call failed with this code.
+    Error(ErrorCode),
+}
+
+/// What happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum Event {
+    /// The bridge started listening.
+    #[serde(rename = "bridge.listening")]
+    BridgeListening {
+        /// Address family.
+        mode: BindMode,
+    },
+    /// A pairing was confirmed.
+    #[serde(rename = "pairing.created")]
+    PairingCreated {
+        /// Pairing id.
+        pairing_id: PairingId,
+        /// Browser of the extension.
+        browser: BrowserInfo,
+    },
+    /// A pairing was revoked.
+    #[serde(rename = "pairing.revoked")]
+    PairingRevoked {
+        /// Pairing id.
+        pairing_id: PairingId,
+        /// Side that revoked it.
+        by: RevokedBy,
+    },
+    /// A session opened.
+    #[serde(rename = "session.opened")]
+    SessionOpened {
+        /// Session id.
+        session: SessionId,
+    },
+    /// A session closed.
+    #[serde(rename = "session.closed")]
+    SessionClosed {
+        /// Session id.
+        session: SessionId,
+        /// Why it closed.
+        reason: SessionCloseReason,
+    },
+    /// The person added a tab.
+    #[serde(rename = "tab.added")]
+    TabAdded {
+        /// Tab reference.
+        tab: TabRef,
+        /// Tab origin.
+        origin: Origin,
+    },
+    /// A tab left the session.
+    #[serde(rename = "tab.removed")]
+    TabRemoved {
+        /// Tab reference.
+        tab: TabRef,
+    },
+    /// The model called a tool.
+    #[serde(rename = "tool.call")]
+    ToolCall {
+        /// Operation, null for a tool the integration does not have.
+        tool: Option<Op>,
+        /// Target tab, or null.
+        tab: Option<TabRef>,
+        /// Origin of the target tab, or null.
+        origin: Option<Origin>,
+        /// Result.
+        outcome: Outcome,
+    },
+}
+
+/// One journal record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    /// When it happened.
+    pub ts: Timestamp,
+    /// Project it concerns, or null for connection events.
+    #[serde(deserialize_with = "nullable")]
+    pub project: Option<ProjectName>,
+    /// What happened.
+    pub event: Event,
+}
+
+/// A line that is not a valid record.
+#[derive(Debug)]
+pub struct DecodeError(serde_json::Error);
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid journal record at column {}", self.0.column())
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// The record as one JSON line, without the newline.
+pub fn encode(record: &Record) -> String {
+    serde_json::to_string(record)
+        .unwrap_or_else(|_| unreachable!("records hold only strings, numbers and booleans"))
+}
+
+/// Reads one JSON line back into a record.
+pub fn decode(line: &str) -> Result<Record, DecodeError> {
+    serde_json::from_str(line).map_err(DecodeError)
+}
+
+macro_rules! string_serde {
+    ($name:ident) => {
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.0)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = String::deserialize(deserializer)?;
+                Self::new(text).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+string_serde!(Timestamp);
+string_serde!(ProjectName);
+
+impl Serialize for Outcome {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Ok => serializer.serialize_str("ok"),
+            Self::Error(code) => code.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Outcome {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        match text.as_str() {
+            "ok" => Ok(Self::Ok),
+            other => ErrorCode::from_wire(other)
+                .map(Self::Error)
+                .ok_or_else(|| serde::de::Error::custom("unknown outcome")),
+        }
+    }
+}
+
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(deserializer)
+}
+
+fn is_timestamp(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let Some(body) = text.strip_suffix('Z') else {
+        return false;
+    };
+    let (main, fraction) = match body.split_once('.') {
+        Some((main, fraction)) => (main, Some(fraction)),
+        None => (body, None),
+    };
+    let shape_ok = main.len() == 19
+        && main.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        });
+    let fraction_ok = fraction
+        .is_none_or(|f| (1..=9).contains(&f.len()) && f.bytes().all(|b| b.is_ascii_digit()));
+    shape_ok && fraction_ok && bytes.len() <= 30
+}
+
+fn is_project_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use speedwave_browser_protocol::BrowserBrand;
+
+    fn ok<T, E: fmt::Debug>(result: Result<T, E>) -> T {
+        result.unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    fn samples() -> Vec<Record> {
+        let ts = ok(Timestamp::new("2026-12-10T08:15:30.123Z"));
+        let project = Some(ok(ProjectName::new("demo")));
+        let tab = ok(TabRef::new("t1"));
+        let origin = ok(Origin::new("https://example.com"));
+        let session = ok(SessionId::new("s1"));
+        let pairing_id = PairingId::new([7u8; 16]);
+        let events = vec![
+            (
+                None,
+                Event::BridgeListening {
+                    mode: BindMode::Ipv6,
+                },
+            ),
+            (
+                None,
+                Event::BridgeListening {
+                    mode: BindMode::Ipv4Fallback,
+                },
+            ),
+            (
+                None,
+                Event::PairingCreated {
+                    pairing_id,
+                    browser: BrowserInfo {
+                        brand: ok(BrowserBrand::new("Google Chrome")),
+                        major: 140,
+                    },
+                },
+            ),
+            (
+                None,
+                Event::PairingRevoked {
+                    pairing_id,
+                    by: RevokedBy::Extension,
+                },
+            ),
+            (
+                project.clone(),
+                Event::SessionOpened {
+                    session: session.clone(),
+                },
+            ),
+            (
+                project.clone(),
+                Event::SessionClosed {
+                    session,
+                    reason: SessionCloseReason::ProjectChanged,
+                },
+            ),
+            (
+                project.clone(),
+                Event::TabAdded {
+                    tab: tab.clone(),
+                    origin: origin.clone(),
+                },
+            ),
+            (project.clone(), Event::TabRemoved { tab: tab.clone() }),
+            (
+                project.clone(),
+                Event::ToolCall {
+                    tool: Some(Op::ReadPage),
+                    tab: Some(tab),
+                    origin: Some(origin),
+                    outcome: Outcome::Ok,
+                },
+            ),
+            (
+                project,
+                Event::ToolCall {
+                    tool: None,
+                    tab: None,
+                    origin: None,
+                    outcome: Outcome::Error(ErrorCode::UnknownOp),
+                },
+            ),
+        ];
+        events
+            .into_iter()
+            .map(|(project, event)| Record {
+                ts: ts.clone(),
+                project,
+                event,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_record_round_trips_through_one_line() {
+        for record in samples() {
+            let line = encode(&record);
+            assert!(!line.contains('\n'));
+            assert_eq!(ok(decode(&line)), record);
+        }
+    }
+
+    #[test]
+    fn the_wire_shape_is_tagged_by_kind() {
+        let line = encode(&samples()[8]);
+        assert_eq!(
+            line,
+            "{\"ts\":\"2026-12-10T08:15:30.123Z\",\"project\":\"demo\",\"event\":{\"kind\":\"tool.call\",\"tool\":\"read_page\",\"tab\":\"t1\",\"origin\":\"https://example.com\",\"outcome\":\"ok\"}}"
+        );
+        assert!(encode(&samples()[9]).contains("\"outcome\":\"UNKNOWN_OP\""));
+    }
+
+    #[test]
+    fn a_content_string_fits_no_field() {
+        let sentinel = "SENTINEL-997-journal page text: https://example.com/path?q=secret#frag";
+        for record in samples() {
+            let line = encode(&record);
+            let parsed: Value = ok(serde_json::from_str(&line));
+            for pointer in string_leaves(&parsed, String::new()) {
+                let mut injected = parsed.clone();
+                if let Some(slot) = injected.pointer_mut(&pointer) {
+                    *slot = Value::String(sentinel.into());
+                }
+                assert!(
+                    decode(&injected.to_string()).is_err(),
+                    "{pointer} of {line} accepts free text"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_extra_field_is_refused() {
+        for line in [
+            "{\"ts\":\"2026-12-10T08:15:30Z\",\"project\":null,\"event\":{\"kind\":\"tab.removed\",\"tab\":\"t1\",\"title\":\"x\"}}",
+            "{\"ts\":\"2026-12-10T08:15:30Z\",\"project\":null,\"text\":\"x\",\"event\":{\"kind\":\"tab.removed\",\"tab\":\"t1\"}}",
+            "{\"ts\":\"2026-12-10T08:15:30Z\",\"event\":{\"kind\":\"tab.removed\",\"tab\":\"t1\"}}",
+            "{\"ts\":\"2026-12-10T08:15:30Z\",\"project\":null,\"event\":{\"kind\":\"tab.added\",\"tab\":\"t1\",\"origin\":\"https://example.com/a\"}}",
+        ] {
+            assert!(decode(line).is_err(), "{line}");
+        }
+        assert!(decode("{\"ts\":\"2026-12-10T08:15:30Z\",\"project\":null,\"event\":{\"kind\":\"tab.removed\",\"tab\":\"t1\"}}").is_ok());
+    }
+
+    #[test]
+    fn timestamps_and_project_names_follow_their_rules() {
+        for good in [
+            "2026-12-10T08:15:30Z",
+            "2026-12-10T08:15:30.1Z",
+            "2026-12-10T08:15:30.123456789Z",
+        ] {
+            assert!(Timestamp::new(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "2026-12-10T08:15:30+01:00",
+            "2026-12-10 08:15:30Z",
+            "2026-12-10T08:15:30.Z",
+            "x",
+        ] {
+            assert!(Timestamp::new(bad).is_err(), "{bad}");
+        }
+        for good in ["demo", "0a", "a.b_c-d"] {
+            assert!(ProjectName::new(good).is_ok(), "{good}");
+        }
+        for bad in ["", "Demo", "-a", "a b", &"a".repeat(64)] {
+            assert!(ProjectName::new(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn string_leaves(value: &Value, at: String) -> Vec<String> {
+        match value {
+            Value::String(_) => vec![at],
+            Value::Object(map) => map
+                .iter()
+                .flat_map(|(key, child)| string_leaves(child, format!("{at}/{key}")))
+                .collect(),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .flat_map(|(i, child)| string_leaves(child, format!("{at}/{i}")))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
