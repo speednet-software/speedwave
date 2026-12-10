@@ -2,7 +2,7 @@
 //! Gate that blocks `compose_up` on any hardening/token/volume violation.
 
 use crate::consts;
-use crate::engine_path::to_engine_path;
+use crate::engine_path::{to_engine_path, vm_path_join};
 use crate::git_allowlist::GitForgeService;
 use crate::plugin::{self, PluginManifest};
 use strum::EnumProperty;
@@ -1857,17 +1857,19 @@ impl SecurityCheck {
         let Some(services) = get_services(doc) else {
             return violations;
         };
-        let areas: Vec<String> = [
-            data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR),
-            data_dir.join(speedwave_browser_protocol::BROWSER_SUBDIR),
-        ]
-        .iter()
-        .filter_map(|p| to_engine_path(p).ok())
-        .map(|p| normalize_mount_target(&p))
-        .collect();
         let data_root = to_engine_path(data_dir)
             .ok()
             .map(|p| normalize_mount_target(&p));
+        let areas: Vec<String> = data_root
+            .iter()
+            .flat_map(|root| {
+                [
+                    speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR,
+                    speedwave_browser_protocol::BROWSER_SUBDIR,
+                ]
+                .map(|sub| vm_path_join(root, sub))
+            })
+            .collect();
         for (name, service) in services {
             let Some(vols) = service.get("volumes").and_then(|v| v.as_sequence()) else {
                 continue;
