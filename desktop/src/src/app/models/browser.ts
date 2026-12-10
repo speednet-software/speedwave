@@ -1,8 +1,8 @@
 /** Bridge address family. */
-export type BrowserBridgeMode = 'ipv6' | 'ipv4_fallback';
+type BrowserBridgeMode = 'ipv6' | 'ipv4_fallback';
 
 /** Pairing window. */
-export interface BrowserPairingWindow {
+interface BrowserPairingWindow {
   pending: boolean;
   expires_in_s: number;
 }
@@ -17,7 +17,7 @@ export interface BrowserPairing {
 }
 
 /** The open session. */
-export interface BrowserSession {
+interface BrowserSession {
   project: string;
   tabs: number;
 }
