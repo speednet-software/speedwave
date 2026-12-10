@@ -117,6 +117,8 @@ export type ByeReason = (typeof BYE_REASONS)[number];
 export const OPS = ["list_tabs", "read_page"] as const;
 export type Op = (typeof OPS)[number];
 export const LEVELS = ["view"] as const;
+export const SESSION_CLOSE_REASONS = ["closed", "project_changed", "integration_disabled", "shutdown"] as const;
+export type SessionCloseReason = (typeof SESSION_CLOSE_REASONS)[number];
 
 export interface Envelope {
   v: number;
@@ -186,7 +188,7 @@ export interface Bodies {
   "auth.ok": Record<string, never>;
   "session.request": Record<string, never>;
   "session.open": { project_label: string; level: "view" };
-  "session.close": { reason: string };
+  "session.close": { reason: SessionCloseReason };
   "op.call": { op: Op; tab: string | null };
   "op.result": { result: ListTabsResult | ReadPageResult | null; error: ErrorCode | null };
   event: { kind: EventKind; tab: string | null; origin: string | null; title: string | null };
@@ -216,22 +218,26 @@ function isObject(value: JsonValue | undefined): value is JsonObject {
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const ORIGIN_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/([a-z0-9._-]+|\[[0-9a-f:]+\])(:[0-9]{1,5})?$/;
+export const BROWSER_BRAND_PATTERN = /^[A-Za-z0-9 ._-]{1,64}$/;
 
-const str =
-  (max = 4096): Check =>
+const str: Check = (value, path) => {
+  if (typeof value !== "string") {
+    badFrame(`${path} must be a string`);
+  }
+};
+
+const uint =
+  (max: number): Check =>
   (value, path) => {
-    if (typeof value !== "string" || value.length > max) {
-      badFrame(`${path} must be a string of at most ${max} characters`);
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
+      badFrame(`${path} must be an unsigned integer`);
     }
   };
 
-const int =
-  (min = 0): Check =>
-  (value, path) => {
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) {
-      badFrame(`${path} must be an integer >= ${min}`);
-    }
-  };
+const UINT32_MAX = 0xffffffff;
+const u32 = uint(UINT32_MAX);
+const u64 = uint(Number.MAX_SAFE_INTEGER);
 
 const bool: Check = (value, path) => {
   if (typeof value !== "boolean") {
@@ -273,10 +279,10 @@ const b64 =
   };
 
 const arrayOf =
-  (inner: Check, max = 256): Check =>
+  (inner: Check): Check =>
   (value, path) => {
-    if (!Array.isArray(value) || value.length > max) {
-      badFrame(`${path} must be an array of at most ${max} items`);
+    if (!Array.isArray(value)) {
+      badFrame(`${path} must be an array`);
     }
     value.forEach((item, i) => inner(item, `${path}[${i}]`));
   };
@@ -302,17 +308,18 @@ const obj =
   };
 
 const idString = pattern(ID_PATTERN, "an id");
+const origin = pattern(ORIGIN_PATTERN, "an origin");
 const nonce = b64(32);
 const proof = b64(32);
 const pairingId = b64(16);
 const ecPublicKey = b64(65);
-const limits = obj({ max_frame_to_extension: int(1), max_frame_to_desktop: int(1) });
-const capabilities = arrayOf(str(64));
+const limits = obj({ max_frame_to_extension: u64, max_frame_to_desktop: u64 });
+const capabilities = arrayOf(str);
 const errorCode = oneOf(ERROR_CODES);
-const tabInfo = obj({ tab: idString, title: str(), origin: str() });
+const tabInfo = obj({ tab: idString, title: str, origin });
 
-const listTabsResult = obj({ tabs: arrayOf(tabInfo, 1024) });
-const readPageResult = obj({ tab: idString, origin: str(), text: str(MAX_FRAME_TO_DESKTOP) });
+const listTabsResult = obj({ tabs: arrayOf(tabInfo) });
+const readPageResult = obj({ tab: idString, origin, text: str });
 
 const opResult: Check = (value, path) => {
   obj({ result: () => undefined, error: nullable(errorCode) })(value, path);
@@ -331,7 +338,7 @@ const opResult: Check = (value, path) => {
 };
 
 const eventBody: Check = (value, path) => {
-  obj({ kind: oneOf(EVENT_KINDS), tab: nullable(idString), origin: nullable(str(2048)), title: nullable(str()) })(
+  obj({ kind: oneOf(EVENT_KINDS), tab: nullable(idString), origin: nullable(origin), title: nullable(str) })(
     value,
     path,
   );
@@ -342,25 +349,25 @@ const eventBody: Check = (value, path) => {
 };
 
 const BODY_SCHEMAS: Record<FrameType, Check> = {
-  "host.hello": obj({ host_version: str(64), origin: str(256) }),
+  "host.hello": obj({ host_version: str, origin: str }),
   "desktop.hello": obj({
-    protocol_min: int(1),
-    protocol_max: int(1),
-    desktop_version: str(64),
+    protocol_min: u32,
+    protocol_max: u32,
+    desktop_version: str,
     capabilities,
     desktop_nonce: nonce,
     instance: pattern(/^[0-9a-f]{16}$/, "16 hex characters"),
     limits,
   }),
   "ext.hello": obj({
-    protocol_min: int(1),
-    protocol_max: int(1),
-    ext_version: str(64),
+    protocol_min: u32,
+    protocol_max: u32,
+    ext_version: str,
     channel: oneOf(CHANNELS),
     capabilities,
     ext_install_id: pattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "a UUID"),
     pairing_id: nullable(pairingId),
-    browser: obj({ brand: str(64), major: int(0) }),
+    browser: obj({ brand: pattern(BROWSER_BRAND_PATTERN, "a browser brand"), major: u32 }),
     limits,
     policy: obj({ managed: bool }),
     halted: bool,
@@ -368,7 +375,7 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   }),
   "pair.request": obj({ commitment: b64(32) }),
   "pair.offer": obj({ pairing_id: pairingId, desktop_pub: ecPublicKey, pair_nonce: nonce }),
-  "pair.reveal": obj({ ext_pub: ecPublicKey, ext_nonce: nonce, label: str(64) }),
+  "pair.reveal": obj({ ext_pub: ecPublicKey, ext_nonce: nonce, label: str }),
   "pair.done": obj({ proof }),
   "pair.revoke": obj({ pairing_id: pairingId }),
   "auth.hello": obj({ pairing_id: pairingId, ext_nonce: nonce }),
@@ -376,8 +383,8 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "auth.response": obj({ proof }),
   "auth.ok": obj({}),
   "session.request": obj({}),
-  "session.open": obj({ project_label: str(128), level: oneOf(LEVELS) }),
-  "session.close": obj({ reason: str(64) }),
+  "session.open": obj({ project_label: str, level: oneOf(LEVELS) }),
+  "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": obj({ op: oneOf(OPS), tab: nullable(idString) }),
   "op.result": opResult,
   event: eventBody,
@@ -398,8 +405,8 @@ export function parseEnvelope(value: unknown): Envelope {
     badFrame("envelope must have exactly the eight keys");
   }
   const { v, type, id, re, seq, session, body, mac } = record;
-  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) {
-    badFrame("v must be a positive integer");
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > UINT32_MAX) {
+    badFrame("v must be an unsigned 32-bit integer");
   }
   if (typeof type !== "string" || !(FRAME_TYPES as readonly string[]).includes(type)) {
     badFrame("unknown type");
@@ -437,31 +444,6 @@ export function parseBody<T extends FrameType>(type: T, body: string): Bodies[T]
   }
   BODY_SCHEMAS[type](value, "body");
   return value as unknown as Bodies[T];
-}
-
-export function decodeFrameText(text: string, maxBytes: number): AnyFrame {
-  if (utf8Length(text) > maxBytes) {
-    throw new ProtocolError("FRAME_TOO_LARGE", "frame over the limit");
-  }
-  let value: JsonValue;
-  try {
-    value = parseStrictJson(text);
-  } catch (error) {
-    if (error instanceof JsonError) {
-      badFrame(`frame: ${error.message}`);
-    }
-    throw error;
-  }
-  return decodeFrameValue(value, maxBytes, false);
-}
-
-export function decodeFrameValue(value: unknown, maxBytes: number, measure = true): AnyFrame {
-  if (measure && utf8Length(JSON.stringify(value) ?? "") > maxBytes) {
-    throw new ProtocolError("FRAME_TOO_LARGE", "frame over the limit");
-  }
-  const envelope = parseEnvelope(value);
-  const body = parseBody(envelope.type, envelope.body);
-  return { type: envelope.type, envelope, body } as AnyFrame;
 }
 
 export function macInput(envelope: Envelope): Uint8Array {

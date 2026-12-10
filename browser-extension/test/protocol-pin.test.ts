@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { base64urlDecode, base64urlEncode } from "../src/sw/bytes.ts";
+import {
+  authTranscriptHash,
+  commitment,
+  derivePairingKey,
+  deriveDirectionKeys,
+  ecdhSharedSecret,
+  exportRawPublicKey,
+  hmac,
+  importRawPublicKey,
+  LABEL_AUTH_DESKTOP,
+  LABEL_AUTH_EXTENSION,
+  LABEL_PAIR_DONE,
+  pairingCode,
+  pairTranscriptHash,
+  verifyFrameMac,
+} from "../src/sw/crypto.ts";
+import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
+import {
+  BROWSER_BRAND_PATTERN,
+  BYE_REASONS,
+  CHANNELS,
+  ERROR_CODES,
+  EVENT_KINDS,
+  FRAME_TYPES,
+  LEVELS,
+  macInput,
+  OPS,
+  ORIGIN_PATTERN,
+  parseEnvelope,
+  ProtocolError,
+  SESSION_CLOSE_REASONS,
+  type AnyFrame,
+} from "../src/sw/protocol.ts";
+import { sameHmacKey } from "./support/keys.ts";
+import { ROOT } from "./support/source.ts";
+
+const PROTOCOL_DIR = join(ROOT, "protocol");
+
+function readJson<T>(path: string): T {
+  return JSON.parse(readFileSync(join(PROTOCOL_DIR, path), "utf8")) as T;
+}
+
+interface Pin {
+  source: string;
+  commit: string;
+  sha256: Record<string, string>;
+}
+
+interface Jwk {
+  crv: string;
+  d: string;
+  kty: string;
+  x: string;
+  y: string;
+}
+
+interface CryptoVector {
+  [key: string]: unknown;
+  ext_key: { jwk: Jwk; public: string; scalar: string };
+  desktop_key: { jwk: Jwk; public: string; scalar: string };
+  mac_frame: { frame: string; key: string };
+}
+
+interface ValidCase {
+  direction: Direction;
+  frame: string;
+  key: string | null;
+  name: string;
+}
+
+interface InvalidCase {
+  direction: Direction;
+  expected_error: string;
+  frames: string[];
+  key: string | null;
+  name: string;
+  pad_to_bytes: number | null;
+}
+
+const pin = readJson<Pin>("PIN.json");
+const vector = readJson<CryptoVector>("fixtures/crypto-v1.json");
+const validCases = readJson<ValidCase[]>("fixtures/frames-valid.json");
+const invalidCases = readJson<InvalidCase[]>("fixtures/frames-invalid.json");
+const schema = readJson<{ $defs: Record<string, { enum?: string[]; pattern?: string }> }>(
+  "schema/browser-protocol-v1.schema.json",
+);
+
+function text(name: string): string {
+  const value = vector[name];
+  assert.equal(typeof value, "string", name);
+  return value as string;
+}
+
+function bytes(name: string): Uint8Array {
+  const decoded = base64urlDecode(text(name));
+  assert.ok(decoded !== null, name);
+  return decoded;
+}
+
+async function hmacKey(name: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", Buffer.from(bytes(name)), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+    "verify",
+  ]);
+}
+
+async function importPrivate(jwk: Jwk): Promise<CryptoKey> {
+  return crypto.subtle.importKey("jwk", { ...jwk, ext: false }, { name: "ECDH", namedCurve: "P-256" }, false, [
+    "deriveBits",
+  ]);
+}
+
+test("the pinned protocol files match PIN.json", () => {
+  assert.equal(pin.source, "speednet-software/speedwave crates/browser-protocol");
+  assert.match(pin.commit, /^[0-9a-f]{40}$/);
+  const present = ["schema", "fixtures"].flatMap((dir) => readdirSync(join(PROTOCOL_DIR, dir)).map((f) => `${dir}/${f}`));
+  assert.deepEqual(present.sort(), Object.keys(pin.sha256).sort());
+  for (const [file, digest] of Object.entries(pin.sha256)) {
+    const actual = createHash("sha256").update(readFileSync(join(PROTOCOL_DIR, file))).digest("hex");
+    assert.equal(actual, digest, file);
+  }
+});
+
+test("closed lists and patterns match the pinned schema", () => {
+  const defs = schema.$defs;
+  assert.deepEqual([...FRAME_TYPES], defs["FrameType"]?.enum);
+  assert.deepEqual([...ERROR_CODES], defs["ErrorCode"]?.enum);
+  assert.deepEqual([...EVENT_KINDS], defs["EventKind"]?.enum);
+  assert.deepEqual([...CHANNELS], defs["Channel"]?.enum);
+  assert.deepEqual([...BYE_REASONS], defs["ByeReason"]?.enum);
+  assert.deepEqual([...OPS], defs["Op"]?.enum);
+  assert.deepEqual([...LEVELS], defs["Level"]?.enum);
+  assert.deepEqual([...SESSION_CLOSE_REASONS], defs["SessionCloseReason"]?.enum);
+  assert.equal(ORIGIN_PATTERN.source, new RegExp(defs["Origin"]?.pattern ?? "").source);
+  assert.equal(BROWSER_BRAND_PATTERN.source, new RegExp(defs["BrowserBrand"]?.pattern ?? "").source);
+});
+
+async function reader(direction: Direction, key: string | null): Promise<FrameReader> {
+  const r = new FrameReader(direction);
+  if (key !== null) {
+    r.authenticate(await hmacKey(key));
+  }
+  return r;
+}
+
+test("every valid fixture frame is accepted and rebuilt byte for byte", async () => {
+  const types = new Set<string>();
+  for (const c of validCases) {
+    const frame: AnyFrame = await (await reader(c.direction, c.key)).readText(c.frame);
+    types.add(frame.type);
+    const writer = new FrameWriter(c.direction);
+    if (c.key !== null) {
+      writer.authenticate(await hmacKey(c.key));
+    }
+    const rebuilt = await writer.write(frame.type, frame.body, {
+      id: frame.envelope.id,
+      re: frame.envelope.re,
+      session: frame.envelope.session,
+      v: frame.envelope.v,
+    });
+    assert.equal(JSON.stringify(rebuilt), c.frame, c.name);
+  }
+  assert.deepEqual([...types].sort(), [...FRAME_TYPES].sort());
+});
+
+test("every invalid fixture frame fails with its code", async () => {
+  for (const c of invalidCases) {
+    const frames = [...c.frames];
+    if (c.pad_to_bytes !== null) {
+      const last = frames.pop() ?? "";
+      frames.push(last + " ".repeat(c.pad_to_bytes - Buffer.byteLength(last)));
+    }
+    const r = await reader(c.direction, c.key);
+    const last = frames.pop() ?? "";
+    for (const setup of frames) {
+      await r.readText(setup);
+    }
+    let code: string | null = null;
+    try {
+      await r.readText(last);
+    } catch (error) {
+      assert.ok(error instanceof ProtocolError, `${c.name}: ${String(error)}`);
+      code = error.code;
+    }
+    assert.equal(code, c.expected_error, c.name);
+  }
+});
+
+test("the crypto vector reproduces through the extension's WebCrypto code", async () => {
+  const extPrivate = await importPrivate(vector.ext_key.jwk);
+  const desktopPrivate = await importPrivate(vector.desktop_key.jwk);
+  const extPublic = base64urlDecode(vector.ext_key.public);
+  const desktopPublic = base64urlDecode(vector.desktop_key.public);
+  assert.ok(extPublic !== null && desktopPublic !== null);
+  assert.equal(vector.ext_key.jwk.d, vector.ext_key.scalar);
+  assert.equal(
+    base64urlEncode(await exportRawPublicKey(await importRawPublicKey(extPublic))),
+    vector.ext_key.public,
+  );
+
+  assert.equal(base64urlEncode(await commitment(extPublic, bytes("ext_nonce"))), text("commitment"));
+
+  const z = await ecdhSharedSecret(extPrivate, await importRawPublicKey(desktopPublic));
+  assert.equal(base64urlEncode(z), text("z"));
+  const zDesktop = await ecdhSharedSecret(desktopPrivate, await importRawPublicKey(extPublic));
+  assert.equal(base64urlEncode(zDesktop), text("z"));
+
+  const tPair = await pairTranscriptHash({
+    pairingId: text("pairing_id"),
+    extInstallId: text("ext_install_id"),
+    origin: text("origin"),
+    desktopNonce: text("desktop_nonce"),
+    extPub: vector.ext_key.public,
+    extNonce: text("ext_nonce"),
+    desktopPub: vector.desktop_key.public,
+    pairNonce: text("pair_nonce"),
+  });
+  assert.equal(base64urlEncode(tPair), text("t_pair"));
+
+  const k = await derivePairingKey(z, tPair);
+  assert.equal(k.extractable, false);
+  assert.ok(await sameHmacKey(k, Buffer.from(bytes("k"))));
+  assert.equal(await pairingCode(tPair), text("code"));
+  assert.equal(base64urlEncode(await hmac(k, LABEL_PAIR_DONE, tPair)), text("pair_done_proof"));
+
+  const hello = (name: string) => parseEnvelope(JSON.parse(text(name)));
+  const desktopHello = hello("desktop_hello_frame");
+  const extHello = hello("ext_hello_frame");
+  const authHello = hello("auth_hello_frame");
+  assert.equal(base64urlEncode(macInput(desktopHello)), text("desktop_hello_mac_input"));
+  assert.equal(base64urlEncode(macInput(extHello)), text("ext_hello_mac_input"));
+  assert.equal(base64urlEncode(macInput(authHello)), text("auth_hello_mac_input"));
+  assert.equal(JSON.parse(authHello.body).ext_nonce, text("auth_ext_nonce"));
+
+  const tAuth = await authTranscriptHash(desktopHello, extHello, authHello);
+  assert.equal(base64urlEncode(tAuth), text("t_auth"));
+  assert.equal(base64urlEncode(await hmac(k, LABEL_AUTH_DESKTOP, tAuth)), text("desktop_auth_proof"));
+  assert.equal(base64urlEncode(await hmac(k, LABEL_AUTH_EXTENSION, tAuth)), text("extension_auth_proof"));
+
+  const keys = await deriveDirectionKeys(k, tAuth);
+  assert.ok(await sameHmacKey(keys.desktopToExtension, Buffer.from(bytes("k_d2e"))));
+  assert.ok(await sameHmacKey(keys.extensionToDesktop, Buffer.from(bytes("k_e2d"))));
+  assert.equal(vector.mac_frame.key, "k_d2e");
+  const macFrame = parseEnvelope(JSON.parse(vector.mac_frame.frame));
+  assert.ok(await verifyFrameMac(keys.desktopToExtension, macFrame));
+  assert.ok(!(await verifyFrameMac(keys.extensionToDesktop, macFrame)));
+});
+

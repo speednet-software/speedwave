@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { FrameReader, type Direction } from "../src/sw/frames.ts";
 import {
-  decodeFrameText,
-  decodeFrameValue,
   ERROR_CODES,
   FRAME_TYPES,
   LOCAL_RANGE,
   macInput,
-  MAX_FRAME_TO_EXTENSION,
   negotiate,
   ProtocolError,
   type Envelope,
@@ -54,7 +52,7 @@ const BODIES: Record<string, unknown> = {
   "auth.ok": {},
   "session.request": {},
   "session.open": { project_label: "speedwave", level: "view" },
-  "session.close": { reason: "user" },
+  "session.close": { reason: "closed" },
   "op.call": { op: "read_page", tab: "t1" },
   "op.result": { result: { tab: "t1", origin: "https://example.com", text: "Hello" }, error: null },
   event: { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example" },
@@ -66,9 +64,23 @@ function envelope(type: string, body: unknown, extra: Partial<Envelope> = {}): R
   return { v: 1, type, id: "a1", re: null, seq: null, session: null, body: typeof body === "string" ? body : JSON.stringify(body), mac: null, ...extra };
 }
 
-function code(run: () => unknown): string {
+const FROM_EXTENSION = new Set(["host.hello", "ext.hello", "pair.request", "pair.reveal", "auth.hello", "auth.response", "session.request", "op.result", "event"]);
+
+function directionOf(type: unknown): Direction {
+  return FROM_EXTENSION.has(String(type)) ? "extension_to_desktop" : "desktop_to_extension";
+}
+
+function decodeValue(frame: Record<string, unknown>) {
+  return new FrameReader(directionOf(frame["type"])).readMessage(frame);
+}
+
+function decodeText(text: string, direction: Direction = "desktop_to_extension") {
+  return new FrameReader(direction).readText(text);
+}
+
+async function code(run: () => Promise<unknown>): Promise<string> {
   try {
-    run();
+    await run();
   } catch (error) {
     assert.ok(error instanceof ProtocolError, String(error));
     return error.code;
@@ -76,30 +88,30 @@ function code(run: () => unknown): string {
   assert.fail("expected a ProtocolError");
 }
 
-test("every frame type has a valid sample that decodes from text and from a parsed object", () => {
+test("every frame type has a valid sample that decodes from text and from a parsed object", async () => {
   assert.deepEqual(Object.keys(BODIES).sort(), [...FRAME_TYPES].sort());
   for (const [type, body] of Object.entries(BODIES)) {
     const frame = envelope(type, body);
-    assert.equal(decodeFrameText(JSON.stringify(frame), MAX_FRAME_TO_EXTENSION).type, type);
-    assert.equal(decodeFrameValue(frame, MAX_FRAME_TO_EXTENSION).type, type);
+    assert.equal((await decodeText(JSON.stringify(frame), directionOf(type))).type, type);
+    assert.equal((await decodeValue(frame)).type, type);
   }
 });
 
-test("the envelope needs exactly the eight keys", () => {
+test("the envelope needs exactly the eight keys", async () => {
   const frame = envelope("auth.ok", {});
-  assert.equal(code(() => decodeFrameValue({ ...frame, ts: 1 }, MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue({ ...frame, ts: 1 })), "BAD_FRAME");
   const { re: _re, ...missing } = frame;
-  assert.equal(code(() => decodeFrameValue(missing, MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(missing)), "BAD_FRAME");
 });
 
-test("duplicate keys in the envelope text or the body are BAD_FRAME", () => {
+test("duplicate keys in the envelope text or the body are BAD_FRAME", async () => {
   const text = JSON.stringify(envelope("auth.ok", {})).replace('"id":"a1"', '"id":"a1","id":"a2"');
-  assert.equal(code(() => decodeFrameText(text, MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  assert.equal(await code(() => decodeText(text)), "BAD_FRAME");
   const body = '{"code":"BAD_FRAME","code":"BAD_MAC"}';
-  assert.equal(code(() => decodeFrameValue(envelope("error", body), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("error", body))), "BAD_FRAME");
 });
 
-test("unknown body keys, unknown types and bad values are BAD_FRAME", () => {
+test("unknown body keys, unknown types and bad values are BAD_FRAME", async () => {
   const cases: [string, unknown][] = [
     ["auth.ok", { extra: 1 }],
     ["error", { code: "NOT_A_CODE" }],
@@ -113,32 +125,34 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", () => {
     ["op.result", { result: null, error: null }],
     ["op.result", { result: { tabs: [] }, error: "INTERNAL" }],
     ["desktop.hello", { ...(BODIES["desktop.hello"] as object), instance: "XYZ" }],
-    ["pair.reveal", { ext_pub: B65, ext_nonce: B32, label: "x".repeat(65) }],
+    ["session.close", { reason: "user" }],
+    ["event", { kind: "tab.added", tab: "t1", origin: "https://example.com/path", title: "x" }],
+    ["ext.hello", { ...(BODIES["ext.hello"] as object), browser: { brand: "<b>", major: 1 } }],
   ];
   for (const [type, body] of cases) {
-    assert.equal(code(() => decodeFrameValue(envelope(type, body), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME", `${type} ${JSON.stringify(body)}`);
+    assert.equal(await code(() => decodeValue(envelope(type, body))), "BAD_FRAME", `${type} ${JSON.stringify(body)}`);
   }
-  assert.equal(code(() => decodeFrameValue(envelope("op.prepare", {}), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
-  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", {}, { id: "bad id" }), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
-  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", "not json"), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("op.prepare", {}))), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("auth.ok", {}, { id: "bad id" }))), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("auth.ok", "not json"))), "BAD_FRAME");
 });
 
-test("unknown capability strings are accepted", () => {
+test("unknown capability strings are accepted", async () => {
   const body = { ...(BODIES["desktop.hello"] as object), capabilities: ["chunk", "something.new"] };
-  assert.equal(decodeFrameValue(envelope("desktop.hello", body), MAX_FRAME_TO_EXTENSION).type, "desktop.hello");
+  assert.equal((await decodeValue(envelope("desktop.hello", body))).type, "desktop.hello");
 });
 
-test("malformed seq or mac is BAD_MAC", () => {
-  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", {}, { seq: -1 }), MAX_FRAME_TO_EXTENSION)), "BAD_MAC");
-  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", {}, { seq: 1.5 }), MAX_FRAME_TO_EXTENSION)), "BAD_MAC");
-  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", {}, { mac: "short" }), MAX_FRAME_TO_EXTENSION)), "BAD_MAC");
+test("malformed seq or mac is BAD_MAC", async () => {
+  assert.equal(await code(() => decodeValue(envelope("auth.ok", {}, { seq: -1 }))), "BAD_MAC");
+  assert.equal(await code(() => decodeValue(envelope("auth.ok", {}, { seq: 1.5 }))), "BAD_MAC");
+  assert.equal(await code(() => decodeValue(envelope("auth.ok", {}, { mac: "short" }))), "BAD_MAC");
 });
 
-test("frames over the limit are FRAME_TOO_LARGE", () => {
-  const big = envelope("session.close", { reason: "x".repeat(10) });
-  big["body"] = JSON.stringify({ reason: "y".repeat(MAX_FRAME_TO_EXTENSION) });
-  assert.equal(code(() => decodeFrameValue(big, MAX_FRAME_TO_EXTENSION)), "FRAME_TOO_LARGE");
-  assert.equal(code(() => decodeFrameText(JSON.stringify(big), MAX_FRAME_TO_EXTENSION)), "FRAME_TOO_LARGE");
+test("frames over the limit are FRAME_TOO_LARGE", async () => {
+  const big = envelope("error", { code: "INTERNAL" });
+  big["body"] = JSON.stringify({ code: "INTERNAL" }) + " ".repeat(512 * 1024);
+  assert.equal(await code(() => decodeValue(big)), "FRAME_TOO_LARGE");
+  assert.equal(await code(() => decodeText(JSON.stringify(big))), "FRAME_TOO_LARGE");
 });
 
 test("mac_input is the label followed by length-prefixed fields", () => {

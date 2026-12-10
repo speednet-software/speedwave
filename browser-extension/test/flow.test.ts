@@ -7,6 +7,7 @@ import { CDP_METHODS } from "../src/sw/debugger.ts";
 import type { LinkStatus, SessionState } from "../src/shared/types.ts";
 import { installFakeChrome, MemoryKeyStore, waitFor, type FakeChrome } from "./support/fake-chrome.ts";
 import { FakeDesktop, type FakeDesktopOptions } from "./support/fake-desktop.ts";
+import { sameHmacKey } from "./support/keys.ts";
 
 const EXTENSION_ORIGIN = "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/";
 const snapshotSample: unknown = JSON.parse(
@@ -144,7 +145,7 @@ test("pair.revoke from Desktop deletes the key", async () => {
 
 test("a frame with a bad MAC or a wrong seq closes the connection with BAD_MAC", async () => {
   const desktop = await pairedAndReady();
-  const valid = desktop.send("session.close", { reason: "x" });
+  const valid = desktop.send("session.close", { reason: "closed" });
   desktop.sendRaw({ ...valid, id: "d999", seq: valid.seq === null ? 0 : valid.seq + 1, mac: "A".repeat(43) });
   await waitFor(() => status().state === "failed" && desktop.errors.includes("BAD_MAC"));
   assert.equal(status().error, "BAD_MAC");
@@ -328,4 +329,69 @@ test("NO_PROJECT from Desktop clears the pending tab and shows the code", async 
   await waitFor(() => status().error === "NO_PROJECT");
   assert.equal(fake.session.data.get("pending_tab"), undefined);
   assert.equal(status().state, "ready");
+});
+
+test("pairing with the fixture keys and nonces shows the fixture code and stores the fixture K", async () => {
+  const vector = JSON.parse(
+    readFileSync(new URL("../protocol/fixtures/crypto-v1.json", import.meta.url), "utf8"),
+  ) as Record<string, string> & { ext_key: { jwk: JsonWebKey; public: string }; desktop_key: { scalar: string } };
+  const b = (name: string) => Buffer.from(vector[name] ?? "", "base64url");
+  fake.local.data.set("ext_install_id", vector["ext_install_id"]);
+  const nonces = [b("ext_nonce"), b("auth_ext_nonce")];
+  controller = createController({
+    channel: "dev",
+    browser: { brand: "Google Chrome", major: 140 },
+    keyStore,
+    randomBytes: () => new Uint8Array(nonces.shift() ?? Buffer.alloc(32)),
+    generateKeyPair: async () => ({
+      privateKey: await crypto.subtle.importKey("jwk", vector.ext_key.jwk, { name: "ECDH", namedCurve: "P-256" }, false, [
+        "deriveBits",
+      ]),
+      publicKey: await crypto.subtle.importKey(
+        "raw",
+        Buffer.from(vector.ext_key.public, "base64url"),
+        { name: "ECDH", namedCurve: "P-256" },
+        true,
+        [],
+      ),
+    }),
+  });
+  await controller.start();
+  const desktop = latestDesktop({
+    pairingWindowOpen: true,
+    desktopPrivate: Buffer.from(vector.desktop_key.scalar, "base64url"),
+    desktopNonce: b("desktop_nonce"),
+    pairNonce: b("pair_nonce"),
+    pairingId: vector["pairing_id"],
+    instance: "0123456789abcdef",
+  });
+  await waitFor(() => status().state === "unpaired");
+  await controller.handlePanelRequest({ cmd: "pair" });
+  await waitFor(() => status().state === "code");
+  assert.equal(status().code, vector["code"]);
+  assert.equal(body(desktop, "pair.request")["commitment"], vector["commitment"]);
+  assert.ok(desktop.confirm(vector["code"] ?? ""));
+  await waitFor(() => desktop.authenticated && status().state === "ready");
+  assert.ok(keyStore.key !== null && (await sameHmacKey(keyStore.key, b("k"))));
+  assert.equal(body(desktop, "auth.hello")["ext_nonce"], vector["auth_ext_nonce"]);
+  assert.equal(fake.local.data.get("pairing_id"), vector["pairing_id"]);
+  const wire = JSON.stringify(desktop.received);
+  for (const secret of ["k", "z", "k_d2e", "k_e2d"]) {
+    assert.ok(!wire.includes(vector[secret] ?? "?"), `${secret} appears in a frame`);
+  }
+  assert.ok(!wire.includes(vector.ext_key.jwk.d ?? "?"));
+});
+
+test("a page without a web origin cannot be added", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/", title: "Example" });
+  fake.addTab({ id: 8, url: "about:blank", title: "" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 1);
+  await assert.rejects(controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 }), /Only web pages/);
+  assert.equal(fake.tabs.get(8)?.groupId, -1);
+  assert.ok(!fake.attached.has(8));
+  assert.equal(session()?.tabs.length, 1);
 });

@@ -1,0 +1,53 @@
+{
+  "auth_ext_nonce": "oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A",
+  "auth_hello_frame": "{\"v\":1,\"type\":\"auth.hello\",\"id\":\"e2\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\",\\\"ext_nonce\\\":\\\"oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A\\\"}\",\"mac\":null}",
+  "auth_hello_mac_input": "c3BlZWR3YXZlLWJyb3dzZXItZnJhbWUtdjEAAAABMQAAAAphdXRoLmhlbGxvAAAAAmUyAAAAAAAAAAAAAAAAAAAAYXsicGFpcmluZ19pZCI6IldscGFXbHBhV2xwYVdscGFXbHBhV2ciLCJleHRfbm9uY2UiOiJvYUtqcEtXbXA2aXBxcXVzcmE2dnNMR3lzN1MxdHJlNHVicTd2TDItdjhBIn0",
+  "code": "661248",
+  "commitment": "dYQDQVXCA4EmOQuxnWahLQosZWyChQATQ3L4pr6no4s",
+  "description": "Test-only keys and nonces. Binary values are base64url without padding; mac inputs too.",
+  "desktop_auth_proof": "u3PHQ4Cb2Nqrag9K0D97uvpnzoYTSB8tFwWiS-3jwXA",
+  "desktop_hello_frame": "{\"v\":1,\"type\":\"desktop.hello\",\"id\":\"d1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"protocol_min\\\":1,\\\"protocol_max\\\":1,\\\"desktop_version\\\":\\\"0.0.0\\\",\\\"capabilities\\\":[],\\\"desktop_nonce\\\":\\\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\\\",\\\"instance\\\":\\\"0123456789abcdef\\\",\\\"limits\\\":{\\\"max_frame_to_extension\\\":524288,\\\"max_frame_to_desktop\\\":8388608}}\",\"mac\":null}",
+  "desktop_hello_mac_input": "c3BlZWR3YXZlLWJyb3dzZXItZnJhbWUtdjEAAAABMQAAAA1kZXNrdG9wLmhlbGxvAAAAAmQxAAAAAAAAAAAAAAAAAAAA9XsicHJvdG9jb2xfbWluIjoxLCJwcm90b2NvbF9tYXgiOjEsImRlc2t0b3BfdmVyc2lvbiI6IjAuMC4wIiwiY2FwYWJpbGl0aWVzIjpbXSwiZGVza3RvcF9ub25jZSI6IlFVSkRSRVZHUjBoSlNrdE1UVTVQVUZGU1UxUlZWbGRZV1ZwYlhGMWVYMkEiLCJpbnN0YW5jZSI6IjAxMjM0NTY3ODlhYmNkZWYiLCJsaW1pdHMiOnsibWF4X2ZyYW1lX3RvX2V4dGVuc2lvbiI6NTI0Mjg4LCJtYXhfZnJhbWVfdG9fZGVza3RvcCI6ODM4ODYwOH19",
+  "desktop_key": {
+    "jwk": {
+      "crv": "P-256",
+      "d": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+      "kty": "EC",
+      "x": "HxQBRr-xslH4T03b4NTNz9d6_ZhKlSDjV5QCH4MSu54",
+      "y": "7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs"
+    },
+    "public": "BB8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs",
+    "scalar": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+  },
+  "desktop_nonce": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+  "ext_hello_frame": "{\"v\":1,\"type\":\"ext.hello\",\"id\":\"e1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"protocol_min\\\":1,\\\"protocol_max\\\":1,\\\"ext_version\\\":\\\"0.0.0\\\",\\\"channel\\\":\\\"dev\\\",\\\"capabilities\\\":[\\\"future.capability\\\"],\\\"ext_install_id\\\":\\\"6f9619ff-8b86-4d01-b42d-00c04fc964ff\\\",\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\",\\\"browser\\\":{\\\"brand\\\":\\\"Google Chrome\\\",\\\"major\\\":140},\\\"limits\\\":{\\\"max_frame_to_extension\\\":524288,\\\"max_frame_to_desktop\\\":8388608},\\\"policy\\\":{\\\"managed\\\":false},\\\"halted\\\":false,\\\"lost_sessions\\\":[]}\",\"mac\":null}",
+  "ext_hello_mac_input": "c3BlZWR3YXZlLWJyb3dzZXItZnJhbWUtdjEAAAABMQAAAAlleHQuaGVsbG8AAAACZTEAAAAAAAAAAAAAAAAAAAGDeyJwcm90b2NvbF9taW4iOjEsInByb3RvY29sX21heCI6MSwiZXh0X3ZlcnNpb24iOiIwLjAuMCIsImNoYW5uZWwiOiJkZXYiLCJjYXBhYmlsaXRpZXMiOlsiZnV0dXJlLmNhcGFiaWxpdHkiXSwiZXh0X2luc3RhbGxfaWQiOiI2Zjk2MTlmZi04Yjg2LTRkMDEtYjQyZC0wMGMwNGZjOTY0ZmYiLCJwYWlyaW5nX2lkIjoiV2xwYVdscGFXbHBhV2xwYVdscGFXZyIsImJyb3dzZXIiOnsiYnJhbmQiOiJHb29nbGUgQ2hyb21lIiwibWFqb3IiOjE0MH0sImxpbWl0cyI6eyJtYXhfZnJhbWVfdG9fZXh0ZW5zaW9uIjo1MjQyODgsIm1heF9mcmFtZV90b19kZXNrdG9wIjo4Mzg4NjA4fSwicG9saWN5Ijp7Im1hbmFnZWQiOmZhbHNlfSwiaGFsdGVkIjpmYWxzZSwibG9zdF9zZXNzaW9ucyI6W119",
+  "ext_install_id": "6f9619ff-8b86-4d01-b42d-00c04fc964ff",
+  "ext_key": {
+    "jwk": {
+      "crv": "P-256",
+      "d": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "kty": "EC",
+      "x": "UVw9brnjlrkE0_7Kf1T9zQzB6Ze_N13KUVrQpsO0A18",
+      "y": "RTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q"
+    },
+    "public": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+    "scalar": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "ext_nonce": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A",
+  "extension_auth_proof": "p0EMNqf8n6iQlJOcuqmS-l8g0yqhb88WWL11JVGGjtI",
+  "k": "FQe8ivlJpmH_AdhkZGHex3B9YbhwK0EJ63Dy0ml_mEU",
+  "k_d2e": "G-1xEZaYlzEAHz-oxqt2vbPoh_s-sSoQeYV30WMRbEA",
+  "k_e2d": "EX49vCWx6qL-NmL9Hdd5oqUCQTJBjd0FQ2F2w6cn17M",
+  "mac_frame": {
+    "frame": "{\"v\":1,\"type\":\"auth.ok\",\"id\":\"d9\",\"re\":\"e3\",\"seq\":0,\"session\":null,\"body\":\"{}\",\"mac\":\"BcWII_VFF7Wgwh3UzDaCN3YnWJtqnNybgEK0ZzNp2SQ\"}",
+    "key": "k_d2e"
+  },
+  "origin": "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/",
+  "pair_done_proof": "A6vPV8Kf3l6m62WJagDn3Bfxtteiqd4D-lPtZKXPyfE",
+  "pair_nonce": "gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A",
+  "pairing_id": "WlpaWlpaWlpaWlpaWlpaWg",
+  "t_auth": "H4DxiXgoygrofSwre2N7x9OhIMujxMrMJfk1dGLJfpk",
+  "t_pair": "QSGgaxzK2IdUyqHZ9DQS6CmhzE5_N2ZpFtksJUFXJiw",
+  "z": "T-JDkI83iqHCppU4gi5u2QjDIl2GkldVB8ZJkBJFFQo"
+}

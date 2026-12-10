@@ -41,5 +41,5 @@ test("cuts the text at 48 000 characters without splitting a surrogate pair", ()
 
 test("rejects a snapshot of an unexpected shape", () => {
   assert.throws(() => extractVisibleText({ documents: "x" }));
-  assert.deepEqual(extractVisibleText({ strings: [], documents: [] }), { origin: "", text: "" });
+  assert.deepEqual(extractVisibleText({ strings: [], documents: [] }), { origin: null, text: "" });
 });

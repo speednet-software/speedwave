@@ -1,5 +1,5 @@
 import { attachTab, detachTab, sendCommand } from "./debugger.ts";
-import { originOf } from "./origin.ts";
+import { webOrigin } from "./origin.ts";
 import type { Bodies } from "./protocol.ts";
 import { addLostSession, getPendingTab, getSession, setPendingTab, setSession } from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
@@ -21,7 +21,7 @@ export function serialized<T>(run: () => Promise<T>): Promise<T> {
 }
 
 export interface TargetSummary {
-  origin: string;
+  origin: string | null;
   title: string;
 }
 
@@ -31,7 +31,7 @@ export async function describeTab(tabId: number): Promise<TargetSummary> {
   };
   const url = typeof response.targetInfo?.url === "string" ? response.targetInfo.url : "";
   const title = typeof response.targetInfo?.title === "string" ? response.targetInfo.title : "";
-  return { origin: originOf(url), title };
+  return { origin: webOrigin(url), title };
 }
 
 async function notify(link: SessionLink | null, session: string, body: Bodies["event"]): Promise<void> {
@@ -77,6 +77,11 @@ async function addToSession(session: SessionState, tabId: number, link: SessionL
     await detachTab(tabId);
     await ungroup(tabId);
     throw error;
+  }
+  if (summary.origin === null) {
+    await detachTab(tabId);
+    await ungroup(tabId);
+    throw new Error("Only web pages can be added");
   }
   const tab: SessionTab = { ref: `t${session.nextRef}`, tabId, origin: summary.origin, title: summary.title };
   session.nextRef += 1;
@@ -207,7 +212,7 @@ export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, lin
       } catch {
         return;
       }
-      if (summary.origin !== tab.origin) {
+      if (summary.origin !== null && summary.origin !== tab.origin) {
         tab.origin = summary.origin;
         tab.title = summary.title;
         await setSession(session);

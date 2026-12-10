@@ -6,7 +6,6 @@ import {
   derivePairingKey,
   ecdhSharedSecret,
   exportRawPublicKey,
-  frameMac,
   hmac,
   importRawPublicKey,
   LABEL_AUTH_DESKTOP,
@@ -14,15 +13,13 @@ import {
   LABEL_PAIR_DONE,
   pairingCode,
   pairTranscriptHash,
-  verifyFrameMac,
   verifyHmac,
   type DirectionKeys,
 } from "./crypto.ts";
 import type { KeyStore } from "./keystore.ts";
 import { disconnectCause, type NativePort } from "./native.ts";
+import { FrameReader, FrameWriter } from "./frames.ts";
 import {
-  decodeFrameValue,
-  encodeFrame,
   LOCAL_RANGE,
   MAX_FRAME_TO_DESKTOP,
   MAX_FRAME_TO_EXTENSION,
@@ -45,20 +42,6 @@ import {
   setPairingId,
 } from "./state.ts";
 import type { LinkState } from "../shared/types.ts";
-
-const FROM_DESKTOP: ReadonlySet<FrameType> = new Set<FrameType>([
-  "desktop.hello",
-  "pair.offer",
-  "pair.done",
-  "pair.revoke",
-  "auth.challenge",
-  "auth.ok",
-  "session.open",
-  "session.close",
-  "op.call",
-  "error",
-  "bye",
-]);
 
 export const NONCE_LENGTH = 32;
 
@@ -108,9 +91,8 @@ export class Link {
   private phase: Phase = "await_desktop_hello";
   private version: number | null = null;
   private nextId = 0;
-  private seqIn = 0;
-  private seqOut = 0;
-  private readonly seenIds = new Set<string>();
+  private readonly reader = new FrameReader("desktop_to_extension");
+  private readonly writer = new FrameWriter("extension_to_desktop");
   private desktopHello: Envelope | null = null;
   private desktopHelloBody: Bodies["desktop.hello"] | null = null;
   private extHello: Envelope | null = null;
@@ -192,9 +174,7 @@ export class Link {
       return;
     }
     try {
-      const frame = decodeFrameValue(message, MAX_FRAME_TO_EXTENSION);
-      await this.checkEnvelope(frame);
-      await this.dispatch(frame);
+      await this.dispatch(await this.reader.readMessage(message));
     } catch (error) {
       if (error instanceof LinkClosed) {
         return;
@@ -204,36 +184,6 @@ export class Link {
         return;
       }
       await this.fail("INTERNAL");
-    }
-  }
-
-  private async checkEnvelope(frame: AnyFrame): Promise<void> {
-    const env = frame.envelope;
-    if (!FROM_DESKTOP.has(env.type)) {
-      throw new ProtocolError("BAD_FRAME", "frame type not sent by Desktop");
-    }
-    if (this.seenIds.has(env.id)) {
-      throw new ProtocolError("BAD_FRAME", "duplicate id");
-    }
-    this.seenIds.add(env.id);
-    const authenticated = this.phase === "ready" || (this.phase === "auth_response_sent" && env.type === "auth.ok");
-    if (authenticated) {
-      if (env.seq !== this.seqIn || this.directionKeys === null) {
-        throw new ProtocolError("BAD_MAC", "unexpected seq");
-      }
-      if (!(await verifyFrameMac(this.directionKeys.desktopToExtension, env))) {
-        throw new ProtocolError("BAD_MAC", "MAC mismatch");
-      }
-      this.seqIn++;
-    } else if (env.seq !== null || env.mac !== null) {
-      throw new ProtocolError("BAD_MAC", "seq and mac must be null before auth.ok");
-    }
-    if (frame.type === "desktop.hello") {
-      if (env.v !== frame.body.protocol_max) {
-        throw new ProtocolError("BAD_FRAME", "desktop.hello v must equal protocol_max");
-      }
-    } else if (this.version !== null && env.v !== this.version) {
-      throw new ProtocolError("BAD_FRAME", "v differs from the negotiated version");
     }
   }
 
@@ -270,7 +220,8 @@ export class Link {
         }
         break;
       case "auth_response_sent":
-        if (frame.type === "auth.ok") {
+        if (frame.type === "auth.ok" && this.directionKeys !== null) {
+          this.writer.authenticate(this.directionKeys.extensionToDesktop);
           this.phase = "ready";
           return this.status("ready");
         }
@@ -286,9 +237,7 @@ export class Link {
           return this.deps.handlers.onSessionClose(frame.envelope.session, frame.body);
         }
         if (frame.type === "op.call") {
-          const result = await this.deps.handlers.onOpCall(frame.envelope.session, frame.body);
-          await this.send("op.result", result, { re: frame.envelope.id, session: frame.envelope.session });
-          return;
+          return this.answerOpCall(frame.envelope, frame.body);
         }
         break;
       default:
@@ -334,6 +283,7 @@ export class Link {
       throw new LinkClosed();
     }
     this.version = negotiated.version;
+    this.reader.setVersion(negotiated.version);
     if (pairingId !== null && pairingKey !== null) {
       this.pairingId = pairingId;
       this.pairingKey = pairingKey;
@@ -416,6 +366,7 @@ export class Link {
     const proof = base64urlEncode(await hmac(this.pairingKey, LABEL_AUTH_EXTENSION, tAuth));
     await this.send("auth.response", { proof });
     this.directionKeys = await deriveDirectionKeys(this.pairingKey, tAuth);
+    this.reader.authenticate(this.directionKeys.desktopToExtension);
     this.phase = "auth_response_sent";
   }
 
@@ -499,6 +450,19 @@ export class Link {
     return `${this.deps.browser.brand} ${this.deps.browser.major}`.slice(0, 64);
   }
 
+  private async answerOpCall(call: Envelope, body: Bodies["op.call"]): Promise<void> {
+    const address = { re: call.id, session: call.session };
+    const result = await this.deps.handlers.onOpCall(call.session, body);
+    try {
+      await this.send("op.result", result, address);
+    } catch (error) {
+      if (!(error instanceof ProtocolError)) {
+        throw error;
+      }
+      await this.send("op.result", { result: null, error: "INTERNAL" }, address);
+    }
+  }
+
   private send<T extends FrameType>(
     type: T,
     body: Bodies[T],
@@ -508,21 +472,12 @@ export class Link {
       if (this.phase === "closed") {
         throw new LinkClosed();
       }
-      const keys = this.phase === "ready" ? this.directionKeys : null;
-      const envelope: Envelope = {
-        v: options.v ?? this.version ?? LOCAL_RANGE.max,
-        type,
+      const envelope = await this.writer.write(type, body, {
         id: `e${++this.nextId}`,
         re: options.re ?? null,
-        seq: keys === null ? null : this.seqOut++,
         session: options.session ?? null,
-        body: JSON.stringify(body),
-        mac: null,
-      };
-      if (keys !== null) {
-        envelope.mac = await frameMac(keys.extensionToDesktop, envelope);
-      }
-      encodeFrame(envelope, MAX_FRAME_TO_DESKTOP);
+        v: options.v ?? this.version ?? LOCAL_RANGE.max,
+      });
       this.port.postMessage(envelope);
       return envelope;
     });

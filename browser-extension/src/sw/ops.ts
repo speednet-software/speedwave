@@ -17,7 +17,7 @@ async function listTabs(session: SessionState): Promise<OpResult> {
   const tabs: TabInfo[] = [];
   for (const tab of session.tabs) {
     const summary = await describeTab(tab.tabId).catch(() => ({ origin: tab.origin, title: tab.title }));
-    tabs.push({ tab: tab.ref, title: summary.title, origin: summary.origin });
+    tabs.push({ tab: tab.ref, title: summary.title, origin: summary.origin ?? tab.origin });
   }
   return { result: { tabs }, error: null };
 }
@@ -38,6 +38,9 @@ async function readPage(session: SessionState, ref: string | null): Promise<OpRe
     page = extractVisibleText(snapshot);
   } catch {
     return failure("INTERNAL");
+  }
+  if (page.origin === null) {
+    return failure("TAB_UNAVAILABLE");
   }
   return { result: { tab: tab.ref, origin: page.origin, text: page.text }, error: null };
 }

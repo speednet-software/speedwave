@@ -2,7 +2,7 @@ import { createController, isPanelRequest } from "./controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "./crypto.ts";
 import { onTabDetached } from "./debugger.ts";
 import { indexedDbKeyStore } from "./keystore.ts";
-import type { Channel } from "./protocol.ts";
+import { BROWSER_BRAND_PATTERN, type Channel } from "./protocol.ts";
 import type { PanelResponse } from "../shared/types.ts";
 
 declare const __SPEEDWAVE_CHANNEL__: Channel;
@@ -27,11 +27,11 @@ function browserInfo(): { brand: string; major: number } {
   const data = (navigator as Navigator & { userAgentData?: { brands?: UserAgentBrand[] } }).userAgentData;
   const brands = (data?.brands ?? []).filter((b) => !/not.?a.?brand/i.test(b.brand));
   const chosen = brands.find((b) => b.brand !== "Chromium") ?? brands[0];
-  if (chosen === undefined) {
+  if (chosen === undefined || !BROWSER_BRAND_PATTERN.test(chosen.brand)) {
     return { brand: "unknown", major: 0 };
   }
   const major = Number.parseInt(chosen.version, 10);
-  return { brand: chosen.brand.slice(0, 64), major: Number.isSafeInteger(major) && major >= 0 ? major : 0 };
+  return { brand: chosen.brand, major: Number.isSafeInteger(major) && major >= 0 && major <= 0xffffffff ? major : 0 };
 }
 
 const controller = createController({

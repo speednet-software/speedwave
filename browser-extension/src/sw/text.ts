@@ -1,4 +1,4 @@
-import { originOf } from "./origin.ts";
+import { webOrigin } from "./origin.ts";
 
 export const MAX_TEXT_LENGTH = 48_000;
 
@@ -6,7 +6,7 @@ const SKIPPED_ELEMENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TE
 const TEXT_NODE = 3;
 
 export interface PageText {
-  origin: string;
+  origin: string | null;
   text: string;
 }
 
@@ -62,11 +62,11 @@ export function extractVisibleText(snapshot: unknown): PageText {
   };
   const main: unknown = documents[0];
   if (main === undefined) {
-    return { origin: "", text: "" };
+    return { origin: null, text: "" };
   }
-  const origin = originOf(urlOf(main));
+  const origin = webOrigin(urlOf(main));
   const parts = documents
-    .filter((doc) => doc === main || originOf(urlOf(doc)) === origin)
+    .filter((doc) => doc === main || (origin !== null && webOrigin(urlOf(doc)) === origin))
     .flatMap((doc) => documentText(doc, strings));
   const text = parts.join(" ").replace(/\s+/g, " ").trim();
   return { origin, text: truncate(text, MAX_TEXT_LENGTH) };
