@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { beforeEach, test } from "node:test";
+import { afterEach, beforeEach, test } from "node:test";
 import { createController, type Controller } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
 import { CDP_METHODS } from "../src/sw/debugger.ts";
+import { serialized } from "../src/sw/session.ts";
 import type { LinkStatus, SessionState } from "../src/shared/types.ts";
 import { installFakeChrome, MemoryKeyStore, waitFor, type FakeChrome } from "./support/fake-chrome.ts";
 import { FakeDesktop, type FakeDesktopOptions } from "./support/fake-desktop.ts";
@@ -35,6 +36,13 @@ beforeEach(() => {
       void controller.debuggerDetached(source.tabId);
     }
   });
+});
+
+afterEach(async () => {
+  while (controller.link !== null && !controller.link.isClosed) {
+    await controller.link.close();
+  }
+  await serialized(async () => undefined);
 });
 
 function status(): LinkStatus {
