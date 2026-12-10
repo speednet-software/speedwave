@@ -41,7 +41,7 @@ npm run check       # all of the above, what CI runs
 - `dist/store`: `public/manifest.json` copied verbatim, `channel` "store" in `ext.hello`.
 - `dist/dev`: the same manifest plus the `key` field from `keys/dev-key.pub.b64`, `channel` "dev".
 
-The static checks in `test/static.test.ts` and `test/build.test.ts` fail the build on network APIs, remote code, HTML sinks, `chrome.tabs.update`/`create`, `chrome.scripting`, `chrome.debugger` outside `src/sw/debugger.ts` and any CDP method outside the allowlist.
+The static checks in `test/static.test.ts` and `test/build.test.ts` fail the build on network APIs, remote code, HTML sinks, `chrome.tabs.update`/`create`, `chrome.windows.create`, `chrome.scripting`, `chrome.debugger` outside `src/sw/debugger.ts` and any CDP method outside the allowlist.
 
 ## Loading the dev build in Chrome
 
