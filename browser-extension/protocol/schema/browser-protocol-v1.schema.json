@@ -6,11 +6,11 @@
       "properties": {
         "ext_nonce": {
           "$ref": "#/$defs/Base64Url32",
-          "description": "Fresh extension nonce."
+          "description": "Extension nonce."
         },
         "pairing_id": {
           "$ref": "#/$defs/Base64Url16",
-          "description": "Pairing the extension authenticates with."
+          "description": "Pairing id."
         }
       },
       "required": [
@@ -37,11 +37,11 @@
     },
     "BrowserInfo": {
       "additionalProperties": false,
-      "description": "Browser the extension runs in.",
+      "description": "Browser.",
       "properties": {
         "brand": {
           "$ref": "#/$defs/BrowserBrand",
-          "description": "Brand name."
+          "description": "Brand."
         },
         "major": {
           "description": "Major version.",
@@ -62,7 +62,7 @@
       "properties": {
         "reason": {
           "$ref": "#/$defs/ByeReason",
-          "description": "Why the connection ends."
+          "description": "Reason."
         }
       },
       "required": [
@@ -93,7 +93,7 @@
       "description": "Body of `desktop.hello`.",
       "properties": {
         "capabilities": {
-          "description": "Capabilities; an unknown one is ignored.",
+          "description": "Capabilities.",
           "items": {
             "type": "string"
           },
@@ -101,7 +101,7 @@
         },
         "desktop_nonce": {
           "$ref": "#/$defs/Base64Url32",
-          "description": "Fresh Desktop nonce."
+          "description": "Desktop nonce."
         },
         "desktop_version": {
           "description": "Desktop version.",
@@ -109,20 +109,20 @@
         },
         "instance": {
           "$ref": "#/$defs/InstanceId",
-          "description": "Install-scoped Desktop instance id."
+          "description": "Instance id."
         },
         "limits": {
           "$ref": "#/$defs/Limits",
           "description": "Frame limits."
         },
         "protocol_max": {
-          "description": "Highest protocol version Desktop speaks.",
+          "description": "Highest protocol version.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "protocol_min": {
-          "description": "Lowest protocol version Desktop speaks.",
+          "description": "Lowest protocol version.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -236,7 +236,7 @@
               "type": "null"
             }
           ],
-          "description": "Origin concerned, or null."
+          "description": "Origin."
         },
         "tab": {
           "anyOf": [
@@ -247,10 +247,10 @@
               "type": "null"
             }
           ],
-          "description": "Tab concerned, or null."
+          "description": "Tab."
         },
         "title": {
-          "description": "Page title, only with `tab.added`.",
+          "description": "Page title.",
           "type": [
             "string",
             "null"
@@ -293,7 +293,7 @@
           "description": "Browser."
         },
         "capabilities": {
-          "description": "Capabilities; an unknown one is ignored.",
+          "description": "Capabilities.",
           "items": {
             "type": "string"
           },
@@ -305,14 +305,14 @@
         },
         "ext_install_id": {
           "$ref": "#/$defs/InstallId",
-          "description": "Installation id of the extension."
+          "description": "Install id."
         },
         "ext_version": {
           "description": "Extension version.",
           "type": "string"
         },
         "halted": {
-          "description": "Whether the person halted the extension.",
+          "description": "Halted.",
           "type": "boolean"
         },
         "limits": {
@@ -320,7 +320,7 @@
           "description": "Frame limits."
         },
         "lost_sessions": {
-          "description": "Sessions the extension lost since the last connection.",
+          "description": "Lost sessions.",
           "items": {
             "$ref": "#/$defs/SessionId"
           },
@@ -335,20 +335,20 @@
               "type": "null"
             }
           ],
-          "description": "Pairing the extension holds, or null."
+          "description": "Pairing id."
         },
         "policy": {
           "$ref": "#/$defs/ExtPolicy",
           "description": "Enterprise policy state."
         },
         "protocol_max": {
-          "description": "Highest protocol version the extension speaks.",
+          "description": "Highest protocol version.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "protocol_min": {
-          "description": "Lowest protocol version the extension speaks.",
+          "description": "Lowest protocol version.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -372,10 +372,10 @@
     },
     "ExtPolicy": {
       "additionalProperties": false,
-      "description": "Enterprise policy state the extension reports.",
+      "description": "Enterprise policy state.",
       "properties": {
         "managed": {
-          "description": "Whether an administrator manages the extension's policy.",
+          "description": "Managed by an administrator.",
           "type": "boolean"
         }
       },
@@ -418,11 +418,11 @@
       "description": "Body of `host.hello`.",
       "properties": {
         "host_version": {
-          "description": "Version of the native host binary.",
+          "description": "Host version.",
           "type": "string"
         },
         "origin": {
-          "description": "Caller origin Chrome passed to the host, for display only.",
+          "description": "Caller origin.",
           "maxLength": 256,
           "type": "string"
         }
@@ -449,16 +449,16 @@
     },
     "Limits": {
       "additionalProperties": false,
-      "description": "Frame size limits a side announces.",
+      "description": "Frame limits.",
       "properties": {
         "max_frame_to_desktop": {
-          "description": "Largest frame to Desktop, in bytes.",
+          "description": "To Desktop, in bytes.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "max_frame_to_extension": {
-          "description": "Largest frame to the extension, in bytes.",
+          "description": "To the extension, in bytes.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -475,7 +475,7 @@
       "description": "Result of `list_tabs`.",
       "properties": {
         "tabs": {
-          "description": "Tabs of the session.",
+          "description": "Tabs.",
           "items": {
             "$ref": "#/$defs/TabInfo"
           },
@@ -511,7 +511,7 @@
               "type": "null"
             }
           ],
-          "description": "Target tab; null for `list_tabs`, set for `read_page`."
+          "description": "Target tab."
         }
       },
       "required": [
@@ -531,11 +531,11 @@
           "description": "Result of `read_page`."
         }
       ],
-      "description": "Result of an operation."
+      "description": "Operation output."
     },
     "OpResultBody": {
       "additionalProperties": false,
-      "description": "Body of `op.result`: exactly one of `result` and `error` is set.",
+      "description": "Body of `op.result`.",
       "properties": {
         "error": {
           "anyOf": [
@@ -546,7 +546,7 @@
               "type": "null"
             }
           ],
-          "description": "Error code, or null on success."
+          "description": "Error code."
         },
         "result": {
           "anyOf": [
@@ -557,7 +557,7 @@
               "type": "null"
             }
           ],
-          "description": "Output, or null on error."
+          "description": "Output."
         }
       },
       "required": [
@@ -581,11 +581,11 @@
         },
         "pair_nonce": {
           "$ref": "#/$defs/Base64Url32",
-          "description": "Fresh pairing nonce."
+          "description": "Pairing nonce."
         },
         "pairing_id": {
           "$ref": "#/$defs/Base64Url16",
-          "description": "New pairing id."
+          "description": "Pairing id."
         }
       },
       "required": [
@@ -601,7 +601,7 @@
       "properties": {
         "commitment": {
           "$ref": "#/$defs/Base64Url32",
-          "description": "SHA-256 over `ext_pub` and `ext_nonce`."
+          "description": "Commitment."
         }
       },
       "required": [
@@ -640,7 +640,7 @@
       "properties": {
         "pairing_id": {
           "$ref": "#/$defs/Base64Url16",
-          "description": "Pairing to revoke."
+          "description": "Pairing id."
         }
       },
       "required": [
@@ -654,7 +654,7 @@
       "properties": {
         "proof": {
           "$ref": "#/$defs/Base64Url32",
-          "description": "HMAC proof."
+          "description": "Proof."
         }
       },
       "required": [
@@ -692,7 +692,7 @@
       "properties": {
         "reason": {
           "$ref": "#/$defs/SessionCloseReason",
-          "description": "Why the session closed."
+          "description": "Reason."
         }
       },
       "required": [
@@ -722,7 +722,7 @@
           "description": "Access level."
         },
         "project_label": {
-          "description": "Project name shown in the tab group.",
+          "description": "Project label.",
           "type": "string"
         }
       },
@@ -734,7 +734,7 @@
     },
     "TabInfo": {
       "additionalProperties": false,
-      "description": "One tab of a `list_tabs` result.",
+      "description": "A listed tab.",
       "properties": {
         "origin": {
           "$ref": "#/$defs/Origin",
