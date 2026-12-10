@@ -293,31 +293,45 @@ impl Channel {
         }
     }
 
-    pub(super) fn request_session(
-        &self,
-        pairing: &PairingId,
-    ) -> Result<(SessionId, String), ErrorCode> {
-        let opened = {
+    pub(super) fn request_session(&self, pairing: &PairingId) -> Result<SessionGrant, ErrorCode> {
+        let (grant, replaced) = {
             let mut state = self.lock();
-            if state.session.is_some() {
+            if state
+                .session
+                .as_ref()
+                .is_some_and(|s| s.pairing != *pairing)
+            {
                 return Err(ErrorCode::SessionLimit);
             }
             let project = state.project.clone().ok_or(ErrorCode::NoProject)?;
             let id = SessionId::new(format!("s{}", uuid::Uuid::new_v4().simple()))
                 .map_err(|_| ErrorCode::Internal)?;
-            state.session = Some(OpenSession {
+            let replaced = state.session.replace(OpenSession {
                 session: Session::new(id.clone(), project.clone()),
                 pairing: *pairing,
             });
-            (id, project)
+            let replaced = replaced.map(|old| {
+                (
+                    old.session.project().to_string(),
+                    old.session.id().clone(),
+                    SessionCloseReason::Closed,
+                )
+            });
+            let grant = SessionGrant {
+                id,
+                project,
+                replaced: replaced.as_ref().map(|(_, id, _)| id.clone()),
+            };
+            (grant, replaced)
         };
+        self.journal_closed(replaced);
         self.journal.project(
-            &opened.1,
+            &grant.project,
             Event::SessionOpened {
-                session: opened.0.clone(),
+                session: grant.id.clone(),
             },
         );
-        Ok(opened)
+        Ok(grant)
     }
 
     pub(super) fn event(&self, pairing: &PairingId, session: Option<&SessionId>, event: EventBody) {
@@ -496,6 +510,12 @@ impl Channel {
     }
 }
 
+pub(super) struct SessionGrant {
+    pub(super) id: SessionId,
+    pub(super) project: String,
+    pub(super) replaced: Option<SessionId>,
+}
+
 struct CallDone {
     output: Value,
     tab: Option<TabRef>,
@@ -582,14 +602,37 @@ mod tests {
         let channel = channel(tmp.path());
         let pairing = PairingId::new([1; 16]);
         channel.set_project(None, SessionCloseReason::IntegrationDisabled);
-        assert_eq!(channel.request_session(&pairing), Err(ErrorCode::NoProject));
-        channel.set_project(Some("demo".into()), SessionCloseReason::ProjectChanged);
-        let (_, label) = channel.request_session(&pairing).unwrap();
-        assert_eq!(label, "demo");
         assert_eq!(
-            channel.request_session(&PairingId::new([2; 16])),
-            Err(ErrorCode::SessionLimit)
+            channel.request_session(&pairing).err(),
+            Some(ErrorCode::NoProject)
         );
+        channel.set_project(Some("demo".into()), SessionCloseReason::ProjectChanged);
+        let grant = channel.request_session(&pairing).unwrap();
+        assert_eq!(grant.project, "demo");
+        assert_eq!(grant.replaced, None);
+        assert_eq!(
+            channel.request_session(&PairingId::new([2; 16])).err(),
+            Some(ErrorCode::SessionLimit)
+        );
+    }
+
+    #[test]
+    fn the_pairing_of_the_open_session_replaces_it_on_a_new_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let mut rx = link(&channel, 1);
+        let pairing = PairingId::new([1; 16]);
+        let first = channel.request_session(&pairing).unwrap();
+        let second = channel.request_session(&pairing).unwrap();
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.replaced, Some(first.id));
+        assert!(drain(&mut rx).is_empty());
+        assert_eq!(channel.status().session.unwrap().project, "demo");
+        let journal = std::fs::read_dir(tmp.path().join("browser/audit/demo"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect::<String>();
+        assert_eq!(journal.matches("\"kind\":\"session.closed\"").count(), 1);
     }
 
     #[test]
@@ -597,7 +640,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let pairing = PairingId::new([1; 16]);
-        let (session, _) = channel.request_session(&pairing).unwrap();
+        let session = channel.request_session(&pairing).unwrap().id;
         let tabs = || channel.status().session.unwrap().tabs;
         channel.event(
             &pairing,
@@ -663,7 +706,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let _first = link(&channel, 1);
-        let (session, _) = channel.request_session(&PairingId::new([1; 16])).unwrap();
+        let session = channel
+            .request_session(&PairingId::new([1; 16]))
+            .unwrap()
+            .id;
         let (tx, _second) = mpsc::unbounded_channel();
         channel.attach_link(PairingId::new([1; 16]), 9, tx, &[session]);
         assert!(channel.status().session.is_none());

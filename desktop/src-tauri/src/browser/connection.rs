@@ -9,8 +9,9 @@ use speedwave_browser_protocol::{
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
     AuthHelloBody, Body, ByeBody, ByeReason, DesktopHelloBody, Direction, EmptyBody, ErrorBody,
     ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Level, Limits, Nonce,
-    OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId, ProofBody, SessionId,
-    SessionOpenBody, VersionRange, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
+    OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId, ProofBody,
+    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, VersionRange,
+    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -337,14 +338,24 @@ where
     ) -> Result<(), End> {
         match frame.body {
             Body::SessionRequest(_) => match self.channel.request_session(pairing) {
-                Ok((session, project_label)) => {
+                Ok(grant) => {
+                    if let Some(replaced) = grant.replaced {
+                        self.send(
+                            Body::SessionClose(SessionCloseBody {
+                                reason: SessionCloseReason::Closed,
+                            }),
+                            None,
+                            Some(replaced),
+                        )
+                        .await?;
+                    }
                     self.send(
                         Body::SessionOpen(SessionOpenBody {
-                            project_label,
+                            project_label: grant.project,
                             level: Level::View,
                         }),
                         Some(frame.id),
-                        Some(session),
+                        Some(grant.id),
                     )
                     .await?;
                 }
@@ -489,7 +500,7 @@ mod tests {
     use speedwave_browser_protocol::{
         commitment, BrowserBrand, BrowserInfo, Channel as ReleaseChannel, Digest, EcdhKeyPair,
         EventBody, EventKind, ExtPolicy, HostHelloBody, InstallId, OpOutput, Origin,
-        PairRevealBody, PairRevokeBody, ReadPageOutput, SessionCloseReason, TabRef,
+        PairRevealBody, PairRevokeBody, ReadPageOutput, TabRef,
     };
     use tokio_tungstenite::tungstenite::protocol::Role;
     use tokio_tungstenite::WebSocketStream;
@@ -766,8 +777,6 @@ mod tests {
             panic!("expected session.open");
         };
         assert_eq!(open.project_label, "demo");
-        ext.send(Body::SessionRequest(EmptyBody {})).await;
-        assert_eq!(error_code(&ext.recv().await), ErrorCode::SessionLimit);
 
         let tab = TabRef::new("t1").unwrap();
         ext.send_in(
@@ -941,6 +950,36 @@ mod tests {
         second.authenticate(pairing_id, &key).await;
         assert!(closed(&mut first).await);
         assert!(channel.status().connected);
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_that_lost_its_session_state_gets_a_new_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        channel.start_pairing().unwrap();
+        let mut first = Ext::hello(&channel, None, 1).await;
+        let (pairing_id, key, _) = first.pair(&channel, 0).await;
+        first.recv().await;
+        first.authenticate(pairing_id, &key).await;
+        first.send(Body::SessionRequest(EmptyBody {})).await;
+        let stale = first.recv().await.session.unwrap();
+
+        let mut second = Ext::hello(&channel, Some(pairing_id), 1).await;
+        second.authenticate(pairing_id, &key).await;
+        second.send(Body::SessionRequest(EmptyBody {})).await;
+        let close = second.recv().await;
+        assert_eq!(close.frame_type().as_str(), "session.close");
+        assert_eq!(close.session.as_ref(), Some(&stale));
+        let open = second.recv().await;
+        assert_eq!(open.frame_type().as_str(), "session.open");
+        assert_ne!(open.session.as_ref(), Some(&stale));
+        assert_eq!(channel.status().session.unwrap().project, "demo");
+        let journal = std::fs::read_dir(tmp.path().join("browser/audit/demo"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect::<String>();
+        assert_eq!(journal.matches("\"kind\":\"session.closed\"").count(), 1);
+        assert_eq!(journal.matches("\"kind\":\"session.opened\"").count(), 2);
     }
 
     #[tokio::test]

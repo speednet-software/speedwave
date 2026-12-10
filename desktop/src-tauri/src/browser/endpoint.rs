@@ -502,7 +502,7 @@ mod tests {
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
         let pairing = PairingId::new([1; 16]);
-        let (session, _) = channel.request_session(&pairing).unwrap();
+        let session = channel.request_session(&pairing).unwrap().id;
         let tab = TabRef::new("t1").unwrap();
         let origin = Origin::new("https://example.com").unwrap();
         channel.event(
