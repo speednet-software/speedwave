@@ -60,8 +60,13 @@ pub(super) fn apply_browser_wiring(yaml: &str, port: Option<u16>) -> anyhow::Res
 pub(super) fn hub_bearer_file(store: &SecretStore, project: &str) -> anyhow::Result<SecretFile> {
     Ok(SecretFile::new(
         workers::worker_bearer_file_name(BROWSER_SERVICE),
-        workers::derived_worker_bearer(store, project, BROWSER_SERVICE)?,
+        browser_endpoint_bearer(store, project)?,
     ))
+}
+
+/// The bearer the hub of `project` presents to the Desktop browser endpoint.
+pub fn browser_endpoint_bearer(store: &SecretStore, project: &str) -> anyhow::Result<String> {
+    workers::derived_worker_bearer(store, project, BROWSER_SERVICE)
 }
 
 pub(super) fn unserved_warning(project: &str) -> String {
@@ -215,6 +220,10 @@ mod tests {
         assert_eq!(file.content, expected.as_bytes());
         let other = hub_bearer_file(&store, "other").unwrap();
         assert_ne!(other.content, file.content);
+        assert_eq!(
+            browser_endpoint_bearer(&store, "proj").unwrap().as_bytes(),
+            file.content
+        );
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub use addressing::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use addressing::{pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing};
+pub use browser::browser_endpoint_bearer;
 
 pub(crate) use quoting::harden_env_scalar_quoting;
 
