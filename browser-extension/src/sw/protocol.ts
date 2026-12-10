@@ -1,0 +1,516 @@
+import { base64urlDecode, concatBytes, lp, utf8, utf8Length } from "./bytes.ts";
+import { JsonError, parseStrictJson, type JsonObject, type JsonValue } from "./json.ts";
+
+export const PROTOCOL_CURRENT = 1;
+export const PROTOCOL_PREVIOUS: number | null = null;
+export const NATIVE_HOST_NAME = "dev.speedwave.browser";
+export const MAX_FRAME_TO_EXTENSION = 512 * 1024;
+export const MAX_FRAME_TO_DESKTOP = 8 * 1024 * 1024;
+export const FRAME_MAC_LABEL = "speedwave-browser-frame-v1";
+
+export const FRAME_TYPES = [
+  "host.hello",
+  "desktop.hello",
+  "ext.hello",
+  "pair.request",
+  "pair.offer",
+  "pair.reveal",
+  "pair.done",
+  "pair.revoke",
+  "auth.hello",
+  "auth.challenge",
+  "auth.response",
+  "auth.ok",
+  "session.request",
+  "session.open",
+  "session.close",
+  "op.call",
+  "op.result",
+  "event",
+  "error",
+  "bye",
+] as const;
+export type FrameType = (typeof FRAME_TYPES)[number];
+
+export const EVENT_KINDS = [
+  "tab.offered",
+  "tab.added",
+  "tab.removed",
+  "nav.navigated",
+  "nav.blocked",
+  "scope.request",
+  "download.blocked",
+  "dialog.opened",
+  "stop",
+  "debugger.detached",
+  "rule.denied",
+  "human.takeover",
+  "policy.changed",
+  "update.pending",
+] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];
+
+export const ERROR_CODES = [
+  "BAD_FRAME",
+  "UNKNOWN_TYPE",
+  "UNKNOWN_OP",
+  "UNSUPPORTED_VERSION",
+  "FRAME_TOO_LARGE",
+  "CHUNK_ERROR",
+  "DUPLICATE_ID",
+  "NOT_PAIRED",
+  "AUTH_FAILED",
+  "HALTED",
+  "NO_SESSION",
+  "SESSION_LIMIT",
+  "DISABLED_BY_POLICY",
+  "INSTANCE_NOT_ALLOWED",
+  "UPDATE_DESKTOP",
+  "UPDATE_EXTENSION",
+  "TAB_NOT_IN_SESSION",
+  "OUT_OF_SCOPE",
+  "FRAME_OUT_OF_SCOPE",
+  "NAV_BLOCKED",
+  "ACTION_BLOCKED_BY_POLICY",
+  "USER_STEP",
+  "NOT_PREPARED",
+  "PREPARE_EXPIRED",
+  "TARGET_CHANGED",
+  "STALE_REF",
+  "NOT_ACTIONABLE",
+  "USER_DENIED",
+  "CANCELLED",
+  "TIMEOUT",
+  "TAB_UNAVAILABLE",
+  "TAB_NOT_VISIBLE",
+  "DIALOG_OPEN",
+  "CAPTURE_FAILED",
+  "REDACTION_FAILED",
+  "INTERNAL",
+  "BROWSER_NOT_PAIRED",
+  "BROWSER_NOT_CONNECTED",
+  "PAIRING_REVOKED",
+  "ORIGIN_FORBIDDEN",
+  "INTEGRATION_DISABLED",
+  "DISABLED_BY_ORGANIZATION",
+  "READ_ONLY",
+  "ORIGIN_DENIED_FIXED",
+  "ORIGIN_NOT_ALLOWED",
+  "CONSENT_PENDING",
+  "CONSENT_DENIED",
+  "CONSENT_EXPIRED",
+  "HUMAN_TAKEOVER_REQUIRED",
+  "STOPPED_BY_USER",
+  "DEBUGGER_DETACHED",
+  "TARGET_NOT_FOUND",
+  "NAVIGATION_FAILED",
+  "PAIRING_NOT_STARTED",
+  "BAD_MAC",
+  "NO_PROJECT",
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+export const CHANNELS = ["dev", "beta", "store"] as const;
+export type Channel = (typeof CHANNELS)[number];
+export const BYE_REASONS = ["update", "policy", "auth_failed", "shutdown", "revoked"] as const;
+export type ByeReason = (typeof BYE_REASONS)[number];
+export const OPS = ["list_tabs", "read_page"] as const;
+export type Op = (typeof OPS)[number];
+export const LEVELS = ["view"] as const;
+
+export interface Envelope {
+  v: number;
+  type: FrameType;
+  id: string;
+  re: string | null;
+  seq: number | null;
+  session: string | null;
+  body: string;
+  mac: string | null;
+}
+
+export interface Limits {
+  max_frame_to_extension: number;
+  max_frame_to_desktop: number;
+}
+
+export interface TabInfo {
+  tab: string;
+  title: string;
+  origin: string;
+}
+
+export interface ListTabsResult {
+  tabs: TabInfo[];
+}
+
+export interface ReadPageResult {
+  tab: string;
+  origin: string;
+  text: string;
+}
+
+export interface Bodies {
+  "host.hello": { host_version: string; origin: string };
+  "desktop.hello": {
+    protocol_min: number;
+    protocol_max: number;
+    desktop_version: string;
+    capabilities: string[];
+    desktop_nonce: string;
+    instance: string;
+    limits: Limits;
+  };
+  "ext.hello": {
+    protocol_min: number;
+    protocol_max: number;
+    ext_version: string;
+    channel: Channel;
+    capabilities: string[];
+    ext_install_id: string;
+    pairing_id: string | null;
+    browser: { brand: string; major: number };
+    limits: Limits;
+    policy: { managed: boolean };
+    halted: boolean;
+    lost_sessions: string[];
+  };
+  "pair.request": { commitment: string };
+  "pair.offer": { pairing_id: string; desktop_pub: string; pair_nonce: string };
+  "pair.reveal": { ext_pub: string; ext_nonce: string; label: string };
+  "pair.done": { proof: string };
+  "pair.revoke": { pairing_id: string };
+  "auth.hello": { pairing_id: string; ext_nonce: string };
+  "auth.challenge": { proof: string };
+  "auth.response": { proof: string };
+  "auth.ok": Record<string, never>;
+  "session.request": Record<string, never>;
+  "session.open": { project_label: string; level: "view" };
+  "session.close": { reason: string };
+  "op.call": { op: Op; tab: string | null };
+  "op.result": { result: ListTabsResult | ReadPageResult | null; error: ErrorCode | null };
+  event: { kind: EventKind; tab: string | null; origin: string | null; title: string | null };
+  error: { code: ErrorCode };
+  bye: { reason: ByeReason };
+}
+
+export type AnyFrame = { [T in FrameType]: { type: T; envelope: Envelope; body: Bodies[T] } }[FrameType];
+
+export class ProtocolError extends Error {
+  readonly code: ErrorCode;
+
+  constructor(code: ErrorCode, detail: string) {
+    super(`${code}: ${detail}`);
+    this.code = code;
+  }
+}
+
+function badFrame(detail: string): never {
+  throw new ProtocolError("BAD_FRAME", detail);
+}
+
+type Check = (value: JsonValue | undefined, path: string) => void;
+
+function isObject(value: JsonValue | undefined): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+const str =
+  (max = 4096): Check =>
+  (value, path) => {
+    if (typeof value !== "string" || value.length > max) {
+      badFrame(`${path} must be a string of at most ${max} characters`);
+    }
+  };
+
+const int =
+  (min = 0): Check =>
+  (value, path) => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) {
+      badFrame(`${path} must be an integer >= ${min}`);
+    }
+  };
+
+const bool: Check = (value, path) => {
+  if (typeof value !== "boolean") {
+    badFrame(`${path} must be a boolean`);
+  }
+};
+
+const nullable =
+  (inner: Check): Check =>
+  (value, path) => {
+    if (value !== null) {
+      inner(value, path);
+    }
+  };
+
+const oneOf =
+  (allowed: readonly string[]): Check =>
+  (value, path) => {
+    if (typeof value !== "string" || !allowed.includes(value)) {
+      badFrame(`${path} has an unknown value`);
+    }
+  };
+
+const pattern =
+  (re: RegExp, what: string): Check =>
+  (value, path) => {
+    if (typeof value !== "string" || !re.test(value)) {
+      badFrame(`${path} must be ${what}`);
+    }
+  };
+
+const b64 =
+  (length: number): Check =>
+  (value, path) => {
+    const bytes = typeof value === "string" ? base64urlDecode(value) : null;
+    if (bytes === null || bytes.length !== length) {
+      badFrame(`${path} must be ${length} bytes of base64url`);
+    }
+  };
+
+const arrayOf =
+  (inner: Check, max = 256): Check =>
+  (value, path) => {
+    if (!Array.isArray(value) || value.length > max) {
+      badFrame(`${path} must be an array of at most ${max} items`);
+    }
+    value.forEach((item, i) => inner(item, `${path}[${i}]`));
+  };
+
+const obj =
+  (shape: Record<string, Check>): Check =>
+  (value, path) => {
+    if (!isObject(value)) {
+      badFrame(`${path} must be an object`);
+    }
+    const expected = Object.keys(shape);
+    for (const key of Object.keys(value)) {
+      if (!Object.hasOwn(shape, key)) {
+        badFrame(`${path} has an unknown key`);
+      }
+    }
+    for (const key of expected) {
+      if (!Object.hasOwn(value, key)) {
+        badFrame(`${path}.${key} is missing`);
+      }
+      shape[key]?.(value[key], `${path}.${key}`);
+    }
+  };
+
+const idString = pattern(ID_PATTERN, "an id");
+const nonce = b64(32);
+const proof = b64(32);
+const pairingId = b64(16);
+const ecPublicKey = b64(65);
+const limits = obj({ max_frame_to_extension: int(1), max_frame_to_desktop: int(1) });
+const capabilities = arrayOf(str(64));
+const errorCode = oneOf(ERROR_CODES);
+const tabInfo = obj({ tab: idString, title: str(), origin: str() });
+
+const listTabsResult = obj({ tabs: arrayOf(tabInfo, 1024) });
+const readPageResult = obj({ tab: idString, origin: str(), text: str(MAX_FRAME_TO_DESKTOP) });
+
+const opResult: Check = (value, path) => {
+  obj({ result: () => undefined, error: nullable(errorCode) })(value, path);
+  const body = value as JsonObject;
+  if ((body["result"] === null) === (body["error"] === null)) {
+    badFrame(`${path} must carry exactly one of result and error`);
+  }
+  const result = body["result"];
+  if (result !== null) {
+    if (isObject(result) && Object.hasOwn(result, "tabs")) {
+      listTabsResult(result, `${path}.result`);
+    } else {
+      readPageResult(result, `${path}.result`);
+    }
+  }
+};
+
+const eventBody: Check = (value, path) => {
+  obj({ kind: oneOf(EVENT_KINDS), tab: nullable(idString), origin: nullable(str(2048)), title: nullable(str()) })(
+    value,
+    path,
+  );
+  const body = value as JsonObject;
+  if (body["title"] !== null && body["kind"] !== "tab.added") {
+    badFrame(`${path}.title is only allowed with tab.added`);
+  }
+};
+
+const BODY_SCHEMAS: Record<FrameType, Check> = {
+  "host.hello": obj({ host_version: str(64), origin: str(256) }),
+  "desktop.hello": obj({
+    protocol_min: int(1),
+    protocol_max: int(1),
+    desktop_version: str(64),
+    capabilities,
+    desktop_nonce: nonce,
+    instance: pattern(/^[0-9a-f]{16}$/, "16 hex characters"),
+    limits,
+  }),
+  "ext.hello": obj({
+    protocol_min: int(1),
+    protocol_max: int(1),
+    ext_version: str(64),
+    channel: oneOf(CHANNELS),
+    capabilities,
+    ext_install_id: pattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "a UUID"),
+    pairing_id: nullable(pairingId),
+    browser: obj({ brand: str(64), major: int(0) }),
+    limits,
+    policy: obj({ managed: bool }),
+    halted: bool,
+    lost_sessions: arrayOf(idString),
+  }),
+  "pair.request": obj({ commitment: b64(32) }),
+  "pair.offer": obj({ pairing_id: pairingId, desktop_pub: ecPublicKey, pair_nonce: nonce }),
+  "pair.reveal": obj({ ext_pub: ecPublicKey, ext_nonce: nonce, label: str(64) }),
+  "pair.done": obj({ proof }),
+  "pair.revoke": obj({ pairing_id: pairingId }),
+  "auth.hello": obj({ pairing_id: pairingId, ext_nonce: nonce }),
+  "auth.challenge": obj({ proof }),
+  "auth.response": obj({ proof }),
+  "auth.ok": obj({}),
+  "session.request": obj({}),
+  "session.open": obj({ project_label: str(128), level: oneOf(LEVELS) }),
+  "session.close": obj({ reason: str(64) }),
+  "op.call": obj({ op: oneOf(OPS), tab: nullable(idString) }),
+  "op.result": opResult,
+  event: eventBody,
+  error: obj({ code: errorCode }),
+  bye: obj({ reason: oneOf(BYE_REASONS) }),
+};
+
+const ENVELOPE_KEYS = ["v", "type", "id", "re", "seq", "session", "body", "mac"] as const;
+const MAC_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+export function parseEnvelope(value: unknown): Envelope {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    badFrame("frame must be an object");
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== ENVELOPE_KEYS.length || !ENVELOPE_KEYS.every((k) => Object.hasOwn(record, k))) {
+    badFrame("envelope must have exactly the eight keys");
+  }
+  const { v, type, id, re, seq, session, body, mac } = record;
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) {
+    badFrame("v must be a positive integer");
+  }
+  if (typeof type !== "string" || !(FRAME_TYPES as readonly string[]).includes(type)) {
+    badFrame("unknown type");
+  }
+  if (typeof id !== "string" || !ID_PATTERN.test(id)) {
+    badFrame("bad id");
+  }
+  if (re !== null && (typeof re !== "string" || !ID_PATTERN.test(re))) {
+    badFrame("bad re");
+  }
+  if (session !== null && (typeof session !== "string" || !ID_PATTERN.test(session))) {
+    badFrame("bad session");
+  }
+  if (typeof body !== "string") {
+    badFrame("body must be a string");
+  }
+  if (seq !== null && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0)) {
+    throw new ProtocolError("BAD_MAC", "seq must be null or a counter");
+  }
+  if (mac !== null && (typeof mac !== "string" || !MAC_PATTERN.test(mac))) {
+    throw new ProtocolError("BAD_MAC", "mac must be null or base64url HMAC-SHA-256");
+  }
+  return { v, type: type as FrameType, id, re, seq, session, body, mac };
+}
+
+export function parseBody<T extends FrameType>(type: T, body: string): Bodies[T] {
+  let value: JsonValue;
+  try {
+    value = parseStrictJson(body);
+  } catch (error) {
+    if (error instanceof JsonError) {
+      badFrame(`body: ${error.message}`);
+    }
+    throw error;
+  }
+  BODY_SCHEMAS[type](value, "body");
+  return value as unknown as Bodies[T];
+}
+
+export function decodeFrameText(text: string, maxBytes: number): AnyFrame {
+  if (utf8Length(text) > maxBytes) {
+    throw new ProtocolError("FRAME_TOO_LARGE", "frame over the limit");
+  }
+  let value: JsonValue;
+  try {
+    value = parseStrictJson(text);
+  } catch (error) {
+    if (error instanceof JsonError) {
+      badFrame(`frame: ${error.message}`);
+    }
+    throw error;
+  }
+  return decodeFrameValue(value, maxBytes, false);
+}
+
+export function decodeFrameValue(value: unknown, maxBytes: number, measure = true): AnyFrame {
+  if (measure && utf8Length(JSON.stringify(value) ?? "") > maxBytes) {
+    throw new ProtocolError("FRAME_TOO_LARGE", "frame over the limit");
+  }
+  const envelope = parseEnvelope(value);
+  const body = parseBody(envelope.type, envelope.body);
+  return { type: envelope.type, envelope, body } as AnyFrame;
+}
+
+export function macInput(envelope: Envelope): Uint8Array {
+  return concatBytes(
+    utf8(FRAME_MAC_LABEL),
+    lp(String(envelope.v)),
+    lp(envelope.type),
+    lp(envelope.id),
+    lp(envelope.re ?? ""),
+    lp(envelope.seq === null ? "" : String(envelope.seq)),
+    lp(envelope.session ?? ""),
+    lp(envelope.body),
+  );
+}
+
+export function encodeFrame(envelope: Envelope, maxBytes: number): string {
+  const text = JSON.stringify({
+    v: envelope.v,
+    type: envelope.type,
+    id: envelope.id,
+    re: envelope.re,
+    seq: envelope.seq,
+    session: envelope.session,
+    body: envelope.body,
+    mac: envelope.mac,
+  });
+  if (utf8Length(text) > maxBytes) {
+    throw new ProtocolError("FRAME_TOO_LARGE", "outgoing frame over the limit");
+  }
+  return text;
+}
+
+export interface VersionRange {
+  min: number;
+  max: number;
+}
+
+export type UpdateSide = "UPDATE_EXTENSION" | "UPDATE_DESKTOP";
+
+export const LOCAL_RANGE: VersionRange = { min: PROTOCOL_PREVIOUS ?? PROTOCOL_CURRENT, max: PROTOCOL_CURRENT };
+
+export function negotiate(
+  extension: VersionRange,
+  desktop: VersionRange,
+): { ok: true; version: number } | { ok: false; update: UpdateSide } {
+  const high = Math.min(extension.max, desktop.max);
+  const low = Math.max(extension.min, desktop.min);
+  if (high >= low) {
+    return { ok: true, version: high };
+  }
+  return { ok: false, update: extension.max < desktop.max ? "UPDATE_EXTENSION" : "UPDATE_DESKTOP" };
+}

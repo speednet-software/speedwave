@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  decodeFrameText,
+  decodeFrameValue,
+  ERROR_CODES,
+  FRAME_TYPES,
+  LOCAL_RANGE,
+  macInput,
+  MAX_FRAME_TO_EXTENSION,
+  negotiate,
+  ProtocolError,
+  type Envelope,
+} from "../src/sw/protocol.ts";
+
+const B32 = Buffer.alloc(32, 7).toString("base64url");
+const B16 = Buffer.alloc(16, 3).toString("base64url");
+const B65 = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString("base64url");
+const LIMITS = { max_frame_to_extension: 524288, max_frame_to_desktop: 8388608 };
+
+const BODIES: Record<string, unknown> = {
+  "host.hello": { host_version: "0.1.0", origin: "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/" },
+  "desktop.hello": {
+    protocol_min: 1,
+    protocol_max: 1,
+    desktop_version: "1.0.0",
+    capabilities: ["future.thing"],
+    desktop_nonce: B32,
+    instance: "0123456789abcdef",
+    limits: LIMITS,
+  },
+  "ext.hello": {
+    protocol_min: 1,
+    protocol_max: 1,
+    ext_version: "0.1.0",
+    channel: "dev",
+    capabilities: [],
+    ext_install_id: "3b241101-e2bb-4255-8caf-4136c566a962",
+    pairing_id: null,
+    browser: { brand: "Google Chrome", major: 159 },
+    limits: LIMITS,
+    policy: { managed: false },
+    halted: false,
+    lost_sessions: [],
+  },
+  "pair.request": { commitment: B32 },
+  "pair.offer": { pairing_id: B16, desktop_pub: B65, pair_nonce: B32 },
+  "pair.reveal": { ext_pub: B65, ext_nonce: B32, label: "Google Chrome 159" },
+  "pair.done": { proof: B32 },
+  "pair.revoke": { pairing_id: B16 },
+  "auth.hello": { pairing_id: B16, ext_nonce: B32 },
+  "auth.challenge": { proof: B32 },
+  "auth.response": { proof: B32 },
+  "auth.ok": {},
+  "session.request": {},
+  "session.open": { project_label: "speedwave", level: "view" },
+  "session.close": { reason: "user" },
+  "op.call": { op: "read_page", tab: "t1" },
+  "op.result": { result: { tab: "t1", origin: "https://example.com", text: "Hello" }, error: null },
+  event: { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example" },
+  error: { code: "BAD_FRAME" },
+  bye: { reason: "shutdown" },
+};
+
+function envelope(type: string, body: unknown, extra: Partial<Envelope> = {}): Record<string, unknown> {
+  return { v: 1, type, id: "a1", re: null, seq: null, session: null, body: typeof body === "string" ? body : JSON.stringify(body), mac: null, ...extra };
+}
+
+function code(run: () => unknown): string {
+  try {
+    run();
+  } catch (error) {
+    assert.ok(error instanceof ProtocolError, String(error));
+    return error.code;
+  }
+  assert.fail("expected a ProtocolError");
+}
+
+test("every frame type has a valid sample that decodes from text and from a parsed object", () => {
+  assert.deepEqual(Object.keys(BODIES).sort(), [...FRAME_TYPES].sort());
+  for (const [type, body] of Object.entries(BODIES)) {
+    const frame = envelope(type, body);
+    assert.equal(decodeFrameText(JSON.stringify(frame), MAX_FRAME_TO_EXTENSION).type, type);
+    assert.equal(decodeFrameValue(frame, MAX_FRAME_TO_EXTENSION).type, type);
+  }
+});
+
+test("the envelope needs exactly the eight keys", () => {
+  const frame = envelope("auth.ok", {});
+  assert.equal(code(() => decodeFrameValue({ ...frame, ts: 1 }, MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  const { re: _re, ...missing } = frame;
+  assert.equal(code(() => decodeFrameValue(missing, MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+});
+
+test("duplicate keys in the envelope text or the body are BAD_FRAME", () => {
+  const text = JSON.stringify(envelope("auth.ok", {})).replace('"id":"a1"', '"id":"a1","id":"a2"');
+  assert.equal(code(() => decodeFrameText(text, MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  const body = '{"code":"BAD_FRAME","code":"BAD_MAC"}';
+  assert.equal(code(() => decodeFrameValue(envelope("error", body), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+});
+
+test("unknown body keys, unknown types and bad values are BAD_FRAME", () => {
+  const cases: [string, unknown][] = [
+    ["auth.ok", { extra: 1 }],
+    ["error", { code: "NOT_A_CODE" }],
+    ["op.call", { op: "click", tab: "t1" }],
+    ["op.call", { op: "read_page" }],
+    ["session.open", { project_label: "x", level: "act" }],
+    ["pair.offer", { pairing_id: B16, desktop_pub: B32, pair_nonce: B32 }],
+    ["auth.hello", { pairing_id: B16, ext_nonce: B32 + "=" }],
+    ["event", { kind: "tab.removed", tab: "t1", origin: null, title: "x" }],
+    ["event", { kind: "page.secret", tab: null, origin: null, title: null }],
+    ["op.result", { result: null, error: null }],
+    ["op.result", { result: { tabs: [] }, error: "INTERNAL" }],
+    ["desktop.hello", { ...(BODIES["desktop.hello"] as object), instance: "XYZ" }],
+    ["pair.reveal", { ext_pub: B65, ext_nonce: B32, label: "x".repeat(65) }],
+  ];
+  for (const [type, body] of cases) {
+    assert.equal(code(() => decodeFrameValue(envelope(type, body), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME", `${type} ${JSON.stringify(body)}`);
+  }
+  assert.equal(code(() => decodeFrameValue(envelope("op.prepare", {}), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", {}, { id: "bad id" }), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", "not json"), MAX_FRAME_TO_EXTENSION)), "BAD_FRAME");
+});
+
+test("unknown capability strings are accepted", () => {
+  const body = { ...(BODIES["desktop.hello"] as object), capabilities: ["chunk", "something.new"] };
+  assert.equal(decodeFrameValue(envelope("desktop.hello", body), MAX_FRAME_TO_EXTENSION).type, "desktop.hello");
+});
+
+test("malformed seq or mac is BAD_MAC", () => {
+  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", {}, { seq: -1 }), MAX_FRAME_TO_EXTENSION)), "BAD_MAC");
+  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", {}, { seq: 1.5 }), MAX_FRAME_TO_EXTENSION)), "BAD_MAC");
+  assert.equal(code(() => decodeFrameValue(envelope("auth.ok", {}, { mac: "short" }), MAX_FRAME_TO_EXTENSION)), "BAD_MAC");
+});
+
+test("frames over the limit are FRAME_TOO_LARGE", () => {
+  const big = envelope("session.close", { reason: "x".repeat(10) });
+  big["body"] = JSON.stringify({ reason: "y".repeat(MAX_FRAME_TO_EXTENSION) });
+  assert.equal(code(() => decodeFrameValue(big, MAX_FRAME_TO_EXTENSION)), "FRAME_TOO_LARGE");
+  assert.equal(code(() => decodeFrameText(JSON.stringify(big), MAX_FRAME_TO_EXTENSION)), "FRAME_TOO_LARGE");
+});
+
+test("mac_input is the label followed by length-prefixed fields", () => {
+  const env: Envelope = { v: 1, type: "op.call", id: "a1", re: null, seq: 4, session: "s1", body: "{}", mac: null };
+  const part = (s: string) => {
+    const b = Buffer.from(s, "utf8");
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length);
+    return Buffer.concat([h, b]);
+  };
+  const expected = Buffer.concat([
+    Buffer.from("speedwave-browser-frame-v1"),
+    part("1"),
+    part("op.call"),
+    part("a1"),
+    part(""),
+    part("4"),
+    part("s1"),
+    part("{}"),
+  ]);
+  assert.deepEqual(Buffer.from(macInput(env)), expected);
+});
+
+test("version negotiation picks the highest common version and names the side to update", () => {
+  assert.deepEqual(LOCAL_RANGE, { min: 1, max: 1 });
+  assert.deepEqual(negotiate({ min: 1, max: 1 }, { min: 1, max: 1 }), { ok: true, version: 1 });
+  assert.deepEqual(negotiate({ min: 1, max: 2 }, { min: 1, max: 1 }), { ok: true, version: 1 });
+  assert.deepEqual(negotiate({ min: 2, max: 3 }, { min: 1, max: 2 }), { ok: true, version: 2 });
+  assert.deepEqual(negotiate({ min: 1, max: 1 }, { min: 2, max: 3 }), { ok: false, update: "UPDATE_EXTENSION" });
+  assert.deepEqual(negotiate({ min: 3, max: 4 }, { min: 1, max: 2 }), { ok: false, update: "UPDATE_DESKTOP" });
+});
+
+test("error codes are unique", () => {
+  assert.equal(new Set(ERROR_CODES).size, ERROR_CODES.length);
+});
