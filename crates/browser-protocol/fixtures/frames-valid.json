@@ -1,0 +1,140 @@
+[
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"host.hello\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"host_version\\\":\\\"0.0.0\\\",\\\"origin\\\":\\\"chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "host.hello"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"desktop.hello\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"protocol_min\\\":1,\\\"protocol_max\\\":1,\\\"desktop_version\\\":\\\"0.0.0\\\",\\\"capabilities\\\":[],\\\"desktop_nonce\\\":\\\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\\\",\\\"instance\\\":\\\"0123456789abcdef\\\",\\\"limits\\\":{\\\"max_frame_to_extension\\\":524288,\\\"max_frame_to_desktop\\\":8388608}}\",\"mac\":null}",
+    "key": null,
+    "name": "desktop.hello"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"ext.hello\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"protocol_min\\\":1,\\\"protocol_max\\\":1,\\\"ext_version\\\":\\\"0.0.0\\\",\\\"channel\\\":\\\"dev\\\",\\\"capabilities\\\":[\\\"future.capability\\\"],\\\"ext_install_id\\\":\\\"6f9619ff-8b86-4d01-b42d-00c04fc964ff\\\",\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\",\\\"browser\\\":{\\\"brand\\\":\\\"Google Chrome\\\",\\\"major\\\":140},\\\"limits\\\":{\\\"max_frame_to_extension\\\":524288,\\\"max_frame_to_desktop\\\":8388608},\\\"policy\\\":{\\\"managed\\\":false},\\\"halted\\\":false,\\\"lost_sessions\\\":[]}\",\"mac\":null}",
+    "key": null,
+    "name": "ext.hello"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"pair.request\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"commitment\\\":\\\"dYQDQVXCA4EmOQuxnWahLQosZWyChQATQ3L4pr6no4s\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "pair.request"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"pair.offer\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\",\\\"desktop_pub\\\":\\\"BB8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs\\\",\\\"pair_nonce\\\":\\\"gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "pair.offer"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"pair.reveal\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"ext_pub\\\":\\\"BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q\\\",\\\"ext_nonce\\\":\\\"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A\\\",\\\"label\\\":\\\"Work profile\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "pair.reveal"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"pair.done\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"proof\\\":\\\"A6vPV8Kf3l6m62WJagDn3Bfxtteiqd4D-lPtZKXPyfE\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "pair.done"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"auth.hello\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\",\\\"ext_nonce\\\":\\\"oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "auth.hello"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"auth.challenge\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"proof\\\":\\\"u3PHQ4Cb2Nqrag9K0D97uvpnzoYTSB8tFwWiS-3jwXA\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "auth.challenge"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"auth.response\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"proof\\\":\\\"p0EMNqf8n6iQlJOcuqmS-l8g0yqhb88WWL11JVGGjtI\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "auth.response"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "error"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"bye\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"reason\\\":\\\"shutdown\\\"}\",\"mac\":null}",
+    "key": null,
+    "name": "bye"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"auth.ok\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":null,\"body\":\"{}\",\"mac\":\"7yck1S5DyC6Od1mGNJpaXOkRgE2fPjhX5QPxEoHJ__4\"}",
+    "key": "k_d2e",
+    "name": "auth.ok"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"session.request\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":null,\"body\":\"{}\",\"mac\":\"z7xMBlWkucmP3lXqOBkkokWzf7cOdrPURNdO70NC21M\"}",
+    "key": "k_e2d",
+    "name": "session.request"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"session.open\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\"}\",\"mac\":\"5GGwL3C8X-wjzA6G8ii2qP71z4Q-Hw0mNBMSoljlAHI\"}",
+    "key": "k_d2e",
+    "name": "session.open"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"session.close\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"reason\\\":\\\"closed\\\"}\",\"mac\":\"XeW2Rr9heqXFdX-pZ2uEJwsYF-VHjE8EZLoZ_cJ3Qww\"}",
+    "key": "k_d2e",
+    "name": "session.close"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null}\",\"mac\":\"_YaF_k_yoio2_SeQbk6L6E38PZIbL9IRwmH3Pukxq7I\"}",
+    "key": "k_d2e",
+    "name": "op.call list_tabs"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\"}\",\"mac\":\"WKj7bz1rG3daS3S_80cfhPvM7QlGcZmTN3GQ--Ei5gM\"}",
+    "key": "k_d2e",
+    "name": "op.call read_page"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tabs\\\":[{\\\"tab\\\":\\\"t1\\\",\\\"title\\\":\\\"Example\\\",\\\"origin\\\":\\\"https://example.com\\\"}]},\\\"error\\\":null}\",\"mac\":\"dJYbzbv9jSYby9ypJJCSNMP3Inikhcs9EcHpIVD656Y\"}",
+    "key": "k_e2d",
+    "name": "op.result list_tabs"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Example Domain\\\"},\\\"error\\\":null}\",\"mac\":\"xWcymFaZHRbfUVo-6sm6OMJQ_sYvsLN3wPhe2E1C_gY\"}",
+    "key": "k_e2d",
+    "name": "op.result read_page"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":null,\\\"error\\\":\\\"TAB_NOT_IN_SESSION\\\"}\",\"mac\":\"07XpQ43nxFZ6lCMf_PnvrVRq4va_0o4mq6OHzR3dkXg\"}",
+    "key": "k_e2d",
+    "name": "op.result error"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"tab.added\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":\\\"Example\\\"}\",\"mac\":\"RaMXEZu1Rfkq5jA2HmbqY2d3TOGwBTCL_tYxsbKDoEg\"}",
+    "key": "k_e2d",
+    "name": "event"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"pair.revoke\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":null,\"body\":\"{\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\"}\",\"mac\":\"S1TL-e9Uo1kD6BPrjLvY7tsy_hG7AbOwI2DoKB1Uiw8\"}",
+    "key": "k_e2d",
+    "name": "pair.revoke"
+  }
+]

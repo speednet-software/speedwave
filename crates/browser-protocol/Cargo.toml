@@ -1,0 +1,29 @@
+[package]
+name = "speedwave-browser-protocol"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Frame format, pairing and authentication of the Speedwave browser extension channel"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+base64 = "0.23"
+hkdf = "0.13"
+hmac = "0.13"
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
+schemars = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+subtle = "2.6"
+zeroize = "1"
+
+[dev-dependencies]
+hmac = "0.13"
+sha2 = "0.11"
+
+[lints]
+workspace = true

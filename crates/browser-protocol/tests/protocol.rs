@@ -1,0 +1,363 @@
+//! Frames, pairing and authentication run against the committed fixtures.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test code: panics on setup failure are acceptable"
+)]
+
+use std::path::Path;
+
+use serde_json::Value;
+use speedwave_browser_protocol::{
+    auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, pair_done_proof,
+    pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
+    Body, Bytes, Direction, DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, FrameId,
+    FrameReceiver, FrameSender, FrameType, InstallId, Nonce, Op, OpCallBody, PairTranscript,
+    PairingId, PublicKey, SessionId, TabRef,
+};
+
+fn fixture(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap()
+}
+
+fn bytes32(value: &Value, key: &str) -> [u8; 32] {
+    *Bytes::<32>::from_text(text(value, key)).unwrap().as_bytes()
+}
+
+fn direction(value: &Value) -> Direction {
+    match text(value, "direction") {
+        "desktop_to_extension" => Direction::DesktopToExtension,
+        "extension_to_desktop" => Direction::ExtensionToDesktop,
+        other => panic!("unknown direction {other}"),
+    }
+}
+
+fn key(crypto: &Value, case: &Value) -> Option<DirectionKey> {
+    case["key"]
+        .as_str()
+        .map(|name| DirectionKey::from_bytes(bytes32(crypto, name)))
+}
+
+fn receiver(crypto: &Value, case: &Value) -> FrameReceiver {
+    let mut receiver = FrameReceiver::new(direction(case));
+    if let Some(key) = key(crypto, case) {
+        receiver.authenticate(key);
+    }
+    receiver
+}
+
+#[test]
+fn every_valid_frame_is_accepted_and_rebuilt_byte_for_byte() {
+    let crypto = fixture("crypto-v1.json");
+    let valid = fixture("frames-valid.json");
+    let mut types_seen = std::collections::BTreeSet::new();
+    for case in valid.as_array().unwrap() {
+        let name = text(case, "name");
+        let frame_text = text(case, "frame");
+        let frame = receiver(&crypto, case)
+            .receive(frame_text.as_bytes())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        types_seen.insert(frame.frame_type());
+        let mut sender = FrameSender::new(direction(case));
+        if let Some(key) = key(&crypto, case) {
+            sender.authenticate(key);
+        }
+        let rebuilt = sender
+            .send(
+                frame.id.clone(),
+                frame.re.clone(),
+                frame.session.clone(),
+                &frame.body,
+            )
+            .unwrap();
+        assert_eq!(rebuilt, frame_text, "{name}");
+    }
+    assert_eq!(types_seen.len(), FrameType::ALL.len());
+}
+
+#[test]
+fn every_invalid_frame_fails_with_its_code() {
+    let crypto = fixture("crypto-v1.json");
+    let invalid = fixture("frames-invalid.json");
+    for case in invalid.as_array().unwrap() {
+        let name = text(case, "name");
+        let mut frames: Vec<String> = case["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap().to_string())
+            .collect();
+        if let Some(size) = case["pad_to_bytes"].as_u64() {
+            let last = frames.last_mut().unwrap();
+            let size = usize::try_from(size).unwrap();
+            last.push_str(&" ".repeat(size - last.len()));
+        }
+        let mut receiver = receiver(&crypto, case);
+        let (last, before) = frames.split_last().unwrap();
+        for frame in before {
+            receiver
+                .receive(frame.as_bytes())
+                .unwrap_or_else(|e| panic!("{name}: setup frame refused: {e}"));
+        }
+        let error = receiver.receive(last.as_bytes()).err();
+        assert_eq!(
+            error.map(|e| e.code().as_str()),
+            Some(text(case, "expected_error")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_frame_one_byte_under_the_limit_is_not_refused_for_size() {
+    let frame = FrameSender::new(Direction::DesktopToExtension)
+        .send(
+            FrameId::new("a").unwrap(),
+            None,
+            None,
+            &Body::Error(ErrorBody {
+                code: ErrorCode::Internal,
+            }),
+        )
+        .unwrap();
+    let padded = format!(
+        "{frame}{}",
+        " ".repeat(speedwave_browser_protocol::MAX_FRAME_TO_EXTENSION - frame.len())
+    );
+    assert!(FrameReceiver::new(Direction::DesktopToExtension)
+        .receive(padded.as_bytes())
+        .is_ok());
+}
+
+#[test]
+fn the_crypto_vector_recomputes_from_its_inputs() {
+    let c = fixture("crypto-v1.json");
+    let ext = EcdhKeyPair::from_scalar(&bytes32(&c["ext_key"], "scalar")).unwrap();
+    let desktop = EcdhKeyPair::from_scalar(&bytes32(&c["desktop_key"], "scalar")).unwrap();
+    assert_eq!(ext.public_key().to_text(), text(&c["ext_key"], "public"));
+    assert_eq!(
+        desktop.public_key().to_text(),
+        text(&c["desktop_key"], "public")
+    );
+    let ext_nonce = Nonce::from_text(text(&c, "ext_nonce")).unwrap();
+    assert_eq!(
+        commitment(&ext.public_key(), &ext_nonce).to_text(),
+        text(&c, "commitment")
+    );
+    let z = ext.shared_secret(&desktop.public_key()).unwrap();
+    assert_eq!(Nonce::new(*z.as_bytes()).to_text(), text(&c, "z"));
+    let pairing_id = PairingId::from_text(text(&c, "pairing_id")).unwrap();
+    let install_id = InstallId::new(text(&c, "ext_install_id")).unwrap();
+    let t_pair = pair_transcript_hash(&PairTranscript {
+        pairing_id: &pairing_id,
+        ext_install_id: &install_id,
+        origin: text(&c, "origin"),
+        desktop_nonce: &Nonce::from_text(text(&c, "desktop_nonce")).unwrap(),
+        ext_pub: &ext.public_key(),
+        ext_nonce: &ext_nonce,
+        desktop_pub: &desktop.public_key(),
+        pair_nonce: &Nonce::from_text(text(&c, "pair_nonce")).unwrap(),
+    });
+    assert_eq!(t_pair.to_text(), text(&c, "t_pair"));
+    let k = pairing_key(&z, &t_pair);
+    assert_eq!(Nonce::new(*k.as_bytes()).to_text(), text(&c, "k"));
+    assert_eq!(pairing_code(&t_pair), text(&c, "code"));
+    assert_eq!(
+        pair_done_proof(&k, &t_pair).to_text(),
+        text(&c, "pair_done_proof")
+    );
+
+    let mut ext_side = FrameReceiver::new(Direction::DesktopToExtension);
+    let mut desktop_side = FrameReceiver::new(Direction::ExtensionToDesktop);
+    let inputs = [
+        ext_side
+            .receive(text(&c, "desktop_hello_frame").as_bytes())
+            .unwrap()
+            .mac_input(),
+        desktop_side
+            .receive(text(&c, "ext_hello_frame").as_bytes())
+            .unwrap()
+            .mac_input(),
+        desktop_side
+            .receive(text(&c, "auth_hello_frame").as_bytes())
+            .unwrap()
+            .mac_input(),
+    ];
+    let t_auth = auth_transcript_hash(&inputs[0], &inputs[1], &inputs[2]);
+    assert_eq!(t_auth.to_text(), text(&c, "t_auth"));
+    assert_eq!(
+        desktop_auth_proof(&k, &t_auth).to_text(),
+        text(&c, "desktop_auth_proof")
+    );
+    assert_eq!(
+        extension_auth_proof(&k, &t_auth).to_text(),
+        text(&c, "extension_auth_proof")
+    );
+    let keys = session_keys(&k, &t_auth);
+    assert_eq!(
+        Nonce::new(*keys.desktop_to_extension.as_bytes()).to_text(),
+        text(&c, "k_d2e")
+    );
+    assert_eq!(
+        Nonce::new(*keys.extension_to_desktop.as_bytes()).to_text(),
+        text(&c, "k_e2d")
+    );
+    ext_side.authenticate(keys.desktop_to_extension);
+    let auth_ok = ext_side
+        .receive(text(&c["mac_frame"], "frame").as_bytes())
+        .unwrap();
+    assert_eq!(auth_ok.frame_type(), FrameType::AuthOk);
+}
+
+#[test]
+fn the_jwk_coordinates_are_the_public_key_halves() {
+    let c = fixture("crypto-v1.json");
+    for side in ["ext_key", "desktop_key"] {
+        let key = &c[side];
+        let public = PublicKey::from_text(text(key, "public")).unwrap();
+        let x = Bytes::<32>::from_text(text(&key["jwk"], "x")).unwrap();
+        let y = Bytes::<32>::from_text(text(&key["jwk"], "y")).unwrap();
+        assert_eq!(&public.as_bytes()[1..33], x.as_bytes());
+        assert_eq!(&public.as_bytes()[33..], y.as_bytes());
+        assert_eq!(text(&key["jwk"], "d"), text(key, "scalar"));
+    }
+}
+
+#[test]
+fn a_commitment_to_other_values_does_not_verify() {
+    let c = fixture("crypto-v1.json");
+    let committed = Nonce::from_text(text(&c, "commitment")).unwrap();
+    let ext_pub = PublicKey::from_text(text(&c["ext_key"], "public")).unwrap();
+    let ext_nonce = Nonce::from_text(text(&c, "ext_nonce")).unwrap();
+    assert!(verify_commitment(&committed, &ext_pub, &ext_nonce));
+    let attacker = EcdhKeyPair::from_scalar(&[0x42; 32]).unwrap().public_key();
+    assert!(!verify_commitment(&committed, &attacker, &ext_nonce));
+    assert!(!verify_commitment(
+        &committed,
+        &ext_pub,
+        &Nonce::new([0u8; 32])
+    ));
+}
+
+#[test]
+fn a_full_handshake_authenticates_both_directions() {
+    let ext = EcdhKeyPair::from_scalar(&[0x11; 32]).unwrap();
+    let desktop = EcdhKeyPair::from_scalar(&[0x22; 32]).unwrap();
+    let k_ext = pairing_key(
+        &ext.shared_secret(&desktop.public_key()).unwrap(),
+        &Nonce::new([3; 32]),
+    );
+    let k_desktop = pairing_key(
+        &desktop.shared_secret(&ext.public_key()).unwrap(),
+        &Nonce::new([3; 32]),
+    );
+    let t_auth = auth_transcript_hash(b"d", b"e", b"a");
+    assert!(proofs_match(
+        &desktop_auth_proof(&k_ext, &t_auth),
+        &desktop_auth_proof(&k_desktop, &t_auth)
+    ));
+    let desktop_keys = session_keys(&k_desktop, &t_auth);
+    let ext_keys = session_keys(&k_ext, &t_auth);
+
+    let mut desktop_out = FrameSender::new(Direction::DesktopToExtension);
+    desktop_out.authenticate(desktop_keys.desktop_to_extension);
+    let mut ext_in = FrameReceiver::new(Direction::DesktopToExtension);
+    ext_in.authenticate(ext_keys.desktop_to_extension);
+    ext_in.set_version(1);
+    for (i, frame_type) in [FrameType::AuthOk, FrameType::OpCall]
+        .into_iter()
+        .enumerate()
+    {
+        let body = match frame_type {
+            FrameType::AuthOk => Body::AuthOk(speedwave_browser_protocol::EmptyBody {}),
+            _ => Body::OpCall(OpCallBody {
+                op: Op::ReadPage,
+                tab: Some(TabRef::new("t9").unwrap()),
+            }),
+        };
+        let text = desktop_out
+            .send(
+                FrameId::new(format!("d{i}")).unwrap(),
+                None,
+                Some(SessionId::new("s").unwrap()),
+                &body,
+            )
+            .unwrap();
+        let frame = ext_in.receive(text.as_bytes()).unwrap();
+        assert_eq!(frame.seq, Some(u64::try_from(i).unwrap()));
+        assert_eq!(frame.body, body);
+    }
+
+    let mut ext_out = FrameSender::new(Direction::ExtensionToDesktop);
+    ext_out.authenticate(ext_keys.extension_to_desktop);
+    let mut desktop_in = FrameReceiver::new(Direction::ExtensionToDesktop);
+    desktop_in.authenticate(desktop_keys.extension_to_desktop);
+    let reply = ext_out
+        .send(
+            FrameId::new("e0").unwrap(),
+            Some(FrameId::new("d1").unwrap()),
+            None,
+            &Body::Error(ErrorBody {
+                code: ErrorCode::TabNotInSession,
+            }),
+        )
+        .unwrap();
+    assert!(desktop_in.receive(reply.as_bytes()).is_ok());
+    assert_eq!(
+        desktop_in.receive(reply.as_bytes()).err().map(|e| e.code()),
+        Some(ErrorCode::BadMac)
+    );
+}
+
+#[test]
+fn the_sender_refuses_what_the_receiver_would_refuse() {
+    let mut desktop_out = FrameSender::new(Direction::DesktopToExtension);
+    let wrong_way = desktop_out.send(
+        FrameId::new("a").unwrap(),
+        None,
+        None,
+        &Body::SessionRequest(speedwave_browser_protocol::EmptyBody {}),
+    );
+    assert_eq!(wrong_way.err().map(|e| e.code()), Some(ErrorCode::BadFrame));
+    let inconsistent = desktop_out.send(
+        FrameId::new("b").unwrap(),
+        None,
+        None,
+        &Body::OpCall(OpCallBody {
+            op: Op::ListTabs,
+            tab: Some(TabRef::new("t").unwrap()),
+        }),
+    );
+    assert_eq!(
+        inconsistent.err().map(|e| e.code()),
+        Some(ErrorCode::BadFrame)
+    );
+}
+
+#[test]
+fn after_version_negotiation_another_v_is_refused() {
+    let text = FrameSender::new(Direction::ExtensionToDesktop)
+        .send(
+            FrameId::new("a").unwrap(),
+            None,
+            None,
+            &Body::Error(ErrorBody {
+                code: ErrorCode::Internal,
+            }),
+        )
+        .unwrap()
+        .replacen("{\"v\":1,", "{\"v\":3,", 1);
+    let mut receiver = FrameReceiver::new(Direction::ExtensionToDesktop);
+    receiver.set_version(1);
+    assert_eq!(
+        receiver.receive(text.as_bytes()).err().map(|e| e.code()),
+        Some(ErrorCode::BadFrame)
+    );
+}
