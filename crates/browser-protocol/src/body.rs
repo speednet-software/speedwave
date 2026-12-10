@@ -55,6 +55,7 @@ pub struct HostHelloBody {
     /// Version of the native host binary.
     pub host_version: String,
     /// Caller origin Chrome passed to the host, for display only.
+    #[schemars(length(max = MAX_HOST_ORIGIN_CHARS))]
     pub origin: String,
 }
 
@@ -137,7 +138,8 @@ pub struct PairRevealBody {
     pub ext_pub: PublicKey,
     /// Extension pairing nonce.
     pub ext_nonce: Nonce,
-    /// Profile label, at most 64 characters.
+    /// Profile label.
+    #[schemars(length(max = MAX_LABEL_CHARS))]
     pub label: String,
 }
 

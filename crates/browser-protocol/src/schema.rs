@@ -57,4 +57,19 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn the_schema_carries_the_length_limits_the_types_enforce() {
+        let schema = protocol_schema();
+        let defs = &schema["$defs"];
+        assert_eq!(defs["Origin"]["maxLength"], 300);
+        assert_eq!(
+            defs["HostHelloBody"]["properties"]["origin"]["maxLength"],
+            256
+        );
+        assert_eq!(
+            defs["PairRevealBody"]["properties"]["label"]["maxLength"],
+            64
+        );
+    }
 }

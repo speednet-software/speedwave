@@ -111,8 +111,16 @@ macro_rules! wire_enum {
 
 pub(crate) use wire_enum;
 
+const MAX_ORIGIN_BYTES: usize = 300;
+
 macro_rules! checked_string {
+    ($(#[$meta:meta])* $name:ident, $kind:literal, $pattern:literal, max $max:ident, $check:path) => {
+        checked_string!(@schema $(#[$meta])* $name, $kind, { "type": "string", "pattern": $pattern, "maxLength": $max }, $check);
+    };
     ($(#[$meta:meta])* $name:ident, $kind:literal, $pattern:literal, $check:path) => {
+        checked_string!(@schema $(#[$meta])* $name, $kind, { "type": "string", "pattern": $pattern }, $check);
+    };
+    (@schema $(#[$meta:meta])* $name:ident, $kind:literal, $schema:tt, $check:path) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(String);
@@ -159,7 +167,7 @@ macro_rules! checked_string {
             }
 
             fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-                schemars::json_schema!({ "type": "string", "pattern": $pattern })
+                schemars::json_schema!($schema)
             }
         }
     };
@@ -207,7 +215,7 @@ fn is_origin(value: &str) -> bool {
         && scheme
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b));
-    scheme_ok && value.len() <= 300 && is_authority(authority)
+    scheme_ok && value.len() <= MAX_ORIGIN_BYTES && is_authority(authority)
 }
 
 fn is_authority(authority: &str) -> bool {
@@ -300,6 +308,7 @@ checked_string!(
     Origin,
     "origin",
     "^[a-z][a-z0-9+.-]*://([a-z0-9._-]+|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?$",
+    max MAX_ORIGIN_BYTES,
     is_origin
 );
 

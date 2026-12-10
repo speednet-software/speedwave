@@ -423,6 +423,7 @@
         },
         "origin": {
           "description": "Caller origin Chrome passed to the host, for display only.",
+          "maxLength": 256,
           "type": "string"
         }
       },
@@ -566,6 +567,7 @@
       "type": "object"
     },
     "Origin": {
+      "maxLength": 300,
       "pattern": "^[a-z][a-z0-9+.-]*://([a-z0-9._-]+|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?$",
       "type": "string"
     },
@@ -620,7 +622,8 @@
           "description": "Extension public key."
         },
         "label": {
-          "description": "Profile label, at most 64 characters.",
+          "description": "Profile label.",
+          "maxLength": 64,
           "type": "string"
         }
       },
