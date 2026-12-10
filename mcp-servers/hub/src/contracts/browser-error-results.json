@@ -1,0 +1,29 @@
+{
+  "missingTabRef": {
+    "content": [
+      {
+        "text": "Error: Invalid tabRef. Get a valid value from listTabs. Call readPage with the tabRef of a tab listTabs returns.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "noSession": {
+    "content": [
+      {
+        "text": "Error: Ask the user to add the tab in the Speedwave panel in Chrome.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "notConnected": {
+    "content": [
+      {
+        "text": "Error: Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  }
+}

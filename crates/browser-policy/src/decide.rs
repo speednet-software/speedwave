@@ -8,6 +8,10 @@ use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
 /// Most characters of page text one `readPage` returns.
 pub const READ_PAGE_MAX_CHARS: usize = 48_000;
 
+const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
+const TIMEOUT_HINT: &str = "The browser did not answer in time. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
+const RETRY_HINT: &str = "The browser could not complete the call. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
+
 /// Outcome of the access decision for one tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -108,6 +112,28 @@ pub fn read_page_output(page: &ReadPageOutput) -> Value {
         "text": text,
         "cursor": null,
     })
+}
+
+/// The denial of an allowed call that failed in the browser or on the way to it.
+pub fn failure(code: ErrorCode) -> Denial {
+    let next_step = match code {
+        ErrorCode::BrowserNotConnected | ErrorCode::BrowserNotPaired => NOT_CONNECTED_HINT,
+        ErrorCode::NoSession
+        | ErrorCode::TabNotInSession
+        | ErrorCode::TabUnavailable
+        | ErrorCode::DebuggerDetached => ADD_TAB_HINT,
+        ErrorCode::Timeout => TIMEOUT_HINT,
+        _ => RETRY_HINT,
+    };
+    Denial {
+        code,
+        message: build_teaching_message(&TeachingMessage {
+            param_name: None,
+            received: None,
+            correct_value_tool: None,
+            next_step,
+        }),
+    }
 }
 
 fn add_tab_denial(code: ErrorCode) -> Decision {
@@ -226,6 +252,23 @@ mod tests {
             Some(&session_with(&["t1"])),
         ));
         assert_eq!(d.code, ErrorCode::UnknownOp);
+    }
+
+    #[test]
+    fn failures_teach_the_step_that_fits_the_code() {
+        let not_connected = failure(ErrorCode::BrowserNotConnected);
+        assert_eq!(not_connected.code, ErrorCode::BrowserNotConnected);
+        assert_eq!(not_connected.message, NOT_CONNECTED_HINT);
+        for code in [
+            ErrorCode::TabUnavailable,
+            ErrorCode::DebuggerDetached,
+            ErrorCode::TabNotInSession,
+        ] {
+            assert_eq!(failure(code).message, ADD_TAB_HINT, "{code:?}");
+        }
+        assert_eq!(failure(ErrorCode::Timeout).message, TIMEOUT_HINT);
+        assert_eq!(failure(ErrorCode::CaptureFailed).message, RETRY_HINT);
+        assert_eq!(failure(ErrorCode::Internal).code, ErrorCode::Internal);
     }
 
     #[test]
