@@ -340,6 +340,35 @@ test("a navigation to an origin longer than Desktop accepts sends no event and r
   assert.equal(session()?.tabs[0]?.origin, "https://example.com");
 });
 
+test("session.close for the old session followed by session.open replaces the session", async () => {
+  const desktop = await sessionWithTabs();
+  desktop.send("session.close", { reason: "closed" }, { session: "s1" });
+  desktop.openSession("s2", "speedwave");
+  await waitFor(() => session()?.id === "s2");
+  assert.deepEqual(session()?.tabs, []);
+  assert.equal(fake.attached.size, 0);
+  assert.equal(fake.tabs.get(7)?.groupId, -1);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 }), { ok: true, detail: "added" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example page" });
+  assert.equal(desktop.received.filter((f) => f.type === "event").at(-1)?.session, "s2");
+  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), { result: null, error: "NO_SESSION" });
+  assert.equal(status().state, "ready");
+});
+
+test("a pending tab is added when session.open follows session.close for a stale session", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.send("session.close", { reason: "closed" }, { session: "s0" });
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 1);
+  assert.equal(session()?.id, "s1");
+  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example page" });
+  assert.equal(status().state, "ready");
+});
+
 test("losing the connection ends the session and reports it in the next ext.hello", async () => {
   const desktop = await sessionWithTabs();
   desktop.port.disconnect();
