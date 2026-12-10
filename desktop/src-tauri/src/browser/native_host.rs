@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use speedwave_browser_protocol::{
     ALLOWED_EXTENSION_IDS, HOST_BINARY, HOST_SUBDIR, NATIVE_HOST_NAME,
 };
+
 const DESCRIPTION: &str = "Speedwave Desktop browser channel";
 #[cfg(target_os = "macos")]
 const MACOS_MANIFEST_DIR: &str = "Library/Application Support/Google/Chrome/NativeMessagingHosts";
