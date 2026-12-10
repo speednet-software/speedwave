@@ -528,6 +528,7 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], End> {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
+    use crate::browser::channel::tests::channel;
     use serde_json::json;
     use speedwave_browser_protocol::{
         commitment, BrowserBrand, BrowserInfo, Channel as ReleaseChannel, Digest, EcdhKeyPair,
@@ -540,20 +541,6 @@ mod tests {
     const ORIGIN: &str = "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/";
 
     type Client = WebSocketStream<tokio::io::DuplexStream>;
-
-    fn channel(tmp: &std::path::Path) -> Arc<Channel> {
-        let data_dir = tmp.to_path_buf();
-        let channel = Channel::new(
-            tmp.join("browser"),
-            Arc::new(move |purpose: &str, context: &[u8]| {
-                speedwave_secret_store::SecretStore::open(&data_dir)
-                    .and_then(|s| s.derive_install_secret(purpose, context))
-                    .map_err(|e| e.to_string())
-            }),
-        );
-        channel.set_project(Some("demo".into()), SessionCloseReason::ProjectChanged);
-        channel
-    }
 
     async fn connect(channel: &Arc<Channel>) -> Client {
         let (client_io, server_io) = tokio::io::duplex(1 << 20);

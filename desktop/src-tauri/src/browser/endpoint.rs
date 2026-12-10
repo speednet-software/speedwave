@@ -256,6 +256,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
+    use crate::browser::channel::tests::channel;
     use crate::browser::channel::LinkCommand;
     use axum::body::Body;
     use axum::http::Request;
@@ -266,23 +267,6 @@ mod tests {
     use tower::ServiceExt;
 
     const TOKEN: &str = "bearer-of-demo";
-
-    fn channel(tmp: &Path) -> Arc<Channel> {
-        let store_dir = tmp.to_path_buf();
-        let channel = Channel::new(
-            tmp.join("browser"),
-            Arc::new(move |purpose: &str, context: &[u8]| {
-                speedwave_secret_store::SecretStore::open(&store_dir)
-                    .and_then(|s| s.derive_install_secret(purpose, context))
-                    .map_err(|e| e.to_string())
-            }),
-        );
-        channel.set_project(
-            Some("demo".into()),
-            speedwave_browser_protocol::SessionCloseReason::ProjectChanged,
-        );
-        channel
-    }
 
     fn router(channel: Arc<Channel>) -> Router {
         build_router(Arc::new(EndpointState {

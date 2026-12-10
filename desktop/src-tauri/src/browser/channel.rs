@@ -177,7 +177,7 @@ impl Channel {
         let confirmed = self
             .lock()
             .pairing
-            .confirm(Instant::now(), code.trim())
+            .confirm(Instant::now(), code)
             .map_err(|e| match e {
                 ConfirmError::NoWindow => "No pairing is in progress. Start pairing again.",
                 ConfirmError::NotReady => {
@@ -548,21 +548,13 @@ pub(super) fn pairing_view(record: &PairingRecord) -> PairingView {
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::browser::pairing::tests::record;
     use serde_json::json;
 
-    fn channel(tmp: &std::path::Path) -> Arc<Channel> {
-        let data_dir = tmp.to_path_buf();
-        let channel = Channel::new(
-            tmp.join("browser"),
-            Arc::new(move |purpose: &str, context: &[u8]| {
-                speedwave_secret_store::SecretStore::open(&data_dir)
-                    .and_then(|s| s.derive_install_secret(purpose, context))
-                    .map_err(|e| e.to_string())
-            }),
-        );
+    pub(in crate::browser) fn channel(tmp: &std::path::Path) -> Arc<Channel> {
+        let channel = Channel::new(tmp.join("browser"), crate::browser::install_secret(tmp));
         channel.set_project(Some("demo".into()), SessionCloseReason::ProjectChanged);
         channel
     }
