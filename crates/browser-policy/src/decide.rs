@@ -37,8 +37,8 @@ pub struct Denial {
     pub message: String,
 }
 
-/// Decides one `tools/call` of `tool` with `args` against the session of the project.
-pub fn decide(tool: &str, args: &Value, session: Option<&Session>) -> Decision {
+/// Decides one `tools/call` of `tool` with `args` against the browser link and the session of the project.
+pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Session>) -> Decision {
     let Some(tool) = Tool::from_name(tool) else {
         return deny(
             ErrorCode::UnknownOp,
@@ -50,15 +50,8 @@ pub fn decide(tool: &str, args: &Value, session: Option<&Session>) -> Decision {
             },
         );
     };
-    match tool {
-        Tool::ListTabs => match session {
-            Some(_) => Decision::Allow {
-                tool,
-                op: tool.op(),
-                tab: None,
-            },
-            None => add_tab_denial(ErrorCode::NoSession),
-        },
+    let tab_text = match tool {
+        Tool::ListTabs => None,
         Tool::ReadPage => {
             let received = args.get("tabRef");
             let Some(text) = received.and_then(Value::as_str) else {
@@ -72,8 +65,24 @@ pub fn decide(tool: &str, args: &Value, session: Option<&Session>) -> Decision {
                     },
                 );
             };
-            let held = TabRef::new(text)
-                .ok()
+            Some(text)
+        }
+    };
+    if !connected {
+        return Decision::Deny(failure(ErrorCode::BrowserNotConnected));
+    }
+    match tool {
+        Tool::ListTabs => match session {
+            Some(_) => Decision::Allow {
+                tool,
+                op: tool.op(),
+                tab: None,
+            },
+            None => add_tab_denial(ErrorCode::NoSession),
+        },
+        Tool::ReadPage => {
+            let held = tab_text
+                .and_then(|text| TabRef::new(text).ok())
                 .filter(|tab| session.is_some_and(|s| s.tab(tab).is_some()));
             match held {
                 Some(tab) => Decision::Allow {
@@ -188,11 +197,11 @@ mod tests {
 
     #[test]
     fn list_tabs_needs_a_session() {
-        let d = denial(decide("listTabs", &json!({}), None));
+        let d = denial(decide("listTabs", &json!({}), true, None));
         assert_eq!(d.code, ErrorCode::NoSession);
         assert_eq!(d.message, ADD_TAB_HINT);
         assert_eq!(
-            decide("listTabs", &json!({}), Some(&session_with(&[]))),
+            decide("listTabs", &json!({}), true, Some(&session_with(&[]))),
             Decision::Allow {
                 tool: Tool::ListTabs,
                 op: Op::ListTabs,
@@ -205,7 +214,7 @@ mod tests {
     fn read_page_allows_only_a_tab_the_session_holds() {
         let session = session_with(&["t1"]);
         assert_eq!(
-            decide("readPage", &json!({"tabRef": "t1"}), Some(&session)),
+            decide("readPage", &json!({"tabRef": "t1"}), true, Some(&session)),
             Decision::Allow {
                 tool: Tool::ReadPage,
                 op: Op::ReadPage,
@@ -217,13 +226,19 @@ mod tests {
     #[test]
     fn an_unknown_tab_an_outside_tab_and_no_session_look_the_same() {
         let session = session_with(&["t1"]);
-        let outside = denial(decide("readPage", &json!({"tabRef": "t2"}), Some(&session)));
+        let outside = denial(decide(
+            "readPage",
+            &json!({"tabRef": "t2"}),
+            true,
+            Some(&session),
+        ));
         let malformed = denial(decide(
             "readPage",
             &json!({"tabRef": "t.2"}),
+            true,
             Some(&session),
         ));
-        let no_session = denial(decide("readPage", &json!({"tabRef": "t1"}), None));
+        let no_session = denial(decide("readPage", &json!({"tabRef": "t1"}), true, None));
         for d in [&outside, &malformed, &no_session] {
             assert_eq!(d.code, ErrorCode::TabNotInSession);
             assert_eq!(d.message, ADD_TAB_HINT);
@@ -232,15 +247,20 @@ mod tests {
 
     #[test]
     fn a_missing_tab_ref_teaches_where_one_comes_from() {
-        let d = denial(decide("readPage", &json!({}), Some(&session_with(&["t1"]))));
+        let d = denial(decide(
+            "readPage",
+            &json!({}),
+            true,
+            Some(&session_with(&["t1"])),
+        ));
         assert_eq!(d.code, ErrorCode::TabNotInSession);
         assert_eq!(
             d.message,
             "Invalid tabRef. Get a valid value from listTabs. Call readPage with the tabRef of a tab listTabs returns."
         );
-        let d = denial(decide("readPage", &json!({"tabRef": 7}), None));
+        let d = denial(decide("readPage", &json!({"tabRef": 7}), false, None));
         assert!(d.message.starts_with("Invalid tabRef (received: 7)."));
-        let d = denial(decide("readPage", &Value::Null, None));
+        let d = denial(decide("readPage", &Value::Null, false, None));
         assert!(d.message.starts_with("Invalid tabRef."));
     }
 
@@ -249,9 +269,23 @@ mod tests {
         let d = denial(decide(
             "clickElement",
             &json!({}),
+            false,
             Some(&session_with(&["t1"])),
         ));
         assert_eq!(d.code, ErrorCode::UnknownOp);
+    }
+
+    #[test]
+    fn a_valid_call_without_a_browser_is_not_connected() {
+        let session = session_with(&["t1"]);
+        for (tool, args) in [
+            ("listTabs", json!({})),
+            ("readPage", json!({"tabRef": "t1"})),
+            ("readPage", json!({"tabRef": "t9"})),
+        ] {
+            let d = denial(decide(tool, &args, false, Some(&session)));
+            assert_eq!(d, failure(ErrorCode::BrowserNotConnected), "{tool} {args}");
+        }
     }
 
     #[test]

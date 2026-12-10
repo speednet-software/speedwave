@@ -418,13 +418,10 @@ impl Channel {
                 Some(o) => state.links.get(&o.pairing),
                 None => state.links.values().next(),
             };
-            let Some(link) = link else {
-                return Err((failure(ErrorCode::BrowserNotConnected), None, None));
-            };
-            match decide(tool, args, open.map(|o| &o.session)) {
+            match decide(tool, args, link.is_some(), open.map(|o| &o.session)) {
                 Decision::Deny(denial) => return Err((denial, None, None)),
                 Decision::Allow { op, tab, .. } => {
-                    let Some(open) = open else {
+                    let (Some(link), Some(open)) = (link, open) else {
                         return Err((failure(ErrorCode::NoSession), None, None));
                     };
                     let origin = tab
@@ -554,6 +551,7 @@ pub(super) fn pairing_view(record: &PairingRecord) -> PairingView {
 mod tests {
     use super::*;
     use crate::browser::pairing::tests::record;
+    use serde_json::json;
 
     fn channel(tmp: &std::path::Path) -> Arc<Channel> {
         let data_dir = tmp.to_path_buf();
@@ -742,6 +740,19 @@ mod tests {
             .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
             .collect::<String>();
         assert_eq!(journal.matches("\"by\":\"desktop\"").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_argument_error_is_reported_before_a_missing_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let text = |result: Value| result["content"][0]["text"].as_str().unwrap().to_string();
+        let unknown = text(channel.call("demo", "clickElement", &json!({})).await);
+        assert!(unknown.contains("listTabs and readPage"), "{unknown}");
+        let missing = text(channel.call("demo", "readPage", &json!({})).await);
+        assert!(missing.starts_with("Error: Invalid tabRef."), "{missing}");
+        let valid = text(channel.call("demo", "listTabs", &json!({})).await);
+        assert!(valid.contains("Chrome is not connected"), "{valid}");
     }
 
     #[test]

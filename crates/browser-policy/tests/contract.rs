@@ -17,7 +17,7 @@ fn the_hub_contract_file_is_current() {
 
 #[test]
 fn the_hub_error_samples_are_current() {
-    let denied = |tool: &str, args: Value| match decide(tool, &args, None) {
+    let denied = |tool: &str, args: Value| match decide(tool, &args, true, None) {
         Decision::Deny(denial) => error_result(&denial),
         Decision::Allow { .. } => panic!("{tool} without a session is denied"),
     };
