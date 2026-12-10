@@ -16,7 +16,7 @@ use speedwave_browser_protocol::{
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use super::channel::{Channel, LinkCommand};
+use super::channel::{Channel, LinkCommand, OP_TIMEOUT};
 use super::pairing::{PairingRecord, WINDOW};
 
 const HOST_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -303,20 +303,29 @@ where
         let (commands_tx, mut commands) = mpsc::unbounded_channel();
         self.channel
             .attach_link(pairing, self.id, commands_tx, lost_sessions);
-        let mut pending: HashMap<FrameId, oneshot::Sender<OpResultBody>> = HashMap::new();
+        let mut pending = PendingOps::default();
+        let mut sweep = tokio::time::interval(OP_TIMEOUT);
         let result = loop {
             let step = tokio::select! {
                 command = commands.recv() => match command {
-                    None | Some(LinkCommand::Close) => break Ok(()),
+                    None => break Ok(()),
+                    Some(LinkCommand::Close) => {
+                        let bye = Body::Bye(ByeBody { reason: ByeReason::Shutdown });
+                        break self.send(bye, None, None).await.map(|_| ());
+                    }
                     Some(LinkCommand::Send { body, session }) => {
                         self.send(body, None, session).await.map(|_| ())
                     }
                     Some(LinkCommand::OpCall { body, session, reply }) => {
                         self.send(Body::OpCall(body), None, Some(session))
                             .await
-                            .map(|(id, _)| { pending.insert(id, reply); })
+                            .map(|(id, _)| pending.insert(id, reply))
                     }
                 },
+                _ = sweep.tick() => {
+                    pending.sweep();
+                    Ok(())
+                }
                 frame = self.next_frame() => match frame {
                     Ok(frame) => self.on_frame(&pairing, frame, &mut pending).await,
                     Err(end) => Err(end),
@@ -334,7 +343,7 @@ where
         &mut self,
         pairing: &PairingId,
         frame: Frame,
-        pending: &mut HashMap<FrameId, oneshot::Sender<OpResultBody>>,
+        pending: &mut PendingOps,
     ) -> Result<(), End> {
         match frame.body {
             Body::SessionRequest(_) => match self.channel.request_session(pairing) {
@@ -365,7 +374,7 @@ where
                 }
             },
             Body::OpResult(result) => {
-                if let Some(reply) = frame.re.and_then(|re| pending.remove(&re)) {
+                if let Some(reply) = frame.re.and_then(|re| pending.take(&re)) {
                     let _ = reply.send(result);
                 }
             }
@@ -461,6 +470,24 @@ where
             }
         }
         let _ = self.ws.close().await;
+    }
+}
+
+#[derive(Default)]
+struct PendingOps(HashMap<FrameId, oneshot::Sender<OpResultBody>>);
+
+impl PendingOps {
+    fn insert(&mut self, id: FrameId, reply: oneshot::Sender<OpResultBody>) {
+        self.sweep();
+        self.0.insert(id, reply);
+    }
+
+    fn take(&mut self, id: &FrameId) -> Option<oneshot::Sender<OpResultBody>> {
+        self.0.remove(id)
+    }
+
+    fn sweep(&mut self) {
+        self.0.retain(|_, reply| !reply.is_closed());
     }
 }
 
@@ -980,6 +1007,39 @@ mod tests {
             .collect::<String>();
         assert_eq!(journal.matches("\"kind\":\"session.closed\"").count(), 1);
         assert_eq!(journal.matches("\"kind\":\"session.opened\"").count(), 2);
+    }
+
+    #[test]
+    fn a_pending_op_whose_caller_gave_up_is_dropped() {
+        let mut pending = PendingOps::default();
+        let (waited, gave_up) = (oneshot::channel(), oneshot::channel());
+        pending.insert(FrameId::new("d1").unwrap(), gave_up.0);
+        pending.insert(FrameId::new("d2").unwrap(), waited.0);
+        drop(gave_up.1);
+        pending.sweep();
+        assert!(pending.take(&FrameId::new("d1").unwrap()).is_none());
+        assert!(pending.take(&FrameId::new("d2").unwrap()).is_some());
+        drop(waited.1);
+    }
+
+    #[tokio::test]
+    async fn a_desktop_shutdown_says_bye_before_it_closes_the_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        channel.start_pairing().unwrap();
+        let mut ext = Ext::hello(&channel, None, 1).await;
+        let (pairing_id, key, _) = ext.pair(&channel, 0).await;
+        ext.recv().await;
+        ext.authenticate(pairing_id, &key).await;
+        channel.shutdown();
+        let bye = ext.recv().await;
+        assert!(matches!(
+            bye.body,
+            Body::Bye(ByeBody {
+                reason: ByeReason::Shutdown
+            })
+        ));
+        assert!(closed(&mut ext).await);
     }
 
     #[tokio::test]

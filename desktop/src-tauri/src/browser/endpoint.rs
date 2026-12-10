@@ -20,7 +20,8 @@ use crate::mirror_relay::RelayedPort;
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
-const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-11-25"];
+const LATEST_PROTOCOL_VERSION: &str = SUPPORTED_PROTOCOL_VERSIONS[2];
 const SERVER_NAME: &str = "speedwave-browser";
 
 pub(super) type Authorize = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -238,7 +239,7 @@ fn initialize_result(params: &Value) -> Value {
     let version = params
         .get("protocolVersion")
         .and_then(Value::as_str)
-        .filter(|v| v.len() <= 32)
+        .and_then(|v| SUPPORTED_PROTOCOL_VERSIONS.into_iter().find(|s| *s == v))
         .unwrap_or(LATEST_PROTOCOL_VERSION);
     json!({
         "protocolVersion": version,
@@ -354,20 +355,41 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
-    #[tokio::test]
-    async fn initialize_answers_with_the_requested_version_and_tools_capability() {
+    async fn initialize(version: Value) -> Value {
         let tmp = tempfile::tempdir().unwrap();
         let (status, body) = post(
             router(channel(tmp.path())),
             Some(TOKEN),
-            json!({"jsonrpc": "2.0", "id": "a", "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}}}),
+            json!({"jsonrpc": "2.0", "id": "a", "method": "initialize", "params": {"protocolVersion": version, "capabilities": {}}}),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["id"], "a");
-        assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(body["result"]["capabilities"], json!({"tools": {}}));
         assert_eq!(body["result"]["serverInfo"]["name"], SERVER_NAME);
+        body["result"]["protocolVersion"].clone()
+    }
+
+    #[tokio::test]
+    async fn initialize_echoes_a_supported_version_and_answers_the_latest_otherwise() {
+        assert_eq!(initialize(json!("2025-03-26")).await, "2025-03-26");
+        for unsupported in [
+            json!("2025-06-18"),
+            json!("1999-01-01"),
+            json!(7),
+            Value::Null,
+        ] {
+            assert_eq!(initialize(unsupported).await, "2025-11-25");
+        }
+    }
+
+    #[test]
+    fn protocol_versions_match_mcp_shared_ts() {
+        let ts = include_str!("../../../../mcp-servers/shared/src/types.ts");
+        let start = ts.find("SUPPORTED_PROTOCOL_VERSIONS").unwrap();
+        let list = &ts[start..start + ts[start..].find("]);").unwrap()];
+        let versions: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+        assert_eq!(versions, SUPPORTED_PROTOCOL_VERSIONS);
     }
 
     #[tokio::test]
