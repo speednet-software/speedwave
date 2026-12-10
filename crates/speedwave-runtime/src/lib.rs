@@ -133,7 +133,7 @@ pub mod api {
             validate_base_url, worker_os_url_state, write_llm_provider_key_in, HostAddressing,
             HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
             SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation,
-            DEFAULT_NER_LABELS, PROXY_BASE_URL,
+            DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::compose::{

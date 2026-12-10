@@ -28,7 +28,7 @@ pub(crate) use addressing::host_gateway_ip;
 pub use addressing::{
     container_facing_port, container_facing_port_for, host_addressing, host_bind_address,
     host_bind_port_for_container_facing, invalidate_host_addressing_cache, mirror_relay_port,
-    HostAddressing, HostAddressingComputer,
+    HostAddressing, HostAddressingComputer, HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use addressing::{pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing};
