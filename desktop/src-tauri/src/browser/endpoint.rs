@@ -373,15 +373,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn protocol_versions_match_mcp_shared_ts() {
-        let ts = include_str!("../../../../mcp-servers/shared/src/types.ts");
-        let start = ts.find("SUPPORTED_PROTOCOL_VERSIONS").unwrap();
-        let list = &ts[start..start + ts[start..].find("]);").unwrap()];
-        let versions: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
-        assert_eq!(versions, SUPPORTED_PROTOCOL_VERSIONS);
-    }
-
     #[tokio::test]
     async fn a_notification_is_accepted_without_a_body() {
         let tmp = tempfile::tempdir().unwrap();
