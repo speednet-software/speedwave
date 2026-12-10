@@ -7,5 +7,8 @@ export function webOrigin(url: string): string | null {
   } catch {
     return null;
   }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
   return isOrigin(parsed.origin) ? parsed.origin : null;
 }
