@@ -166,10 +166,12 @@ async function reader(direction: Direction, key: string | null): Promise<FrameRe
   return r;
 }
 
-test("every valid fixture frame is accepted and rebuilt byte for byte", async () => {
+const TEXT_ONLY_CASES = ["duplicate envelope key", "frame over the limit"];
+
+test("every valid fixture frame is accepted as the parsed message Chrome delivers and rebuilt byte for byte", async () => {
   const types = new Set<string>();
   for (const c of validCases) {
-    const frame: AnyFrame = await (await reader(c.direction, c.key)).readText(c.frame);
+    const frame: AnyFrame = await (await reader(c.direction, c.key)).readMessage(JSON.parse(c.frame));
     types.add(frame.type);
     const writer = new FrameWriter(c.direction);
     if (c.key !== null) {
@@ -186,21 +188,22 @@ test("every valid fixture frame is accepted and rebuilt byte for byte", async ()
   assert.deepEqual([...types].sort(), [...FRAME_TYPES].sort());
 });
 
-test("every invalid fixture frame fails with its code", async () => {
-  for (const c of invalidCases) {
+test("only the fixture cases about the frame text cannot reach the extension as a parsed message", () => {
+  const textOnly = invalidCases.filter((c) => c.pad_to_bytes !== null || c.name === "duplicate envelope key");
+  assert.deepEqual([...new Set(textOnly.map((c) => c.name))].sort(), TEXT_ONLY_CASES);
+});
+
+test("every invalid fixture frame fails with its code as the parsed message Chrome delivers", async () => {
+  for (const c of invalidCases.filter((c) => !TEXT_ONLY_CASES.includes(c.name))) {
     const frames = [...c.frames];
-    if (c.pad_to_bytes !== null) {
-      const last = frames.pop() ?? "";
-      frames.push(last + " ".repeat(c.pad_to_bytes - Buffer.byteLength(last)));
-    }
     const r = await reader(c.direction, c.key);
     const last = frames.pop() ?? "";
     for (const setup of frames) {
-      await r.readText(setup);
+      await r.readMessage(JSON.parse(setup));
     }
     let code: string | null = null;
     try {
-      await r.readText(last);
+      await r.readMessage(JSON.parse(last));
     } catch (error) {
       assert.ok(error instanceof ProtocolError, `${c.name}: ${String(error)}`);
       code = error.code;

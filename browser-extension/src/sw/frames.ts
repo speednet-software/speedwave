@@ -1,6 +1,5 @@
 import { frameMac, verifyFrameMac } from "./crypto.ts";
 import { utf8Length } from "./bytes.ts";
-import { JsonError, parseStrictJson } from "./json.ts";
 import {
   encodeFrame,
   MAX_FRAME_TO_DESKTOP,
@@ -69,22 +68,6 @@ export class FrameReader {
 
   setVersion(version: number): void {
     this.version = version;
-  }
-
-  async readText(text: string): Promise<AnyFrame> {
-    if (utf8Length(text) > maxFrameBytes(this.direction)) {
-      throw new ProtocolError("FRAME_TOO_LARGE", "frame over the limit");
-    }
-    let value: unknown;
-    try {
-      value = parseStrictJson(text);
-    } catch (error) {
-      if (error instanceof JsonError) {
-        throw new ProtocolError("BAD_FRAME", `frame: ${error.message}`);
-      }
-      throw error;
-    }
-    return this.check(value);
   }
 
   async readMessage(message: unknown): Promise<AnyFrame> {

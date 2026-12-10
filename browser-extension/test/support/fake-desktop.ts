@@ -170,6 +170,15 @@ export class FakeDesktop {
   }
 
   send(type: string, body: unknown, extra: { session?: string | null; re?: string | null; v?: number } = {}): WireEnvelope {
+    const env = this.build(type, body, extra);
+    this.sent.push(env);
+    if (this.port.connected) {
+      this.port.postMessage(env);
+    }
+    return env;
+  }
+
+  build(type: string, body: unknown, extra: { session?: string | null; re?: string | null; v?: number } = {}): WireEnvelope {
     const authed = this.keyD2E !== null;
     const env: WireEnvelope = {
       v: extra.v ?? 1,
@@ -183,10 +192,6 @@ export class FakeDesktop {
     };
     if (authed && this.keyD2E !== null) {
       env.mac = createHmac("sha256", this.keyD2E).update(wireMacInput(env)).digest("base64url");
-    }
-    this.sent.push(env);
-    if (this.port.connected) {
-      this.port.postMessage(env);
     }
     return env;
   }

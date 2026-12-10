@@ -1,4 +1,4 @@
-import { createController, isPanelRequest } from "./controller.ts";
+import { createController, isFromPanel, isPanelRequest } from "./controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "./crypto.ts";
 import { onTabDetached } from "./debugger.ts";
 import { indexedDbKeyStore } from "./keystore.ts";
@@ -8,15 +8,6 @@ import type { PanelResponse } from "../shared/types.ts";
 declare const __SPEEDWAVE_CHANNEL__: Channel;
 
 const RECONNECT_ALARM = "speedwave-reconnect";
-const PANEL_URL = chrome.runtime.getURL("panel.html");
-
-function fromPanel(sender: chrome.runtime.MessageSender): boolean {
-  if (sender.id !== chrome.runtime.id || sender.url === undefined) {
-    return false;
-  }
-  const url = new URL(sender.url);
-  return `${url.origin}${url.pathname}` === PANEL_URL;
-}
 
 interface UserAgentBrand {
   brand: string;
@@ -55,7 +46,7 @@ async function startWorker(): Promise<void> {
 const started = startWorker();
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse: (response: PanelResponse) => void) => {
-  if (!fromPanel(sender) || !isPanelRequest(message)) {
+  if (!isFromPanel(sender) || !isPanelRequest(message)) {
     return false;
   }
   started

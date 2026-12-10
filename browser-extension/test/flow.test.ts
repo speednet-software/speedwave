@@ -266,10 +266,20 @@ test("only pair.revoke is refused before authentication: it closes the connectio
   assert.equal(fake.local.data.get("pairing_id"), pairingId);
 });
 
-test("a frame with a bad MAC or a wrong seq closes the connection with BAD_MAC", async () => {
+test("a frame with the expected seq and a bad MAC closes the connection with BAD_MAC", async () => {
   const desktop = await pairedAndReady();
-  const valid = desktop.send("session.close", { reason: "closed" });
-  desktop.sendRaw({ ...valid, id: "d999", seq: valid.seq === null ? 0 : valid.seq + 1, mac: "A".repeat(43) });
+  const next = desktop.build("session.close", { reason: "closed" });
+  assert.notEqual(next.mac, "A".repeat(43));
+  desktop.sendRaw({ ...next, mac: "A".repeat(43) });
+  await waitFor(() => status().state === "failed" && desktop.errors.includes("BAD_MAC"));
+  assert.equal(status().error, "BAD_MAC");
+});
+
+test("a frame with a valid MAC and a skipped seq closes the connection with BAD_MAC", async () => {
+  const desktop = await pairedAndReady();
+  desktop.build("session.close", { reason: "closed" });
+  const skipped = desktop.build("session.close", { reason: "closed" });
+  desktop.sendRaw(skipped);
   await waitFor(() => status().state === "failed" && desktop.errors.includes("BAD_MAC"));
   assert.equal(status().error, "BAD_MAC");
 });

@@ -74,10 +74,6 @@ function decodeValue(frame: Record<string, unknown>) {
   return new FrameReader(directionOf(frame["type"])).readMessage(frame);
 }
 
-function decodeText(text: string, direction: Direction = "desktop_to_extension") {
-  return new FrameReader(direction).readText(text);
-}
-
 async function code(run: () => Promise<unknown>): Promise<string> {
   try {
     await run();
@@ -88,11 +84,10 @@ async function code(run: () => Promise<unknown>): Promise<string> {
   assert.fail("expected a ProtocolError");
 }
 
-test("every frame type has a valid sample that decodes from text and from a parsed object", async () => {
+test("every frame type has a valid sample that decodes from a parsed object", async () => {
   assert.deepEqual(Object.keys(BODIES).sort(), [...FRAME_TYPES].sort());
   for (const [type, body] of Object.entries(BODIES)) {
     const frame = envelope(type, body);
-    assert.equal((await decodeText(JSON.stringify(frame), directionOf(type))).type, type);
     assert.equal((await decodeValue(frame)).type, type);
   }
 });
@@ -104,9 +99,7 @@ test("the envelope needs exactly the eight keys", async () => {
   assert.equal(await code(() => decodeValue(missing)), "BAD_FRAME");
 });
 
-test("duplicate keys in the envelope text or the body are BAD_FRAME", async () => {
-  const text = JSON.stringify(envelope("auth.ok", {})).replace('"id":"a1"', '"id":"a1","id":"a2"');
-  assert.equal(await code(() => decodeText(text)), "BAD_FRAME");
+test("duplicate keys in the body are BAD_FRAME", async () => {
   const body = '{"code":"BAD_FRAME","code":"BAD_MAC"}';
   assert.equal(await code(() => decodeValue(envelope("error", body))), "BAD_FRAME");
 });
@@ -195,7 +188,23 @@ test("frames over the limit are FRAME_TOO_LARGE", async () => {
   const big = envelope("error", { code: "INTERNAL" });
   big["body"] = JSON.stringify({ code: "INTERNAL" }) + " ".repeat(512 * 1024);
   assert.equal(await code(() => decodeValue(big)), "FRAME_TOO_LARGE");
-  assert.equal(await code(() => decodeText(JSON.stringify(big))), "FRAME_TOO_LARGE");
+});
+
+test("an authenticated reader rejects a bad MAC at the expected seq and a skipped seq with a valid MAC, each for its own reason", async () => {
+  const key = await crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  const writer = new FrameWriter("desktop_to_extension");
+  writer.authenticate(key);
+  const first = await writer.write("session.close", { reason: "closed" }, { id: "d1", v: 1 });
+  const second = await writer.write("session.close", { reason: "closed" }, { id: "d2", v: 1 });
+  const reader = (): FrameReader => {
+    const r = new FrameReader("desktop_to_extension");
+    r.authenticate(key);
+    return r;
+  };
+  assert.notEqual(first.mac, "A".repeat(43));
+  await assert.rejects(reader().readMessage({ ...first, mac: "A".repeat(43) }), /BAD_MAC: MAC mismatch/);
+  await assert.rejects(reader().readMessage(second), /BAD_MAC: unexpected seq/);
+  assert.equal((await reader().readMessage(first)).envelope.id, "d1");
 });
 
 test("mac_input is the label followed by length-prefixed fields", () => {

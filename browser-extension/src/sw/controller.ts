@@ -46,6 +46,21 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   return cmd === "connect" || cmd === "pair";
 }
 
+export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
+  if (sender.id !== chrome.runtime.id || sender.url === undefined) {
+    return false;
+  }
+  let url: URL;
+  try {
+    url = new URL(sender.url);
+  } catch {
+    return false;
+  }
+  url.search = "";
+  url.hash = "";
+  return url.href === chrome.runtime.getURL("panel.html");
+}
+
 export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
 
