@@ -38,6 +38,11 @@ pub const MCP_OS_LOG_FILE: &str = "mcp-os.log";
 /// Single-file lock of the host-side PII NER detector (Desktop in-process HTTP service);
 /// the proxy renderer reads `{pid, port, authToken}` from it (ADR-096).
 pub const PII_NER_LOCK_FILE: &str = "pii-ner.lock.json";
+/// Data-dir subdirectory of the browser integration.
+pub const BROWSER_SUBDIR: &str = "browser";
+pub(crate) const BROWSER_BRIDGE_SUBDIR: &str = "browser-bridge";
+/// Lock of the Desktop browser MCP endpoint inside `BROWSER_SUBDIR`, in the host worker lock schema.
+pub const BROWSER_MCP_LOCK_FILE: &str = "mcp.lock.json";
 /// Persistent bearer secret of the PII NER detector (0600); stable across restarts so a
 /// rendered `proxy.json` only changes when the port does.
 pub const PII_NER_AUTH_TOKEN_FILE: &str = "pii-ner-auth-token";
@@ -976,6 +981,7 @@ pub(crate) const BUILT_IN_SERVICE_IDS: &[&str] = &[
     "pii",
     "anthropic",
     "local-llm",
+    "browser",
 ];
 
 pub(crate) const RESERVED_ENV_KEYS: &[&str] = &[

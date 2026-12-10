@@ -476,6 +476,14 @@ pub enum SecurityRule {
     #[strum(props(description = "claude has no PII policy or audit directory mount"))]
     NoPolicyOrAuditMountClaude,
 
+    /// No service mounts the browser bridge lock directory or the browser data
+    /// directory, a path below them, or the data directory that holds them.
+    #[strum(to_string = "NO_BROWSER_BRIDGE_MOUNT")]
+    #[strum(props(
+        description = "no service mounts the browser bridge locks or the browser data directory"
+    ))]
+    NoBrowserBridgeMount,
+
     /// Every claude volume is an allowlisted renderer target with the expected
     /// source and mode (/workspace = exactly the project dir; plugin claude-resources :ro).
     #[strum(to_string = "CLAUDE_WORKSPACE_MOUNT")]
@@ -676,6 +684,7 @@ impl SecurityCheck {
             Self::check_audit_mount(&doc, data_dir, project, "proxy"),
             Self::check_audit_mount(&doc, data_dir, project, "mcp-hub"),
             Self::check_no_policy_or_audit_mount_on_claude(&doc, data_dir, project),
+            Self::check_no_browser_bridge_mount(&doc, data_dir),
             Self::check_claude_workspace_mount(&doc, expected_paths, data_dir, project),
             Self::check_egress_less_networks(&doc, project),
             Self::check_file_security(data_dir),
@@ -1835,6 +1844,51 @@ impl SecurityCheck {
                         remediation:
                             "Claude must never receive the PII policy or audit directories.",
                     });
+                }
+            }
+        }
+        violations
+    }
+
+    fn check_no_browser_bridge_mount(
+        doc: &serde_yaml_ng::Value,
+        data_dir: &std::path::Path,
+    ) -> Vec<SecurityViolation> {
+        let mut violations = Vec::new();
+        let Some(services) = get_services(doc) else {
+            return violations;
+        };
+        let areas: Vec<String> = [
+            data_dir.join(consts::BROWSER_BRIDGE_SUBDIR),
+            data_dir.join(consts::BROWSER_SUBDIR),
+        ]
+        .iter()
+        .filter_map(|p| to_engine_path(p).ok())
+        .map(|p| normalize_mount_target(&p))
+        .collect();
+        let data_root = to_engine_path(data_dir)
+            .ok()
+            .map(|p| normalize_mount_target(&p));
+        for (name, service) in services {
+            let Some(vols) = service.get("volumes").and_then(|v| v.as_sequence()) else {
+                continue;
+            };
+            for vol in vols {
+                let Some(host) = mount_source(vol) else {
+                    continue;
+                };
+                let normalized = normalize_mount_target(&host);
+                let exposes = data_root.as_deref() == Some(normalized.as_str())
+                    || areas
+                        .iter()
+                        .any(|area| is_mount_area_target(&normalized, area));
+                if exposes {
+                    violations.push(SecurityViolation::new(
+                        name.clone(),
+                        SecurityRule::NoBrowserBridgeMount,
+                        format!("{name} mounts the browser bridge or browser data: {host}"),
+                        "No container may receive the browser bridge token locks or the browser data directory.",
+                    ));
                 }
             }
         }
@@ -4110,6 +4164,94 @@ mod tests {
                         && x.message.contains("own secrets slot")),
                 "'{mount}' must be rejected, got: {v:?}"
             );
+        }
+    }
+
+    fn browser_bridge_source(data_dir: &std::path::Path) -> String {
+        to_engine_path(&data_dir.join("browser-bridge")).unwrap()
+    }
+
+    fn browser_bridge_violations(doc: &serde_yaml_ng::Value) -> Vec<SecurityViolation> {
+        SecurityCheck::check_no_browser_bridge_mount(doc, std::path::Path::new("/data"))
+            .into_iter()
+            .filter(|x| x.rule == SecurityRule::NoBrowserBridgeMount)
+            .collect()
+    }
+
+    #[test]
+    fn no_browser_bridge_mount_variant_renders_expected_code() {
+        assert_eq!(
+            SecurityRule::NoBrowserBridgeMount.to_string(),
+            "NO_BROWSER_BRIDGE_MOUNT",
+        );
+    }
+
+    #[test]
+    fn claude_rejects_browser_bridge_mount_under_any_target() {
+        let source = browser_bridge_source(std::path::Path::new("/data"));
+        for target in ["/home/speedwave/.claude/ide", "/workspace", "/x"] {
+            let mount = format!("{source}:{target}:ro");
+            let doc = service_doc("claude", &[&mount], &[]);
+            assert_eq!(browser_bridge_violations(&doc).len(), 1, "{mount}");
+        }
+    }
+
+    #[test]
+    fn worker_rejects_browser_data_mount() {
+        let source = to_engine_path(&std::path::Path::new("/data").join("browser")).unwrap();
+        let mount = format!("{source}:/tokens:ro");
+        let doc = service_doc("mcp-slack", &[&mount], &[]);
+        let v = browser_bridge_violations(&doc);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].container, "mcp-slack");
+    }
+
+    #[test]
+    fn long_form_browser_bridge_mount_is_rejected() {
+        let yaml = format!(
+            "services:\n  mcp-hub:\n    volumes:\n      - type: bind\n        source: {}\n        \
+             target: /secrets\n",
+            browser_bridge_source(std::path::Path::new("/data"))
+        );
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(browser_bridge_violations(&doc).len(), 1);
+    }
+
+    #[test]
+    fn browser_bridge_mount_with_dot_segment_is_rejected() {
+        let data = to_engine_path(std::path::Path::new("/data")).unwrap();
+        for source in [
+            format!("{data}/./browser-bridge"),
+            format!("{data}/x/../browser"),
+            format!("{data}/browser-bridge/"),
+            format!("{data}/browser-bridge/1234.lock"),
+        ] {
+            let mount = format!("{source}:/x:ro");
+            let doc = service_doc("claude", &[&mount], &[]);
+            assert_eq!(browser_bridge_violations(&doc).len(), 1, "{mount}");
+        }
+    }
+
+    #[test]
+    fn data_dir_mount_is_rejected_as_an_ancestor_of_the_browser_locks() {
+        let data = to_engine_path(std::path::Path::new("/data")).unwrap();
+        let mount = format!("{data}:/x:ro");
+        let doc = service_doc("proxy", &[&mount], &[]);
+        assert_eq!(browser_bridge_violations(&doc).len(), 1);
+    }
+
+    #[test]
+    fn sibling_and_lookalike_mounts_pass_the_browser_rule() {
+        let data = to_engine_path(std::path::Path::new("/data")).unwrap();
+        for source in [
+            format!("{data}/ide-bridge"),
+            format!("{data}/browser-bridge-old"),
+            format!("{data}/browsers"),
+            "/home/user/project".to_string(),
+        ] {
+            let mount = format!("{source}:/x:ro");
+            let doc = service_doc("claude", &[&mount], &[]);
+            assert!(browser_bridge_violations(&doc).is_empty(), "{mount}");
         }
     }
 }

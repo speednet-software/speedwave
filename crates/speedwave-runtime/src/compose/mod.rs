@@ -1050,7 +1050,7 @@ mod tests {
     use crate::config::LlmConfig;
     use strum::IntoEnumIterator;
 
-    const SECURITY_RULE_COUNT: usize = 63;
+    const SECURITY_RULE_COUNT: usize = 64;
 
     fn test_bundle_manifest() -> bundle::BundleManifest {
         bundle::BundleManifest {

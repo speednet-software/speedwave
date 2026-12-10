@@ -2992,6 +2992,24 @@ mod tests {
     }
 
     #[test]
+    fn validate_manifest_rejects_browser_as_slug_and_service_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut manifest = manifest_with_validation(None);
+        manifest.slug = "browser".to_string();
+        manifest.service_id = Some("browser".to_string());
+        let err = validate_manifest(&manifest, tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("built-in service ID"), "{err}");
+
+        manifest.service_id = None;
+        let err = validate_manifest(&manifest, tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("built-in service ID"), "{err}");
+    }
+
+    #[test]
     fn test_slug_must_equal_service_id() {
         let manifest = PluginManifest {
             name: "test".to_string(),

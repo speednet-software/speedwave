@@ -57,6 +57,10 @@ pub(crate) fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::Path
         data_dir.join("tokens"),
         data_dir.join(consts::OAUTH_SUBDIR),
         data_dir.join("ide-bridge"),
+        data_dir.join(consts::BROWSER_BRIDGE_SUBDIR),
+        data_dir
+            .join(consts::BROWSER_SUBDIR)
+            .join(consts::BROWSER_MCP_LOCK_FILE),
         data_dir.join(consts::CLAUDE_MANAGED_SUBDIR),
         data_dir.join(crate::bundle::BUNDLE_STATE_FILE),
         data_dir.join(consts::MCP_OS_LOCK_FILE),
@@ -130,6 +134,7 @@ mod tests {
             "oauth/proj",
             "claude-managed/proj",
             "ide-bridge",
+            "browser-bridge",
         ] {
             assert_eq!(get_mode(&data_dir.join(dir)), 0o700, "{dir}");
         }
@@ -140,6 +145,8 @@ mod tests {
             "mcp-os.lock.json",
             "secret-store.key",
             "ide-bridge/1234.lock",
+            "browser-bridge/1234.lock",
+            "browser/mcp.lock.json",
             "claude-managed/proj/managed-settings.json",
         ] {
             assert_eq!(get_mode(&data_dir.join(file)), 0o600, "{file}");
@@ -309,6 +316,8 @@ mod tests {
             "tokens/proj/slack",
             "tokens/proj/empty-service",
             "ide-bridge",
+            "browser-bridge",
+            "browser",
             "oauth",
             "oauth/proj",
             "claude-managed",
@@ -325,6 +334,8 @@ mod tests {
             "tokens/proj/slack/token.txt",
             "snapshots/proj/snapshot.json",
             "ide-bridge/1234.lock",
+            "browser-bridge/1234.lock",
+            "browser/mcp.lock.json",
             "bundle-state.json",
             "secret-store.key",
             "mcp-os.lock.json",
