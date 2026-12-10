@@ -478,6 +478,9 @@ pub(crate) fn is_service_configured_in(
     project: &str,
     service: &str,
 ) -> bool {
+    if service == "browser" {
+        return true;
+    }
     let svc_desc = match speedwave_runtime::api::consts::find_mcp_service(service) {
         Some(d) => d,
         None => return false,
@@ -2925,6 +2928,21 @@ mod tests {
             is_service_configured_with_home(tmp.path(), "proj", "playwright"),
             "credential-less service (playwright) should be always-configured"
         );
+    }
+
+    #[test]
+    fn is_service_configured_returns_true_for_the_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(is_service_configured_with_home(
+            tmp.path(),
+            "proj",
+            "browser"
+        ));
+        assert!(!is_service_configured_with_home(
+            tmp.path(),
+            "proj",
+            "browserx"
+        ));
     }
 
     #[test]
