@@ -71,13 +71,7 @@ export function createController(deps: ControllerDeps): Controller {
         onSessionClose: (id) => closeSession(id),
         onOpCall: runOp,
         onDesktopError: () => clearPendingTabs(),
-        onClosed: async () => {
-          await abandonSession();
-          const status = await getLinkStatus();
-          if (status.state === "unpaired" && link === current) {
-            connect();
-          }
-        },
+        onClosed: () => abandonSession(),
       },
     });
     link = current;
@@ -101,7 +95,7 @@ export function createController(deps: ControllerDeps): Controller {
           connect();
           return { ok: true, detail: "connecting" };
         case "pair":
-          await connect().startPairing();
+          connect().requestPairing();
           return { ok: true, detail: "pairing" };
         case "add_tab":
           return { ok: true, detail: await addTab(request.tabId, link) };

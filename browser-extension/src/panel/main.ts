@@ -6,7 +6,7 @@ const STATE_TEXT: Record<LinkState, string> = {
   host_missing: "Speedwave Desktop is not installed for this browser. Turn on the browser integration in Speedwave Desktop.",
   host_forbidden: "Speedwave Desktop does not accept this build of the extension.",
   desktop_unavailable: "Speedwave Desktop is not running.",
-  unpaired: "Connected. This browser is not paired with Speedwave Desktop yet.",
+  unpaired: "This browser is not paired with Speedwave Desktop yet.",
   pairing: "Pairing...",
   code: "Type this code in Speedwave Desktop:",
   authenticating: "Checking the pairing...",

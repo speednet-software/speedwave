@@ -106,6 +106,7 @@ export class Link {
   private finalState: LinkState | null = null;
   private finalError: string | null = null;
   private closing: Promise<void> | null = null;
+  private pairingRequested = false;
 
   constructor(port: NativePort, deps: LinkDeps) {
     this.port = port;
@@ -134,10 +135,14 @@ export class Link {
     await this.status("connecting");
   }
 
-  async startPairing(): Promise<void> {
-    if (this.phase !== "unpaired") {
-      throw new Error("pairing is possible only when connected and not paired");
+  requestPairing(): void {
+    if (this.phase !== "await_desktop_hello") {
+      throw new Error("pairing is possible only when not paired");
     }
+    this.pairingRequested = true;
+  }
+
+  private async startPairing(): Promise<void> {
     const keyPair = await this.deps.generateKeyPair();
     const extPub = await exportRawPublicKey(keyPair.publicKey);
     const extNonce = this.deps.randomBytes(NONCE_LENGTH);
@@ -297,9 +302,12 @@ export class Link {
       this.pairingId = pairingId;
       this.pairingKey = pairingKey;
       await this.sendAuthHello();
+    } else if (this.pairingRequested) {
+      await this.startPairing();
     } else {
-      this.enter("unpaired");
-      await this.status("unpaired");
+      this.finalState = "unpaired";
+      void this.close();
+      throw new LinkClosed();
     }
   }
 
@@ -401,8 +409,12 @@ export class Link {
       await this.status("ready", null, code);
       return;
     }
-    this.finalState = "failed";
-    this.finalError = code;
+    if (code === "TIMEOUT") {
+      this.finalState = "disconnected";
+    } else {
+      this.finalState = "failed";
+      this.finalError = code;
+    }
     void this.close();
   }
 

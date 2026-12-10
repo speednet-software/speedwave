@@ -7,7 +7,12 @@ import { CDP_METHODS } from "../src/sw/debugger.ts";
 import { serialized } from "../src/sw/session.ts";
 import type { LinkStatus, SessionState } from "../src/shared/types.ts";
 import { installFakeChrome, MemoryKeyStore, waitFor, type FakeChrome } from "./support/fake-chrome.ts";
-import { FakeDesktop, type FakeDesktopOptions } from "./support/fake-desktop.ts";
+import {
+  FakeDesktop,
+  HANDSHAKE_STEP_TIMEOUT_MS,
+  ManualClock,
+  type FakeDesktopOptions,
+} from "./support/fake-desktop.ts";
 import { sameHmacKey } from "./support/keys.ts";
 
 const EXTENSION_ORIGIN = "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/";
@@ -65,11 +70,16 @@ function latestDesktop(options: Partial<FakeDesktopOptions> = {}, pairings?: Fak
   return desktop;
 }
 
-async function pairedAndReady(options: Partial<FakeDesktopOptions> = {}): Promise<FakeDesktop> {
+async function unpairedAndClosed(): Promise<void> {
   await controller.start();
-  const desktop = latestDesktop({ pairingWindowOpen: true, ...options });
-  await waitFor(() => status().state === "unpaired");
+  const desktop = latestDesktop();
+  await waitFor(() => status().state === "unpaired" && !desktop.port.connected && desktop.received.length === 1);
+}
+
+async function pairedAndReady(options: Partial<FakeDesktopOptions> = {}): Promise<FakeDesktop> {
+  await unpairedAndClosed();
   assert.deepEqual(await controller.handlePanelRequest({ cmd: "pair" }), { ok: true, detail: "pairing" });
+  const desktop = latestDesktop({ pairingWindowOpen: true, ...options });
   await waitFor(() => status().state === "code");
   assert.equal(status().code, desktop.code);
   assert.ok(desktop.confirm(status().code ?? ""));
@@ -83,10 +93,11 @@ function body(desktop: FakeDesktop, type: string): Record<string, unknown> {
   return JSON.parse(frame.body) as Record<string, unknown>;
 }
 
-test("handshake fills ext.hello and waits for the pairing gesture", async () => {
+test("handshake fills ext.hello and an unpaired extension closes the connection instead of waiting for the gesture", async () => {
   await controller.start();
-  const desktop = latestDesktop();
-  await waitFor(() => status().state === "unpaired" && desktop.received.length === 1);
+  const clock = new ManualClock();
+  const desktop = latestDesktop({ clock });
+  await waitFor(() => status().state === "unpaired" && !desktop.port.connected && desktop.received.length === 1);
   const hello = body(desktop, "ext.hello");
   assert.equal(hello["channel"], "dev");
   assert.equal(hello["pairing_id"], null);
@@ -95,6 +106,38 @@ test("handshake fills ext.hello and waits for the pairing gesture", async () => 
   assert.match(String(hello["ext_install_id"]), /^[0-9a-f-]{36}$/);
   assert.equal(fake.local.data.get("ext_install_id"), hello["ext_install_id"]);
   assert.equal(desktop.received.length, 1, "nothing is sent before the person asks for pairing");
+  clock.advance(HANDSHAKE_STEP_TIMEOUT_MS);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(status(), { state: "unpaired", code: null, error: null });
+  assert.ok(!desktop.sent.some((f) => f.type === "error"));
+});
+
+test("Pair connects and sends pair.request on the new connection before Desktop's handshake step ends", async () => {
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
+  const clock = new ManualClock();
+  const desktop = latestDesktop({ pairingWindowOpen: true, clock });
+  await waitFor(() => status().state === "code");
+  assert.equal(fake.nativeConnections.length, 2);
+  assert.deepEqual(
+    desktop.received.map((f) => f.type),
+    ["ext.hello", "pair.request", "pair.reveal"],
+  );
+  assert.equal(clock.pending, 0, "Desktop waits for the code, not for a handshake step");
+});
+
+test("a TIMEOUT from Desktop before authentication shows disconnected, not failed", async () => {
+  const first = await pairedAndReady();
+  first.port.disconnect();
+  await waitFor(() => status().state === "disconnected");
+  const link = controller.connect();
+  const clock = new ManualClock();
+  const second = latestDesktop({ clock, ignore: ["auth.hello"] }, first.pairings);
+  await waitFor(() => second.received.some((f) => f.type === "auth.hello"));
+  clock.advance(HANDSHAKE_STEP_TIMEOUT_MS);
+  await waitFor(() => link.isClosed);
+  assert.deepEqual(status(), { state: "disconnected", code: null, error: null });
+  assert.ok(keyStore.key !== null);
 });
 
 test("pairing shows the code Desktop computes and stores a non-extractable key", async () => {
@@ -124,25 +167,23 @@ test("a paired extension authenticates on the next connection", async () => {
 });
 
 test("pairing without an open Desktop window reports PAIRING_NOT_STARTED", async () => {
-  await controller.start();
-  latestDesktop({ pairingWindowOpen: false });
-  await waitFor(() => status().state === "unpaired");
+  await unpairedAndClosed();
   await controller.handlePanelRequest({ cmd: "pair" });
+  latestDesktop({ pairingWindowOpen: false });
   await waitFor(() => status().error === "PAIRING_NOT_STARTED");
   assert.equal(status().state, "unpaired");
   assert.equal(keyStore.key, null);
 });
 
-test("PAIRING_REVOKED deletes the key and the pairing id, then reconnects unpaired", async () => {
+test("PAIRING_REVOKED deletes the key and the pairing id and shows unpaired", async () => {
   const first = await pairedAndReady();
   first.port.disconnect();
   await waitFor(() => status().state === "disconnected");
-  controller.connect();
+  const link = controller.connect();
   latestDesktop();
   await waitFor(() => keyStore.key === null && fake.local.data.get("pairing_id") === undefined);
-  await waitFor(() => fake.nativeConnections.length === 3);
-  latestDesktop();
-  await waitFor(() => status().state === "unpaired");
+  await waitFor(() => link.isClosed && status().state === "unpaired");
+  assert.equal(status().error, "PAIRING_REVOKED");
 });
 
 test("a port that closes while auth.challenge is handled keeps the link closed when auth.ok follows", async () => {
@@ -209,8 +250,9 @@ test("a frame with a bad MAC or a wrong seq closes the connection with BAD_MAC",
 
 test("an unknown frame type closes the connection with BAD_FRAME", async () => {
   await controller.start();
-  const desktop = latestDesktop();
-  await waitFor(() => status().state === "unpaired");
+  const connection = fake.nativeConnections.at(-1);
+  assert.ok(connection !== undefined);
+  const desktop = new FakeDesktop(connection.hostEnd, { extensionOrigin: EXTENSION_ORIGIN });
   desktop.sendRaw({ v: 1, type: "op.prepare", id: "x1", re: null, seq: null, session: null, body: "{}", mac: null });
   await waitFor(() => status().state === "failed");
   assert.equal(status().error, "BAD_FRAME");
@@ -515,7 +557,8 @@ test("pairing with the fixture keys and nonces shows the fixture code and stores
       ),
     }),
   });
-  await controller.start();
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
   const desktop = latestDesktop({
     pairingWindowOpen: true,
     desktopPrivate: Buffer.from(vector.desktop_key.scalar, "base64url"),
@@ -524,8 +567,6 @@ test("pairing with the fixture keys and nonces shows the fixture code and stores
     pairingId: vector["pairing_id"],
     instance: "0123456789abcdef",
   });
-  await waitFor(() => status().state === "unpaired");
-  await controller.handlePanelRequest({ cmd: "pair" });
   await waitFor(() => status().state === "code");
   assert.equal(status().code, vector["code"]);
   assert.equal(body(desktop, "pair.request")["commitment"], vector["commitment"]);

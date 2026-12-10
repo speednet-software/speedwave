@@ -44,6 +44,48 @@ function sha256(...parts: Buffer[]): Buffer {
   return hash.digest();
 }
 
+export const HANDSHAKE_STEP_TIMEOUT_MS = 30_000;
+
+export interface StepClock {
+  setTimeout(run: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const realClock: StepClock = {
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+export class ManualClock implements StepClock {
+  private now = 0;
+  private nextHandle = 0;
+  private readonly timers = new Map<number, { at: number; run: () => void }>();
+
+  setTimeout(run: () => void, ms: number): number {
+    const handle = ++this.nextHandle;
+    this.timers.set(handle, { at: this.now + ms, run });
+    return handle;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.timers.delete(handle as number);
+  }
+
+  get pending(): number {
+    return this.timers.size;
+  }
+
+  advance(ms: number): void {
+    this.now += ms;
+    for (const [handle, timer] of [...this.timers]) {
+      if (timer.at <= this.now) {
+        this.timers.delete(handle);
+        timer.run();
+      }
+    }
+  }
+}
+
 export interface FakeDesktopOptions {
   extensionOrigin: string;
   desktopPrivate?: Buffer;
@@ -54,6 +96,8 @@ export interface FakeDesktopOptions {
   protocolMin?: number;
   protocolMax?: number;
   pairingWindowOpen?: boolean;
+  clock?: StepClock;
+  ignore?: string[];
 }
 
 interface PairingRecord {
@@ -87,12 +131,42 @@ export class FakeDesktop {
   private commitmentValue: string | null = null;
   private pending: { pairingId: string; key: Buffer; tPair: Buffer } | null = null;
   private readonly ecdh = createECDH("prime256v1");
+  private readonly clock: StepClock;
+  private step: unknown = null;
 
   constructor(port: FakePortEnd, options: FakeDesktopOptions) {
     this.port = port;
     this.options = options;
+    this.clock = options.clock ?? realClock;
     this.ecdh.setPrivateKey(options.desktopPrivate ?? randomBytes(32));
     port.onMessage.addListener((message) => this.receive(message as WireEnvelope));
+    port.onDisconnect.addListener(() => this.stopStep());
+  }
+
+  end(code: string, bye: string | null = null): void {
+    this.stopStep();
+    this.send("error", { code });
+    if (bye !== null) {
+      this.send("bye", { reason: bye });
+    }
+    this.port.disconnect();
+  }
+
+  private awaitStep(): void {
+    this.stopStep();
+    if (this.port.connected) {
+      this.step = this.clock.setTimeout(() => {
+        this.step = null;
+        this.end("TIMEOUT");
+      }, HANDSHAKE_STEP_TIMEOUT_MS);
+    }
+  }
+
+  private stopStep(): void {
+    if (this.step !== null) {
+      this.clock.clearTimeout(this.step);
+      this.step = null;
+    }
   }
 
   send(type: string, body: unknown, extra: { session?: string | null; re?: string | null; v?: number } = {}): WireEnvelope {
@@ -135,6 +209,7 @@ export class FakeDesktop {
       },
       { v: this.options.protocolMax ?? 1 },
     );
+    this.awaitStep();
   }
 
   confirm(code: string): boolean {
@@ -148,6 +223,7 @@ export class FakeDesktop {
     });
     this.send("pair.done", { proof: hmacLabel(pending.key, "speedwave-browser-pair-done-v1", pending.tPair).toString("base64url") });
     this.pending = null;
+    this.awaitStep();
     return true;
   }
 
@@ -181,12 +257,17 @@ export class FakeDesktop {
     this.received.push(env);
     this.verifyInbound(env);
     const body = JSON.parse(env.body) as Record<string, unknown>;
+    if (this.options.ignore?.includes(env.type) === true) {
+      return;
+    }
     switch (env.type) {
       case "ext.hello":
         this.extHello = env;
         this.extHelloBody = body;
+        this.awaitStep();
         return;
       case "pair.request":
+        this.stopStep();
         if (this.options.pairingWindowOpen !== true) {
           this.send("error", { code: "PAIRING_NOT_STARTED" }, { re: env.id });
           return;
@@ -202,6 +283,7 @@ export class FakeDesktop {
         this.onReveal(body);
         return;
       case "auth.hello":
+        this.stopStep();
         this.onAuthHello(env, body);
         return;
       case "auth.response":
@@ -277,9 +359,11 @@ export class FakeDesktop {
     this.send("auth.challenge", {
       proof: hmacLabel(record.key, "speedwave-browser-auth-desktop-v1", this.tAuth).toString("base64url"),
     });
+    this.awaitStep();
   }
 
   private onAuthResponse(body: Record<string, unknown>): void {
+    this.stopStep();
     if (this.tAuth === null || this.pairingKeyInUse === null) {
       throw new Error("auth.response out of order");
     }
