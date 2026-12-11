@@ -105,7 +105,7 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (confirmed !== null) {
     return failure(confirmed);
   }
-  const allowsFrame = (origin: string): boolean => session.level === "browse" && allows(session.sites, origin);
+  const allowsFrame = (origin: string): boolean => allows(session.sites, origin);
   const page =
     body.op === "screenshot"
       ? { read: await screenshot(tab, context.canvas, context.timeoutMs), links: null }

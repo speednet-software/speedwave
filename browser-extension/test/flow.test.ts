@@ -1421,15 +1421,17 @@ test("read_page records the link ids of the tab's snapshot and a new document cl
   await waitFor(() => session()?.tabs[0]?.links.length === 0);
 });
 
-test("read_page in a browse session also reads frames of origins the sites policy allows", async () => {
-  const rules = ["https://example.com", "https://sub.example.com"];
-  const desktop = await browseSession({ level: "browse", sites: { mode: "list", rules } });
-  fake.snapshots.set(7, fixture("snapshot-page"));
-  const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
-  const read = res["result"] as { text: string; skipped_frames: unknown[] };
-  assert.match(read.text, /\[Frame 2: https:\/\/sub\.example\.com\]/);
-  assert.ok(!read.skipped_frames.some((f) => JSON.stringify(f).includes("sub.example.com")));
-});
+for (const level of ["view", "browse"] as const) {
+  test(`read_page in a ${level} session also reads frames of origins the sites policy allows`, async () => {
+    const rules = ["https://example.com", "https://sub.example.com"];
+    const desktop = await browseSession({ level, sites: { mode: "list", rules } });
+    fake.snapshots.set(7, fixture("snapshot-page"));
+    const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
+    const read = res["result"] as { text: string; skipped_frames: unknown[] };
+    assert.match(read.text, /\[Frame 2: https:\/\/sub\.example\.com\]/);
+    assert.ok(!read.skipped_frames.some((f) => JSON.stringify(f).includes("sub.example.com")));
+  });
+}
 
 function snapshotOf(url: string): unknown {
   const snapshot = structuredClone(snapshotSample) as { strings: string[] };
