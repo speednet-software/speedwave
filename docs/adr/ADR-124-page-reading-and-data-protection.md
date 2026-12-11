@@ -25,7 +25,7 @@
 
 - Text and, where the switch allows it, images of a page are the browser data the model gets. Whatever the page shows in plain text or in an unmasked part of the image, the model reads, and other tools can send it on; this is an accepted residual risk (RM-86955 ticket 08, items 1 and 2).
 - The protection against saved passwords lives in the extension's code. A bug there, or a different extension with the `debugger` permission, is outside what Speedwave controls (ticket 08, item 4).
-- The secret filter and the masking of form fields and frames live in the extension, like the protection against saved passwords. A field drawn without a form element (a canvas, a custom widget) is not masked.
+- The secret filter and the masking of form fields and frames live in the extension, like the protection against saved passwords. A field drawn without a form element (a canvas, a custom widget) is not masked. A secret that an element boundary splits, such as a token whose tail sits inside a link (`ghp_<a>abc…</a>`), is not replaced: element boundaries count as word boundaries, so neither part matches a shape. This gap is accepted (RM-87101).
 - A project with any PII protection gets no screenshots, even with the switch on. The model is told to read the page with `readPage` instead.
 
 ## Alternatives rejected
