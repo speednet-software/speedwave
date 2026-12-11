@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { redactSecrets, SECRET_MARKER } from "../src/sw/secrets.ts";
+import { SECRET_MARKER } from "../src/sw/secrets.ts";
 import { extractPage, mainDocumentOrigin, type FrameCapture } from "../src/sw/text.ts";
 import { ADVERSARIAL_BUDGET_MS, ADVERSARIAL_TEXTS, elapsedMs } from "./support/adversarial.ts";
 
@@ -191,9 +191,9 @@ test("adjacent inline text nodes join without a separator, as the browser render
 
 test("a token split across two or three inline elements is redacted", () => {
   const two = textOf(["BODY", ["PRE", "key ", ["SPAN", "ghp_"], ["SPAN", "A1b2C3d4E5f6G7h8I9j0"], " end"]]);
-  assert.equal(redactSecrets(two), `key ${SECRET_MARKER} end`);
+  assert.equal(two, `key ${SECRET_MARKER} end`);
   const three = textOf(["BODY", ["P", ["CODE", ["SPAN", "sk-"], ["SPAN", "proj_ABCDEFGHIJ"], ["SPAN", "-1234567"]]]]);
-  assert.equal(redactSecrets(three), SECRET_MARKER);
+  assert.equal(three, SECRET_MARKER);
 });
 
 test("table cells in a row stay separated by one space, rows by a line", () => {
