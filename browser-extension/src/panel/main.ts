@@ -56,16 +56,6 @@ async function addThisTab(projectLabel?: string): Promise<void> {
   await addTab(tab.id, projectLabel);
 }
 
-function addRefusal(link: LinkStatus, active: string | null | undefined): string | null {
-  if (link.state !== "ready") {
-    return "Connect to Speedwave Desktop to add tabs.";
-  }
-  if (active === undefined) {
-    return "Waiting for Speedwave Desktop to name the active project.";
-  }
-  return active === null ? "No project in Speedwave Desktop has the browser integration on." : null;
-}
-
 function button(label: string, enabled: boolean, onClick: () => Promise<void>): HTMLButtonElement {
   const node = el("button", label);
   node.type = "button";
@@ -185,6 +175,16 @@ async function render(): Promise<void> {
     children.push(el("p", message.text, message.error ? "error" : "muted"));
   }
   root.replaceChildren(...children);
+}
+
+function addRefusal(link: LinkStatus, active: string | null | undefined): string | null {
+  if (link.state !== "ready") {
+    return "Connect to Speedwave Desktop to add tabs.";
+  }
+  if (active === undefined) {
+    return "Waiting for Speedwave Desktop to name the active project.";
+  }
+  return active === null ? "No project in Speedwave Desktop has the browser integration on." : null;
 }
 
 chrome.storage.session.onChanged.addListener(() => {
