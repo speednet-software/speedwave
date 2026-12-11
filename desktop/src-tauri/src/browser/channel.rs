@@ -331,15 +331,13 @@ impl Channel {
         pairing: &PairingId,
         shown: &str,
     ) -> Result<SessionGrant, ErrorCode> {
-        let (grant, replaced) = {
+        let (grant, closed) = {
             let mut state = self.lock();
             let project = serving_project(&state)?;
             if project != shown {
                 return Err(ErrorCode::NoProject);
             }
-            if held_elsewhere(&state, pairing, &project) {
-                return Err(ErrorCode::SessionBusy);
-            }
+            let mut closed = take_over(&mut state, pairing, &project)?;
             let (id, open) = new_session(&project)?;
             let level = open.level;
             let replaced = state.sessions.insert(*pairing, open).map(|old| {
@@ -355,15 +353,16 @@ impl Channel {
                 level,
                 replaced: replaced.as_ref().map(|(_, id, _)| id.clone()),
             };
-            (grant, replaced)
+            closed.extend(replaced);
+            (grant, closed)
         };
-        self.journal_closed(replaced);
+        self.journal_closed(closed);
         self.journal_opened(&grant.project, &grant.id);
         Ok(grant)
     }
 
     pub(super) fn open_session(&self, pairing: &PairingId) -> Result<(), ErrorCode> {
-        let (project, id) = {
+        let (project, id, closed) = {
             let mut state = self.lock();
             if !state.links.contains_key(pairing) {
                 return Err(ErrorCode::BrowserNotConnected);
@@ -376,9 +375,7 @@ impl Channel {
                     Err(ErrorCode::SessionBusy)
                 };
             }
-            if held_elsewhere(&state, pairing, &project) {
-                return Err(ErrorCode::SessionBusy);
-            }
+            let closed = take_over(&mut state, pairing, &project)?;
             let (id, open) = new_session(&project)?;
             let body = Body::SessionOpen(SessionOpenBody {
                 project_label: project.clone(),
@@ -391,8 +388,9 @@ impl Channel {
                     session: Some(id.clone()),
                 });
             }
-            (project, id)
+            (project, id, closed)
         };
+        self.journal_closed(closed);
         self.journal_opened(&project, &id);
         log::info!("browser session opened from Desktop");
         Ok(())
@@ -722,11 +720,24 @@ fn announce_project(state: &State, link: &Link) {
     });
 }
 
-fn held_elsewhere(state: &State, pairing: &PairingId, project: &str) -> bool {
-    state
+fn take_over(
+    state: &mut State,
+    pairing: &PairingId,
+    project: &str,
+) -> Result<Vec<Closed>, ErrorCode> {
+    let others: Vec<PairingId> = state
         .sessions
         .iter()
-        .any(|(other, open)| other != pairing && open.session.project() == project)
+        .filter(|(other, open)| *other != pairing && open.session.project() == project)
+        .map(|(other, _)| *other)
+        .collect();
+    if others.iter().any(|other| state.links.contains_key(other)) {
+        return Err(ErrorCode::SessionBusy);
+    }
+    Ok(others
+        .iter()
+        .filter_map(|other| close_session_locked(state, other, SessionCloseReason::Closed))
+        .collect())
 }
 
 fn new_session(project: &str) -> Result<(SessionId, OpenSession), ErrorCode> {
@@ -935,6 +946,7 @@ pub(super) mod tests {
     fn each_profile_holds_its_own_session_and_a_project_only_one() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
+        let _one = link(&channel, 1);
         channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(
             channel.request_session(&pairing(2), "demo").err(),
@@ -951,6 +963,31 @@ pub(super) mod tests {
                 (pairing(2).to_text(), "other".into(), 0, false),
             ]
         );
+    }
+
+    #[test]
+    fn a_session_of_a_disconnected_profile_gives_way_to_another_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let _one = link(&channel, 1);
+        let stale = channel.request_session(&pairing(1), "demo").unwrap().id;
+        channel.detach_link(&pairing(1), 1);
+        let _two = link(&channel, 2);
+        channel.request_session(&pairing(2), "demo").unwrap();
+        assert_eq!(
+            sessions(&channel),
+            vec![(pairing(2).to_text(), "demo".into(), 0, false)]
+        );
+        assert!(audit(tmp.path(), "demo").contains(&format!(
+            "\"kind\":\"session.closed\",\"session\":\"{}\",\"reason\":\"closed\"",
+            stale.as_str()
+        )));
+
+        channel.detach_link(&pairing(2), 2);
+        let mut three = link(&channel, 3);
+        channel.open_session(&pairing(3)).unwrap();
+        assert_eq!(sessions(&channel)[0].0, pairing(3).to_text());
+        assert_eq!(drain(&mut three), ["session.open"]);
     }
 
     #[test]
