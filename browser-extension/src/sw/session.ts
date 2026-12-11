@@ -307,20 +307,19 @@ export function tabClosed(tabId: number, env: SessionEnv): Promise<void> {
   });
 }
 
-export async function tabCreated(tabId: number, openerTabId: number | undefined): Promise<void> {
-  if (openerTabId === undefined) {
-    return;
-  }
-  const current = await getSession();
-  if (current === null || !current.tabs.some((t) => t.tabId === openerTabId)) {
-    return;
-  }
-  await ungroup(tabId);
-  await serialized(async () => {
+export function tabCreated(tabId: number, openerTabId: number | undefined): Promise<void> {
+  return serialized(async () => {
     const session = await getSession();
-    if (session?.id === current.id && !session.tabs.some((t) => t.tabId === tabId)) {
-      await offer(session, tabId, null);
+    if (
+      openerTabId === undefined ||
+      session === null ||
+      !session.tabs.some((t) => t.tabId === openerTabId) ||
+      session.tabs.some((t) => t.tabId === tabId)
+    ) {
+      return;
     }
+    await offer(session, tabId, null);
+    await ungroup(tabId);
   });
 }
 

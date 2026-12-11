@@ -1297,7 +1297,7 @@ function events(desktop: FakeDesktop, from: number): [unknown, unknown][] {
   return desktop.events.slice(from).map((e) => [e["kind"], e["tab"]]);
 }
 
-test.skip("a popup opened while the session queue is busy is offered and out of the group once the queue frees", async () => {
+test("a popup opened while the session queue is busy is offered and out of the group once the queue frees", async () => {
   const desktop = await sessionWithTabs();
   const groupId = fake.tabs.get(7)?.groupId ?? -1;
   const held = gate();
