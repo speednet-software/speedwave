@@ -38,6 +38,7 @@ const TYPES_BY_DIRECTION: Record<Direction, ReadonlySet<FrameType>> = {
     "auth.hello",
     "auth.response",
     "session.request",
+    "session.close",
     "op.result",
     "event",
     "error",

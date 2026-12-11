@@ -87,7 +87,7 @@ async function addToSession(session: SessionState, tabId: number, link: SessionL
   session.nextRef += 1;
   session.tabs.push(tab);
   await setSession(session);
-  await notify(link, session.id, { kind: "tab.added", tab: tab.ref, origin: tab.origin, title: tab.title });
+  await notify(link, session.id, { kind: "tab.added", tab: tab.ref, origin: tab.origin, title: tab.title, blocker: null });
   return tab;
 }
 
@@ -207,7 +207,7 @@ export function tabClosed(tabId: number, link: SessionLink | null): Promise<void
   return serialized(async () => {
     const dropped = await dropTab(tabId);
     if (dropped !== null) {
-      await notify(link, dropped.session.id, { kind: "tab.removed", tab: dropped.tab.ref, origin: null, title: null });
+      await notify(link, dropped.session.id, { kind: "tab.removed", tab: dropped.tab.ref, origin: null, title: null, blocker: null });
     }
   });
 }
@@ -222,7 +222,7 @@ export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, lin
     if (change.groupId !== undefined && change.groupId !== session.groupId) {
       await dropTab(tabId);
       await detachTab(tabId);
-      await notify(link, session.id, { kind: "tab.removed", tab: tab.ref, origin: null, title: null });
+      await notify(link, session.id, { kind: "tab.removed", tab: tab.ref, origin: null, title: null, blocker: null });
       return;
     }
     if (change.status === "complete") {
@@ -236,7 +236,7 @@ export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, lin
         tab.origin = summary.origin;
         tab.title = summary.title;
         await setSession(session);
-        await notify(link, session.id, { kind: "nav.navigated", tab: tab.ref, origin: tab.origin, title: null });
+        await notify(link, session.id, { kind: "nav.navigated", tab: tab.ref, origin: tab.origin, title: null, blocker: null });
       }
     }
   });
@@ -260,9 +260,9 @@ export function debuggerDetached(tabId: number, link: SessionLink | null): Promi
     const { session, tab } = dropped;
     if (await tabExists(tabId)) {
       await ungroup(tabId);
-      await notify(link, session.id, { kind: "debugger.detached", tab: tab.ref, origin: tab.origin, title: null });
+      await notify(link, session.id, { kind: "debugger.detached", tab: tab.ref, origin: tab.origin, title: null, blocker: null });
     } else {
-      await notify(link, session.id, { kind: "tab.removed", tab: tab.ref, origin: null, title: null });
+      await notify(link, session.id, { kind: "tab.removed", tab: tab.ref, origin: null, title: null, blocker: null });
     }
   });
 }

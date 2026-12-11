@@ -57,7 +57,7 @@ const BODIES: Record<string, unknown> = {
   "session.close": { reason: "closed" },
   "op.call": { op: "read_page", tab: "t1" },
   "op.result": { result: { tab: "t1", origin: "https://example.com", text: "Hello" }, error: null },
-  event: { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example" },
+  event: { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example", blocker: null },
   error: { code: "BAD_FRAME" },
   bye: { reason: "shutdown" },
 };
@@ -115,13 +115,16 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
     ["session.open", { project_label: "x", level: "act" }],
     ["pair.offer", { pairing_id: B16, desktop_pub: B32, pair_nonce: B32 }],
     ["auth.hello", { pairing_id: B16, ext_nonce: B32 + "=" }],
-    ["event", { kind: "tab.removed", tab: "t1", origin: null, title: "x" }],
-    ["event", { kind: "page.secret", tab: null, origin: null, title: null }],
+    ["event", { kind: "tab.removed", tab: "t1", origin: null, title: "x", blocker: null }],
+    ["event", { kind: "page.secret", tab: null, origin: null, title: null, blocker: null }],
+    ["event", { kind: "tab.paused", tab: "t1", origin: null, title: null }],
+    ["event", { kind: "tab.paused", tab: "t1", origin: null, title: null, blocker: "nngceckbapebfimnlniiiahkandclblq" }],
+    ["event", { kind: "tab.paused", tab: "t1", origin: null, title: null, blocker: "A".repeat(32) }],
     ["op.result", { result: null, error: null }],
     ["op.result", { result: { tabs: [] }, error: "INTERNAL" }],
     ["desktop.hello", { ...(BODIES["desktop.hello"] as object), instance: "XYZ" }],
     ["session.close", { reason: "user" }],
-    ["event", { kind: "tab.added", tab: "t1", origin: "https://example.com/path", title: "x" }],
+    ["event", { kind: "tab.added", tab: "t1", origin: "https://example.com/path", title: "x", blocker: null }],
     ["ext.hello", { ...(BODIES["ext.hello"] as object), browser: { brand: "<b>", major: 1 } }],
   ];
   for (const [type, body] of cases) {
@@ -132,9 +135,22 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
   assert.equal(await code(() => decodeValue(envelope("auth.ok", "not json"))), "BAD_FRAME");
 });
 
+test("session.close with ended or tabs_closed travels from the extension and a pause names the blocking extension", async () => {
+  for (const reason of ["ended", "tabs_closed"]) {
+    const frame = envelope("session.close", { reason }, { session: "s1" });
+    assert.equal((await new FrameReader("extension_to_desktop").readMessage(frame)).type, "session.close");
+    assert.equal((await new FrameReader("desktop_to_extension").readMessage(frame)).type, "session.close");
+  }
+  const paused = { kind: "tab.paused", tab: "t1", origin: null, title: null, blocker: "nngceckbapebfimnlniiiahkandclblb" };
+  assert.equal((await decodeValue(envelope("event", paused))).type, "event");
+  for (const kind of ["tab.resumed", "resume", "stop"]) {
+    assert.equal((await decodeValue(envelope("event", { kind, tab: null, origin: null, title: null, blocker: null }))).type, "event");
+  }
+});
+
 test("an origin is at most 300 characters, as Desktop's Origin type requires", async () => {
   const at = (length: number) => `https://${"a".repeat(length - "https://".length)}`;
-  const event = (origin: string) => envelope("event", { kind: "nav.navigated", tab: "t1", origin, title: null });
+  const event = (origin: string) => envelope("event", { kind: "nav.navigated", tab: "t1", origin, title: null, blocker: null });
   assert.equal((await decodeValue(event(at(300)))).type, "event");
   assert.equal(await code(() => decodeValue(event(at(301)))), "BAD_FRAME");
 });
@@ -151,7 +167,8 @@ test("a pair.reveal label over 64 characters or a host.hello origin over 256 is 
 test("a list_tabs or tab.added title over 512 characters is BAD_FRAME, counted in code points", async () => {
   const listed = (title: string) =>
     envelope("op.result", { result: { tabs: [{ tab: "t1", title, origin: "https://example.com" }] }, error: null });
-  const added = (title: string) => envelope("event", { kind: "tab.added", tab: "t1", origin: "https://example.com", title });
+  const added = (title: string) =>
+    envelope("event", { kind: "tab.added", tab: "t1", origin: "https://example.com", title, blocker: null });
   for (const frame of [listed, added]) {
     assert.equal((await decodeValue(frame("x".repeat(512)))).type, frame("").type);
     assert.equal((await decodeValue(frame("\u{1f600}".repeat(512)))).type, frame("").type);

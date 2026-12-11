@@ -442,7 +442,7 @@ test("Add this tab opens a session, groups the tab, attaches the debugger and re
   await waitFor(() => desktop.sessionRequests === 1);
   desktop.openSession("s1", "speedwave");
   await waitFor(() => desktop.events.length === 1);
-  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Inbox" });
+  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Inbox", blocker: null });
   const groupId = fake.tabs.get(7)?.groupId ?? -1;
   assert.equal(fake.groupTitles.get(groupId), "Speedwave: speedwave");
   assert.ok(fake.attached.has(7));
@@ -452,7 +452,7 @@ test("Add this tab opens a session, groups the tab, attaches the debugger and re
   assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 }), { ok: true, detail: "added" });
   assert.equal(fake.tabs.get(8)?.groupId, groupId);
   await waitFor(() => desktop.events.length === 2);
-  assert.deepEqual(desktop.events[1], { kind: "tab.added", tab: "t2", origin: "http://localhost:8080", title: "Local" });
+  assert.deepEqual(desktop.events[1], { kind: "tab.added", tab: "t2", origin: "http://localhost:8080", title: "Local", blocker: null });
   assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 }), {
     ok: true,
     detail: "already_in_session",
@@ -477,8 +477,8 @@ test("Add this tab clicked again before session.open sends one session.request a
   desktop.openSession("s1", "speedwave");
   await waitFor(() => desktop.events.length === 2);
   assert.deepEqual(desktop.events, [
-    { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "A" },
-    { kind: "tab.added", tab: "t2", origin: "https://example.org", title: "B" },
+    { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "A", blocker: null },
+    { kind: "tab.added", tab: "t2", origin: "https://example.org", title: "B", blocker: null },
   ]);
   assert.deepEqual(
     session()?.tabs.map((t) => [t.ref, t.tabId]),
@@ -576,7 +576,7 @@ test("tab.added and list_tabs carry a title over 512 code points cut to 512, als
   await waitFor(() => desktop.sessionRequests === 1);
   desktop.openSession("s1", "speedwave");
   await waitFor(() => desktop.events.length === 1);
-  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: cut });
+  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: cut, blocker: null });
   assert.equal(session()?.tabs[0]?.title, cut);
 
   const tab = fake.tabs.get(7);
@@ -602,7 +602,7 @@ test("a lone surrogate in a tab title or the page text goes out as U+FFFD and th
   await waitFor(() => desktop.sessionRequests === 1);
   desktop.openSession("s1", "speedwave");
   await waitFor(() => desktop.events.length === 1);
-  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Inbox �" });
+  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Inbox �", blocker: null });
 
   const tab = fake.tabs.get(7);
   assert.ok(tab !== undefined);
@@ -748,14 +748,14 @@ test("closing, ungrouping or detaching a session tab reports it", async () => {
   const desktop = await sessionWithTabs();
   fake.closeTab(8);
   await waitFor(() => desktop.events.length === 3);
-  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t2", origin: null, title: null });
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t2", origin: null, title: null, blocker: null });
 
   fake.addTab({ id: 10, url: "https://example.com/other", title: "Other" });
   await controller.handlePanelRequest({ cmd: "add_tab", tabId: 10 });
   await waitFor(() => desktop.events.length === 4);
   fake.setGroup(10, -1);
   await waitFor(() => desktop.events.length === 5);
-  assert.deepEqual(desktop.events[4], { kind: "tab.removed", tab: "t3", origin: null, title: null });
+  assert.deepEqual(desktop.events[4], { kind: "tab.removed", tab: "t3", origin: null, title: null, blocker: null });
   assert.ok(!fake.attached.has(10));
 
   fake.attached.delete(7);
@@ -766,6 +766,7 @@ test("closing, ungrouping or detaching a session tab reports it", async () => {
     tab: "t1",
     origin: "https://example.com",
     title: null,
+    blocker: null,
   });
   assert.equal(fake.tabs.get(7)?.groupId, -1);
   assert.deepEqual(session()?.tabs, []);
@@ -783,6 +784,7 @@ test("a navigation to another origin reports nav.navigated", async () => {
     tab: "t1",
     origin: "https://login.example.net",
     title: null,
+    blocker: null,
   });
 });
 
@@ -815,7 +817,7 @@ test("session.close for the old session followed by session.open replaces the se
   assert.equal(fake.tabs.get(7)?.groupId, -1);
   assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 }), { ok: true, detail: "added" });
   await waitFor(() => desktop.events.length === 3);
-  assert.deepEqual(desktop.events[2], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example page" });
+  assert.deepEqual(desktop.events[2], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example page", blocker: null });
   assert.equal(desktop.received.filter((f) => f.type === "event").at(-1)?.session, "s2");
   assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), { result: null, error: "NO_SESSION" });
   assert.equal(status().state, "ready");
@@ -830,7 +832,7 @@ test("a pending tab is added when session.open follows session.close for a stale
   desktop.openSession("s1", "speedwave");
   await waitFor(() => desktop.events.length === 1);
   assert.equal(session()?.id, "s1");
-  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example page" });
+  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example page", blocker: null });
   assert.equal(status().state, "ready");
 });
 
