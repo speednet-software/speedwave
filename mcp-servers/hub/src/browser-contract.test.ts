@@ -85,4 +85,28 @@ describe('browser error results', () => {
       })
     );
   });
+  it.each([
+    [
+      'sessionBusy',
+      'The browser is in a Speedwave session of another project. Ask the user to end that session in the Speedwave panel in Chrome and add the tab for this project.',
+    ],
+    [
+      'blockedByOtherExtension',
+      "Another browser extension, such as a password manager, paused the agent on this tab. Ask the user to close that extension's menu on the page; the agent resumes on its own. Then call the tool again.",
+    ],
+    [
+      'stoppedByUser',
+      'The user stopped the agent in Chrome. Ask the user to resume it in the Speedwave panel in Chrome before you call the tool again.',
+    ],
+    [
+      'auditUnavailable',
+      'Speedwave could not write the browser audit log, so it refuses browser calls. Ask the user to free disk space and check the Speedwave Desktop log, then call the tool again.',
+    ],
+    [
+      'projectNotActive',
+      'This project detects personal data with a model that runs only for the project open in Speedwave Desktop. Ask the user to open this project in Speedwave Desktop, then call the tool again.',
+    ],
+  ])('teaches the next step of %s', (sample, nextStep) => {
+    expect(teachingText(errors[sample])).toBe(buildTeachingMessage({ nextStep }));
+  });
 });

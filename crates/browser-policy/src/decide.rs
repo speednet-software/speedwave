@@ -10,6 +10,24 @@ pub(crate) const READ_PAGE_MAX_CHARS: usize = 48_000;
 const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
 const TIMEOUT_HINT: &str = "The browser did not answer in time. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
 const RETRY_HINT: &str = "The browser could not complete the call. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
+const SESSION_BUSY_HINT: &str = "The browser is in a Speedwave session of another project. Ask the user to end that session in the Speedwave panel in Chrome and add the tab for this project.";
+const BLOCKED_HINT: &str = "Another browser extension, such as a password manager, paused the agent on this tab. Ask the user to close that extension's menu on the page; the agent resumes on its own. Then call the tool again.";
+const STOPPED_HINT: &str = "The user stopped the agent in Chrome. Ask the user to resume it in the Speedwave panel in Chrome before you call the tool again.";
+const AUDIT_HINT: &str = "Speedwave could not write the browser audit log, so it refuses browser calls. Ask the user to free disk space and check the Speedwave Desktop log, then call the tool again.";
+const PROJECT_NOT_ACTIVE_HINT: &str = "This project detects personal data with a model that runs only for the project open in Speedwave Desktop. Ask the user to open this project in Speedwave Desktop, then call the tool again.";
+
+/// What the calling project can reach in the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach<'a> {
+    /// No browser that could serve the project is connected.
+    NotConnected,
+    /// The project has no session and every connected browser holds another project's.
+    Busy,
+    /// The project has no session.
+    NoSession,
+    /// The project's session on a connected browser.
+    Session(&'a Session),
+}
 
 /// Outcome of a tool call decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +53,7 @@ pub struct Denial {
 }
 
 /// Decides one tool call.
-pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Session>) -> Decision {
+pub fn decide(tool: &str, args: &Value, reach: Reach<'_>) -> Decision {
     let Some(tool) = Tool::from_name(tool) else {
         return deny(
             ErrorCode::UnknownOp,
@@ -65,9 +83,12 @@ pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Sessio
             Some(text)
         }
     };
-    if !connected {
-        return Decision::Deny(failure(ErrorCode::BrowserNotConnected));
-    }
+    let session = match reach {
+        Reach::NotConnected => return Decision::Deny(failure(ErrorCode::BrowserNotConnected)),
+        Reach::Busy => return Decision::Deny(failure(ErrorCode::SessionBusy)),
+        Reach::NoSession => None,
+        Reach::Session(session) => Some(session),
+    };
     match tool {
         Tool::ListTabs => match session {
             Some(_) => Decision::Allow {
@@ -127,6 +148,11 @@ pub fn failure(code: ErrorCode) -> Denial {
         | ErrorCode::TabUnavailable
         | ErrorCode::DebuggerDetached => ADD_TAB_HINT,
         ErrorCode::Timeout => TIMEOUT_HINT,
+        ErrorCode::SessionBusy => SESSION_BUSY_HINT,
+        ErrorCode::BlockedByOtherExtension => BLOCKED_HINT,
+        ErrorCode::StoppedByUser => STOPPED_HINT,
+        ErrorCode::AuditUnavailable => AUDIT_HINT,
+        ErrorCode::ProjectNotActive => PROJECT_NOT_ACTIVE_HINT,
         _ => RETRY_HINT,
     };
     Denial {
@@ -192,11 +218,11 @@ mod tests {
 
     #[test]
     fn list_tabs_needs_a_session() {
-        let d = denial(decide("listTabs", &json!({}), true, None));
+        let d = denial(decide("listTabs", &json!({}), Reach::NoSession));
         assert_eq!(d.code, ErrorCode::NoSession);
         assert_eq!(d.message, ADD_TAB_HINT);
         assert_eq!(
-            decide("listTabs", &json!({}), true, Some(&session_with(&[]))),
+            decide("listTabs", &json!({}), Reach::Session(&session_with(&[]))),
             Decision::Allow {
                 op: Op::ListTabs,
                 tab: None
@@ -208,7 +234,11 @@ mod tests {
     fn read_page_allows_only_a_tab_the_session_holds() {
         let session = session_with(&["t1"]);
         assert_eq!(
-            decide("readPage", &json!({"tabRef": "t1"}), true, Some(&session)),
+            decide(
+                "readPage",
+                &json!({"tabRef": "t1"}),
+                Reach::Session(&session)
+            ),
             Decision::Allow {
                 op: Op::ReadPage,
                 tab: Some(tab("t1"))
@@ -222,16 +252,18 @@ mod tests {
         let outside = denial(decide(
             "readPage",
             &json!({"tabRef": "t2"}),
-            true,
-            Some(&session),
+            Reach::Session(&session),
         ));
         let malformed = denial(decide(
             "readPage",
             &json!({"tabRef": "t.2"}),
-            true,
-            Some(&session),
+            Reach::Session(&session),
         ));
-        let no_session = denial(decide("readPage", &json!({"tabRef": "t1"}), true, None));
+        let no_session = denial(decide(
+            "readPage",
+            &json!({"tabRef": "t1"}),
+            Reach::NoSession,
+        ));
         for d in [&outside, &malformed, &no_session] {
             assert_eq!(d.code, ErrorCode::TabNotInSession);
             assert_eq!(d.message, ADD_TAB_HINT);
@@ -243,41 +275,85 @@ mod tests {
         let d = denial(decide(
             "readPage",
             &json!({}),
-            true,
-            Some(&session_with(&["t1"])),
+            Reach::Session(&session_with(&["t1"])),
         ));
         assert_eq!(d.code, ErrorCode::TabNotInSession);
         assert_eq!(
             d.message,
             "Invalid tabRef. Get a valid value from listTabs. Call readPage with the tabRef of a tab listTabs returns."
         );
-        let d = denial(decide("readPage", &json!({"tabRef": 7}), false, None));
+        let d = denial(decide(
+            "readPage",
+            &json!({"tabRef": 7}),
+            Reach::NotConnected,
+        ));
         assert!(d.message.starts_with("Invalid tabRef (received: 7)."));
-        let d = denial(decide("readPage", &Value::Null, false, None));
+        let d = denial(decide("readPage", &Value::Null, Reach::NotConnected));
         assert!(d.message.starts_with("Invalid tabRef."));
     }
 
     #[test]
     fn an_unknown_tool_is_unknown_op() {
-        let d = denial(decide(
-            "clickElement",
-            &json!({}),
-            false,
-            Some(&session_with(&["t1"])),
-        ));
+        let d = denial(decide("clickElement", &json!({}), Reach::NotConnected));
         assert_eq!(d.code, ErrorCode::UnknownOp);
     }
 
     #[test]
     fn a_valid_call_without_a_browser_is_not_connected() {
-        let session = session_with(&["t1"]);
         for (tool, args) in [
             ("listTabs", json!({})),
             ("readPage", json!({"tabRef": "t1"})),
             ("readPage", json!({"tabRef": "t9"})),
         ] {
-            let d = denial(decide(tool, &args, false, Some(&session)));
+            let d = denial(decide(tool, &args, Reach::NotConnected));
             assert_eq!(d, failure(ErrorCode::BrowserNotConnected), "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn a_valid_call_while_every_browser_serves_another_project_is_session_busy() {
+        for (tool, args) in [
+            ("listTabs", json!({})),
+            ("readPage", json!({"tabRef": "t1"})),
+        ] {
+            let d = denial(decide(tool, &args, Reach::Busy));
+            assert_eq!(d.code, ErrorCode::SessionBusy, "{tool}");
+            assert_eq!(d.message, SESSION_BUSY_HINT);
+        }
+        let d = denial(decide("readPage", &json!({}), Reach::Busy));
+        assert_eq!(d.code, ErrorCode::TabNotInSession);
+    }
+
+    #[test]
+    fn the_session_detach_and_audit_codes_teach_their_own_next_step() {
+        for (code, text) in [
+            (
+                ErrorCode::SessionBusy,
+                "The browser is in a Speedwave session of another project. Ask the user to end that session in the Speedwave panel in Chrome and add the tab for this project.",
+            ),
+            (
+                ErrorCode::BlockedByOtherExtension,
+                "Another browser extension, such as a password manager, paused the agent on this tab. Ask the user to close that extension's menu on the page; the agent resumes on its own. Then call the tool again.",
+            ),
+            (
+                ErrorCode::StoppedByUser,
+                "The user stopped the agent in Chrome. Ask the user to resume it in the Speedwave panel in Chrome before you call the tool again.",
+            ),
+            (
+                ErrorCode::AuditUnavailable,
+                "Speedwave could not write the browser audit log, so it refuses browser calls. Ask the user to free disk space and check the Speedwave Desktop log, then call the tool again.",
+            ),
+            (
+                ErrorCode::ProjectNotActive,
+                "This project detects personal data with a model that runs only for the project open in Speedwave Desktop. Ask the user to open this project in Speedwave Desktop, then call the tool again.",
+            ),
+        ] {
+            let d = failure(code);
+            assert_eq!(d.code, code);
+            assert_eq!(d.message, text, "{code:?}");
+        }
+        for code in [ErrorCode::NoSession, ErrorCode::TabNotInSession] {
+            assert_eq!(failure(code).message, ADD_TAB_HINT, "{code:?}");
         }
     }
 

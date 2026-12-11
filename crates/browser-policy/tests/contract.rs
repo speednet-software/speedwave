@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use serde_json::{json, Value};
-use speedwave_browser_policy::{decide, error_result, failure, tools_list, Decision, Session};
+use speedwave_browser_policy::{
+    decide, error_result, failure, tools_list, Decision, Reach, Session,
+};
 use speedwave_browser_protocol::{ErrorCode, Origin, SessionId, TabRef};
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -17,9 +19,7 @@ fn the_hub_contract_file_is_current() {
 
 #[test]
 fn the_hub_error_samples_are_current() {
-    let denied = |tool: &str, args: Value, session: Option<&Session>| match decide(
-        tool, &args, true, session,
-    ) {
+    let denied = |tool: &str, args: Value, reach: Reach<'_>| match decide(tool, &args, reach) {
         Decision::Deny(denial) => error_result(&denial),
         Decision::Allow { .. } => panic!("{tool} is denied"),
     };
@@ -33,10 +33,15 @@ fn the_hub_error_samples_are_current() {
         "Example",
     );
     let samples = json!({
-        "noSession": denied("listTabs", json!({}), None),
-        "missingTabRef": denied("readPage", json!({}), None),
-        "tabOutsideSession": denied("readPage", json!({"tabRef": "t9"}), Some(&session)),
+        "noSession": denied("listTabs", json!({}), Reach::NoSession),
+        "missingTabRef": denied("readPage", json!({}), Reach::NoSession),
+        "tabOutsideSession": denied("readPage", json!({"tabRef": "t9"}), Reach::Session(&session)),
         "notConnected": error_result(&failure(ErrorCode::BrowserNotConnected)),
+        "sessionBusy": denied("listTabs", json!({}), Reach::Busy),
+        "blockedByOtherExtension": error_result(&failure(ErrorCode::BlockedByOtherExtension)),
+        "stoppedByUser": error_result(&failure(ErrorCode::StoppedByUser)),
+        "auditUnavailable": error_result(&failure(ErrorCode::AuditUnavailable)),
+        "projectNotActive": error_result(&failure(ErrorCode::ProjectNotActive)),
     });
     check_contract(ERRORS_CONTRACT, &samples);
 }

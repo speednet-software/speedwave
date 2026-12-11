@@ -154,26 +154,38 @@ mod tests {
         assert_eq!(Tool::from_name("list_tabs"), None);
     }
 
+    const R10_ANNOTATIONS: &[(&str, bool, bool)] =
+        &[("listTabs", true, false), ("readPage", true, false)];
+
     #[test]
-    fn every_view_tool_is_read_only() {
+    fn the_annotations_follow_the_r10_table() {
+        for tool in Tool::ALL {
+            assert!(
+                R10_ANNOTATIONS
+                    .iter()
+                    .any(|(name, ..)| *name == tool.name()),
+                "{} has no row in the R10 table",
+                tool.name()
+            );
+        }
         let list = tools_list();
-        for (tool, definition) in Tool::ALL
-            .iter()
-            .zip(list["tools"].as_array().into_iter().flatten())
-        {
-            assert_eq!(definition["name"], tool.name());
-            if tool.level() == Level::View {
-                assert_eq!(
-                    definition["annotations"]["readOnlyHint"],
-                    Value::Bool(true),
-                    "{}",
-                    tool.name()
-                );
-                assert_eq!(
-                    definition["annotations"]["destructiveHint"],
-                    Value::Bool(false)
-                );
-            }
+        let definitions = list["tools"].as_array().cloned().unwrap_or_default();
+        assert_eq!(definitions.len(), R10_ANNOTATIONS.len());
+        for (name, read_only, destructive) in R10_ANNOTATIONS {
+            let definition = definitions
+                .iter()
+                .find(|d| d["name"] == *name)
+                .unwrap_or_else(|| panic!("{name} is missing from tools/list"));
+            assert_eq!(
+                definition["annotations"]["readOnlyHint"],
+                Value::Bool(*read_only),
+                "{name}"
+            );
+            assert_eq!(
+                definition["annotations"]["destructiveHint"],
+                Value::Bool(*destructive),
+                "{name}"
+            );
         }
     }
 
