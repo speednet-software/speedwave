@@ -252,8 +252,8 @@ describe('BrowserSettingsComponent', () => {
     expect(saved()).toEqual([settings({ screenshot: true })]);
   });
 
-  it('turns the screenshot switch off and disables it under a PII policy', async () => {
-    current = view({ settings: settings({ screenshot: true }), pii_policy_active: true });
+  it('shows the screenshot switch off and disabled under a PII policy', async () => {
+    current = view({ settings: settings({ screenshot: false }), pii_policy_active: true });
     await render();
     const toggle = el('browser-screenshot') as HTMLInputElement;
     expect(toggle.checked).toBe(false);

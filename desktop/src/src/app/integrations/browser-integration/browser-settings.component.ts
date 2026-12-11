@@ -222,7 +222,7 @@ const NOT_COVERED: readonly string[] = [
             <app-toggle
               testId="browser-screenshot"
               ariaLabel="Let the agent take screenshots of added tabs"
-              [checked]="current.settings.screenshot && !current.pii_policy_active"
+              [checked]="current.settings.screenshot"
               [disabled]="busy() || current.pii_policy_active"
               (changed)="onScreenshot($event)"
             />
