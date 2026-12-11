@@ -816,9 +816,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        let caller = Arc::clone(&channel);
+        let shared = Arc::clone(&channel);
         let call = tokio::spawn(async move {
-            caller
+            shared
                 .call(
                     &caller("demo", ScreenshotAccess::Disabled),
                     "readPage",
