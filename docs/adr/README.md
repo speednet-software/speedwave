@@ -126,7 +126,7 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-121](ADR-121-browser-mcp-endpoint-in-the-desktop-process.md)      | Browser MCP endpoint in the Desktop process: derived per-project bearer, logic in leaf crates, hub contract test            | Proposed                                                                           |
 | [ADR-122](ADR-122-browser-channel-and-pairing.md)                      | Browser channel and pairing: native messaging host, host-only `HostBridge`, ECDH with commit-then-reveal and a typed code   | Proposed                                                                           |
 | [ADR-123](ADR-123-browser-protocol-contract-between-repositories.md)   | Browser protocol contract between repositories: one crate, generated schema and fixtures, strict frames                     | Proposed                                                                           |
-| [ADR-124](ADR-124-page-reading-and-data-protection.md)                 | Page reading and data protection: `DOMSnapshot` text only, no `evalJs`, local journal without page content                  | Proposed                                                                           |
+| [ADR-124](ADR-124-page-reading-and-data-protection.md)                 | Page reading and data protection: `DOMSnapshot` text, masked screenshots, no `evalJs`, local journal without page content   | Proposed                                                                           |
 
 ## Creating a New ADR
 
