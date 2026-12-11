@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
 import {
@@ -355,5 +356,11 @@ test("a screenshot result carries a base64url JPEG and unsigned sizes", async ()
 });
 
 test("the new error codes follow NO_PROJECT in the schema's order", () => {
-  assert.deepEqual(ERROR_CODES.slice(-4), ["NO_PROJECT", "SCREENSHOT_DISABLED", "SCREENSHOT_BLOCKED_BY_PII_POLICY", "INVALID_ARGUMENT"]);
+  const schema = JSON.parse(
+    readFileSync(new URL("../protocol/schema/browser-protocol-v1.schema.json", import.meta.url), "utf8"),
+  ) as { $defs: { ErrorCode: { enum: string[] } } };
+  const pinned = schema.$defs.ErrorCode.enum;
+  const tail = pinned.slice(pinned.indexOf("NO_PROJECT"));
+  assert.deepEqual(tail.slice(1).sort(), ["INVALID_ARGUMENT", "SCREENSHOT_BLOCKED_BY_PII_POLICY", "SCREENSHOT_DISABLED"]);
+  assert.deepEqual(ERROR_CODES.slice(ERROR_CODES.indexOf("NO_PROJECT")), tail);
 });

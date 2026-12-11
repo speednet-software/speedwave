@@ -98,6 +98,15 @@ test("detachedFromTarget removes the session; forget and clear drop the tab's se
   await frames.arm(7);
   frames.forget(7);
   assert.deepEqual(frames.list(7), []);
+  fake.addTab({ id: 8 });
+  fake.attached.add(8);
+  fake.frameTargets.set(8, [frame("S3", null)]);
+  await frames.arm(7);
+  await frames.arm(8);
+  assert.equal(frames.list(7).length + frames.list(8).length, 3);
+  frames.clear();
+  assert.deepEqual(frames.list(7), []);
+  assert.deepEqual(frames.list(8), []);
 });
 
 test("events outside the allowlist are dropped without reading their params", () => {
