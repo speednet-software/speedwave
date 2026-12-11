@@ -947,9 +947,12 @@ pub(super) mod tests {
     use crate::browser::journal::test_support::{audit_text, block_audit};
     use crate::browser::pairing::tests::record;
     use serde_json::json;
+    use speedwave_browser_policy::{BrowserLevel, BrowserSettings, SiteRule};
     use speedwave_browser_protocol::{
-        ExtensionId, JpegImage, ReadPageOutput, ScreenshotOutput, SkipReason, SkippedFrame,
+        ClosedTabOutput, ExtensionId, JpegImage, ReadPageOutput, ScreenshotOutput, SitesMode,
+        SkipReason, SkippedFrame, TabOutput,
     };
+    use std::sync::Mutex as StdMutex;
 
     pub(in crate::browser) fn channel(tmp: &std::path::Path) -> Arc<Channel> {
         channel_with_ner(tmp, |_| false)
@@ -1917,10 +1920,6 @@ pub(super) mod tests {
         assert!(channel.status().connected.is_empty());
         assert!(sessions(&channel).is_empty());
     }
-
-    use speedwave_browser_policy::{BrowserLevel, BrowserSettings, SiteRule};
-    use speedwave_browser_protocol::{ClosedTabOutput, SitesMode, TabOutput};
-    use std::sync::Mutex as StdMutex;
 
     type Shared<T> = Arc<StdMutex<T>>;
 
