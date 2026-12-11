@@ -248,24 +248,6 @@ pub fn set_browser_settings(
     .map_err(|e| e.to_string())
 }
 
-fn parse_pairing(text: &str) -> Result<PairingId, String> {
-    PairingId::from_text(text).map_err(|_| "Unknown pairing.".to_string())
-}
-
-fn session_open_error(code: ErrorCode) -> String {
-    match code {
-        ErrorCode::BrowserNotConnected => {
-            "This browser is not connected. Open Chrome with the Speedwave extension."
-        }
-        ErrorCode::NoProject => "Turn the browser integration on for the active project first.",
-        ErrorCode::SessionBusy => {
-            "This browser or the active project already has a Speedwave session. End it first."
-        }
-        _ => "The session could not be started.",
-    }
-    .to_string()
-}
-
 fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
     let data_dir = consts::data_dir();
     let cfg = config::load_user_config().ok();
@@ -307,6 +289,24 @@ fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
             sessions: Vec::new(),
         },
     }
+}
+
+fn parse_pairing(text: &str) -> Result<PairingId, String> {
+    PairingId::from_text(text).map_err(|_| "Unknown pairing.".to_string())
+}
+
+fn session_open_error(code: ErrorCode) -> String {
+    match code {
+        ErrorCode::BrowserNotConnected => {
+            "This browser is not connected. Open Chrome with the Speedwave extension."
+        }
+        ErrorCode::NoProject => "Turn the browser integration on for the active project first.",
+        ErrorCode::SessionBusy => {
+            "This browser or the active project already has a Speedwave session. End it first."
+        }
+        _ => "The session could not be started.",
+    }
+    .to_string()
 }
 
 fn settings_view(
