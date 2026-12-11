@@ -15,7 +15,6 @@ import type { SessionTab } from "../shared/types.ts";
 
 type OpResult = Bodies["op.result"];
 
-
 async function childCaptures(
   tabId: number,
   frames: FrameSessions,
