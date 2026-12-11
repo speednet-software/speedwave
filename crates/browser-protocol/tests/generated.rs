@@ -13,13 +13,13 @@ use speedwave_browser_protocol::{
     pair_transcript_hash, pairing_code, pairing_key, protocol_schema, session_keys, AuthHelloBody,
     Body, BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel, DesktopHelloBody, Direction,
     EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody, EventKind, ExtHelloBody, ExtPolicy,
-    FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId, JpegImage, Level,
-    Limits, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PairOfferBody,
-    PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript, PairingId, ProofBody,
-    ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionCloseReason, SessionId, SessionKeys,
-    SessionOpenBody, SkipReason, SkippedFrame, TabInfo, TabRef, ALLOWED_EXTENSION_IDS,
-    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES,
-    PROTOCOL_CURRENT,
+    ExtensionId, FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId,
+    JpegImage, Level, Limits, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody,
+    Origin, PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript,
+    PairingId, ProjectActiveBody, ProofBody, ReadPageOutput, ScreenshotOutput, SessionCloseBody,
+    SessionCloseReason, SessionId, SessionKeys, SessionOpenBody, SessionRequestBody, SkipReason,
+    SkippedFrame, TabInfo, TabRef, ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP,
+    MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -74,6 +74,20 @@ fn tab() -> TabRef {
 
 fn origin() -> Origin {
     Origin::new("https://example.com").unwrap()
+}
+
+fn blocker() -> ExtensionId {
+    ExtensionId::new("nngceckbapebfimnlniiiahkandclblb").unwrap()
+}
+
+fn lifecycle_event(kind: EventKind, tab: Option<TabRef>, blocker: Option<ExtensionId>) -> Body {
+    Body::Event(EventBody {
+        kind,
+        tab,
+        origin: None,
+        title: None,
+        blocker,
+    })
 }
 
 fn tiny_jpeg() -> JpegImage {
@@ -373,10 +387,28 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Body::AuthOk(EmptyBody {}),
         ),
         (
+            "project.active",
+            Direction::DesktopToExtension,
+            None,
+            Body::ProjectActive(ProjectActiveBody {
+                project_label: Some("demo".into()),
+            }),
+        ),
+        (
+            "project.active without a project",
+            Direction::DesktopToExtension,
+            None,
+            Body::ProjectActive(ProjectActiveBody {
+                project_label: None,
+            }),
+        ),
+        (
             "session.request",
             Direction::ExtensionToDesktop,
             None,
-            Body::SessionRequest(EmptyBody {}),
+            Body::SessionRequest(SessionRequestBody {
+                project_label: "demo".into(),
+            }),
         ),
         (
             "session.open",
@@ -527,7 +559,34 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                 tab: Some(tab()),
                 origin: Some(origin()),
                 title: Some("Example".into()),
+                blocker: None,
             }),
+        ),
+        (
+            "session.close from the extension",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::SessionClose(SessionCloseBody {
+                reason: SessionCloseReason::TabsClosed,
+            }),
+        ),
+        (
+            "event tab.paused",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            lifecycle_event(EventKind::TabPaused, Some(tab()), Some(blocker())),
+        ),
+        (
+            "event tab.resumed",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            lifecycle_event(EventKind::TabResumed, Some(tab()), None),
+        ),
+        (
+            "event resume",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            lifecycle_event(EventKind::Resume, None, None),
         ),
         (
             "pair.revoke",
@@ -671,6 +730,34 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             &d.keys,
             "event",
             &body.replacen("\"title\":\"Example\"", &long_title, 1),
+        )
+    };
+    let paused_body = {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, "event tab.paused")).unwrap();
+        parsed["body"].as_str().unwrap().to_string()
+    };
+    let blocker_not_an_extension_id = resend(
+        ToDesktop,
+        &d.keys,
+        "event",
+        &paused_body.replacen(blocker().as_str(), "nngceckbapebfimnlniiiahkandclblq", 1),
+    );
+    let event_without_blocker = resend(
+        ToDesktop,
+        &d.keys,
+        "event",
+        &paused_body.replacen(&format!(",\"blocker\":\"{}\"", blocker()), "", 1),
+    );
+    let session_request_without_project = resend(ToDesktop, &d.keys, "session.request", "{}");
+    let unknown_close_reason = {
+        let parsed: Value =
+            serde_json::from_str(&frame_of(valid, "session.close from the extension")).unwrap();
+        let body = parsed["body"].as_str().unwrap();
+        resend(
+            ToDesktop,
+            &d.keys,
+            "session.close",
+            &body.replacen("tabs_closed", "tab_closed", 1),
         )
     };
     let changed = |name: &str, direction: Direction, from: &str, to: &str| {
@@ -885,6 +972,13 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             ErrorCode::BadFrame,
         ),
         invalid(
+            "session.request without a project label",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![session_request_without_project],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
             "listed tab title over 512 characters",
             ToDesktop,
             Some("k_e2d"),
@@ -896,6 +990,27 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             ToDesktop,
             Some("k_e2d"),
             vec![event_title_too_long],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "event blocker that is not an extension id",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![blocker_not_an_extension_id],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "event without the blocker key",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![event_without_blocker],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "unknown session.close reason",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![unknown_close_reason],
             ErrorCode::BadFrame,
         ),
         invalid(

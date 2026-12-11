@@ -49,6 +49,7 @@ import { GitRepositoriesComponent } from './git-repositories/git-repositories.co
 import { IdeBridgeComponent } from './ide-bridge/ide-bridge.component';
 import { SlackMessageFooterComponent } from './slack-message-footer/slack-message-footer.component';
 import { BrowserIntegrationComponent } from './browser-integration/browser-integration.component';
+import { RecreateOnDirective } from '../shared/recreate-on.directive';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
 
 /** Per-service dot colour cycle used in the table. */
@@ -82,6 +83,7 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
     SlackMessageFooterComponent,
     BrowserIntegrationComponent,
     ProjectPillComponent,
+    RecreateOnDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -398,7 +400,7 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
 
         @if (browserFlag()) {
           <div class="mt-6" data-testid="integrations-browser-slot">
-            <app-browser-integration [project]="activeProject" />
+            <app-browser-integration *appRecreateOn="activeProject" [project]="activeProject" />
           </div>
         }
 

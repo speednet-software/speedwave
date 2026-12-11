@@ -2,6 +2,7 @@ use crate::defaults;
 use crate::git_allowlist::GitForgeService;
 use serde::{Deserialize, Serialize};
 use speedwave_access_policy::AccessMode;
+use speedwave_browser_policy::BrowserSettings;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::Path;
@@ -435,6 +436,16 @@ pub struct IntegrationConfig {
     pub access: AccessMode,
 }
 
+/// Browser integration entry.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct BrowserIntegrationConfig {
+    enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "AccessMode::is_full")]
+    access: AccessMode,
+    #[serde(flatten)]
+    settings: BrowserSettings,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct GitForgeIntegrationConfig {
     pub(crate) enabled: Option<bool>,
@@ -524,18 +535,15 @@ pub struct IntegrationsConfig {
     pub context7: Option<IntegrationConfig>,
     /// macOS native integration toggles.
     pub os: Option<OsIntegrationsConfig>,
-    /// Browser integration toggle.
+    /// Browser integration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser: Option<IntegrationConfig>,
+    pub browser: Option<BrowserIntegrationConfig>,
     /// Plugin toggles keyed by slug / service_id.
     #[serde(default)]
     pub plugins: Option<HashMap<String, IntegrationConfig>>,
     /// User choice for the Slack message footer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slack_message_footer: Option<bool>,
-    /// User choice for browser screenshots.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser_screenshot: Option<bool>,
 }
 
 impl IntegrationsConfig {
@@ -545,6 +553,16 @@ impl IntegrationsConfig {
         match key {
             "gitlab" => self.gitlab.get_or_insert_with(Default::default).enabled = cfg.enabled,
             "github" => self.github.get_or_insert_with(Default::default).enabled = cfg.enabled,
+            "browser" => match &mut self.browser {
+                Some(stored) => stored.enabled = cfg.enabled,
+                None => {
+                    self.browser = Some(BrowserIntegrationConfig {
+                        enabled: cfg.enabled,
+                        access: cfg.access,
+                        settings: BrowserSettings::default(),
+                    })
+                }
+            },
             _ => {
                 let Some(slot) = self.toggle_slot_mut(key) else {
                     return false;
@@ -565,7 +583,6 @@ impl IntegrationsConfig {
             "office" => Some(&mut self.office),
             "playwright" => Some(&mut self.playwright),
             "context7" => Some(&mut self.context7),
-            "browser" => Some(&mut self.browser),
             _ => None,
         }
     }
@@ -575,6 +592,7 @@ impl IntegrationsConfig {
         match key {
             "gitlab" => self.git_forge_mut(GitForgeService::Gitlab).access = mode,
             "github" => self.git_forge_mut(GitForgeService::Github).access = mode,
+            "browser" => self.browser.get_or_insert_with(Default::default).access = mode,
             "reminders" | "calendar" | "mail" | "notes" => {
                 return self
                     .os
@@ -593,6 +611,19 @@ impl IntegrationsConfig {
             },
         }
         true
+    }
+
+    /// Stored or default browser settings.
+    pub fn browser_settings(&self) -> BrowserSettings {
+        self.browser
+            .as_ref()
+            .map(|browser| browser.settings.clone())
+            .unwrap_or_default()
+    }
+
+    /// Replaces the browser settings.
+    pub fn set_browser_settings(&mut self, settings: BrowserSettings) {
+        self.browser.get_or_insert_with(Default::default).settings = settings;
     }
 
     /// Access mode of an integration.
@@ -2089,7 +2120,10 @@ fn apply_integrations_layer(result: &mut ResolvedIntegrationsConfig, layer: &Int
     apply_toggle(&mut result.office, &layer.office);
     apply_toggle(&mut result.playwright, &layer.playwright);
     apply_toggle(&mut result.context7, &layer.context7);
-    apply_toggle(&mut result.browser, &layer.browser);
+    apply_enabled(
+        &mut result.browser,
+        layer.browser.as_ref().and_then(|cfg| cfg.enabled),
+    );
     if let Some(ref os) = layer.os {
         apply_toggle(&mut result.os_reminders, &os.reminders);
         apply_toggle(&mut result.os_calendar, &os.calendar);
@@ -5793,21 +5827,6 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_screenshot_switch_is_absent_by_default_and_round_trips() {
-        let absent: IntegrationsConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(absent.browser_screenshot, None);
-        assert!(!serde_json::to_string(&absent)
-            .unwrap()
-            .contains("browser_screenshot"));
-        let on: IntegrationsConfig =
-            serde_json::from_str(r#"{"browser_screenshot": true}"#).unwrap();
-        assert_eq!(on.browser_screenshot, Some(true));
-        let again: IntegrationsConfig =
-            serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
-        assert_eq!(again.browser_screenshot, Some(true));
-    }
-
-    #[test]
     fn test_integrations_serde_roundtrip() {
         let config = IntegrationsConfig {
             slack: Some(IntegrationConfig {
@@ -5837,7 +5856,6 @@ mod tests {
             }),
             plugins: None,
             slack_message_footer: None,
-            browser_screenshot: None,
         };
         let json = serde_json::to_string(&config).unwrap();
         let parsed: IntegrationsConfig = serde_json::from_str(&json).unwrap();
@@ -5892,7 +5910,6 @@ mod tests {
                     os: None,
                     plugins: None,
                     slack_message_footer: None,
-                    browser_screenshot: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -6040,6 +6057,88 @@ mod tests {
         assert_eq!(back.browser.unwrap().enabled, Some(true));
     }
 
+    fn browse_settings() -> BrowserSettings {
+        serde_json::from_value(serde_json::json!({
+            "level": "browse",
+            "sites": "ask",
+            "allowlist": [{"site": "https://example.com", "build_urls": true}],
+            "screenshot": true,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn browser_settings_sit_next_to_enabled_and_access_and_survive_a_save() {
+        use speedwave_access_policy::AccessMode::ReadOnly;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        let mut cfg = user_config_with_browser(r#"{"enabled":true,"access":"read_only"}"#);
+        let entry = cfg.find_project_mut("test-project").unwrap();
+        let integrations = entry.integrations.as_mut().unwrap();
+        assert_eq!(integrations.browser_settings(), BrowserSettings::default());
+        integrations.set_browser_settings(browse_settings());
+        save_user_config_to(&cfg, &path).unwrap();
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let slot = &raw["projects"][0]["integrations"]["browser"];
+        assert_eq!(slot["enabled"], true);
+        assert_eq!(slot["access"], "read_only");
+        assert_eq!(slot["level"], "browse");
+        assert_eq!(slot["sites"], "ask");
+        assert_eq!(slot["allowlist"][0]["site"], "https://example.com");
+        assert_eq!(slot["screenshot"], true);
+
+        let back = load_user_config_from(&path).unwrap();
+        let integrations = back
+            .find_project("test-project")
+            .unwrap()
+            .integrations
+            .as_ref()
+            .unwrap();
+        assert_eq!(integrations.browser_settings(), browse_settings());
+        assert_eq!(integrations.access_of("browser"), ReadOnly);
+        assert!(resolve_integrations_for_test(tmp.path(), &back, "test-project").browser);
+    }
+
+    #[test]
+    fn toggling_and_access_changes_keep_the_browser_settings() {
+        use speedwave_access_policy::AccessMode::{Full, ReadOnly};
+        let mut integrations = IntegrationsConfig::default();
+        integrations.set_browser_settings(browse_settings());
+        integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(true),
+                access: Full,
+            },
+        );
+        assert!(integrations.set_access("browser", ReadOnly));
+        integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(false),
+                access: Full,
+            },
+        );
+        let stored = integrations.browser.clone().unwrap();
+        assert_eq!(stored.enabled, Some(false));
+        assert_eq!(stored.access, ReadOnly);
+        assert_eq!(stored.settings, browse_settings());
+    }
+
+    #[test]
+    fn a_repo_browser_entry_with_settings_enables_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".speedwave.json"),
+            r#"{"integrations":{"browser":{"enabled":true,"level":"browse","screenshot":true}}}"#,
+        )
+        .unwrap();
+        let user = user_config_with_browser("{}");
+        assert!(!resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
+    }
+
     #[test]
     fn browser_is_not_a_container_service() {
         assert!(crate::consts::find_mcp_service("browser").is_none());
@@ -6080,7 +6179,6 @@ mod tests {
                     }),
                     plugins: None,
                     slack_message_footer: None,
-                    browser_screenshot: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -6125,7 +6223,6 @@ mod tests {
                     os: None,
                     plugins: None,
                     slack_message_footer: None,
-                    browser_screenshot: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -7082,7 +7179,6 @@ mod tests {
                         },
                     )])),
                     slack_message_footer: None,
-                    browser_screenshot: None,
                 }),
                 plugin_settings: None,
                 policy: None,

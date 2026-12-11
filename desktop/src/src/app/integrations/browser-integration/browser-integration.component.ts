@@ -15,18 +15,23 @@ import {
   browserPairingConfirm,
   browserPairingRevoke,
   browserPairingStart,
+  browserSessionEnd,
+  browserSessionOpen,
   browserStatus,
   setIntegrationEnabled,
 } from '../../services/tauri-commands.generated';
-import { BrowserPairing, BrowserStatus } from '../../models/browser';
+import { BrowserPairing, BrowserSession, BrowserStatus } from '../../models/browser';
+import { BROWSER_SERVICE } from '../../models/integration';
 import { errorText } from '../../shared/error-text';
+import { BrowserSettingsComponent } from './browser-settings.component';
 
 const BROWSER_STATUS_POLL_MS = 2000;
-const FALLBACK_MARKER = 'Channel in fallback mode (IPv6 unavailable)';
+const FALLBACK_MARKER = 'Browser channel in fallback mode (IPv6 unavailable).';
 
 /** Browser integration block. */
 @Component({
   selector: 'app-browser-integration',
+  imports: [BrowserSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -88,35 +93,95 @@ const FALLBACK_MARKER = 'Channel in fallback mode (IPv6 unavailable)';
               </span>
             </form>
           } @else {
-            <button
-              type="button"
-              class="btn"
-              [disabled]="busy()"
-              data-testid="browser-pair"
-              (click)="onPair()"
-            >
-              Pair a browser
-            </button>
+            <div class="flex items-center gap-3">
+              <button
+                type="button"
+                class="btn"
+                [disabled]="busy()"
+                data-testid="browser-pair"
+                (click)="onPair()"
+              >
+                Pair a browser
+              </button>
+              <span class="text-[11px] text-[var(--ink-mute)]" data-testid="browser-pair-hint">
+                Load the Speedwave extension from a folder outside your Speedwave projects: the
+                agent can change files inside a project.
+              </span>
+            </div>
           }
           @if (current?.pairings?.length) {
             <ul class="divide-y divide-[var(--line)]" data-testid="browser-pairings">
               @for (pairing of current?.pairings ?? []; track pairing.pairing_id) {
-                <li class="flex items-center gap-3 py-1.5" data-testid="browser-pairing">
-                  <span class="text-[var(--ink)]">{{ pairing.label }}</span>
-                  <span class="mono text-[11px] text-[var(--ink-mute)]">{{ pairing.browser }}</span>
-                  <button
-                    type="button"
-                    class="btn ml-auto"
-                    [disabled]="busy()"
-                    data-testid="browser-disconnect"
-                    (click)="onDisconnect(pairing)"
-                  >
-                    Disconnect
-                  </button>
+                <li class="py-1.5" data-testid="browser-pairing">
+                  <div class="flex items-center gap-3">
+                    <span class="text-[var(--ink)]">{{ pairing.label }}</span>
+                    <span class="mono text-[11px] text-[var(--ink-mute)]">{{
+                      pairing.browser
+                    }}</span>
+                    <span
+                      class="mono text-[11px] text-[var(--ink-mute)]"
+                      data-testid="browser-pairing-state"
+                      >{{ pairing.connected ? 'Connected' : 'Not connected' }}</span
+                    >
+                    @let session = sessionOf(pairing);
+                    @if (pairing.connected && !session) {
+                      <button
+                        type="button"
+                        class="btn ml-auto"
+                        [disabled]="busy() || !project()"
+                        data-testid="browser-session-start"
+                        (click)="onStartSession(pairing)"
+                      >
+                        Start session
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      class="btn"
+                      [class.ml-auto]="!pairing.connected || session"
+                      [disabled]="busy()"
+                      data-testid="browser-disconnect"
+                      (click)="onDisconnect(pairing)"
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                  @if (session) {
+                    <div
+                      class="mt-1 flex items-center gap-3 pl-4 text-[12px]"
+                      data-testid="browser-session"
+                    >
+                      <span class="text-[var(--ink)]">{{ session.project }}</span>
+                      <span class="mono text-[11px] text-[var(--ink-mute)]"
+                        >{{ session.tabs }} tab(s)</span
+                      >
+                      @if (session.stopped) {
+                        <span
+                          class="mono text-[11px] text-[var(--amber)]"
+                          data-testid="browser-session-stopped"
+                          >Stopped</span
+                        >
+                      }
+                      <button
+                        type="button"
+                        class="btn ml-auto"
+                        [disabled]="busy()"
+                        data-testid="browser-session-end"
+                        (click)="onEndSession(session)"
+                      >
+                        End
+                      </button>
+                    </div>
+                  }
                 </li>
               }
             </ul>
           }
+        </div>
+      }
+      @if (current?.enabled && project()) {
+        <div class="border-t border-[var(--line)] px-4 py-3">
+          <app-browser-settings [project]="project()" />
         </div>
       }
       @if (error()) {
@@ -155,7 +220,8 @@ export class BrowserIntegrationComponent {
   protected connectionText(): string {
     const current = this.status();
     if (!current?.running) return 'Off';
-    if (current.session) return `Connected, ${current.session.tabs} tab(s) shared`;
+    const session = current.sessions.find((s) => s.project === this.project());
+    if (session) return `Connected, ${session.tabs} tab(s) shared`;
     return current.connected ? 'Connected' : 'Waiting for Chrome';
   }
 
@@ -164,8 +230,8 @@ export class BrowserIntegrationComponent {
     if (!project) return;
     const enabled = !(this.status()?.enabled ?? false);
     await this.run(async () => {
-      await setIntegrationEnabled(this.tauri, { project, service: 'browser', enabled });
-      this.projectState.requestRestart();
+      await setIntegrationEnabled(this.tauri, { project, service: BROWSER_SERVICE, enabled });
+      this.projectState.requestRestartFor(project);
       await this.refresh();
     });
   }
@@ -195,6 +261,26 @@ export class BrowserIntegrationComponent {
     await this.run(async () => {
       this.apply(
         await browserPairingRevoke<BrowserStatus>(this.tauri, { pairingId: pairing.pairing_id })
+      );
+    });
+  }
+
+  protected sessionOf(pairing: BrowserPairing): BrowserSession | undefined {
+    return this.status()?.sessions.find((s) => s.pairing_id === pairing.pairing_id);
+  }
+
+  protected async onStartSession(pairing: BrowserPairing): Promise<void> {
+    await this.run(async () => {
+      this.apply(
+        await browserSessionOpen<BrowserStatus>(this.tauri, { pairingId: pairing.pairing_id })
+      );
+    });
+  }
+
+  protected async onEndSession(session: BrowserSession): Promise<void> {
+    await this.run(async () => {
+      this.apply(
+        await browserSessionEnd<BrowserStatus>(this.tauri, { pairingId: session.pairing_id })
       );
     });
   }

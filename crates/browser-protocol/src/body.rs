@@ -6,7 +6,8 @@ use crate::codes::{
 };
 use crate::consts::{MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES};
 use crate::wire::{
-    nullable, BrowserBrand, Bytes, InstallId, InstanceId, JpegImage, Origin, SessionId, TabRef,
+    nullable, BrowserBrand, Bytes, ExtensionId, InstallId, InstanceId, JpegImage, Origin,
+    SessionId, TabRef,
 };
 
 /// Pairing id.
@@ -171,10 +172,27 @@ pub struct AuthHelloBody {
     pub ext_nonce: Nonce,
 }
 
-/// Body of `auth.ok` and `session.request`.
+/// Body of `auth.ok`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmptyBody {}
+
+/// Body of `project.active`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectActiveBody {
+    /// Project label.
+    #[serde(deserialize_with = "nullable")]
+    pub project_label: Option<String>,
+}
+
+/// Body of `session.request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRequestBody {
+    /// Project label.
+    pub project_label: String,
+}
 
 /// Body of `session.open`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -317,6 +335,9 @@ pub struct EventBody {
     #[serde(deserialize_with = "nullable")]
     #[schemars(length(max = MAX_TITLE_CHARS))]
     pub title: Option<String>,
+    /// Extension that took the debugger.
+    #[serde(deserialize_with = "nullable")]
+    pub blocker: Option<ExtensionId>,
 }
 
 /// Body of `error`.
@@ -383,7 +404,8 @@ bodies! {
     AuthChallenge(ProofBody),
     AuthResponse(ProofBody),
     AuthOk(EmptyBody),
-    SessionRequest(EmptyBody),
+    ProjectActive(ProjectActiveBody),
+    SessionRequest(SessionRequestBody),
     SessionOpen(SessionOpenBody),
     SessionClose(SessionCloseBody),
     OpCall(OpCallBody),

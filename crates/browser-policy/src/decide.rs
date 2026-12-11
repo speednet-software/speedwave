@@ -8,11 +8,30 @@ use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
 const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
 const TIMEOUT_HINT: &str = "The browser did not answer in time. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
 const RETRY_HINT: &str = "The browser could not complete the call. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
+const SESSION_BUSY_HINT: &str = "The browser is in a Speedwave session of another project. Ask the user to end that session in the Speedwave panel in Chrome and add the tab for this project.";
+const BLOCKED_HINT: &str = "Another browser extension, such as a password manager, paused the agent on this tab. Ask the user to close that extension's menu on the page; the agent resumes on its own. Then call the tool again.";
+const STOPPED_HINT: &str = "The user stopped the agent in Chrome. Ask the user to resume it in the Speedwave panel in Chrome before you call the tool again.";
+const AUDIT_HINT: &str = "Speedwave could not write the browser audit log, so it refuses browser calls. Ask the user to free disk space and check the Speedwave Desktop log, then call the tool again.";
+const PROJECT_NOT_ACTIVE_HINT: &str = "This project detects personal data with a model that runs only for the project open in Speedwave Desktop. Ask the user to open this project in Speedwave Desktop, then call the tool again.";
+
 const CURSOR_HINT: &str = "Call readPage without cursor for the first part, then with the cursor the previous result returned.";
 const SCREENSHOT_DISABLED_HINT: &str = "Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.";
 const SCREENSHOT_PII_HINT: &str = "Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.";
 const TAB_NOT_VISIBLE_HINT: &str = "The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.";
 const CAPTURE_HINT: &str = "The screenshot could not be taken with form fields painted over, so none was returned. Read the page with readPage, or call screenshot again.";
+
+/// What the calling project reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach<'a> {
+    /// No usable browser is connected.
+    NotConnected,
+    /// Every connected browser serves another project.
+    Busy,
+    /// The project has no session.
+    NoSession,
+    /// A session on a connected browser.
+    Session(&'a Session),
+}
 
 /// Outcome of a tool call decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,8 +82,7 @@ pub fn screenshot_access(switch_on: bool, pii_policy_active: bool) -> Screenshot
 pub fn decide(
     tool: &str,
     args: &Value,
-    connected: bool,
-    session: Option<&Session>,
+    reach: Reach<'_>,
     screenshot: ScreenshotAccess,
 ) -> Decision {
     let Some(tool) = Tool::from_name(tool) else {
@@ -138,9 +156,12 @@ pub fn decide(
             }
         }
     }
-    if !connected {
-        return Decision::Deny(failure(ErrorCode::BrowserNotConnected));
-    }
+    let session = match reach {
+        Reach::NotConnected => return Decision::Deny(failure(ErrorCode::BrowserNotConnected)),
+        Reach::Busy => return Decision::Deny(failure(ErrorCode::SessionBusy)),
+        Reach::NoSession => None,
+        Reach::Session(session) => Some(session),
+    };
     match tool {
         Tool::ListTabs => match session {
             Some(_) => Decision::Allow {
@@ -212,6 +233,11 @@ pub fn failure(code: ErrorCode) -> Denial {
         | ErrorCode::TabUnavailable
         | ErrorCode::DebuggerDetached => ADD_TAB_HINT,
         ErrorCode::Timeout => TIMEOUT_HINT,
+        ErrorCode::SessionBusy => SESSION_BUSY_HINT,
+        ErrorCode::BlockedByOtherExtension => BLOCKED_HINT,
+        ErrorCode::StoppedByUser => STOPPED_HINT,
+        ErrorCode::AuditUnavailable => AUDIT_HINT,
+        ErrorCode::ProjectNotActive => PROJECT_NOT_ACTIVE_HINT,
         ErrorCode::ScreenshotDisabled => SCREENSHOT_DISABLED_HINT,
         ErrorCode::ScreenshotBlockedByPiiPolicy => SCREENSHOT_PII_HINT,
         ErrorCode::TabNotVisible => TAB_NOT_VISIBLE_HINT,
@@ -285,11 +311,16 @@ mod tests {
 
     #[test]
     fn list_tabs_needs_a_session() {
-        let d = denial(decide("listTabs", &json!({}), true, None, OFF));
+        let d = denial(decide("listTabs", &json!({}), Reach::NoSession, OFF));
         assert_eq!(d.code, ErrorCode::NoSession);
         assert_eq!(d.message, ADD_TAB_HINT);
         assert_eq!(
-            decide("listTabs", &json!({}), true, Some(&session_with(&[])), OFF),
+            decide(
+                "listTabs",
+                &json!({}),
+                Reach::Session(&session_with(&[])),
+                OFF
+            ),
             Decision::Allow {
                 op: Op::ListTabs,
                 tab: None,
@@ -305,8 +336,7 @@ mod tests {
             decide(
                 "readPage",
                 &json!({"tabRef": "t1"}),
-                true,
-                Some(&session),
+                Reach::Session(&session),
                 OFF
             ),
             Decision::Allow {
@@ -330,8 +360,7 @@ mod tests {
                 decide(
                     "readPage",
                     &json!({"tabRef": "t1", "cursor": cursor}),
-                    true,
-                    Some(&session),
+                    Reach::Session(&session),
                     OFF
                 ),
                 Decision::Allow {
@@ -356,8 +385,7 @@ mod tests {
             let d = denial(decide(
                 "readPage",
                 &json!({"tabRef": "t1", "cursor": cursor}),
-                false,
-                None,
+                Reach::NotConnected,
                 OFF,
             ));
             assert_eq!(d.code, ErrorCode::InvalidArgument, "{cursor}");
@@ -382,18 +410,21 @@ mod tests {
             let outside = denial(decide(
                 tool,
                 &json!({"tabRef": "t2"}),
-                true,
-                Some(&session),
+                Reach::Session(&session),
                 access,
             ));
             let malformed = denial(decide(
                 tool,
                 &json!({"tabRef": "t.2"}),
-                true,
-                Some(&session),
+                Reach::Session(&session),
                 access,
             ));
-            let no_session = denial(decide(tool, &json!({"tabRef": "t1"}), true, None, access));
+            let no_session = denial(decide(
+                tool,
+                &json!({"tabRef": "t1"}),
+                Reach::NoSession,
+                access,
+            ));
             for d in [&outside, &malformed, &no_session] {
                 assert_eq!(d.code, ErrorCode::TabNotInSession, "{tool}");
                 assert_eq!(d.message, ADD_TAB_HINT, "{tool}");
@@ -406,8 +437,7 @@ mod tests {
         let d = denial(decide(
             "readPage",
             &json!({}),
-            true,
-            Some(&session_with(&["t1"])),
+            Reach::Session(&session_with(&["t1"])),
             OFF,
         ));
         assert_eq!(d.code, ErrorCode::TabNotInSession);
@@ -415,11 +445,16 @@ mod tests {
             d.message,
             "Invalid tabRef. Get a valid value from listTabs. Call readPage with the tabRef of a tab listTabs returns."
         );
-        let d = denial(decide("readPage", &json!({"tabRef": 7}), false, None, OFF));
+        let d = denial(decide(
+            "readPage",
+            &json!({"tabRef": 7}),
+            Reach::NotConnected,
+            OFF,
+        ));
         assert!(d.message.starts_with("Invalid tabRef (received: 7)."));
-        let d = denial(decide("readPage", &Value::Null, false, None, OFF));
+        let d = denial(decide("readPage", &Value::Null, Reach::NotConnected, OFF));
         assert!(d.message.starts_with("Invalid tabRef."));
-        let d = denial(decide("screenshot", &json!({}), false, None, OFF));
+        let d = denial(decide("screenshot", &json!({}), Reach::NotConnected, OFF));
         assert_eq!(
             d.message,
             "Invalid tabRef. Get a valid value from listTabs. Call screenshot with the tabRef of a tab listTabs returns."
@@ -428,13 +463,7 @@ mod tests {
 
     #[test]
     fn an_unknown_tool_is_unknown_op() {
-        let d = denial(decide(
-            "clickElement",
-            &json!({}),
-            false,
-            Some(&session_with(&["t1"])),
-            OFF,
-        ));
+        let d = denial(decide("clickElement", &json!({}), Reach::NotConnected, OFF));
         assert_eq!(d.code, ErrorCode::UnknownOp);
         assert_eq!(
             d.message,
@@ -444,7 +473,6 @@ mod tests {
 
     #[test]
     fn a_valid_call_without_a_browser_is_not_connected() {
-        let session = session_with(&["t1"]);
         for (tool, args) in [
             ("listTabs", json!({})),
             ("readPage", json!({"tabRef": "t1"})),
@@ -454,11 +482,57 @@ mod tests {
             let d = denial(decide(
                 tool,
                 &args,
-                false,
-                Some(&session),
+                Reach::NotConnected,
                 ScreenshotAccess::Enabled,
             ));
             assert_eq!(d, failure(ErrorCode::BrowserNotConnected), "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn a_valid_call_while_every_browser_serves_another_project_is_session_busy() {
+        for (tool, args) in [
+            ("listTabs", json!({})),
+            ("readPage", json!({"tabRef": "t1"})),
+        ] {
+            let d = denial(decide(tool, &args, Reach::Busy, OFF));
+            assert_eq!(d.code, ErrorCode::SessionBusy, "{tool}");
+            assert_eq!(d.message, SESSION_BUSY_HINT);
+        }
+        let d = denial(decide("readPage", &json!({}), Reach::Busy, OFF));
+        assert_eq!(d.code, ErrorCode::TabNotInSession);
+    }
+
+    #[test]
+    fn the_session_detach_and_audit_codes_teach_their_own_next_step() {
+        for (code, text) in [
+            (
+                ErrorCode::SessionBusy,
+                "The browser is in a Speedwave session of another project. Ask the user to end that session in the Speedwave panel in Chrome and add the tab for this project.",
+            ),
+            (
+                ErrorCode::BlockedByOtherExtension,
+                "Another browser extension, such as a password manager, paused the agent on this tab. Ask the user to close that extension's menu on the page; the agent resumes on its own. Then call the tool again.",
+            ),
+            (
+                ErrorCode::StoppedByUser,
+                "The user stopped the agent in Chrome. Ask the user to resume it in the Speedwave panel in Chrome before you call the tool again.",
+            ),
+            (
+                ErrorCode::AuditUnavailable,
+                "Speedwave could not write the browser audit log, so it refuses browser calls. Ask the user to free disk space and check the Speedwave Desktop log, then call the tool again.",
+            ),
+            (
+                ErrorCode::ProjectNotActive,
+                "This project detects personal data with a model that runs only for the project open in Speedwave Desktop. Ask the user to open this project in Speedwave Desktop, then call the tool again.",
+            ),
+        ] {
+            let d = failure(code);
+            assert_eq!(d.code, code);
+            assert_eq!(d.message, text, "{code:?}");
+        }
+        for code in [ErrorCode::NoSession, ErrorCode::TabNotInSession] {
+            assert_eq!(failure(code).message, ADD_TAB_HINT, "{code:?}");
         }
     }
 
@@ -492,21 +566,30 @@ mod tests {
                 SCREENSHOT_PII_HINT,
             ),
         ] {
-            for (connected, session) in [(false, None), (true, None), (true, Some(&session))] {
-                let d = denial(decide("screenshot", &args, connected, session, access));
+            for reach in [
+                Reach::NotConnected,
+                Reach::Busy,
+                Reach::NoSession,
+                Reach::Session(&session),
+            ] {
+                let d = denial(decide("screenshot", &args, reach, access));
                 assert_eq!(d.code, code);
                 assert_eq!(d.message, hint);
                 assert_eq!(d, failure(code));
             }
         }
-        let d = denial(decide("screenshot", &json!({}), true, Some(&session), OFF));
+        let d = denial(decide(
+            "screenshot",
+            &json!({}),
+            Reach::Session(&session),
+            OFF,
+        ));
         assert_eq!(d.code, ErrorCode::TabNotInSession);
         assert_eq!(
             decide(
                 "screenshot",
                 &args,
-                true,
-                Some(&session),
+                Reach::Session(&session),
                 ScreenshotAccess::Enabled
             ),
             Decision::Allow {
@@ -525,15 +608,14 @@ mod tests {
             ScreenshotAccess::BlockedByPiiPolicy,
         ] {
             assert!(matches!(
-                decide("listTabs", &json!({}), true, Some(&session), access),
+                decide("listTabs", &json!({}), Reach::Session(&session), access),
                 Decision::Allow { .. }
             ));
             assert!(matches!(
                 decide(
                     "readPage",
                     &json!({"tabRef": "t1"}),
-                    true,
-                    Some(&session),
+                    Reach::Session(&session),
                     access
                 ),
                 Decision::Allow { .. }

@@ -13,8 +13,8 @@ pub use body::{
     AuthHelloBody, Body, BrowserInfo, ByeBody, DesktopHelloBody, Digest, EmptyBody, ErrorBody,
     EventBody, ExtHelloBody, ExtPolicy, HostHelloBody, Limits, ListTabsOutput, Nonce, OpCallBody,
     OpOutput, OpResultBody, PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody,
-    PairingId, ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody,
-    SessionOpenBody, SkippedFrame, TabInfo,
+    PairingId, ProjectActiveBody, ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput,
+    SessionCloseBody, SessionOpenBody, SessionRequestBody, SkippedFrame, TabInfo,
 };
 pub use codes::{
     ByeReason, Channel, Direction, ErrorCode, EventKind, FrameType, Level, Op, SessionCloseReason,
@@ -35,6 +35,6 @@ pub use frame::{Frame, FrameError, FrameReceiver, FrameSender};
 pub use schema::protocol_schema;
 pub use version::{negotiate, UpdateSide, VersionRange};
 pub use wire::{
-    BrowserBrand, Bytes, FrameId, InstallId, InstanceId, InvalidValue, JpegImage, Origin,
-    SessionId, TabRef,
+    BrowserBrand, Bytes, ExtensionId, FrameId, InstallId, InstanceId, InvalidValue, JpegImage,
+    Origin, SessionId, TabRef,
 };

@@ -140,6 +140,10 @@ export type CommandName =
   | 'browser_pairing_start'
   | 'browser_pairing_confirm'
   | 'browser_pairing_revoke'
+  | 'browser_session_open'
+  | 'browser_session_end'
+  | 'browser_settings'
+  | 'set_browser_settings'
   | 'get_git_repositories'
   | 'add_git_repository'
   | 'remove_git_repository'
@@ -959,6 +963,34 @@ export function browserPairingRevoke<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('browser_pairing_revoke', ...rest);
+}
+
+export function browserSessionOpen<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('browser_session_open', ...rest);
+}
+
+export function browserSessionEnd<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('browser_session_end', ...rest);
+}
+
+export function browserSettings<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('browser_settings', ...rest);
+}
+
+export function setBrowserSettings<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('set_browser_settings', ...rest);
 }
 
 export function getGitRepositories<T = unknown>(
