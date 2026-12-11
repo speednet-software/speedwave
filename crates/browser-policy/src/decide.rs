@@ -16,16 +16,16 @@ const STOPPED_HINT: &str = "The user stopped the agent in Chrome. Ask the user t
 const AUDIT_HINT: &str = "Speedwave could not write the browser audit log, so it refuses browser calls. Ask the user to free disk space and check the Speedwave Desktop log, then call the tool again.";
 const PROJECT_NOT_ACTIVE_HINT: &str = "This project detects personal data with a model that runs only for the project open in Speedwave Desktop. Ask the user to open this project in Speedwave Desktop, then call the tool again.";
 
-/// What the calling project can reach in the browser.
+/// What the calling project reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach<'a> {
-    /// No browser that could serve the project is connected.
+    /// No usable browser is connected.
     NotConnected,
-    /// The project has no session and every connected browser holds another project's.
+    /// Every connected browser serves another project.
     Busy,
     /// The project has no session.
     NoSession,
-    /// The project's session on a connected browser.
+    /// A session on a connected browser.
     Session(&'a Session),
 }
 

@@ -145,7 +145,7 @@ pub enum Event {
         /// Tab reference.
         tab: TabRef,
     },
-    /// Another extension took the debugger of a tab.
+    /// Another extension took a tab's debugger.
     #[serde(rename = "tab.paused")]
     TabPaused {
         /// Tab reference.

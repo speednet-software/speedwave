@@ -18,7 +18,7 @@ pub enum BrowserLevel {
     Browse,
 }
 
-/// How the agent reaches a site that is not on the allowlist.
+/// How the agent reaches unlisted sites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SitesMode {
@@ -35,7 +35,7 @@ pub enum SitesMode {
 pub struct SiteRule {
     /// Origin or wildcard.
     pub site: String,
-    /// Whether the agent may build page addresses on the site.
+    /// The agent may build page addresses.
     #[serde(default)]
     pub build_urls: bool,
 }
@@ -50,7 +50,7 @@ pub struct BrowserSettings {
     pub sites: SitesMode,
     /// Allowlist.
     pub allowlist: Vec<SiteRule>,
-    /// Whether the agent may take screenshots.
+    /// Screenshots allowed.
     pub screenshot: bool,
 }
 
