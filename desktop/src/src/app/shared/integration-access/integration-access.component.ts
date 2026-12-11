@@ -17,7 +17,7 @@ import {
 } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { AccessMode, IntegrationAccessView, READ_ONLY_SECTION_ID } from '../../models/access';
-import { BROWSER_SERVICE, isGitForge } from '../../models/integration';
+import { BROWSER_SERVICE, PLAYWRIGHT_SERVICE, isGitForge } from '../../models/integration';
 import { errorText } from '../error-text';
 import { ToggleComponent } from '../toggle.component';
 
@@ -90,8 +90,11 @@ export class IntegrationAccessComponent {
     if (isGitForge(service)) {
       return 'Read-only blocks the tools that send, create, edit or delete, and git push. Reads, fetch and pull still work.';
     }
-    if (service === BROWSER_SERVICE) {
+    if (service === PLAYWRIGHT_SERVICE) {
       return 'Read-only blocks opening pages, clicking and typing, so the browser does not work in this mode.';
+    }
+    if (service === BROWSER_SERVICE) {
+      return 'Read-only limits the agent to reading the tabs you add to the Speedwave tab group. It cannot open pages, follow links, scroll, click or type.';
     }
     return 'Read-only blocks the tools that send, create, edit or delete. Reads still work.';
   });
