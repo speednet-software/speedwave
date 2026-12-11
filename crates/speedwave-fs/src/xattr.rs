@@ -7,7 +7,7 @@ const ABSENT: Errno = Errno::NOATTR;
 #[cfg(target_os = "linux")]
 const ABSENT: Errno = Errno::NODATA;
 
-/// Removes the extended attribute `name` of `path`; returns whether the file had it.
+/// Removes an extended attribute.
 pub fn remove_extended_attribute(path: &Path, name: &str) -> std::io::Result<bool> {
     match rustix::fs::removexattr(path, name) {
         Ok(()) => Ok(true),

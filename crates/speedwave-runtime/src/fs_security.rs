@@ -51,6 +51,23 @@ pub(crate) fn ensure_data_dir_permissions_in(_data_dir: &std::path::Path) -> any
 }
 
 #[cfg(unix)]
+pub(crate) fn protected_trees(
+    data_dir: &std::path::Path,
+    owner_uid: u32,
+) -> Vec<(std::path::PathBuf, speedwave_fs::TreePolicy)> {
+    let owner_only = speedwave_fs::TreePolicy::owner_only(owner_uid);
+    let executables = speedwave_fs::TreePolicy {
+        file_mode: speedwave_fs::OWNER_EXECUTABLE_FILE_MODE,
+        ..owner_only
+    };
+    protected_roots(data_dir)
+        .into_iter()
+        .map(|root| (root, owner_only))
+        .chain(std::iter::once((browser_host_dir(data_dir), executables)))
+        .collect()
+}
+
+#[cfg(unix)]
 fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     vec![
         data_dir.join("snapshots"),
@@ -65,23 +82,6 @@ fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         data_dir.join(crate::bundle::BUNDLE_STATE_FILE),
         data_dir.join(consts::MCP_OS_LOCK_FILE),
     ]
-}
-
-#[cfg(unix)]
-pub(crate) fn protected_trees(
-    data_dir: &std::path::Path,
-    owner_uid: u32,
-) -> Vec<(std::path::PathBuf, speedwave_fs::TreePolicy)> {
-    let owner_only = speedwave_fs::TreePolicy::owner_only(owner_uid);
-    let executables = speedwave_fs::TreePolicy {
-        file_mode: speedwave_fs::OWNER_ONLY_DIR_MODE,
-        ..owner_only
-    };
-    protected_roots(data_dir)
-        .into_iter()
-        .map(|root| (root, owner_only))
-        .chain(std::iter::once((browser_host_dir(data_dir), executables)))
-        .collect()
 }
 
 #[cfg(unix)]

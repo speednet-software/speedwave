@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
-    ALLOWED_EXTENSION_IDS, HOST_BINARY, HOST_SUBDIR, NATIVE_HOST_NAME, UNPACKED_EXTENSION_ID,
+    extension_origin, ALLOWED_EXTENSION_IDS, HOST_BINARY, HOST_SUBDIR, NATIVE_HOST_NAME,
 };
 use speedwave_runtime::api::consts;
 
@@ -10,7 +10,7 @@ const DESCRIPTION: &str = "Speedwave Desktop browser channel";
 const RESOURCE_SUBDIR: &str = "browser-host";
 #[cfg(target_os = "macos")]
 const MACOS_MANIFEST_DIR: &str = "Library/Application Support/Google/Chrome/NativeMessagingHosts";
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 const QUARANTINE: &str = "com.apple.quarantine";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -100,10 +100,6 @@ pub(super) fn unregister_in(
     }
 }
 
-pub(super) fn is_unpacked_origin(origin: &str) -> bool {
-    origin == extension_origin(UNPACKED_EXTENSION_ID)
-}
-
 fn host_sources(resources: Option<PathBuf>, exe_dir: Option<PathBuf>) -> Vec<PathBuf> {
     resources
         .into_iter()
@@ -141,12 +137,13 @@ fn prepare(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(
         path,
-        std::fs::Permissions::from_mode(speedwave_fs::OWNER_ONLY_DIR_MODE),
+        std::fs::Permissions::from_mode(speedwave_fs::OWNER_EXECUTABLE_FILE_MODE),
     )
     .map_err(|e| format!("making the host binary executable failed ({:?})", e.kind()))?;
-    let removed = speedwave_fs::remove_extended_attribute(path, QUARANTINE)
-        .map_err(|e| format!("removing the quarantine attribute failed ({:?})", e.kind()))?;
-    if removed {
+    #[cfg(target_os = "macos")]
+    if speedwave_fs::remove_extended_attribute(path, QUARANTINE)
+        .map_err(|e| format!("removing the quarantine attribute failed ({:?})", e.kind()))?
+    {
         log::info!("removed the quarantine attribute from the browser native host");
     }
     Ok(())
@@ -191,14 +188,11 @@ fn host_binary() -> String {
     format!("{HOST_BINARY}{}", std::env::consts::EXE_SUFFIX)
 }
 
-fn extension_origin(id: &str) -> String {
-    format!("chrome-extension://{id}/")
-}
-
 fn manifest(host: &Path) -> Value {
     let origins: Vec<String> = ALLOWED_EXTENSION_IDS
         .iter()
-        .map(|id| extension_origin(id))
+        .copied()
+        .map(extension_origin)
         .collect();
     json!({
         "name": NATIVE_HOST_NAME,
@@ -268,6 +262,13 @@ mod tests {
         vec![source]
     }
 
+    fn names_in(dir: &Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    }
+
     fn registered(tmp: &Path) -> (PathBuf, PathBuf) {
         let browser = tmp.join("browser");
         let manifest_path = tmp.join("manifests/dev.speedwave.browser.json");
@@ -289,19 +290,6 @@ mod tests {
                 "allowed_origins": ["chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/"],
             })
         );
-    }
-
-    #[test]
-    fn only_the_origin_of_the_unpacked_build_counts_as_unpacked() {
-        assert!(is_unpacked_origin(
-            "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/"
-        ));
-        assert!(!is_unpacked_origin(
-            "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda"
-        ));
-        assert!(!is_unpacked_origin(
-            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
-        ));
     }
 
     #[test]
@@ -409,10 +397,7 @@ mod tests {
         std::fs::write(&sources[0], b"host v2").unwrap();
         register_in(&sources, &browser, &manifest_path, register).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"host v2");
-        let names: Vec<_> = std::fs::read_dir(browser.join("host"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
+        let names = names_in(&browser.join("host"));
         assert_eq!(names.len(), 1, "no staged or aside copy is left: {names:?}");
     }
 
@@ -461,10 +446,7 @@ mod tests {
 
         assert_eq!(std::fs::read(&host).unwrap(), b"new");
         assert_eq!(attempts.borrow().len(), 3, "{:?}", attempts.borrow());
-        let left: Vec<_> = std::fs::read_dir(tmp.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
+        let left = names_in(tmp.path());
         assert_eq!(left.len(), 2, "the host and the source only: {left:?}");
     }
 
@@ -486,10 +468,7 @@ mod tests {
 
         assert!(err.contains("replacing the host binary failed"), "{err}");
         assert_eq!(std::fs::read(&host).unwrap(), b"running");
-        let left: Vec<_> = std::fs::read_dir(tmp.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
+        let left = names_in(tmp.path());
         assert_eq!(left.len(), 2, "the host and the source only: {left:?}");
     }
 

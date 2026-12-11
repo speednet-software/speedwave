@@ -518,7 +518,7 @@ impl Channel {
                 unpacked: state
                     .pairing
                     .offered_origin()
-                    .is_some_and(super::native_host::is_unpacked_origin),
+                    .is_some_and(speedwave_browser_protocol::is_unpacked_origin),
             },
             connected: !state.links.is_empty(),
             session: state.session.as_ref().map(|o| SessionView {
