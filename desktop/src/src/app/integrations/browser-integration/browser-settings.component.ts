@@ -171,7 +171,7 @@ const NOT_COVERED: readonly string[] = [
                     [testId]="'browser-site-build-urls-' + rule.site"
                     [ariaLabel]="'Let the agent build page addresses for ' + rule.site"
                     [checked]="rule.build_urls"
-                    [disabled]="busy() || wildcard"
+                    [disabled]="busy() || (wildcard && !rule.build_urls)"
                     (changed)="onBuildUrls(rule, $event)"
                   />
                   <span class="text-[11px] text-[var(--ink-mute)]">{{
@@ -309,6 +309,7 @@ export class BrowserSettingsComponent {
     const current = this.view();
     if (!current) return;
     const buildUrls = (event.target as HTMLInputElement).checked;
+    if (buildUrls && this.isWildcard(rule)) return;
     await this.saveWith({
       allowlist: current.settings.allowlist.map((r) =>
         r.site === rule.site ? { ...r, build_urls: buildUrls } : r
