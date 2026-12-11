@@ -619,9 +619,9 @@ test("a lone surrogate in a tab title or the page text goes out as U+FFFD and th
     result: {
       tab: "t1",
       origin: "https://example.com",
-      text: "Visible � heading Paragraph with spaces Same-origin frame text",
+      text: "# Visible � heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text",
       cursor: null,
-      skipped_frames: [],
+      skipped_frames: [{ origin: "https://ads.other.example", reason: "origin_not_allowed" }],
     },
     error: null,
   });
@@ -637,9 +637,9 @@ test("read_page returns visible text only, never input values or scripts", async
     result: {
       tab: "t1",
       origin: "https://example.com",
-      text: "Visible heading Paragraph with spaces Same-origin frame text",
+      text: "# Visible heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text",
       cursor: null,
-      skipped_frames: [],
+      skipped_frames: [{ origin: "https://ads.other.example", reason: "origin_not_allowed" }],
     },
     error: null,
   });

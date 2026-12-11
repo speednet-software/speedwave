@@ -1,8 +1,9 @@
 import { CdpTimeout, sendCommand } from "./debugger.ts";
-import type { Bodies, TabInfo } from "./protocol.ts";
+import { MAX_SKIPPED_FRAMES, type Bodies, type TabInfo } from "./protocol.ts";
 import { describeTab, serialized } from "./session.ts";
 import { getSession } from "./state.ts";
-import { extractVisibleText } from "./text.ts";
+import { pageOf } from "./paging.ts";
+import { extractPage, type PageExtract } from "./text.ts";
 import type { SessionState } from "../shared/types.ts";
 
 type OpResult = Bodies["op.result"];
@@ -37,16 +38,20 @@ async function readPage(session: SessionState, ref: string | null, timeoutMs: nu
   } catch (error) {
     return failure(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");
   }
-  let page: ReturnType<typeof extractVisibleText>;
+  let page: PageExtract;
   try {
-    page = extractVisibleText(snapshot);
+    page = extractPage([{ snapshot, url: null }], new Set());
   } catch {
     return failure("INTERNAL");
   }
   if (page.origin === null) {
     return failure("TAB_UNAVAILABLE");
   }
-  return { result: { tab: tab.ref, origin: page.origin, text: page.text, cursor: null, skipped_frames: [] }, error: null };
+  const text = pageOf(page.text, null).text;
+  return {
+    result: { tab: tab.ref, origin: page.origin, text, cursor: null, skipped_frames: page.skippedFrames.slice(0, MAX_SKIPPED_FRAMES) },
+    error: null,
+  };
 }
 
 export async function runOp(

@@ -1,0 +1,173 @@
+{
+  "documents": [
+    {
+      "documentURL": 0,
+      "frameId": 1,
+      "nodes": {
+        "parentIndex": [-1, 0, 1, 2, 3, 2, 5, 6, 7, 8, 6, 10, 6, 12, 2, 14, 14, 16, 14, 2, 19, 2, 21, 22, 2, 24, 2, 26, 27, 28, 27, 30, 2, 32, 2, 34, 2, 2, 37, 2, 2, 2, 2],
+        "nodeType": [9, 1, 1, 1, 3, 1, 1, 1, 1, 3, 1, 1, 1, 3, 1, 3, 1, 3, 3, 1, 3, 1, 1, 3, 1, 3, 1, 1, 1, 3, 1, 3, 1, 3, 1, 3, 1, 1, 3, 1, 1, 1, 1],
+        "nodeName": [2, 3, 4, 5, 6, 8, 9, 10, 11, 6, 10, 11, 10, 6, 17, 6, 11, 6, 6, 11, 6, 25, 25, 6, 27, 6, 29, 30, 31, 6, 31, 6, 34, 6, 37, 6, 39, 17, 6, 42, 42, 42, 42],
+        "nodeValue": [-1, -1, -1, -1, 7, -1, -1, -1, -1, 14, -1, -1, -1, 16, -1, 18, -1, 20, 21, -1, 24, -1, -1, 26, -1, 28, -1, -1, -1, 32, -1, 33, -1, 36, -1, 38, -1, -1, 41, -1, -1, -1, -1],
+        "backendNodeId": [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 101, 1009, 1010, 102, 1012, 1013, 1014, 1015, 103, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039, 1040, 1041, 1042],
+        "attributes": [[], [], [], [], [], [], [], [], [12, 13], [], [], [12, 15], [], [], [], [], [12, 19], [], [], [22, 23], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []],
+        "contentDocumentIndex": {
+          "index": [39, 40, 41, 42],
+          "value": [1, 2, 4, 5]
+        },
+        "originURL": {
+          "index": [32],
+          "value": [35]
+        },
+        "inputValue": {
+          "index": [36],
+          "value": [40]
+        }
+      },
+      "layout": {
+        "nodeIndex": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42],
+        "bounds": [[0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10]]
+      }
+    },
+    {
+      "documentURL": 43,
+      "frameId": 44,
+      "nodes": {
+        "parentIndex": [-1, 0, 1, 2, 3, 3, 5],
+        "nodeType": [9, 1, 1, 1, 3, 1, 3],
+        "nodeName": [2, 3, 4, 17, 6, 11, 6],
+        "nodeValue": [-1, -1, -1, -1, 45, -1, 47],
+        "backendNodeId": [1043, 1044, 1045, 1046, 1047, 201, 1049],
+        "attributes": [[], [], [], [], [], [12, 46], []],
+        "contentDocumentIndex": {
+          "index": [],
+          "value": []
+        },
+        "originURL": {
+          "index": [],
+          "value": []
+        },
+        "inputValue": {
+          "index": [],
+          "value": []
+        }
+      },
+      "layout": {
+        "nodeIndex": [0, 1, 2, 3, 4, 5, 6],
+        "bounds": [[0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10]]
+      }
+    },
+    {
+      "documentURL": 48,
+      "frameId": 49,
+      "nodes": {
+        "parentIndex": [-1, 0, 1, 2, 3, 2],
+        "nodeType": [9, 1, 1, 1, 3, 1],
+        "nodeName": [2, 3, 4, 17, 6, 42],
+        "nodeValue": [-1, -1, -1, -1, 50, -1],
+        "backendNodeId": [1050, 1051, 1052, 1053, 1054, 1055],
+        "attributes": [[], [], [], [], [], []],
+        "contentDocumentIndex": {
+          "index": [5],
+          "value": [3]
+        },
+        "originURL": {
+          "index": [],
+          "value": []
+        },
+        "inputValue": {
+          "index": [],
+          "value": []
+        }
+      },
+      "layout": {
+        "nodeIndex": [0, 1, 2, 3, 4, 5],
+        "bounds": [[0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10]]
+      }
+    },
+    {
+      "documentURL": 51,
+      "frameId": 52,
+      "nodes": {
+        "parentIndex": [-1, 0, 1, 2, 3],
+        "nodeType": [9, 1, 1, 1, 3],
+        "nodeName": [2, 3, 4, 17, 6],
+        "nodeValue": [-1, -1, -1, -1, 53],
+        "backendNodeId": [1056, 1057, 1058, 1059, 1060],
+        "attributes": [[], [], [], [], []],
+        "contentDocumentIndex": {
+          "index": [],
+          "value": []
+        },
+        "originURL": {
+          "index": [],
+          "value": []
+        },
+        "inputValue": {
+          "index": [],
+          "value": []
+        }
+      },
+      "layout": {
+        "nodeIndex": [0, 1, 2, 3, 4],
+        "bounds": [[0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10]]
+      }
+    },
+    {
+      "documentURL": 54,
+      "frameId": 55,
+      "nodes": {
+        "parentIndex": [-1, 0, 1, 2, 3],
+        "nodeType": [9, 1, 1, 1, 3],
+        "nodeName": [2, 3, 4, 17, 6],
+        "nodeValue": [-1, -1, -1, -1, 56],
+        "backendNodeId": [1061, 1062, 1063, 1064, 1065],
+        "attributes": [[], [], [], [], []],
+        "contentDocumentIndex": {
+          "index": [],
+          "value": []
+        },
+        "originURL": {
+          "index": [],
+          "value": []
+        },
+        "inputValue": {
+          "index": [],
+          "value": []
+        }
+      },
+      "layout": {
+        "nodeIndex": [0, 1, 2, 3, 4],
+        "bounds": [[0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10]]
+      }
+    },
+    {
+      "documentURL": 57,
+      "frameId": 58,
+      "nodes": {
+        "parentIndex": [-1, 0, 1, 2, 3],
+        "nodeType": [9, 1, 1, 1, 3],
+        "nodeName": [2, 3, 4, 17, 6],
+        "nodeValue": [-1, -1, -1, -1, 59],
+        "backendNodeId": [1066, 1067, 1068, 1069, 1070],
+        "attributes": [[], [], [], [], []],
+        "contentDocumentIndex": {
+          "index": [],
+          "value": []
+        },
+        "originURL": {
+          "index": [],
+          "value": []
+        },
+        "inputValue": {
+          "index": [],
+          "value": []
+        }
+      },
+      "layout": {
+        "nodeIndex": [0, 1, 2, 3, 4],
+        "bounds": [[0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10]]
+      }
+    }
+  ],
+  "strings": ["https://example.com/app", "F0", "#document", "HTML", "BODY", "H1", "#text", "Title \n here", "NAV", "UL", "LI", "A", "href", "/home?token=HREF-SECRET-1", "Home", "/empty", "Plain item", "P", "Read ", "https://example.com/doc?key=HREF-SECRET-2", "the docs", " now.", "name", "x", "anchor text", "DIV", "nested", "PRE", "line1\nline2", "TABLE", "TR", "TD", "a", "b", "SPAN", "chrome-extension://abcdefghijklmnop/", "SECRET-EXTENSION-TEXT", "STYLE", "SECRET-STYLE { }", "INPUT", "SECRET-INPUT-VALUE", "SECRET-NOT-RENDERED", "IFRAME", "about:srcdoc", "F1", "Srcdoc text ", "#top", "srcdoc link", "https://sub.example.com/", "F2", "SECRET-SUBDOMAIN", "about:blank", "F3", "SECRET-BLANK-IN-SUBDOMAIN", "https://example.com/ad", "AD1", "SECRET-AD", "data:text/html,x", "F5", "SECRET-DATA-URL"]
+}
