@@ -408,13 +408,15 @@ Var SpeedwaveDataDirOverride
   RMDir /r "$LOCALAPPDATA\Speedwave\nodejs"
   RMDir "$LOCALAPPDATA\Speedwave"
 
-  StrCpy $1 "$PROFILE\.speedwave"
-  StrCmp $SpeedwaveDataDirOverride "" +2 0
-    StrCpy $1 "$SpeedwaveDataDirOverride"
-  ReadRegStr $0 HKCU "Software\Google\Chrome\NativeMessagingHosts\dev.speedwave.browser" ""
-  ${If} $0 == "$1\browser\host\dev.speedwave.browser.json"
-    DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\dev.speedwave.browser"
-    DetailPrint "Speedwave: removed the browser native host registration"
+  ${If} $UpdateMode <> 1
+    StrCpy $1 "$PROFILE\.speedwave"
+    StrCmp $SpeedwaveDataDirOverride "" +2 0
+      StrCpy $1 "$SpeedwaveDataDirOverride"
+    ReadRegStr $0 HKCU "Software\Google\Chrome\NativeMessagingHosts\dev.speedwave.browser" ""
+    ${If} $0 == "$1\browser\host\dev.speedwave.browser.json"
+      DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\dev.speedwave.browser"
+      DetailPrint "Speedwave: removed the browser native host registration"
+    ${EndIf}
   ${EndIf}
 
   !insertmacro SPEEDWAVE_MATERIALIZE_FIREWALL

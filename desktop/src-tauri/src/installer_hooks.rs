@@ -222,6 +222,33 @@ mod tests {
     }
 
     #[test]
+    fn postuninstall_keeps_the_native_host_key_during_an_update() {
+        let post = section(HOOKS, "NSIS_HOOK_POSTUNINSTALL");
+        let guard = post
+            .find("${If} $UpdateMode <> 1")
+            .expect("POSTUNINSTALL must skip the native host key in update mode");
+        let read = post
+            .find("ReadRegStr $0 HKCU")
+            .expect("POSTUNINSTALL must read the native host key");
+        let delete = post
+            .find(&format!(r#"DeleteRegKey HKCU "{}""#, native_host_key()))
+            .expect("POSTUNINSTALL must delete the native host key");
+        let firewall = post
+            .find("!insertmacro SPEEDWAVE_MATERIALIZE_FIREWALL")
+            .expect("POSTUNINSTALL must remove the firewall rule");
+        assert!(guard < read && read < delete && delete < firewall);
+        assert!(
+            !post[guard..read].contains("${EndIf}"),
+            "the update guard must still be open when the key is read"
+        );
+        assert_eq!(
+            post[delete..firewall].matches("${EndIf}").count(),
+            2,
+            "the update guard must close after the key is deleted"
+        );
+    }
+
+    #[test]
     fn msi_uninstall_removes_the_native_host_key_as_the_user_but_not_on_upgrade() {
         assert!(
             BROWSER_HOST_WXS.contains(&format!(
