@@ -83,6 +83,7 @@ export async function closeTab(tab: SessionTab): Promise<OpResult> {
 export async function scroll(sessionId: string, tab: SessionTab, body: Bodies["op.call"], context: BrowseContext): Promise<OpResult> {
   const { deadline } = context;
   try {
+    await sendCommand({ tabId: tab.tabId }, "Page.enable", {}, deadline.left());
     const viewport = field(await sendCommand({ tabId: tab.tabId }, "Page.getLayoutMetrics", {}, deadline.left()), "cssVisualViewport");
     const width = numberField(viewport, "clientWidth");
     const height = numberField(viewport, "clientHeight");

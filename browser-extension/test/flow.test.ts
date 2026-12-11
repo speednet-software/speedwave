@@ -2573,8 +2573,26 @@ function scrollTriggers(run: () => Promise<void>): void {
 }
 
 function announce(url: string): void {
-  fake.onEvent.fire({ tabId: 7 }, "Page.downloadWillBegin", { url, guid: "g", frameId: "main" });
+  if (fake.pageEnabled.has(7)) {
+    fake.onEvent.fire({ tabId: 7 }, "Page.downloadWillBegin", { url, guid: "g", frameId: "main" });
+  }
 }
+
+test("a download announced during scroll on a tab the agent never navigated is cancelled by its URL", async () => {
+  const desktop = await linkedSession();
+  assert.ok(!fake.pageEnabled.has(7));
+  const outcomes: string[] = [];
+  scrollTriggers(async () => {
+    announce("https://cdn.other.example/report.zip");
+    outcomes.push(await fake.download({ id: 1, url: "https://cdn.other.example/report.zip", referrer: "" }));
+  });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" })), {
+    result: { tab: "t1", origin: "https://example.com" },
+    error: null,
+  });
+  assert.deepEqual(outcomes, ["cancelled"]);
+  assert.equal(fake.cdpCalls.find((c) => c.method !== "DOMSnapshot.captureSnapshot")?.method, "Page.enable");
+});
 
 test("a download announced by a session tab during a P2 op is cancelled, also a blob: one and every one with its URL", async () => {
   const desktop = await linkedSession();
