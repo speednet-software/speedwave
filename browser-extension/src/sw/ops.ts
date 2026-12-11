@@ -16,8 +16,11 @@ function failure(error: NonNullable<OpResult["error"]>): OpResult {
 async function listTabs(session: SessionState, timeoutMs: number | undefined): Promise<OpResult> {
   const tabs: TabInfo[] = await Promise.all(
     session.tabs.map(async (tab) => {
-      const summary = await describeTab(tab.tabId, timeoutMs).catch(() => ({ origin: tab.origin, title: tab.title }));
-      return { tab: tab.ref, title: summary.title, origin: summary.origin ?? tab.origin };
+      const live = await describeTab(tab.tabId, timeoutMs).catch(() => null);
+      if (live === null || live.origin === null) {
+        return { tab: tab.ref, title: tab.title, origin: tab.origin };
+      }
+      return { tab: tab.ref, title: live.title, origin: live.origin };
     }),
   );
   return { result: { tabs }, error: null };

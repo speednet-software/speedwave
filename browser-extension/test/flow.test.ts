@@ -507,6 +507,28 @@ test("list_tabs returns the session tabs with their current title and origin", a
   });
 });
 
+test("list_tabs gives the stored title and origin of a session tab that navigated to a page without a web origin", async () => {
+  const desktop = await sessionWithTabs();
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "file:///home/user/secret-report-2026.pdf";
+  tab.title = "secret-report-2026.pdf";
+  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), {
+    result: {
+      tabs: [
+        { tab: "t1", title: "Example page", origin: "https://example.com" },
+        { tab: "t2", title: "Docs", origin: "https://docs.example.org" },
+      ],
+    },
+    error: null,
+  });
+  assert.doesNotMatch(JSON.stringify(desktop.received), /secret-report/);
+  assert.deepEqual(
+    session()?.tabs.map((t) => t.ref),
+    ["t1", "t2"],
+  );
+});
+
 test("tab.added and list_tabs carry a title over 512 code points cut to 512, also from the stored title when CDP times out", async () => {
   controller = testController({ cdpTimeoutMs: 50 });
   const desktop = await pairedAndReady();
