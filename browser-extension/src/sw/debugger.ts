@@ -1,12 +1,15 @@
 export const CDP_PROTOCOL_VERSION = "1.3";
 export const CDP_METHODS = ["Target.getTargetInfo", "DOMSnapshot.captureSnapshot"] as const;
 export type CdpMethod = (typeof CDP_METHODS)[number];
+export const CDP_COMMAND_TIMEOUT_MS = 20_000;
+const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
+const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;
+
+export class CdpTimeout extends Error {}
 
 export async function attachTab(tabId: number): Promise<void> {
   await chrome.debugger.attach({ tabId }, CDP_PROTOCOL_VERSION);
 }
-
-const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
 
 export function blockedByExtension(error: unknown): boolean {
   return error instanceof Error && BLOCKED_ATTACH.test(error.message);
@@ -19,10 +22,6 @@ export async function detachTab(tabId: number): Promise<void> {
     return;
   }
 }
-
-export const CDP_COMMAND_TIMEOUT_MS = 20_000;
-
-export class CdpTimeout extends Error {}
 
 export async function sendCommand(
   tabId: number,
@@ -51,8 +50,6 @@ export function onTabDetached(listener: (tabId: number, reason: string) => void)
     }
   });
 }
-
-const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;
 
 export async function findBlocker(): Promise<string | null> {
   let targets: chrome.debugger.TargetInfo[];

@@ -56,6 +56,10 @@ export const RECONNECT_ALARM = "speedwave-reconnect";
 const RECONNECT_PERIOD_MINUTES = 1;
 const RECONNECT_SLOW_PERIOD_MINUTES = 5;
 const RECONNECT_SLOW_AFTER_FAILURES = 10;
+const timerClock: Clock = {
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
 
 type ConnectSource = "person" | "panel_open" | "alarm" | "worker_start";
 
@@ -216,8 +220,3 @@ export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
   url.hash = "";
   return url.href === chrome.runtime.getURL("panel.html");
 }
-
-const timerClock: Clock = {
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};

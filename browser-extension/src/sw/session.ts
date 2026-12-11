@@ -338,6 +338,21 @@ export function refusal(session: SessionState, ref: string | null): ErrorCode | 
   return session.tabs.some((t) => t.ref === ref && t.paused) ? "BLOCKED_BY_OTHER_EXTENSION" : null;
 }
 
+export function serialized<T>(run: () => Promise<T>): Promise<T> {
+  const result = queue.then(run);
+  queue = result.catch(() => undefined);
+  return result;
+}
+
+export async function describeTab(tabId: number, timeoutMs?: number): Promise<TargetSummary> {
+  const response = (await sendCommand(tabId, "Target.getTargetInfo", {}, timeoutMs)) as {
+    targetInfo?: { url?: unknown; title?: unknown };
+  };
+  const url = typeof response.targetInfo?.url === "string" ? response.targetInfo.url : "";
+  const title = typeof response.targetInfo?.title === "string" ? response.targetInfo.title : "";
+  return { origin: webOrigin(url), title: truncateTitle(title) };
+}
+
 async function addToSession(session: SessionState, tabId: number, env: SessionEnv): Promise<SessionTab> {
   session.groupId = await groupTab(session, tabId);
   await setSession(session);
@@ -580,19 +595,4 @@ function event(
   extra: { origin?: string; title?: string; blocker?: string | null } = {},
 ): Bodies["event"] {
   return { kind, tab, origin: extra.origin ?? null, title: extra.title ?? null, blocker: extra.blocker ?? null };
-}
-
-export async function describeTab(tabId: number, timeoutMs?: number): Promise<TargetSummary> {
-  const response = (await sendCommand(tabId, "Target.getTargetInfo", {}, timeoutMs)) as {
-    targetInfo?: { url?: unknown; title?: unknown };
-  };
-  const url = typeof response.targetInfo?.url === "string" ? response.targetInfo.url : "";
-  const title = typeof response.targetInfo?.title === "string" ? response.targetInfo.title : "";
-  return { origin: webOrigin(url), title: truncateTitle(title) };
-}
-
-export function serialized<T>(run: () => Promise<T>): Promise<T> {
-  const result = queue.then(run);
-  queue = result.catch(() => undefined);
-  return result;
 }
