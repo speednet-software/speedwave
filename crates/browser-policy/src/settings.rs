@@ -48,10 +48,8 @@ pub struct BrowserSettings {
     /// Sites mode.
     pub sites: SitesMode,
     /// Allowlist.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowlist: Vec<SiteRule>,
     /// Whether the agent may take screenshots.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub screenshot: bool,
 }
 
@@ -210,7 +208,7 @@ mod tests {
         assert_eq!(back, settings);
         assert_eq!(
             serde_json::to_string(&BrowserSettings::default()).unwrap_or_default(),
-            r#"{"level":"view","sites":"list"}"#
+            r#"{"level":"view","sites":"list","allowlist":[],"screenshot":false}"#
         );
     }
 
