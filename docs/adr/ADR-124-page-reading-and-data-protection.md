@@ -22,7 +22,7 @@
 
 - Text from a page is the one kind of browser data the model gets in stage 1. Whatever the page shows in plain text, the model reads, and other tools can send it on; this is an accepted residual risk (RM-86955 ticket 08, items 1 and 2).
 - The protection against saved passwords lives in the extension's code. A bug there, or a different extension with the `debugger` permission, is outside what Speedwave controls (ticket 08, item 4).
-- A page above 48 000 characters is cut until paging lands; the model sees that `cursor` is null and that the text ended.
+- A page above 48 000 characters is cut until paging lands. The result does not mark the cut: `cursor` is null for every page, so the model cannot tell a cut page from a complete one by the result; the `readPage` tool description says that text longer than the limit is cut off.
 
 ## Alternatives rejected
 
