@@ -20,7 +20,7 @@ Access goes through MCP Hub via `search_tools` + `execute_code` and the injected
 ## What the tools read
 
 - `listTabs` returns the tabs in the session and their count. A tab the user did not add is not in the list.
-- `readPage` returns the page text of one tab in parts of at most 48,000 characters. `cursor` is where the next part starts, null on the last part. Secret shapes such as API keys and tokens are replaced with `[ukryto sekret]`; frames from other sites are left out and listed in `skippedFrames`.
+- `readPage` returns the page text of one tab in parts of at most 48,000 characters. `cursor` is where the next part starts, null on the last part. Secret shapes such as API keys and tokens are replaced with `[ukryto sekret]`; frames from sites other than the tab's own that the project does not allow are left out and listed in `skippedFrames`.
 - `screenshot` returns a JPEG of the visible part of the active tab, with form fields painted over. It works only when the user turned screenshots on in the project's browser settings and the project has no PII policy.
 - Password fields and saved passwords are hidden.
 
@@ -28,7 +28,7 @@ Access goes through MCP Hub via `search_tools` + `execute_code` and the injected
 
 The user turns browsing on per project in Speedwave Desktop and lists the sites it may reach. Without it these tools fail with `BROWSE_DISABLED`, and in read-only mode with `READ_ONLY`.
 
-- Links: `readPage` writes a link as `[Docs](#e12)`. The part after `#` is the `linkRef`. Pass it as `e12` (the form `#e12` works too) together with the `tabRef` of the tab whose text holds it. A link reference is valid only for the page the tab shows now: after a navigation, call `readPage` again; an old one fails with `STALE_REF`. Links inside embedded frames cannot be followed.
+- Links: `readPage` writes a link as `[Docs](#e12)`. The part after `#` is the `linkRef`. Pass it as `e12` (the form `#e12` works too) together with the `tabRef` of the tab whose text holds it. A link reference is valid only for the page the tab shows now: after a navigation, call `readPage` again; an old one fails with `STALE_REF`. Only links of the page itself get a reference; links inside embedded frames cannot be followed.
 - `navigate({ tabRef, linkRef })` loads the link in the same tab and returns `{ tabRef, origin }`.
 - `navigate({ tabRef, url })` takes an address only when it is the start address of an exact site on the project's list (such as `https://wiki.example.com/`), or any address on a site where the user allowed you to build addresses in Speedwave Desktop (a Jira search URL, for example). Any other address fails with `URL_NOT_FROM_PAGE`: find a link on the page instead. Do not put data from other sources into an address.
 - `openTab({ tabRef, linkRef })` opens the link in a new background tab of the session and returns the new tab's `tabRef` and `origin`.
