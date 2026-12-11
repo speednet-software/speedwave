@@ -6,6 +6,11 @@ use speedwave_browser_journal::{encode, Event, ProjectName, Record, Timestamp};
 
 const JOURNAL_DIR: &str = "journal";
 const AUDIT_DIR: &str = "audit";
+const RESERVE_FILE: &str = ".reserve";
+const RESERVE_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AuditUnavailable;
 
 pub(super) struct Journal {
     browser_dir: PathBuf,
@@ -17,46 +22,92 @@ impl Journal {
     }
 
     pub(super) fn connection(&self, event: Event) {
-        self.append(None, event, Utc::now());
-    }
-
-    pub(super) fn project(&self, project: &str, event: Event) {
-        match ProjectName::new(project) {
-            Ok(name) => self.append(Some(name), event, Utc::now()),
-            Err(_) => log::warn!("browser journal record skipped: the project name is invalid"),
-        }
-    }
-
-    fn append(&self, project: Option<ProjectName>, event: Event, now: DateTime<Utc>) {
-        let Ok(ts) = Timestamp::new(now.to_rfc3339_opts(SecondsFormat::Millis, true)) else {
-            log::warn!("browser journal record skipped: the clock gave no valid timestamp");
-            return;
-        };
-        let dir = match &project {
-            None => self.browser_dir.join(JOURNAL_DIR),
-            Some(name) => self.browser_dir.join(AUDIT_DIR).join(name.as_str()),
-        };
-        let file = dir.join(format!("{}.jsonl", now.format("%Y-%m-%d")));
-        let line = encode(&Record { ts, project, event });
-        if let Err(stage) = append_line(&self.browser_dir, &dir, &file, &line) {
+        let now = Utc::now();
+        let dir = self.browser_dir.join(JOURNAL_DIR);
+        if let Err(stage) = self.append(&dir, None, event, now) {
             log::warn!("browser journal write failed at {stage}");
         }
     }
+
+    pub(super) fn ready(&self, project: &str) -> Result<(), AuditUnavailable> {
+        let name = audit_name(project)?;
+        let dir = self.audit_dir(&name);
+        let checked = ensure_dir(&self.browser_dir, &dir)
+            .and_then(|()| open_for_append(&day_file(&dir, Utc::now())).map(drop))
+            .and_then(|()| ensure_reserve(&dir));
+        checked.map_err(|stage| {
+            log::error!("browser audit is unavailable at {stage}");
+            AuditUnavailable
+        })
+    }
+
+    pub(super) fn project(&self, project: &str, event: Event) -> Result<(), AuditUnavailable> {
+        let name = audit_name(project)?;
+        let dir = self.audit_dir(&name);
+        let first = self.append(&dir, Some(name.clone()), event.clone(), Utc::now());
+        let Err(stage) = first else {
+            return Ok(());
+        };
+        log::warn!("browser audit write failed at {stage}; freeing the reservation");
+        free_reserve(&dir);
+        self.append(&dir, Some(name), event, Utc::now())
+            .map_err(|stage| {
+                log::error!("browser audit write failed again at {stage}");
+                AuditUnavailable
+            })
+    }
+
+    fn audit_dir(&self, name: &ProjectName) -> PathBuf {
+        self.browser_dir.join(AUDIT_DIR).join(name.as_str())
+    }
+
+    fn append(
+        &self,
+        dir: &Path,
+        project: Option<ProjectName>,
+        event: Event,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let ts = Timestamp::new(now.to_rfc3339_opts(SecondsFormat::Millis, true))
+            .map_err(|_| "the clock".to_string())?;
+        let line = encode(&Record { ts, project, event });
+        ensure_dir(&self.browser_dir, dir)?;
+        let mut handle = open_for_append(&day_file(dir, now))?;
+        writeln!(handle, "{line}").map_err(|e| format!("write ({:?})", e.kind()))?;
+        handle
+            .flush()
+            .map_err(|e| format!("flush ({:?})", e.kind()))
+    }
 }
 
-fn append_line(browser_dir: &Path, dir: &Path, file: &Path, line: &str) -> Result<(), String> {
-    let owned_dirs: Vec<&Path> = dir
+fn audit_name(project: &str) -> Result<ProjectName, AuditUnavailable> {
+    ProjectName::new(project).map_err(|_| {
+        log::warn!("browser audit refused: the project name is invalid");
+        AuditUnavailable
+    })
+}
+
+fn day_file(dir: &Path, now: DateTime<Utc>) -> PathBuf {
+    dir.join(format!("{}.jsonl", now.format("%Y-%m-%d")))
+}
+
+fn ensure_dir(browser_dir: &Path, dir: &Path) -> Result<(), String> {
+    let owned: Vec<&Path> = dir
         .ancestors()
         .take_while(|d| d.starts_with(browser_dir))
         .collect();
-    for owned in owned_dirs.into_iter().rev() {
+    for owned in owned.into_iter().rev() {
         if !owned.is_dir() {
             speedwave_fs::ensure_owner_only_dir(owned)
                 .map_err(|_| "creating the directory".to_string())?;
         }
     }
+    speedwave_fs::set_owner_only_dir(dir).map_err(|_| "restricting the directory".to_string())
+}
+
+fn open_for_append(file: &Path) -> Result<std::fs::File, String> {
     let created = !file.exists();
-    let mut handle = std::fs::OpenOptions::new()
+    let handle = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(file)
@@ -64,16 +115,71 @@ fn append_line(browser_dir: &Path, dir: &Path, file: &Path, line: &str) -> Resul
     if created {
         speedwave_fs::set_owner_only(file).map_err(|_| "restricting the file".to_string())?;
     }
-    writeln!(handle, "{line}").map_err(|e| format!("write ({:?})", e.kind()))
+    Ok(handle)
+}
+
+fn ensure_reserve(dir: &Path) -> Result<(), String> {
+    let path = dir.join(RESERVE_FILE);
+    let whole = std::fs::symlink_metadata(&path)
+        .is_ok_and(|m| m.is_file() && m.len() == RESERVE_BYTES as u64);
+    if whole {
+        return Ok(());
+    }
+    free_reserve(dir);
+    write_reserve(&path).inspect_err(|_| free_reserve(dir))
+}
+
+fn write_reserve(path: &Path) -> Result<(), String> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("reserve open ({:?})", e.kind()))?;
+    speedwave_fs::set_owner_only(path).map_err(|_| "restricting the reservation".to_string())?;
+    file.write_all(&vec![0u8; RESERVE_BYTES])
+        .map_err(|e| format!("reserve write ({:?})", e.kind()))?;
+    file.sync_all()
+        .map_err(|e| format!("reserve sync ({:?})", e.kind()))
+}
+
+fn free_reserve(dir: &Path) {
+    match std::fs::remove_file(dir.join(RESERVE_FILE)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!(
+            "freeing the browser audit reservation failed ({:?})",
+            e.kind()
+        ),
+    }
 }
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use chrono::TimeZone;
     use speedwave_browser_journal::{decode, BindMode};
     use speedwave_browser_protocol::TabRef;
+
+    pub(in crate::browser) fn audit_text(browser_dir: &Path, project: &str) -> String {
+        std::fs::read_dir(browser_dir.join(AUDIT_DIR).join(project))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect()
+    }
+
+    pub(in crate::browser) fn block_audit(browser_dir: &Path, project: &str) {
+        let audit = browser_dir.join(AUDIT_DIR);
+        std::fs::create_dir_all(&audit).unwrap();
+        let dir = audit.join(project);
+        if dir.is_dir() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        std::fs::write(dir, "a file where the project's audit directory belongs").unwrap();
+    }
 
     fn lines(path: &Path) -> Vec<Record> {
         std::fs::read_to_string(path)
@@ -83,33 +189,46 @@ mod tests {
             .collect()
     }
 
+    fn removed() -> Event {
+        Event::TabRemoved {
+            tab: TabRef::new("t1").unwrap(),
+        }
+    }
+
     #[test]
     fn connection_events_go_to_the_daily_journal_and_project_events_to_the_audit() {
         let tmp = tempfile::tempdir().unwrap();
         let browser = tmp.path().join("browser");
         let journal = Journal::new(browser.clone());
         let day = Utc.with_ymd_and_hms(2026, 12, 10, 23, 59, 59).unwrap();
-        journal.append(
-            None,
-            Event::BridgeListening {
-                mode: BindMode::Ipv6,
-            },
-            day,
-        );
-        journal.append(
-            Some(ProjectName::new("demo").unwrap()),
-            Event::TabRemoved {
-                tab: TabRef::new("t1").unwrap(),
-            },
-            day,
-        );
-        journal.append(
-            None,
-            Event::BridgeListening {
-                mode: BindMode::Ipv4Fallback,
-            },
-            day,
-        );
+        journal
+            .append(
+                &browser.join(JOURNAL_DIR),
+                None,
+                Event::BridgeListening {
+                    mode: BindMode::Ipv6,
+                },
+                day,
+            )
+            .unwrap();
+        journal
+            .append(
+                &browser.join("audit/demo"),
+                Some(ProjectName::new("demo").unwrap()),
+                removed(),
+                day,
+            )
+            .unwrap();
+        journal
+            .append(
+                &browser.join(JOURNAL_DIR),
+                None,
+                Event::BridgeListening {
+                    mode: BindMode::Ipv4Fallback,
+                },
+                day,
+            )
+            .unwrap();
 
         let connection = lines(&browser.join("journal/2026-12-10.jsonl"));
         assert_eq!(connection.len(), 2);
@@ -121,20 +240,19 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_project_name_writes_nothing() {
+    fn an_invalid_project_name_writes_nothing_and_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let journal = Journal::new(tmp.path().join("browser"));
-        journal.project(
-            "../escape",
-            Event::TabRemoved {
-                tab: TabRef::new("t1").unwrap(),
-            },
+        assert_eq!(
+            journal.project("../escape", removed()),
+            Err(AuditUnavailable)
         );
+        assert_eq!(journal.ready("../escape"), Err(AuditUnavailable));
         assert!(!tmp.path().join("browser").exists());
     }
 
     #[test]
-    fn a_write_failure_leaves_the_caller_running() {
+    fn a_connection_write_failure_leaves_the_caller_running() {
         let tmp = tempfile::tempdir().unwrap();
         let browser = tmp.path().join("browser");
         std::fs::write(&browser, "a file where the directory belongs").unwrap();
@@ -143,28 +261,89 @@ mod tests {
         });
     }
 
+    #[test]
+    fn ready_creates_the_directory_the_day_file_and_a_full_reservation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let browser = tmp.path().join("browser");
+        let journal = Journal::new(browser.clone());
+        journal.ready("demo").unwrap();
+        let dir = browser.join("audit/demo");
+        let reserve = std::fs::metadata(dir.join(RESERVE_FILE)).unwrap();
+        assert_eq!(reserve.len(), RESERVE_BYTES as u64);
+        assert!(day_file(&dir, Utc::now()).is_file());
+
+        std::fs::write(dir.join(RESERVE_FILE), "short").unwrap();
+        journal.ready("demo").unwrap();
+        assert_eq!(
+            std::fs::metadata(dir.join(RESERVE_FILE)).unwrap().len(),
+            RESERVE_BYTES as u64,
+            "a cut reservation is written again"
+        );
+        let bytes = std::fs::read(dir.join(RESERVE_FILE)).unwrap();
+        assert!(bytes.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn a_file_where_the_audit_directory_belongs_makes_the_audit_unavailable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let browser = tmp.path().join("browser");
+        let journal = Journal::new(browser.clone());
+        block_audit(&browser, "demo");
+        assert_eq!(journal.ready("demo"), Err(AuditUnavailable));
+        assert_eq!(journal.project("demo", removed()), Err(AuditUnavailable));
+        journal.ready("other").unwrap();
+    }
+
+    #[test]
+    fn a_reservation_that_cannot_be_written_makes_the_audit_unavailable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let browser = tmp.path().join("browser");
+        let journal = Journal::new(browser.clone());
+        let dir = browser.join("audit/demo");
+        std::fs::create_dir_all(dir.join(RESERVE_FILE)).unwrap();
+        assert_eq!(journal.ready("demo"), Err(AuditUnavailable));
+        journal.project("demo", removed()).unwrap();
+    }
+
+    #[test]
+    fn a_failed_append_frees_the_reservation_and_retries_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let browser = tmp.path().join("browser");
+        let journal = Journal::new(browser.clone());
+        journal.ready("demo").unwrap();
+        let dir = browser.join("audit/demo");
+        let day = day_file(&dir, Utc::now());
+        std::fs::remove_file(&day).unwrap();
+        std::fs::create_dir(&day).unwrap();
+        assert_eq!(journal.project("demo", removed()), Err(AuditUnavailable));
+        assert!(
+            !dir.join(RESERVE_FILE).exists(),
+            "the reservation is freed for the retry"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn files_and_directories_are_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let browser = tmp.path().join("browser");
-        Journal::new(browser.clone()).project(
-            "demo",
-            Event::TabRemoved {
-                tab: TabRef::new("t1").unwrap(),
-            },
-        );
+        let journal = Journal::new(browser.clone());
+        journal.ready("demo").unwrap();
+        journal.project("demo", removed()).unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&browser), 0o700);
         assert_eq!(mode(&browser.join("audit")), 0o700);
         assert_eq!(mode(&browser.join("audit/demo")), 0o700);
-        let file = std::fs::read_dir(browser.join("audit/demo"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        assert_eq!(mode(&file), 0o600);
+        for entry in std::fs::read_dir(browser.join("audit/demo")).unwrap() {
+            assert_eq!(mode(&entry.unwrap().path()), 0o600);
+        }
+        std::fs::set_permissions(
+            browser.join("audit/demo"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        journal.ready("demo").unwrap();
+        assert_eq!(mode(&browser.join("audit/demo")), 0o700);
     }
 }

@@ -13,8 +13,9 @@ function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {
     bridge_mode: 'ipv6',
     pairing: { pending: false, expires_in_s: 0 },
     pairings: [],
+    active_project: 'demo',
     connected: false,
-    session: null,
+    sessions: [],
     ...overrides,
   };
 }
@@ -67,6 +68,7 @@ describe('BrowserIntegrationComponent', () => {
                 browser: 'Google Chrome 140',
                 created: '2026-12-10T08:00:00.000Z',
                 last_seen: '2026-12-10T08:00:00.000Z',
+                connected: true,
               },
             ],
           });
@@ -112,7 +114,13 @@ describe('BrowserIntegrationComponent', () => {
   });
 
   it('reports a session with its tab count', async () => {
-    current = status({ connected: true, session: { project: 'demo', tabs: 2 } });
+    current = status({
+      connected: true,
+      sessions: [
+        { pairing_id: 'AAAAAAAAAAAAAAAAAAAAAA', project: 'other', tabs: 5, stopped: false },
+        { pairing_id: 'BBBBBBBBBBBBBBBBBBBBBB', project: 'demo', tabs: 2, stopped: false },
+      ],
+    });
     const root = await render();
     expect(byTestId(root, 'browser-connection')?.textContent?.trim()).toBe(
       'Connected, 2 tab(s) shared'
@@ -170,6 +178,7 @@ describe('BrowserIntegrationComponent', () => {
           browser: 'Google Chrome 140',
           created: '2026-12-10T08:00:00.000Z',
           last_seen: '2026-12-10T08:00:00.000Z',
+          connected: false,
         },
       ],
     });

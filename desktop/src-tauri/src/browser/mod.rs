@@ -8,33 +8,61 @@ mod pairing;
 #[cfg(windows)]
 mod registry;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
+use speedwave_access_policy::AccessMode;
 use speedwave_browser_journal::{Event, RevokedBy};
-use speedwave_browser_protocol::{PairingId, SessionCloseReason};
+use speedwave_browser_policy::{effective_level, BrowserLevel, BrowserSettings};
+use speedwave_browser_protocol::{ErrorCode, PairingId};
+use speedwave_runtime::api::access_policy::read_only_state;
 use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
 use speedwave_runtime::api::consts;
+use speedwave_runtime::api::managed_config::{self, ManagedConfig};
+use speedwave_runtime::api::pii_policy;
 use speedwave_secret_store::SecretStore;
 
 use crate::bridges::host_bridge::{constant_time_eq, BindMode, HostBridge};
-use channel::{pairing_view, Channel, InstallSecret, PairingView, PairingWindowView, SessionView};
+use crate::types::check_project;
+use channel::{
+    pairing_view, Channel, InstallSecret, NerGate, PairingView, PairingWindowView, SessionView,
+};
 use endpoint::{Authorize, Endpoint};
 use journal::Journal;
 use pairing::PairingStore;
 
 const CODE_DIGITS: usize = 6;
+const NOT_RUNNING: &str = "The browser integration is not running.";
+const SCREENSHOT_UNDER_PII: &str = "Screenshots are off while this project's PII policy is on.";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct BrowserStatus {
     running: bool,
     enabled: bool,
+    active_project: Option<String>,
     bridge_mode: Option<&'static str>,
     pairing: PairingWindowView,
     pairings: Vec<PairingView>,
     connected: bool,
-    session: Option<SessionView>,
+    sessions: Vec<SessionView>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReadOnlyCause {
+    Organization,
+    Project,
+    Integration,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct BrowserSettingsView {
+    settings: BrowserSettings,
+    effective_level: BrowserLevel,
+    read_only: Option<ReadOnlyCause>,
+    pii_policy_active: bool,
 }
 
 struct BrowserService {
@@ -58,31 +86,20 @@ static SERVICE: Mutex<Option<BrowserService>> = Mutex::new(None);
 pub(crate) fn sync_with_active_project() {
     let cfg = config::load_user_config().ok();
     let active = cfg.as_ref().and_then(|c| c.active_project.clone());
-    let wanted = cfg
-        .as_ref()
-        .zip(active.as_deref())
-        .filter(|(c, project)| browser_enabled(c, project))
-        .map(|(_, project)| project.to_string());
+    let enabled = cfg.as_ref().map(enabled_projects).unwrap_or_default();
     let mut guard = service();
-    match (wanted, guard.as_ref()) {
-        (Some(project), None) => match BrowserService::start(consts::data_dir(), project) {
+    match (enabled.is_empty(), guard.as_ref()) {
+        (false, None) => match BrowserService::start(consts::data_dir(), active, enabled) {
             Ok(started) => *guard = Some(started),
             Err(e) => log::error!("browser integration failed to start: {e:#}"),
         },
-        (Some(project), Some(running)) => running
-            .channel
-            .set_project(Some(project), SessionCloseReason::ProjectChanged),
-        (None, Some(running)) => {
-            let reason = if running.channel.project() == active {
-                SessionCloseReason::IntegrationDisabled
-            } else {
-                SessionCloseReason::ProjectChanged
-            };
-            running.channel.set_project(None, reason);
+        (false, Some(running)) => running.channel.set_projects(active, enabled),
+        (true, Some(running)) => {
+            running.channel.set_projects(active, enabled);
             *guard = None;
             log::info!("browser integration stopped");
         }
-        (None, None) => {}
+        (true, None) => {}
     }
 }
 
@@ -97,11 +114,16 @@ pub(crate) fn stop_service() {
 }
 
 impl BrowserService {
-    fn start(data_dir: &Path, project: String) -> anyhow::Result<Self> {
+    fn start(
+        data_dir: &Path,
+        active: Option<String>,
+        enabled: BTreeSet<String>,
+    ) -> anyhow::Result<Self> {
         let browser_dir = browser_dir(data_dir);
         speedwave_fs::ensure_owner_only_dir(&browser_dir)?;
-        let channel = Channel::new(browser_dir.clone(), install_secret(data_dir));
-        channel.set_project(Some(project), SessionCloseReason::ProjectChanged);
+        let ner_gate: NerGate = Arc::new(pii_policy::pii_ner_enabled_for_project);
+        let channel = Channel::new(browser_dir.clone(), install_secret(data_dir), ner_gate);
+        channel.set_projects(active, enabled);
         native_host::register(&browser_dir);
         let endpoint = Endpoint::start(data_dir, Arc::clone(&channel), authorize(data_dir))?;
         let bridge = bridge::start(Arc::clone(&channel))?;
@@ -137,9 +159,7 @@ pub fn browser_status() -> BrowserStatus {
 #[tauri::command]
 pub fn browser_pairing_start() -> Result<BrowserStatus, String> {
     let guard = service();
-    let running = guard
-        .as_ref()
-        .ok_or("The browser integration is not running for the active project.")?;
+    let running = guard.as_ref().ok_or(NOT_RUNNING)?;
     running.channel.start_pairing()?;
     log::info!("browser pairing window opened");
     Ok(status_of(&guard))
@@ -152,16 +172,14 @@ pub fn browser_pairing_confirm(code: String) -> Result<BrowserStatus, String> {
         return Err("Enter the six digits the Speedwave panel in Chrome shows.".into());
     }
     let guard = service();
-    let running = guard
-        .as_ref()
-        .ok_or("The browser integration is not running for the active project.")?;
+    let running = guard.as_ref().ok_or(NOT_RUNNING)?;
     running.channel.confirm_pairing(code)?;
     Ok(status_of(&guard))
 }
 
 #[tauri::command]
 pub fn browser_pairing_revoke(pairing_id: String) -> Result<BrowserStatus, String> {
-    let id = PairingId::from_text(&pairing_id).map_err(|_| "Unknown pairing.".to_string())?;
+    let id = parse_pairing(&pairing_id)?;
     let guard = service();
     match guard.as_ref() {
         Some(running) => {
@@ -184,44 +202,177 @@ pub fn browser_pairing_revoke(pairing_id: String) -> Result<BrowserStatus, Strin
     Ok(status_of(&guard))
 }
 
+#[tauri::command]
+pub fn browser_session_open(pairing_id: String) -> Result<BrowserStatus, String> {
+    let id = parse_pairing(&pairing_id)?;
+    let guard = service();
+    let running = guard.as_ref().ok_or(NOT_RUNNING)?;
+    running
+        .channel
+        .open_session(&id)
+        .map_err(session_open_error)?;
+    Ok(status_of(&guard))
+}
+
+#[tauri::command]
+pub fn browser_session_end(pairing_id: String) -> Result<BrowserStatus, String> {
+    let id = parse_pairing(&pairing_id)?;
+    let guard = service();
+    let running = guard.as_ref().ok_or(NOT_RUNNING)?;
+    if !running.channel.end_session(&id) {
+        return Err("This browser has no Speedwave session.".into());
+    }
+    log::info!("browser session ended from Desktop");
+    Ok(status_of(&guard))
+}
+
+#[tauri::command]
+pub fn browser_settings(project: String) -> Result<BrowserSettingsView, String> {
+    check_project(&project)?;
+    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
+    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
+    settings_view(&user_config, &project, managed.as_ref())
+}
+
+#[tauri::command]
+pub fn set_browser_settings(
+    project: String,
+    settings: BrowserSettings,
+) -> Result<BrowserSettingsView, String> {
+    check_project(&project)?;
+    log::info!("setting browser settings project={project}");
+    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
+    config::with_config_lock(|| {
+        let mut user_config = config::load_user_config()?;
+        store_settings(&mut user_config, &project, settings, managed.as_ref())
+            .map_err(anyhow::Error::msg)?;
+        config::save_user_config(&user_config)?;
+        settings_view(&user_config, &project, managed.as_ref()).map_err(anyhow::Error::msg)
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn parse_pairing(text: &str) -> Result<PairingId, String> {
+    PairingId::from_text(text).map_err(|_| "Unknown pairing.".to_string())
+}
+
+fn session_open_error(code: ErrorCode) -> String {
+    match code {
+        ErrorCode::BrowserNotConnected => {
+            "This browser is not connected. Open Chrome with the Speedwave extension."
+        }
+        ErrorCode::NoProject => "Turn the browser integration on for the active project first.",
+        ErrorCode::SessionBusy => {
+            "This browser or the active project already has a Speedwave session. End it first."
+        }
+        _ => "The session could not be started.",
+    }
+    .to_string()
+}
+
 fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
     let data_dir = consts::data_dir();
-    let enabled = config::load_user_config().is_ok_and(|cfg| {
+    let cfg = config::load_user_config().ok();
+    let active_project = cfg.as_ref().and_then(|c| c.active_project.clone());
+    let enabled = cfg.as_ref().is_some_and(|cfg| {
         cfg.active_project
             .as_deref()
-            .is_some_and(|project| browser_enabled(&cfg, project))
+            .is_some_and(|project| browser_enabled(cfg, project))
     });
-    let pairings = PairingStore::new(browser_dir(data_dir))
-        .list()
-        .iter()
-        .map(pairing_view)
-        .collect();
+    let records = PairingStore::new(browser_dir(data_dir)).list();
     match guard {
         Some(running) => {
             let channel = running.channel.status();
             BrowserStatus {
                 running: true,
                 enabled,
+                active_project,
                 bridge_mode: running.bridge_mode.map(bind_mode_name),
                 pairing: channel.pairing,
-                pairings,
-                connected: channel.connected,
-                session: channel.session,
+                pairings: records
+                    .iter()
+                    .map(|r| pairing_view(r, channel.connected.contains(&r.pairing_id)))
+                    .collect(),
+                connected: !channel.connected.is_empty(),
+                sessions: channel.sessions,
             }
         }
         None => BrowserStatus {
             running: false,
             enabled,
+            active_project,
             bridge_mode: None,
             pairing: PairingWindowView {
                 pending: false,
                 expires_in_s: 0,
             },
-            pairings,
+            pairings: records.iter().map(|r| pairing_view(r, false)).collect(),
             connected: false,
-            session: None,
+            sessions: Vec::new(),
         },
     }
+}
+
+fn settings_view(
+    user_config: &SpeedwaveUserConfig,
+    project: &str,
+    managed: Option<&ManagedConfig>,
+) -> Result<BrowserSettingsView, String> {
+    let entry = user_config
+        .require_project(project)
+        .map_err(|e| e.to_string())?;
+    let integrations = entry.integrations.clone().unwrap_or_default();
+    let settings = integrations.browser_settings();
+    let global = read_only_state(user_config, project, managed);
+    let read_only = if global.locked {
+        Some(ReadOnlyCause::Organization)
+    } else if global.enabled {
+        Some(ReadOnlyCause::Project)
+    } else if integrations.access_of("browser") == AccessMode::ReadOnly {
+        Some(ReadOnlyCause::Integration)
+    } else {
+        None
+    };
+    Ok(BrowserSettingsView {
+        effective_level: effective_level(settings.level, read_only.is_some()),
+        settings,
+        read_only,
+        pii_policy_active: pii_policy_active(user_config, project, managed),
+    })
+}
+
+fn store_settings(
+    user_config: &mut SpeedwaveUserConfig,
+    project: &str,
+    settings: BrowserSettings,
+    managed: Option<&ManagedConfig>,
+) -> Result<(), String> {
+    settings.validate().map_err(|e| e.to_string())?;
+    if settings.screenshot && pii_policy_active(user_config, project, managed) {
+        return Err(SCREENSHOT_UNDER_PII.into());
+    }
+    let entry = user_config
+        .find_project_mut(project)
+        .ok_or_else(|| format!("project '{project}' not found in config"))?;
+    entry
+        .integrations
+        .get_or_insert_with(Default::default)
+        .set_browser_settings(settings);
+    Ok(())
+}
+
+fn pii_policy_active(
+    user_config: &SpeedwaveUserConfig,
+    project: &str,
+    managed: Option<&ManagedConfig>,
+) -> bool {
+    let user = user_config
+        .find_project(project)
+        .and_then(|entry| entry.policy.as_ref());
+    pii_policy::resolve_pii_policy(user, managed.and_then(|m| m.pii_policy.as_ref()))
+        .map_or(true, |policy| {
+            !policy.rules.is_empty() || !policy.keywords.is_empty()
+        })
 }
 
 fn bind_mode_name(mode: BindMode) -> &'static str {
@@ -229,6 +380,14 @@ fn bind_mode_name(mode: BindMode) -> &'static str {
         BindMode::Ipv6 => "ipv6",
         BindMode::Ipv4Fallback => "ipv4_fallback",
     }
+}
+
+fn enabled_projects(cfg: &SpeedwaveUserConfig) -> BTreeSet<String> {
+    cfg.projects
+        .iter()
+        .filter(|entry| browser_enabled(cfg, &entry.name))
+        .map(|entry| entry.name.clone())
+        .collect()
 }
 
 fn browser_enabled(cfg: &SpeedwaveUserConfig, project: &str) -> bool {
@@ -291,7 +450,8 @@ fn now_rfc3339() -> String {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
-    use crate::ts_mirror::{rust_fields, ts_interface_fields};
+    use crate::ts_mirror::{rust_fields, serde_names, ts_interface_fields, ts_union_members};
+    use speedwave_browser_policy::SitesMode;
 
     const TS: &str = include_str!("../../../src/src/app/models/browser.ts");
 
@@ -299,6 +459,7 @@ mod tests {
         BrowserStatus {
             running: true,
             enabled: true,
+            active_project: Some("demo".into()),
             bridge_mode: Some("ipv6"),
             pairing: PairingWindowView {
                 pending: true,
@@ -310,12 +471,31 @@ mod tests {
                 browser: "Google Chrome 140".into(),
                 created: "2026-12-10T08:00:00.000Z".into(),
                 last_seen: "2026-12-10T08:00:00.000Z".into(),
+                connected: true,
             }],
             connected: true,
-            session: Some(SessionView {
+            sessions: vec![SessionView {
+                pairing_id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
                 project: "demo".into(),
                 tabs: 2,
-            }),
+                stopped: false,
+            }],
+        }
+    }
+
+    fn settings_sample() -> BrowserSettingsView {
+        BrowserSettingsView {
+            settings: BrowserSettings {
+                allowlist: vec![speedwave_browser_policy::SiteRule {
+                    site: "https://example.com".into(),
+                    build_urls: true,
+                }],
+                screenshot: true,
+                ..BrowserSettings::default()
+            },
+            effective_level: BrowserLevel::View,
+            read_only: Some(ReadOnlyCause::Organization),
+            pii_policy_active: false,
         }
     }
 
@@ -335,9 +515,157 @@ mod tests {
             ts_interface_fields(TS, "BrowserPairing")
         );
         assert_eq!(
-            rust_fields(status.session.as_ref().unwrap()),
+            rust_fields(&status.sessions[0]),
             ts_interface_fields(TS, "BrowserSession")
         );
+    }
+
+    #[test]
+    fn settings_match_ts_mirror() {
+        let view = settings_sample();
+        assert_eq!(
+            rust_fields(&view),
+            ts_interface_fields(TS, "BrowserSettingsView")
+        );
+        assert_eq!(
+            rust_fields(&view.settings),
+            ts_interface_fields(TS, "BrowserSettings")
+        );
+        assert_eq!(
+            rust_fields(&view.settings.allowlist[0]),
+            ts_interface_fields(TS, "BrowserSiteRule")
+        );
+        assert_eq!(
+            serde_names(&[BrowserLevel::View, BrowserLevel::Browse]),
+            ts_union_members(TS, "BrowserLevel")
+        );
+        assert_eq!(
+            serde_names(&[SitesMode::List, SitesMode::Ask]),
+            ts_union_members(TS, "BrowserSitesMode")
+        );
+        assert_eq!(
+            serde_names(&[
+                ReadOnlyCause::Organization,
+                ReadOnlyCause::Project,
+                ReadOnlyCause::Integration,
+            ]),
+            ts_union_members(TS, "BrowserReadOnlyCause")
+        );
+    }
+
+    fn settings_config(read_only: bool, policies: &[&str]) -> SpeedwaveUserConfig {
+        let mut cfg: SpeedwaveUserConfig = serde_json::from_value(serde_json::json!({
+            "projects": [{
+                "name": "proj",
+                "dir": "/tmp/proj",
+                "read_only": read_only,
+                "integrations": { "browser": { "enabled": true, "level": "browse" } },
+            }],
+        }))
+        .unwrap();
+        cfg.find_project_mut("proj").unwrap().policy = Some(config::PiiPolicyUserConfig {
+            policies: policies.iter().map(|p| (*p).to_string()).collect(),
+            ..Default::default()
+        });
+        cfg
+    }
+
+    #[test]
+    fn the_settings_view_says_whether_and_why_read_only_decides_the_level() {
+        let open = settings_view(&settings_config(false, &[]), "proj", None).unwrap();
+        assert_eq!(open.settings.level, BrowserLevel::Browse);
+        assert_eq!(open.effective_level, BrowserLevel::Browse);
+        assert_eq!(open.read_only, None);
+        assert!(!open.pii_policy_active);
+
+        let project = settings_view(&settings_config(true, &[]), "proj", None).unwrap();
+        assert_eq!(project.effective_level, BrowserLevel::View);
+        assert_eq!(project.read_only, Some(ReadOnlyCause::Project));
+
+        let mdm = ManagedConfig {
+            access: Some(config::ManagedAccessConfig { read_only: true }),
+            ..Default::default()
+        };
+        let org = settings_view(&settings_config(false, &[]), "proj", Some(&mdm)).unwrap();
+        assert_eq!(org.read_only, Some(ReadOnlyCause::Organization));
+        assert_eq!(org.effective_level, BrowserLevel::View);
+
+        let mut integration = settings_config(false, &[]);
+        integration
+            .find_project_mut("proj")
+            .unwrap()
+            .integrations
+            .as_mut()
+            .unwrap()
+            .set_access("browser", AccessMode::ReadOnly);
+        let view = settings_view(&integration, "proj", None).unwrap();
+        assert_eq!(view.read_only, Some(ReadOnlyCause::Integration));
+        assert_eq!(view.effective_level, BrowserLevel::View);
+
+        assert!(settings_view(&settings_config(false, &[]), "other", None).is_err());
+    }
+
+    #[test]
+    fn stored_settings_are_validated_and_screenshots_wait_for_the_pii_policy() {
+        let mut cfg = settings_config(false, &[]);
+        let bad = BrowserSettings {
+            allowlist: vec![speedwave_browser_policy::SiteRule {
+                site: "https://example.com/path".into(),
+                build_urls: false,
+            }],
+            ..BrowserSettings::default()
+        };
+        let err = store_settings(&mut cfg, "proj", bad, None).unwrap_err();
+        assert!(err.contains("\"https://example.com/path\""), "{err}");
+        let shots = BrowserSettings {
+            screenshot: true,
+            ..BrowserSettings::default()
+        };
+        store_settings(&mut cfg, "proj", shots.clone(), None).unwrap();
+        let view = settings_view(&cfg, "proj", None).unwrap();
+        assert!(view.settings.screenshot);
+        assert_eq!(view.settings.level, BrowserLevel::View);
+
+        let mut guarded = settings_config(false, &["strict"]);
+        assert!(
+            settings_view(&guarded, "proj", None)
+                .unwrap()
+                .pii_policy_active
+        );
+        assert_eq!(
+            store_settings(&mut guarded, "proj", shots, None).unwrap_err(),
+            SCREENSHOT_UNDER_PII
+        );
+        let mdm = ManagedConfig {
+            pii_policy: Some(config::ManagedPiiPolicyConfig {
+                forced_policies: vec!["strict".into()],
+            }),
+            ..Default::default()
+        };
+        assert!(
+            settings_view(&cfg, "proj", Some(&mdm))
+                .unwrap()
+                .pii_policy_active
+        );
+        assert!(store_settings(&mut cfg, "other", BrowserSettings::default(), None).is_err());
+    }
+
+    #[test]
+    fn only_projects_with_the_browser_on_are_served() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_config(
+            tmp.path(),
+            &[("alpha", true), ("beta", false), ("gamma", true)],
+            true,
+        );
+        let cfg = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
+        assert_eq!(
+            enabled_projects(&cfg),
+            BTreeSet::from(["alpha".to_string(), "gamma".to_string()])
+        );
+        write_config(tmp.path(), &[("alpha", true)], false);
+        let cfg = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
+        assert!(enabled_projects(&cfg).is_empty());
     }
 
     fn write_config(data_dir: &Path, projects: &[(&str, bool)], feature: bool) {

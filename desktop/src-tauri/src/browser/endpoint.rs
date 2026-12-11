@@ -306,21 +306,10 @@ mod tests {
     }
 
     fn journal_lines(tmp: &Path) -> Vec<String> {
-        let dir = tmp.join("browser/audit/demo");
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .flat_map(|e| {
-                        std::fs::read_to_string(e.path())
-                            .unwrap()
-                            .lines()
-                            .map(str::to_string)
-                            .collect::<Vec<_>>()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        crate::browser::journal::tests::audit_text(&tmp.join("browser"), "demo")
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     #[tokio::test]
@@ -582,6 +571,28 @@ mod tests {
         assert_eq!(body["result"]["isError"], true);
         let text = body["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.starts_with("Error: The browser could not complete the call."));
+    }
+
+    #[tokio::test]
+    async fn a_blocked_audit_refuses_the_call_over_http_without_an_op() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let mut link = fake_link(&channel);
+        channel.request_session(&PairingId::new([1; 16])).unwrap();
+        crate::browser::journal::tests::block_audit(&tmp.path().join("browser"), "demo");
+        let (status, body) = post(router(channel), Some(TOKEN), call("listTabs", json!({}))).await;
+        assert_eq!(status, StatusCode::OK);
+        let errors: Value = serde_json::from_str(include_str!(
+            "../../../../mcp-servers/hub/src/contracts/browser-error-results.json"
+        ))
+        .unwrap();
+        assert_eq!(body["result"], errors["auditUnavailable"]);
+        while let Ok(command) = link.try_recv() {
+            assert!(
+                !matches!(command, LinkCommand::OpCall { .. }),
+                "no op.call may go out"
+            );
+        }
     }
 
     #[tokio::test]

@@ -155,7 +155,8 @@ export class BrowserIntegrationComponent {
   protected connectionText(): string {
     const current = this.status();
     if (!current?.running) return 'Off';
-    if (current.session) return `Connected, ${current.session.tabs} tab(s) shared`;
+    const session = current.sessions.find((s) => s.project === this.project());
+    if (session) return `Connected, ${session.tabs} tab(s) shared`;
     return current.connected ? 'Connected' : 'Waiting for Chrome';
   }
 
