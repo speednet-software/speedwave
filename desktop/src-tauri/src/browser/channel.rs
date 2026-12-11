@@ -192,7 +192,15 @@ impl Channel {
             let _ = confirmed.decided.send(false);
             return Err("The pairing could not be saved. Start pairing again.".into());
         }
-        let _ = confirmed.decided.send(true);
+        if confirmed.decided.send(true).is_err() {
+            if let Err(e) = self.store.remove(&pairing_id) {
+                log::error!("removing the browser pairing nobody waited for failed: {e}");
+            }
+            return Err(
+                "The browser stopped waiting for the code. Start pairing again in the Speedwave panel in Chrome."
+                    .into(),
+            );
+        }
         self.journal.connection(Event::PairingCreated {
             pairing_id,
             browser,
@@ -732,6 +740,41 @@ pub(super) mod tests {
             .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
             .collect::<String>();
         assert_eq!(journal.matches("\"by\":\"desktop\"").count(), 1);
+    }
+
+    #[test]
+    fn a_confirmed_code_nobody_waits_for_leaves_no_pairing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        channel.start_pairing().unwrap();
+        let exchange = channel.begin_exchange().unwrap();
+        let (decided, _) = channel
+            .offer_code(exchange, "123456".into(), record(1))
+            .unwrap();
+        drop(decided);
+        let err = channel.confirm_pairing("123456").unwrap_err();
+        assert!(err.contains("Start pairing again"), "{err}");
+        assert!(channel.store().list().is_empty());
+        let journal: String = std::fs::read_dir(tmp.path().join("browser/journal"))
+            .into_iter()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert!(!journal.contains("pairing.created"), "{journal}");
+    }
+
+    #[test]
+    fn a_confirmed_code_creates_the_pairing_and_tells_the_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        channel.start_pairing().unwrap();
+        let exchange = channel.begin_exchange().unwrap();
+        let (mut decided, _) = channel
+            .offer_code(exchange, "123456".into(), record(1))
+            .unwrap();
+        channel.confirm_pairing("123456").unwrap();
+        assert_eq!(decided.try_recv(), Ok(true));
+        assert_eq!(channel.store().list(), vec![record(1)]);
     }
 
     #[tokio::test]
