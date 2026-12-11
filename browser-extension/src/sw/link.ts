@@ -32,6 +32,7 @@ import {
   type Envelope,
   type ErrorCode,
   type FrameType,
+  type SessionCloseReason,
 } from "./protocol.ts";
 import {
   clearLostSessions,
@@ -185,6 +186,11 @@ export class Link {
   async sendEvent(session: string, body: Bodies["event"]): Promise<void> {
     this.requireReady();
     await this.send("event", body, { session });
+  }
+
+  async sendSessionClose(session: string, reason: SessionCloseReason): Promise<void> {
+    this.requireReady();
+    await this.send("session.close", { reason }, { session });
   }
 
   close(): Promise<void> {

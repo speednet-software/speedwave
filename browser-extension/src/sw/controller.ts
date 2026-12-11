@@ -9,9 +9,13 @@ import {
   clearPendingTabs,
   closeSession,
   debuggerDetached,
+  endSession,
+  groupRemoved,
   openSession,
   tabClosed,
+  tabCreated,
   tabUpdated,
+  type SessionEnv,
 } from "./session.ts";
 import { getLinkStatus, setLinkStatus } from "./state.ts";
 import type { PanelRequest, PanelResponse } from "../shared/types.ts";
@@ -32,8 +36,10 @@ export interface Controller {
   connect(): Link;
   handlePanelRequest(request: PanelRequest): Promise<PanelResponse>;
   tabRemoved(tabId: number): Promise<void>;
+  tabCreated(tabId: number, openerTabId: number | undefined): Promise<void>;
   tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo): Promise<void>;
-  debuggerDetached(tabId: number): Promise<void>;
+  groupRemoved(groupId: number): Promise<void>;
+  debuggerDetached(tabId: number, reason: string): Promise<void>;
 }
 
 export function isPanelRequest(value: unknown): value is PanelRequest {
@@ -44,7 +50,7 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   if (cmd === "add_tab") {
     return Number.isSafeInteger((value as { tabId?: unknown }).tabId);
   }
-  return cmd === "connect" || cmd === "pair";
+  return cmd === "connect" || cmd === "pair" || cmd === "end";
 }
 
 export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
@@ -69,6 +75,13 @@ const timerClock: Clock = {
 
 export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
+  const clock = deps.clock ?? timerClock;
+  const env: SessionEnv = {
+    get link() {
+      return link;
+    },
+    clock,
+  };
 
   const connect = (): Link => {
     if (link !== null && !link.isClosed) {
@@ -82,11 +95,11 @@ export function createController(deps: ControllerDeps): Controller {
       keyStore: deps.keyStore,
       randomBytes: deps.randomBytes,
       generateKeyPair: deps.generateKeyPair,
-      clock: deps.clock ?? timerClock,
+      clock,
       handlers: {
         onSessionOpen: async (id, body) => {
           try {
-            await openSession(id, body, current);
+            await openSession(id, body, env);
           } catch {
             await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
           }
@@ -121,11 +134,16 @@ export function createController(deps: ControllerDeps): Controller {
           connect().requestPairing();
           return { ok: true, detail: "pairing" };
         case "add_tab":
-          return { ok: true, detail: await addTab(request.tabId, link) };
+          return { ok: true, detail: await addTab(request.tabId, env) };
+        case "end":
+          await endSession(env);
+          return { ok: true, detail: "ended" };
       }
     },
-    tabRemoved: (tabId) => tabClosed(tabId, link),
-    tabUpdated: (tabId, change) => tabUpdated(tabId, change, link),
-    debuggerDetached: (tabId) => debuggerDetached(tabId, link),
+    tabRemoved: (tabId) => tabClosed(tabId, env),
+    tabCreated: (tabId, openerTabId) => tabCreated(tabId, openerTabId),
+    tabUpdated: (tabId, change) => tabUpdated(tabId, change, env),
+    groupRemoved: (groupId) => groupRemoved(groupId, env),
+    debuggerDetached: (tabId, reason) => debuggerDetached(tabId, reason, env),
   };
 }

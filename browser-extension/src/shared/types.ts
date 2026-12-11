@@ -26,6 +26,13 @@ export interface SessionTab {
   tabId: number;
   origin: string;
   title: string;
+  paused: boolean;
+  blocker: string | null;
+}
+
+export interface OfferedTab {
+  tabId: number;
+  origin: string | null;
 }
 
 export interface SessionState {
@@ -35,9 +42,15 @@ export interface SessionState {
   groupId: number | null;
   nextRef: number;
   tabs: SessionTab[];
+  offered: OfferedTab[];
+  halted: boolean;
 }
 
-export type PanelRequest = { cmd: "connect" } | { cmd: "pair" } | { cmd: "add_tab"; tabId: number };
+export type PanelRequest =
+  | { cmd: "connect" }
+  | { cmd: "pair" }
+  | { cmd: "add_tab"; tabId: number }
+  | { cmd: "end" };
 
 export type PanelResponse = { ok: true; detail: string } | { ok: false; error: string };
 

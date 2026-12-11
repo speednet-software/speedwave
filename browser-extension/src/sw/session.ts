@@ -1,15 +1,24 @@
 import { attachTab, detachTab, sendCommand } from "./debugger.ts";
+import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
-import { truncateTitle, type Bodies } from "./protocol.ts";
+import { truncateTitle, type Bodies, type EventKind, type SessionCloseReason } from "./protocol.ts";
 import { addLostSession, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
 export const GROUP_TITLE_PREFIX = "Speedwave: ";
+export const GROUP_COLOR = "blue";
+export const GROUP_CHECK_DELAY_MS = 500;
 
 export interface SessionLink {
   readonly isReady: boolean;
   requestSession(): Promise<void>;
   sendEvent(session: string, body: Bodies["event"]): Promise<void>;
+  sendSessionClose(session: string, reason: SessionCloseReason): Promise<void>;
+}
+
+export interface SessionEnv {
+  readonly link: SessionLink | null;
+  readonly clock: Clock;
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -34,7 +43,16 @@ export async function describeTab(tabId: number, timeoutMs?: number): Promise<Ta
   return { origin: webOrigin(url), title: truncateTitle(title) };
 }
 
-async function notify(link: SessionLink | null, session: string, body: Bodies["event"]): Promise<void> {
+function event(
+  kind: EventKind,
+  tab: string | null,
+  extra: { origin?: string; title?: string; blocker?: string | null } = {},
+): Bodies["event"] {
+  return { kind, tab, origin: extra.origin ?? null, title: extra.title ?? null, blocker: extra.blocker ?? null };
+}
+
+async function notify(env: SessionEnv, session: string, body: Bodies["event"]): Promise<void> {
+  const link = env.link;
   if (link?.isReady === true) {
     await link.sendEvent(session, body);
   }
@@ -49,7 +67,7 @@ async function groupTab(session: SessionState, tabId: number): Promise<number> {
     }
   }
   const groupId = await chrome.tabs.group({ tabIds: [tabId] });
-  await chrome.tabGroups.update(groupId, { title: `${GROUP_TITLE_PREFIX}${session.projectLabel}` });
+  await chrome.tabGroups.update(groupId, { title: `${GROUP_TITLE_PREFIX}${session.projectLabel}`, color: GROUP_COLOR });
   return groupId;
 }
 
@@ -61,7 +79,7 @@ async function ungroup(tabId: number): Promise<void> {
   }
 }
 
-async function addToSession(session: SessionState, tabId: number, link: SessionLink | null): Promise<SessionTab> {
+async function addToSession(session: SessionState, tabId: number, env: SessionEnv): Promise<SessionTab> {
   session.groupId = await groupTab(session, tabId);
   await setSession(session);
   try {
@@ -83,22 +101,31 @@ async function addToSession(session: SessionState, tabId: number, link: SessionL
     await ungroup(tabId);
     throw new Error("Only web pages can be added");
   }
-  const tab: SessionTab = { ref: `t${session.nextRef}`, tabId, origin: summary.origin, title: summary.title };
+  const tab: SessionTab = {
+    ref: `t${session.nextRef}`,
+    tabId,
+    origin: summary.origin,
+    title: summary.title,
+    paused: false,
+    blocker: null,
+  };
   session.nextRef += 1;
   session.tabs.push(tab);
+  session.offered = session.offered.filter((o) => o.tabId !== tabId);
   await setSession(session);
-  await notify(link, session.id, { kind: "tab.added", tab: tab.ref, origin: tab.origin, title: tab.title, blocker: null });
+  await notify(env, session.id, event("tab.added", tab.ref, { origin: tab.origin, title: tab.title }));
   return tab;
 }
 
 export type AddTabOutcome = "added" | "already_in_session" | "session_requested" | "queued_for_session";
 
-export function addTab(tabId: number, link: SessionLink | null): Promise<AddTabOutcome> {
+export function addTab(tabId: number, env: SessionEnv): Promise<AddTabOutcome> {
   return serialized(async () => {
     const tab = await chrome.tabs.get(tabId);
     if (tab.incognito) {
       throw new Error("Incognito tabs cannot be added");
     }
+    const link = env.link;
     const session = await getSession();
     if (session === null) {
       if (link?.isReady !== true) {
@@ -123,12 +150,12 @@ export function addTab(tabId: number, link: SessionLink | null): Promise<AddTabO
     if (session.tabs.some((t) => t.tabId === tabId)) {
       return "already_in_session";
     }
-    await addToSession(session, tabId, link);
+    await addToSession(session, tabId, env);
     return "added";
   });
 }
 
-export function openSession(id: string, body: Bodies["session.open"], link: SessionLink | null): Promise<void> {
+export function openSession(id: string, body: Bodies["session.open"], env: SessionEnv): Promise<void> {
   return serialized(async () => {
     const previous = await getSession();
     if (previous !== null) {
@@ -141,6 +168,8 @@ export function openSession(id: string, body: Bodies["session.open"], link: Sess
       groupId: null,
       nextRef: 1,
       tabs: [],
+      offered: [],
+      halted: false,
     };
     await setSession(session);
     const pending = (await getPendingTabs()) ?? [];
@@ -148,7 +177,7 @@ export function openSession(id: string, body: Bodies["session.open"], link: Sess
     let failure: unknown = null;
     for (const tabId of pending) {
       try {
-        await addToSession(session, tabId, link);
+        await addToSession(session, tabId, env);
       } catch (error) {
         failure ??= error;
       }
@@ -176,6 +205,25 @@ export function closeSession(id: string | null): Promise<void> {
   });
 }
 
+async function sendClose(env: SessionEnv, session: string, reason: SessionCloseReason): Promise<void> {
+  const link = env.link;
+  if (link?.isReady === true) {
+    await link.sendSessionClose(session, reason).catch(() => undefined);
+  }
+}
+
+export function endSession(env: SessionEnv): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session === null) {
+      return;
+    }
+    await sendClose(env, session.id, "ended");
+    await releaseTabs(session);
+    await setSession(null);
+  });
+}
+
 export function abandonSession(): Promise<void> {
   return serialized(async () => {
     await setPendingTabs(null);
@@ -192,37 +240,126 @@ export function clearPendingTabs(): Promise<void> {
   return serialized(() => setPendingTabs(null));
 }
 
-async function dropTab(tabId: number): Promise<{ session: SessionState; tab: SessionTab } | null> {
-  const session = await getSession();
-  const tab = session?.tabs.find((t) => t.tabId === tabId);
-  if (session === null || tab === undefined) {
-    return null;
+async function endIfEmpty(session: SessionState, env: SessionEnv): Promise<void> {
+  if (session.tabs.length === 0) {
+    await sendClose(env, session.id, "tabs_closed");
+    await setSession(null);
   }
-  session.tabs = session.tabs.filter((t) => t.tabId !== tabId);
-  await setSession(session);
-  return { session, tab };
 }
 
-export function tabClosed(tabId: number, link: SessionLink | null): Promise<void> {
+type Leave = "removed" | "detached" | "offered";
+
+async function leave(session: SessionState, tab: SessionTab, how: Leave, env: SessionEnv): Promise<void> {
+  session.tabs = session.tabs.filter((t) => t.tabId !== tab.tabId);
+  await setSession(session);
+  await detachTab(tab.tabId);
+  if (how === "detached") {
+    await ungroup(tab.tabId);
+    await notify(env, session.id, event("debugger.detached", tab.ref, { origin: tab.origin }));
+  } else {
+    if (how === "offered") {
+      await ungroup(tab.tabId);
+    }
+    await notify(env, session.id, event("tab.removed", tab.ref));
+  }
+  await endIfEmpty(session, env);
+}
+
+async function offer(session: SessionState, tabId: number, origin: string | null): Promise<void> {
+  session.offered = [...session.offered.filter((o) => o.tabId !== tabId), { tabId, origin }];
+  await setSession(session);
+}
+
+export function tabClosed(tabId: number, env: SessionEnv): Promise<void> {
   return serialized(async () => {
-    const dropped = await dropTab(tabId);
-    if (dropped !== null) {
-      await notify(link, dropped.session.id, { kind: "tab.removed", tab: dropped.tab.ref, origin: null, title: null, blocker: null });
+    const session = await getSession();
+    if (session === null) {
+      return;
+    }
+    if (session.offered.some((o) => o.tabId === tabId)) {
+      session.offered = session.offered.filter((o) => o.tabId !== tabId);
+      await setSession(session);
+    }
+    const tab = session.tabs.find((t) => t.tabId === tabId);
+    if (tab !== undefined) {
+      await leave(session, tab, "removed", env);
     }
   });
 }
 
-export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, link: SessionLink | null): Promise<void> {
+export async function tabCreated(tabId: number, openerTabId: number | undefined): Promise<void> {
+  if (openerTabId === undefined) {
+    return;
+  }
+  const current = await getSession();
+  if (current === null || !current.tabs.some((t) => t.tabId === openerTabId)) {
+    return;
+  }
+  await ungroup(tabId);
+  await serialized(async () => {
+    const session = await getSession();
+    if (session?.id === current.id && !session.tabs.some((t) => t.tabId === tabId)) {
+      await offer(session, tabId, null);
+    }
+  });
+}
+
+function checkGroupLater(env: SessionEnv, sessionId: string, tabIds: number[]): void {
+  env.clock.setTimeout(() => {
+    void serialized(() => checkGroup(env, sessionId, tabIds));
+  }, GROUP_CHECK_DELAY_MS);
+}
+
+async function currentGroup(tabId: number): Promise<number | null> {
+  try {
+    return (await chrome.tabs.get(tabId)).groupId;
+  } catch {
+    return null;
+  }
+}
+
+async function checkGroup(env: SessionEnv, sessionId: string, tabIds: number[]): Promise<void> {
+  const session = await getSession();
+  if (session?.id !== sessionId) {
+    return;
+  }
+  for (const tabId of tabIds) {
+    const tab = session.tabs.find((t) => t.tabId === tabId);
+    const groupId = await currentGroup(tabId);
+    if (tab !== undefined && groupId !== null && groupId !== session.groupId) {
+      await leave(session, tab, "removed", env);
+    }
+  }
+}
+
+export function groupRemoved(groupId: number, env: SessionEnv): Promise<void> {
   return serialized(async () => {
     const session = await getSession();
-    const tab = session?.tabs.find((t) => t.tabId === tabId);
-    if (session === null || tab === undefined) {
+    if (session !== null && session.groupId === groupId) {
+      checkGroupLater(
+        env,
+        session.id,
+        session.tabs.map((t) => t.tabId),
+      );
+    }
+  });
+}
+
+export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, env: SessionEnv): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session === null) {
+      return;
+    }
+    const tab = session.tabs.find((t) => t.tabId === tabId);
+    if (tab === undefined) {
+      if (change.groupId !== undefined && change.groupId === session.groupId && session.offered.some((o) => o.tabId === tabId)) {
+        await ungroup(tabId);
+      }
       return;
     }
     if (change.groupId !== undefined && change.groupId !== session.groupId) {
-      await dropTab(tabId);
-      await detachTab(tabId);
-      await notify(link, session.id, { kind: "tab.removed", tab: tab.ref, origin: null, title: null, blocker: null });
+      checkGroupLater(env, session.id, [tabId]);
       return;
     }
     if (change.status === "complete") {
@@ -232,11 +369,9 @@ export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, lin
       } catch {
         return;
       }
-      if (summary.origin !== null && summary.origin !== tab.origin) {
-        tab.origin = summary.origin;
-        tab.title = summary.title;
-        await setSession(session);
-        await notify(link, session.id, { kind: "nav.navigated", tab: tab.ref, origin: tab.origin, title: null, blocker: null });
+      if (summary.origin !== tab.origin) {
+        await offer(session, tabId, summary.origin);
+        await leave(session, tab, "offered", env);
       }
     }
   });
@@ -251,18 +386,13 @@ async function tabExists(tabId: number): Promise<boolean> {
   }
 }
 
-export function debuggerDetached(tabId: number, link: SessionLink | null): Promise<void> {
+export function debuggerDetached(tabId: number, _reason: string, env: SessionEnv): Promise<void> {
   return serialized(async () => {
-    const dropped = await dropTab(tabId);
-    if (dropped === null) {
+    const session = await getSession();
+    const tab = session?.tabs.find((t) => t.tabId === tabId);
+    if (session === null || tab === undefined) {
       return;
     }
-    const { session, tab } = dropped;
-    if (await tabExists(tabId)) {
-      await ungroup(tabId);
-      await notify(link, session.id, { kind: "debugger.detached", tab: tab.ref, origin: tab.origin, title: null, blocker: null });
-    } else {
-      await notify(link, session.id, { kind: "tab.removed", tab: tab.ref, origin: null, title: null, blocker: null });
-    }
+    await leave(session, tab, (await tabExists(tabId)) ? "detached" : "removed", env);
   });
 }

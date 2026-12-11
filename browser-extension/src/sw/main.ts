@@ -67,10 +67,20 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void controller.tabRemoved(tabId);
 });
 
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id !== undefined) {
+    void controller.tabCreated(tab.id, tab.openerTabId);
+  }
+});
+
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   void controller.tabUpdated(tabId, change);
 });
 
-onTabDetached((tabId) => {
-  void controller.debuggerDetached(tabId);
+chrome.tabGroups.onRemoved.addListener((group) => {
+  void controller.groupRemoved(group.id);
+});
+
+onTabDetached((tabId, reason) => {
+  void controller.debuggerDetached(tabId, reason);
 });

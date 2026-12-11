@@ -115,6 +115,7 @@ export class FakeDesktop {
   readonly results = new Map<string, Record<string, unknown>>();
   readonly pairings = new Map<string, PairingRecord>();
   readonly errors: string[] = [];
+  readonly closes: { session: string | null; reason: string }[] = [];
   readonly sent: WireEnvelope[] = [];
   code: string | null = null;
   authenticated = false;
@@ -307,6 +308,9 @@ export class FakeDesktop {
         return;
       case "event":
         this.events.push(body);
+        return;
+      case "session.close":
+        this.closes.push({ session: env.session, reason: String(body["reason"]) });
         return;
       case "op.result":
         this.results.set(env.re ?? "", body);
