@@ -8,7 +8,7 @@ import {
 } from "./debugger.ts";
 import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
-import { failure, MAX_SKIPPED_FRAMES, type OpResult } from "./protocol.ts";
+import { failure, MAX_SKIPPED_FRAMES, type ErrorCode, type OpResult } from "./protocol.ts";
 import { extractPage, type FrameCapture, type PageExtract } from "./text.ts";
 import type { SessionTab } from "../shared/types.ts";
 
@@ -42,41 +42,49 @@ async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Pr
   return new Set(trees.flatMap(adFrameIds));
 }
 
+export interface PageRead {
+  read: OpResult;
+  links: number[];
+}
+
 export async function readPage(
   tab: SessionTab,
   cursor: number | null,
   frames: FrameSessions,
+  allowsFrame: (origin: string) => boolean,
   timeoutMs: number | undefined,
-): Promise<OpResult> {
+): Promise<PageRead> {
   const tabTarget: CdpTarget = { tabId: tab.tabId };
   let snapshot: unknown;
   try {
     await frames.arm(tab.tabId, timeoutMs);
     snapshot = await sendCommand(tabTarget, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, timeoutMs);
   } catch (error) {
-    return failure(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");
+    return unread(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");
   }
   const children = await childCaptures(tab.tabId, frames, timeoutMs);
   const targets = [tabTarget, ...children.flatMap((c) => (c.target === null ? [] : [c.target]))];
   const ads = await adFrames(targets, timeoutMs);
   let page: PageExtract;
   try {
-    page = extractPage([{ snapshot, url: null }, ...children.map((c) => c.capture)], ads);
+    page = extractPage([{ snapshot, url: null }, ...children.map((c) => c.capture)], ads, allowsFrame);
   } catch {
-    return failure("INTERNAL");
+    return unread("INTERNAL");
   }
   if (page.origin === null) {
-    return failure("TAB_UNAVAILABLE");
+    return unread("TAB_UNAVAILABLE");
   }
   const part = pageOf(page.text, cursor);
-  return {
-    result: {
-      tab: tab.ref,
-      origin: page.origin,
-      text: part.text,
-      cursor: part.cursor,
-      skipped_frames: page.skippedFrames.slice(0, MAX_SKIPPED_FRAMES),
-    },
-    error: null,
+  const result = {
+    tab: tab.ref,
+    origin: page.origin,
+    text: part.text,
+    cursor: part.cursor,
+    skipped_frames: page.skippedFrames.slice(0, MAX_SKIPPED_FRAMES),
   };
+  return { read: { result, error: null }, links: page.links };
+}
+
+function unread(code: ErrorCode): PageRead {
+  return { read: failure(code), links: [] };
 }

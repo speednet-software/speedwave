@@ -63,18 +63,19 @@ export interface PageExtract {
   origin: string | null;
   text: string;
   skippedFrames: SkippedFrame[];
+  links: number[];
 }
 
-interface Snapshot {
+export interface Snapshot {
   strings: string[];
   documents: unknown[];
 }
 
-function numbers(value: unknown): number[] {
+export function numbers(value: unknown): number[] {
   return Array.isArray(value) && value.every((n) => typeof n === "number") ? value : [];
 }
 
-function stringAt(strings: string[], index: unknown): string {
+export function stringAt(strings: string[], index: unknown): string {
   return typeof index === "number" ? (strings[index] ?? "") : "";
 }
 
@@ -85,7 +86,7 @@ function rare(doc: unknown, key: string): Map<number, number> {
   return new Map(index.map((node, i) => [node, value[i] ?? -1]));
 }
 
-function asSnapshot(value: unknown): Snapshot {
+export function asSnapshot(value: unknown): Snapshot {
   const strings = field(value, "strings");
   const documents = field(value, "documents");
   if (!Array.isArray(strings) || !strings.every((s) => typeof s === "string") || !Array.isArray(documents)) {
@@ -125,12 +126,13 @@ class TextWriter {
     this.buffers.push([]);
   }
 
-  closeLink(ref: string): void {
+  closeLink(ref: string): boolean {
     const inner = dropBoundariesAtSpaces((this.buffers.pop() ?? []).join("")).replace(SPACES, " ");
     const label = trimLine(inner);
     if (label !== "") {
       this.top.push(inner.startsWith(" ") ? " " : "", `[${label}](${ref})`, inner.endsWith(" ") ? " " : "");
     }
+    return label !== "";
   }
 
   finish(): string {
@@ -147,17 +149,17 @@ class TextWriter {
   }
 }
 
-function hasHref(attributes: unknown, strings: string[]): boolean {
+export function attributeValue(attributes: unknown, strings: string[], name: string): string | null {
   const pairs = numbers(attributes);
   for (let i = 0; i + 1 < pairs.length; i += 2) {
-    if ((strings[pairs[i] ?? -1] ?? "").toLowerCase() === "href") {
-      return true;
+    if ((strings[pairs[i] ?? -1] ?? "").toLowerCase() === name) {
+      return strings[pairs[i + 1] ?? -1] ?? "";
     }
   }
-  return false;
+  return null;
 }
 
-function documentText(doc: unknown, strings: string[], refPrefix: string): string {
+function documentText(doc: unknown, strings: string[], refPrefix: string, links: number[] | null): string {
   const nodes = field(doc, "nodes");
   const parentIndex = numbers(field(nodes, "parentIndex"));
   const nodeType = numbers(field(nodes, "nodeType"));
@@ -211,9 +213,13 @@ function documentText(doc: unknown, strings: string[], refPrefix: string): strin
       writer.text("- ");
     }
     const id = backendNodeId[i];
-    if (name === "A" && id !== undefined && hasHref(Array.isArray(attributes) ? attributes[i] : undefined, strings)) {
+    if (name === "A" && id !== undefined && attributeValue(Array.isArray(attributes) ? attributes[i] : undefined, strings, "href") !== null) {
       writer.openLink();
-      closers.unshift(() => writer.closeLink(`#${refPrefix}e${id}`));
+      closers.unshift(() => {
+        if (writer.closeLink(`#${refPrefix}e${id}`)) {
+          links?.push(id);
+        }
+      });
     }
     closers.push(() => writer.boundary());
     open.push({ index: i, close: () => closers.forEach((close) => close()) });
@@ -261,14 +267,19 @@ export function mainDocumentOrigin(snapshot: unknown): string | null {
   return documentOrigins(parsed)[0] ?? null;
 }
 
-export function extractPage(captures: readonly FrameCapture[], adFrames: ReadonlySet<string>): PageExtract {
+export function extractPage(
+  captures: readonly FrameCapture[],
+  adFrames: ReadonlySet<string>,
+  allowsFrame: (origin: string) => boolean = () => false,
+): PageExtract {
   const [main, ...children] = captures;
   const tabSnapshot = asSnapshot(main?.snapshot);
   const pageOrigin = mainDocumentOrigin(tabSnapshot);
   if (pageOrigin === null) {
-    return { origin: null, text: "", skippedFrames: [] };
+    return { origin: null, text: "", skippedFrames: [], links: [] };
   }
-  const isAllowed = (origin: string | null): boolean => origin === pageOrigin;
+  const isAllowed = (origin: string | null): boolean => origin === pageOrigin || (origin !== null && allowsFrame(origin));
+  const links: number[] = [];
   const sections: string[] = [];
   const skippedFrames: SkippedFrame[] = [];
   const seenFrames = new Set<string>();
@@ -294,7 +305,7 @@ export function extractPage(captures: readonly FrameCapture[], adFrames: Readonl
         return;
       }
       const first = !child && index === 0;
-      const text = documentText(doc, snapshot.strings, child ? `f${section + 1}` : "");
+      const text = documentText(doc, snapshot.strings, child ? `f${section + 1}` : "", child ? null : links);
       if (text === "") {
         return;
       }
@@ -321,5 +332,5 @@ export function extractPage(captures: readonly FrameCapture[], adFrames: Readonl
       readSnapshot(snapshot, true);
     }
   }
-  return { origin: pageOrigin, text: redactSecrets(sections.join("\n").toWellFormed()), skippedFrames };
+  return { origin: pageOrigin, text: redactSecrets(sections.join("\n").toWellFormed()), skippedFrames, links };
 }

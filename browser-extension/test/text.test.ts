@@ -45,7 +45,22 @@ test("the main document gives headings, list items and links with element refere
     origin: "https://example.com",
     text: PAGE_TEXT,
     skippedFrames: PAGE_SKIPPED,
+    links: [101, 103, 201],
   });
+});
+
+test("frames of origins the sites policy allows are read too, and only links of the tab's own snapshot are recorded", () => {
+  const captures: FrameCapture[] = [tab(page), { snapshot: child, url: null }, { snapshot: foreign, url: null }];
+  const allowed = new Set(["https://sub.example.com", "https://other.example"]);
+  const extract = extractPage(captures, ADS, (origin) => allowed.has(origin));
+  assert.match(extract.text, /\[Frame \d: https:\/\/sub\.example\.com\]\nSECRET-SUBDOMAIN/);
+  assert.match(extract.text, /SECRET-BLANK-IN-SUBDOMAIN/);
+  assert.doesNotMatch(extract.text, /evil/);
+  assert.deepEqual(
+    extract.skippedFrames.map((f) => f.origin),
+    ["https://example.com", null, "https://evil.example"],
+  );
+  assert.deepEqual(extract.links, [101, 103, 201]);
 });
 
 test("about:srcdoc and about:blank take the origin of the document holding their frame element", () => {
@@ -77,6 +92,7 @@ test("child sessions are read by their own document origin, with references that
       { origin: "https://down.example", reason: "unavailable" },
       { origin: null, reason: "unavailable" },
     ],
+    links: [101, 103, 201],
   });
 });
 
@@ -93,6 +109,7 @@ test("the RM-87100 sample keeps its text, now with the heading marked and the fr
     origin: "https://example.com",
     text: "# Visible heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text",
     skippedFrames: [{ origin: "https://ads.other.example", reason: "origin_not_allowed" }],
+    links: [],
   });
 });
 
@@ -126,7 +143,7 @@ for (const [name, text] of ADVERSARIAL_TEXTS) {
 
 test("a main snapshot of an unexpected shape throws; a child one counts as unavailable", () => {
   assert.throws(() => extractPage([tab({ documents: "x" })], new Set()));
-  assert.deepEqual(extractPage([tab({ strings: [], documents: [] })], new Set()), { origin: null, text: "", skippedFrames: [] });
+  assert.deepEqual(extractPage([tab({ strings: [], documents: [] })], new Set()), { origin: null, text: "", skippedFrames: [], links: [] });
   const withBadChild = extractPage([tab(textSnapshot("x")), { snapshot: { documents: 1 }, url: "https://a.example/" }], new Set());
   assert.deepEqual(withBadChild.skippedFrames, [{ origin: "https://a.example", reason: "unavailable" }]);
 });

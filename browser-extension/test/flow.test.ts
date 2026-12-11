@@ -1411,6 +1411,25 @@ test("Allow in the panel confirms the site, sends site.approved and clears the ?
   await waitFor(() => session()?.sites.rules.length === 0);
 });
 
+test("read_page records the link ids of the tab's snapshot and a new document clears them", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, fixture("snapshot-page"));
+  await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.deepEqual(session()?.tabs[0]?.links, [101, 103, 201]);
+  fake.onUpdated.fire(7, { status: "loading" });
+  await waitFor(() => session()?.tabs[0]?.links.length === 0);
+});
+
+test("read_page in a browse session also reads frames of origins the sites policy allows", async () => {
+  const rules = ["https://example.com", "https://sub.example.com"];
+  const desktop = await browseSession({ level: "browse", sites: { mode: "list", rules } });
+  fake.snapshots.set(7, fixture("snapshot-page"));
+  const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  const read = res["result"] as { text: string; skipped_frames: unknown[] };
+  assert.match(read.text, /\[Frame 2: https:\/\/sub\.example\.com\]/);
+  assert.ok(!read.skipped_frames.some((f) => JSON.stringify(f).includes("sub.example.com")));
+});
+
 function snapshotOf(url: string): unknown {
   const snapshot = structuredClone(snapshotSample) as { strings: string[] };
   snapshot.strings[0] = url;

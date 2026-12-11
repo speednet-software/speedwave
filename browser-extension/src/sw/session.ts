@@ -12,6 +12,8 @@ const GROUP_CHECK_DELAY_MS = 500;
 const REATTACH_CAP_MS = 30_000;
 const REATTACH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, REATTACH_CAP_MS] as const;
 
+const MAX_TAB_LINKS = 10_000;
+
 const PROJECT_CHANGED = "The project changed. Check the project shown and add the tab again.";
 
 interface SessionLink {
@@ -343,6 +345,17 @@ export function confirmRead(
       return "TAB_NOT_IN_SESSION";
     }
     return null;
+  });
+}
+
+export function recordLinks(sessionId: string, ref: string, links: number[]): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    const tab = session?.tabs.find((t) => t.ref === ref);
+    if (session?.id === sessionId && tab !== undefined) {
+      tab.links = links.slice(0, MAX_TAB_LINKS);
+      await setSession(session);
+    }
   });
 }
 

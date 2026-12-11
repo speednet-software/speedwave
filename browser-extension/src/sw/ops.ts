@@ -3,7 +3,8 @@ import type { FrameSessions } from "./frame-sessions.ts";
 import { failure, type Bodies, type OpResult, type TabInfo } from "./protocol.ts";
 import { readPage } from "./read-page.ts";
 import { screenshot } from "./screenshot.ts";
-import { confirmRead, currentRefusal, describeTab, refusal, serialized, type SessionEnv } from "./session.ts";
+import { confirmRead, currentRefusal, describeTab, recordLinks, refusal, serialized, type SessionEnv } from "./session.ts";
+import { allows } from "./sites.ts";
 import { getSession } from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
@@ -27,12 +28,13 @@ async function listTabs(session: SessionState, timeoutMs: number | undefined): P
 }
 
 async function readTab(
-  sessionId: string,
+  session: SessionState,
   tab: SessionTab,
   body: Bodies["op.call"],
   env: SessionEnv,
   context: OpContext,
 ): Promise<OpResult> {
+  const sessionId = session.id;
   if (tab.originUnconfirmed) {
     const live = await describeTab(tab.tabId, context.timeoutMs).catch(() => null);
     if (live === null) {
@@ -43,10 +45,12 @@ async function readTab(
       return failure(refused);
     }
   }
-  const read =
+  const allowsFrame = (origin: string): boolean => session.level === "browse" && allows(session.sites, origin);
+  const page =
     body.op === "screenshot"
-      ? await screenshot(tab, context.canvas, context.timeoutMs)
-      : await readPage(tab, body.cursor, context.frames, context.timeoutMs);
+      ? { read: await screenshot(tab, context.canvas, context.timeoutMs), links: null }
+      : await readPage(tab, body.cursor, context.frames, allowsFrame, context.timeoutMs);
+  const read = page.read;
   if (read.error !== null) {
     return failure((await currentRefusal(sessionId, tab.ref)) ?? read.error);
   }
@@ -54,7 +58,13 @@ async function readTab(
     return read;
   }
   const refused = await confirmRead(sessionId, tab.ref, read.result.origin, env);
-  return refused === null ? read : failure(refused);
+  if (refused !== null) {
+    return failure(refused);
+  }
+  if (page.links !== null) {
+    await recordLinks(sessionId, tab.ref, page.links);
+  }
+  return read;
 }
 
 export async function runOp(
@@ -81,5 +91,5 @@ export async function runOp(
   if (tab === undefined) {
     return failure("TAB_NOT_IN_SESSION");
   }
-  return readTab(session.id, tab, body, env, context);
+  return readTab(session, tab, body, env, context);
 }
