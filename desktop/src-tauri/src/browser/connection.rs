@@ -11,7 +11,7 @@ use speedwave_browser_protocol::{
     ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Limits, Nonce,
     OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId, ProofBody,
     SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, VersionRange,
-    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
+    CAPABILITY_LEVEL_BROWSE, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -83,7 +83,12 @@ where
                 Body::PairRequest(request) => self.pair(&hellos, request).await?,
                 Body::AuthHello(auth) => {
                     let pairing = self.authenticate(&hellos, &frame, auth).await?;
-                    return self.link(pairing, &hellos.ext.lost_sessions).await;
+                    let browse = hellos
+                        .ext
+                        .capabilities
+                        .iter()
+                        .any(|c| c == CAPABILITY_LEVEL_BROWSE);
+                    return self.link(pairing, browse, &hellos.ext.lost_sessions).await;
                 }
                 other => return Err(unexpected(&other)),
             }
@@ -300,10 +305,15 @@ where
         Ok(record.pairing_id)
     }
 
-    async fn link(&mut self, pairing: PairingId, lost_sessions: &[SessionId]) -> Result<(), End> {
+    async fn link(
+        &mut self,
+        pairing: PairingId,
+        browse: bool,
+        lost_sessions: &[SessionId],
+    ) -> Result<(), End> {
         let (commands_tx, mut commands) = mpsc::unbounded_channel();
         self.channel
-            .attach_link(pairing, self.id, commands_tx, lost_sessions);
+            .attach_link(pairing, self.id, commands_tx, browse, lost_sessions);
         let mut pending = PendingOps::default();
         let mut sweep = tokio::time::interval(OP_TIMEOUT);
         let result = loop {
@@ -366,6 +376,7 @@ where
                         Body::SessionOpen(SessionOpenBody {
                             project_label: grant.project,
                             level: grant.level,
+                            sites: grant.sites,
                         }),
                         Some(frame.id),
                         Some(grant.id),
