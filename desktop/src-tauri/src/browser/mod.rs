@@ -95,7 +95,7 @@ pub(crate) fn sync_with_active_project() {
         (None, None) => {}
     }
     if unregister {
-        native_host::unregister(&browser_dir(consts::data_dir()));
+        unregister_native_host();
     }
 }
 

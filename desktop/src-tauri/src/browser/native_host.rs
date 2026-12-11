@@ -294,16 +294,17 @@ mod tests {
 
     #[test]
     fn the_host_comes_from_the_resources_first_then_from_next_to_the_executable() {
+        let asset = bundle::browser_host_asset(cfg!(windows));
         assert_eq!(
             host_sources(Some(PathBuf::from("/res")), Some(PathBuf::from("/exe"))),
             vec![
-                Path::new("/res").join("browser-host").join(host_binary()),
-                Path::new("/exe").join("browser-host").join(host_binary()),
+                Path::new("/res").join(&asset),
+                Path::new("/exe").join(&asset)
             ]
         );
         assert_eq!(
             host_sources(None, Some(PathBuf::from("/exe"))),
-            vec![Path::new("/exe").join("browser-host").join(host_binary())]
+            vec![Path::new("/exe").join(&asset)]
         );
     }
 

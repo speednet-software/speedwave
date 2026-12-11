@@ -33,9 +33,10 @@ pub struct BundledAssetSpec {
 }
 
 pub(crate) const PII_NER_ASSET_DIR: &str = "pii-ner";
-const BROWSER_HOST_ASSET_DIR: &str = "browser-host";
 pub(crate) const PII_NER_MANIFEST: &str = "manifest.json";
 pub(crate) const PII_NER_DEV_ARTIFACT_DIR: &str = "desktop/src-tauri/pii-ner";
+
+const BROWSER_HOST_ASSET_DIR: &str = "browser-host";
 
 const COMMON_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     BundledAssetSpec {
