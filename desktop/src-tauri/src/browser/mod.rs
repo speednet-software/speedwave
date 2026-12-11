@@ -304,7 +304,10 @@ fn screenshot_access_of(
         .unwrap_or(false);
     let pii_active = match managed {
         Ok(managed) => pii_policy::pii_protection_active(entry.policy.as_ref(), managed.as_ref()),
-        Err(_) => true,
+        Err(_) => {
+            log::warn!("managed config could not be read, screenshots are blocked");
+            true
+        }
     };
     screenshot_access(switch_on, pii_active)
 }
