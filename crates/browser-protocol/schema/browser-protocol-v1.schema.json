@@ -171,7 +171,7 @@
         "AUTH_FAILED",
         "HALTED",
         "NO_SESSION",
-        "SESSION_LIMIT",
+        "SESSION_BUSY",
         "DISABLED_BY_POLICY",
         "INSTANCE_NOT_ALLOWED",
         "UPDATE_DESKTOP",

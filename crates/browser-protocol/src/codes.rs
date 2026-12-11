@@ -86,7 +86,7 @@ wire_enum!(
         AuthFailed => "AUTH_FAILED",
         Halted => "HALTED",
         NoSession => "NO_SESSION",
-        SessionLimit => "SESSION_LIMIT",
+        SessionBusy => "SESSION_BUSY",
         DisabledByPolicy => "DISABLED_BY_POLICY",
         InstanceNotAllowed => "INSTANCE_NOT_ALLOWED",
         UpdateDesktop => "UPDATE_DESKTOP",

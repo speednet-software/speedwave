@@ -301,7 +301,7 @@ impl Channel {
                 .as_ref()
                 .is_some_and(|s| s.pairing != *pairing)
             {
-                return Err(ErrorCode::SessionLimit);
+                return Err(ErrorCode::SessionBusy);
             }
             let project = state.project.clone().ok_or(ErrorCode::NoProject)?;
             let id = SessionId::new(format!("s{}", uuid::Uuid::new_v4().simple()))
@@ -602,7 +602,7 @@ pub(super) mod tests {
         assert_eq!(grant.replaced, None);
         assert_eq!(
             channel.request_session(&PairingId::new([2; 16])).err(),
-            Some(ErrorCode::SessionLimit)
+            Some(ErrorCode::SessionBusy)
         );
     }
 
