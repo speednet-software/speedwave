@@ -913,6 +913,48 @@ test("screenshot of a tab outside the session gives TAB_NOT_IN_SESSION without t
   assert.equal(fake.cdpCalls.length, before);
 });
 
+test("DOM events with page content reach no console call, no frame to Desktop and no storage write", async () => {
+  const sentinel = "SENTINEL-SECRET-" + "q".repeat(12);
+  const logged: unknown[][] = [];
+  const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+  const originals = methods.map((m) => console[m]);
+  for (const m of methods) {
+    console[m] = (...args: unknown[]) => void logged.push(args);
+  }
+  const written: unknown[] = [];
+  fake.session.onChanged.addListener((items) => written.push(structuredClone(items)));
+  fake.local.onChanged.addListener((items) => written.push(structuredClone(items)));
+  try {
+    const desktop = await sessionWithTabs();
+    fake.snapshots.set(7, snapshotSample);
+    fake.frameTargets.set(7, [childFrame("S1", `https://down.example/${sentinel}`)]);
+    fake.cdpErrors.set("S1:DOMSnapshot.captureSnapshot", { code: -32000, message: sentinel });
+    const node = { nodeId: 5, backendNodeId: 9, nodeName: "#text", nodeValue: sentinel };
+    const events: [string, Record<string, unknown>][] = [
+      ["DOM.childNodeInserted", { parentNodeId: 1, previousNodeId: 0, node }],
+      ["DOM.setChildNodes", { parentId: 1, nodes: [node] }],
+      ["DOM.characterDataModified", { nodeId: 5, characterData: sentinel }],
+      ["DOM.attributeModified", { nodeId: 5, name: "value", value: sentinel }],
+    ];
+    for (const [method, params] of events) {
+      fake.onEvent.fire({ tabId: 7 }, method, params);
+      fake.onEvent.fire({ tabId: 7, sessionId: "S1" }, method, params);
+    }
+    const page = await result(desktop, desktop.call("s1", "read_page", "t1"));
+    assert.equal(page["error"], null);
+    for (const [method, params] of events) {
+      fake.onEvent.fire({ tabId: 7 }, method, params);
+    }
+    await result(desktop, desktop.call("s1", "list_tabs", null));
+    const everything = JSON.stringify([logged.map((args) => args.map(String)), desktop.received, written, [...fake.session.data], [...fake.local.data]]);
+    assert.doesNotMatch(everything, new RegExp(sentinel));
+  } finally {
+    methods.forEach((m, i) => {
+      console[m] = originals[i] as (typeof console)[typeof m];
+    });
+  }
+});
+
 test("a tab outside the session gives TAB_NOT_IN_SESSION and a wrong session gives NO_SESSION", async () => {
   const desktop = await sessionWithTabs();
   fake.addTab({ id: 9, url: "https://bank.example/", title: "Bank" });
