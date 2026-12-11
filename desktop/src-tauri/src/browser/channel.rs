@@ -9,7 +9,7 @@ use serde_json::Value;
 use speedwave_browser_journal::{Event, Outcome, RevokedBy};
 use speedwave_browser_policy::{
     decide, error_result, failure, list_tabs_output, read_page_output, success_result, Decision,
-    Denial, Reach, Session, Tool,
+    Denial, Navigation, Reach, Session, Tool,
 };
 use speedwave_browser_protocol::{
     instance_id, Body, EcdhKeyPair, ErrorCode, EventBody, EventKind, InstanceId, Level, Op,
@@ -458,7 +458,10 @@ impl Channel {
                     .session
                     .remove_tab(&tab)
                     .then_some(Event::TabRemoved { tab }),
-                (EventKind::NavNavigated, Some(tab), Some(origin)) => navigated(open, tab, origin),
+                (EventKind::NavNavigated, Some(tab), Some(origin)) => {
+                    let navigation = open.session.navigate(&tab, origin, open.level);
+                    (navigation == Navigation::Dropped).then_some(Event::TabRemoved { tab })
+                }
                 (EventKind::TabPaused, Some(tab), _) if held(open, &tab) => {
                     Some(Event::TabPaused {
                         tab,
@@ -747,20 +750,6 @@ fn new_session(project: &str) -> Result<(SessionId, OpenSession), ErrorCode> {
         stopped: false,
     };
     Ok((id, open))
-}
-
-fn navigated(open: &mut OpenSession, tab: TabRef, origin: Origin) -> Option<Event> {
-    let same = open
-        .session
-        .tab(&tab)
-        .is_some_and(|held| held.origin == origin);
-    match open.level {
-        Level::View if !same => open
-            .session
-            .remove_tab(&tab)
-            .then_some(Event::TabRemoved { tab }),
-        Level::View => None,
-    }
 }
 
 fn close_session_locked(
