@@ -34,14 +34,25 @@ const BLOCK_ELEMENTS = new Set([
   "H4",
   "H5",
   "H6",
+  "DETAILS",
+  "SUMMARY",
+  "FIELDSET",
+  "LEGEND",
+  "FIGCAPTION",
+  "ADDRESS",
+  "DIALOG",
 ]);
 const CELL_ELEMENTS = new Set(["TD", "TH"]);
 const HEADING = /^H([1-6])$/;
 const WEB_URL = /^https?:\/\//i;
 const INHERITING_URL = /^about:(blank|srcdoc)([?#]|$)/;
 const TEXT_NODE = 3;
-const BOUNDARY_RUN = new RegExp(`[\\s${ELEMENT_BOUNDARY}]*${ELEMENT_BOUNDARY}[\\s${ELEMENT_BOUNDARY}]*`, "g");
-const EDGE_BOUNDARIES = new RegExp(`^${ELEMENT_BOUNDARY}+|${ELEMENT_BOUNDARY}+$`, "g");
+const SPACE = " \\t\\r\\n\\f";
+const SPACES = new RegExp(`[${SPACE}]+`, "g");
+const LINE_SPACES = /[ \t\r\f]+/g;
+const HAS_SPACE = new RegExp(`[${SPACE}]`);
+const EDGES = new RegExp(`^[${SPACE}${ELEMENT_BOUNDARY}]+|[${SPACE}${ELEMENT_BOUNDARY}]+$`, "g");
+const BOUNDARY_RUN = new RegExp(`[${SPACE}${ELEMENT_BOUNDARY}]*${ELEMENT_BOUNDARY}[${SPACE}${ELEMENT_BOUNDARY}]*`, "g");
 
 export interface FrameCapture {
   snapshot: unknown;
@@ -84,11 +95,11 @@ function asSnapshot(value: unknown): Snapshot {
 }
 
 function dropBoundariesAtSpaces(text: string): string {
-  return text.replace(BOUNDARY_RUN, (run) => (/\s/.test(run) ? run.replaceAll(ELEMENT_BOUNDARY, "") : ELEMENT_BOUNDARY));
+  return text.replace(BOUNDARY_RUN, (run) => (HAS_SPACE.test(run) ? run.replaceAll(ELEMENT_BOUNDARY, "") : ELEMENT_BOUNDARY));
 }
 
 function trimLine(line: string): string {
-  return line.trim().replace(EDGE_BOUNDARIES, "");
+  return line.replace(EDGES, "");
 }
 
 class TextWriter {
@@ -115,7 +126,7 @@ class TextWriter {
   }
 
   closeLink(ref: string): void {
-    const inner = dropBoundariesAtSpaces((this.buffers.pop() ?? []).join("")).replace(/\s+/g, " ");
+    const inner = dropBoundariesAtSpaces((this.buffers.pop() ?? []).join("")).replace(SPACES, " ");
     const label = trimLine(inner);
     if (label !== "") {
       this.top.push(inner.startsWith(" ") ? " " : "", `[${label}](${ref})`, inner.endsWith(" ") ? " " : "");
@@ -128,7 +139,7 @@ class TextWriter {
       this.top.push(...inner);
     }
     return dropBoundariesAtSpaces(this.top.join(""))
-      .replace(/[^\S\n]+/g, " ")
+      .replace(LINE_SPACES, " ")
       .split("\n")
       .map(trimLine)
       .filter((line) => line !== "" && !/^(#{1,6}|-)$/.test(line))
@@ -179,7 +190,7 @@ function documentText(doc: unknown, strings: string[], refPrefix: string): strin
     if (nodeType[i] === TEXT_NODE) {
       const value = strings[nodeValue[i] ?? -1];
       if (value !== undefined && rendered.has(i)) {
-        writer.text(inPre[i] ? value.replace(/[^\S\n]+/g, " ") : value.replace(/\s+/g, " "));
+        writer.text(inPre[i] ? value.replace(LINE_SPACES, " ") : value.replace(SPACES, " "));
       }
       open.push({ index: i, close: () => undefined });
       continue;

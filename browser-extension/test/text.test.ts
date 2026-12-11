@@ -213,3 +213,17 @@ test("mainDocumentOrigin gives the origin of the snapshot's main document, null 
   assert.equal(mainDocumentOrigin({ documents: "x" }), null);
   assert.equal(mainDocumentOrigin(null), null);
 });
+
+test("details, summary, fieldset, legend, figcaption, address and dialog are blocks", () => {
+  for (const name of ["DETAILS", "SUMMARY", "FIELDSET", "LEGEND", "FIGCAPTION", "ADDRESS", "DIALOG"]) {
+    assert.equal(textOf(["BODY", ["SPAN", "a"], [name, "b"], ["SPAN", "c"]]), "a\nb\nc", name);
+  }
+  assert.equal(textOf(["BODY", ["DETAILS", ["SUMMARY", "More"], "Hidden text"]]), "More\nHidden text");
+});
+
+test("only ASCII whitespace collapses; a no-break space stays as it is", () => {
+  assert.equal(textOf(["BODY", ["P", "a  b  \t\r\n\fc"]]), "a  b c");
+  assert.equal(textOf(["BODY", ["P", "  x  "]]), " x ");
+  assert.equal(textOf(["BODY", ["PRE", "a  b\n c"]]), "a  b\nc");
+  assert.equal(textOf(["BODY", ["P", ["A", "go   on"]]]), "[go   on](#e3)");
+});
