@@ -436,17 +436,14 @@ pub struct IntegrationConfig {
     pub access: AccessMode,
 }
 
-/// Browser integration toggle, access mode and settings.
+/// Browser integration entry.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct BrowserIntegrationConfig {
-    /// Whether the integration is enabled (`None` = inherit default).
-    pub enabled: Option<bool>,
-    /// Access mode of the integration.
+    pub(crate) enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "AccessMode::is_full")]
-    pub access: AccessMode,
-    /// Browser settings.
+    pub(crate) access: AccessMode,
     #[serde(flatten)]
-    pub settings: BrowserSettings,
+    pub(crate) settings: BrowserSettings,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
@@ -538,7 +535,7 @@ pub struct IntegrationsConfig {
     pub context7: Option<IntegrationConfig>,
     /// macOS native integration toggles.
     pub os: Option<OsIntegrationsConfig>,
-    /// Browser integration toggle, access mode and settings.
+    /// Browser integration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserIntegrationConfig>,
     /// Plugin toggles keyed by slug / service_id.
@@ -616,7 +613,7 @@ impl IntegrationsConfig {
         true
     }
 
-    /// Browser settings, defaults when none are stored.
+    /// Stored or default browser settings.
     pub fn browser_settings(&self) -> BrowserSettings {
         self.browser
             .as_ref()
@@ -624,7 +621,7 @@ impl IntegrationsConfig {
             .unwrap_or_default()
     }
 
-    /// Stores the browser settings, keeping the toggle and the access mode.
+    /// Replaces the browser settings.
     pub fn set_browser_settings(&mut self, settings: BrowserSettings) {
         self.browser.get_or_insert_with(Default::default).settings = settings;
     }
