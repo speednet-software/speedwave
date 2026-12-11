@@ -11,15 +11,17 @@ use serde_json::{json, Value};
 use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, protocol_schema, session_keys, AuthHelloBody,
-    Body, BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel, DesktopHelloBody, Direction,
-    EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody, EventKind, ExtHelloBody, ExtPolicy,
-    ExtensionId, FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId,
-    JpegImage, Level, Limits, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody,
-    Origin, PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript,
-    PairingId, ProjectActiveBody, ProofBody, ReadPageOutput, ScreenshotOutput, SessionCloseBody,
-    SessionCloseReason, SessionId, SessionKeys, SessionOpenBody, SessionRequestBody, SkipReason,
-    SkippedFrame, TabInfo, TabRef, ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP,
-    MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
+    Body, BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel, ClosedTabOutput,
+    DesktopHelloBody, Direction, EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody,
+    EventKind, ExtHelloBody, ExtPolicy, ExtensionId, FrameId, FrameReceiver, FrameSender,
+    HostHelloBody, InstallId, InstanceId, JpegImage, Level, Limits, LinkRef, ListTabsOutput, Nonce,
+    Op, OpCallBody, OpOutput, OpResultBody, Origin, PageUrl, PairOfferBody, PairRequestBody,
+    PairRevealBody, PairRevokeBody, PairTranscript, PairingId, ProjectActiveBody, ProofBody,
+    ReadPageOutput, ScreenshotOutput, ScrollDirection, SessionCloseBody, SessionCloseReason,
+    SessionId, SessionKeys, SessionOpenBody, SessionPolicyBody, SessionRequestBody, Site,
+    SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef,
+    ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS,
+    MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -88,6 +90,24 @@ fn lifecycle_event(kind: EventKind, tab: Option<TabRef>, blocker: Option<Extensi
         title: None,
         blocker,
     })
+}
+
+fn call(op: Op, tab: Option<TabRef>) -> OpCallBody {
+    OpCallBody {
+        op,
+        tab,
+        cursor: None,
+        link: None,
+        url: None,
+        direction: None,
+    }
+}
+
+fn sites(mode: SitesMode, rules: &[&str]) -> SitesPolicy {
+    SitesPolicy {
+        mode,
+        rules: rules.iter().map(|r| Site::new(*r).unwrap()).collect(),
+    }
 }
 
 fn tiny_jpeg() -> JpegImage {
@@ -417,6 +437,16 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Body::SessionOpen(SessionOpenBody {
                 project_label: "demo".into(),
                 level: Level::View,
+                sites: sites(SitesMode::List, &["https://example.com", "*.example.org"]),
+            }),
+        ),
+        (
+            "session.policy",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::SessionPolicy(SessionPolicyBody {
+                level: Level::Browse,
+                sites: sites(SitesMode::Ask, &[]),
             }),
         ),
         (
@@ -431,40 +461,69 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             "op.call list_tabs",
             Direction::DesktopToExtension,
             Some(session()),
-            Body::OpCall(OpCallBody {
-                op: Op::ListTabs,
-                tab: None,
-                cursor: None,
-            }),
+            Body::OpCall(call(Op::ListTabs, None)),
         ),
         (
             "op.call read_page",
             Direction::DesktopToExtension,
             Some(session()),
-            Body::OpCall(OpCallBody {
-                op: Op::ReadPage,
-                tab: Some(tab()),
-                cursor: None,
-            }),
+            Body::OpCall(call(Op::ReadPage, Some(tab()))),
         ),
         (
             "op.call read_page with a cursor",
             Direction::DesktopToExtension,
             Some(session()),
             Body::OpCall(OpCallBody {
-                op: Op::ReadPage,
-                tab: Some(tab()),
                 cursor: Some(u32::try_from(MAX_PAGE_TEXT_CHARS).unwrap()),
+                ..call(Op::ReadPage, Some(tab()))
             }),
         ),
         (
             "op.call screenshot",
             Direction::DesktopToExtension,
             Some(session()),
+            Body::OpCall(call(Op::Screenshot, Some(tab()))),
+        ),
+        (
+            "op.call navigate to a link",
+            Direction::DesktopToExtension,
+            Some(session()),
             Body::OpCall(OpCallBody {
-                op: Op::Screenshot,
-                tab: Some(tab()),
-                cursor: None,
+                link: Some(LinkRef::new("e12").unwrap()),
+                ..call(Op::Navigate, Some(tab()))
+            }),
+        ),
+        (
+            "op.call navigate to a url",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCall(OpCallBody {
+                url: Some(PageUrl::new("https://example.com/").unwrap()),
+                ..call(Op::Navigate, Some(tab()))
+            }),
+        ),
+        (
+            "op.call open_tab",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCall(OpCallBody {
+                link: Some(LinkRef::new("e12").unwrap()),
+                ..call(Op::OpenTab, Some(tab()))
+            }),
+        ),
+        (
+            "op.call close_tab",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCall(call(Op::CloseTab, Some(tab()))),
+        ),
+        (
+            "op.call scroll",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCall(OpCallBody {
+                direction: Some(ScrollDirection::Down),
+                ..call(Op::Scroll, Some(tab()))
             }),
         ),
         (
@@ -542,6 +601,27 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             }),
         ),
         (
+            "op.result tab",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::Tab(TabOutput {
+                    tab: tab(),
+                    origin: origin(),
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result close_tab",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::ClosedTab(ClosedTabOutput { tab: tab() })),
+                error: None,
+            }),
+        ),
+        (
             "op.result error",
             Direction::ExtensionToDesktop,
             Some(session()),
@@ -587,6 +667,30 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Direction::ExtensionToDesktop,
             Some(session()),
             lifecycle_event(EventKind::Resume, None, None),
+        ),
+        (
+            "event site.approved",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::Event(EventBody {
+                kind: EventKind::SiteApproved,
+                tab: None,
+                origin: Some(origin()),
+                title: None,
+                blocker: None,
+            }),
+        ),
+        (
+            "event nav.navigated",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::Event(EventBody {
+                kind: EventKind::NavNavigated,
+                tab: Some(tab()),
+                origin: Some(origin()),
+                title: None,
+                blocker: None,
+            }),
         ),
         (
             "pair.revoke",
@@ -833,6 +937,54 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
                 ToDesktop,
                 &format!("\"image\":\"{}\"", tiny_jpeg().as_str()),
                 "\"image\":\"iVBORw0KGgo\"",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "navigate with both a link and a url",
+            ToExt,
+            Some("k_d2e"),
+            vec![changed(
+                "op.call navigate to a link",
+                ToExt,
+                "\"url\":null",
+                "\"url\":\"https://example.com/\"",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "link ref with a leading zero",
+            ToExt,
+            Some("k_d2e"),
+            vec![changed(
+                "op.call open_tab",
+                ToExt,
+                "\"link\":\"e12\"",
+                "\"link\":\"e012\"",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "site with the default port",
+            ToExt,
+            Some("k_d2e"),
+            vec![changed(
+                "session.open",
+                ToExt,
+                "\"https://example.com\"",
+                "\"https://example.com:443\"",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "unknown sites mode",
+            ToExt,
+            Some("k_d2e"),
+            vec![changed(
+                "session.policy",
+                ToExt,
+                "\"mode\":\"ask\"",
+                "\"mode\":\"always\"",
             )],
             ErrorCode::BadFrame,
         ),

@@ -19,6 +19,15 @@ pub const MAX_PAGE_TEXT_CHARS: usize = 48_000;
 /// Skipped frame limit of one `read_page` result.
 pub const MAX_SKIPPED_FRAMES: usize = 64;
 
+/// Site rule limit of one sites policy.
+pub const MAX_SITE_RULES: usize = 100;
+
+/// Page address limit, in characters.
+pub const MAX_PAGE_URL_CHARS: usize = 2048;
+
+/// Capability of an extension that supports the browse level.
+pub const CAPABILITY_LEVEL_BROWSE: &str = "level.browse";
+
 /// Current protocol version.
 pub const PROTOCOL_CURRENT: u32 = 1;
 

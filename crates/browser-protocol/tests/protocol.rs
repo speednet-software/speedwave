@@ -11,11 +11,13 @@ use serde_json::Value;
 use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
-    Body, Bytes, Direction, DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, EventBody, EventKind,
-    FrameId, FrameReceiver, FrameSender, FrameType, InstallId, JpegImage, ListTabsOutput, Nonce,
-    Op, OpCallBody, OpOutput, OpResultBody, Origin, PairTranscript, PairingId, PublicKey,
-    ReadPageOutput, ScreenshotOutput, SessionId, SkipReason, SkippedFrame, TabInfo, TabRef,
-    MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES,
+    Body, Bytes, ClosedTabOutput, Direction, DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode,
+    EventBody, EventKind, FrameId, FrameReceiver, FrameSender, FrameType, InstallId, JpegImage,
+    Level, LinkRef, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PageUrl,
+    PairTranscript, PairingId, PublicKey, ReadPageOutput, ScreenshotOutput, ScrollDirection,
+    SessionId, SessionOpenBody, SessionPolicyBody, Site, SitesMode, SitesPolicy, SkipReason,
+    SkippedFrame, TabInfo, TabOutput, TabRef, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES,
+    MAX_SKIPPED_FRAMES,
 };
 
 fn fixture(name: &str) -> Value {
@@ -283,6 +285,9 @@ fn a_full_handshake_authenticates_both_directions() {
                 op: Op::ReadPage,
                 tab: Some(TabRef::new("t9").unwrap()),
                 cursor: None,
+                link: None,
+                url: None,
+                direction: None,
             }),
         };
         let text = desktop_out
@@ -339,6 +344,9 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
             op: Op::ListTabs,
             tab: Some(TabRef::new("t").unwrap()),
             cursor: None,
+            link: None,
+            url: None,
+            direction: None,
         }),
     );
     assert_eq!(
@@ -460,7 +468,16 @@ fn accepted(body: &Body, direction: Direction) -> bool {
 
 #[test]
 fn a_cursor_travels_only_with_read_page() {
-    let call = |op, tab: Option<TabRef>, cursor| Body::OpCall(OpCallBody { op, tab, cursor });
+    let call = |op, tab: Option<TabRef>, cursor| {
+        Body::OpCall(OpCallBody {
+            op,
+            tab,
+            cursor,
+            link: None,
+            url: None,
+            direction: None,
+        })
+    };
     let to_ext = Direction::DesktopToExtension;
     assert!(accepted(
         &call(Op::ReadPage, Some(tab()), Some(48_000)),
@@ -560,19 +577,29 @@ fn each_output_sample_reads_as_its_own_variant_only() {
             masked: 0,
         })
         .unwrap(),
+        serde_json::to_value(TabOutput {
+            tab: tab(),
+            origin: origin(),
+        })
+        .unwrap(),
+        serde_json::to_value(ClosedTabOutput { tab: tab() }).unwrap(),
     ];
     for (i, sample) in samples.iter().enumerate() {
         let fits = [
             serde_json::from_value::<ListTabsOutput>(sample.clone()).is_ok(),
             serde_json::from_value::<ReadPageOutput>(sample.clone()).is_ok(),
             serde_json::from_value::<ScreenshotOutput>(sample.clone()).is_ok(),
+            serde_json::from_value::<TabOutput>(sample.clone()).is_ok(),
+            serde_json::from_value::<ClosedTabOutput>(sample.clone()).is_ok(),
         ];
-        let expected: Vec<bool> = (0..3).map(|j| j == i).collect();
+        let expected: Vec<bool> = (0..5).map(|j| j == i).collect();
         assert_eq!(fits.to_vec(), expected, "{sample}");
         let variant = match serde_json::from_value::<OpOutput>(sample.clone()).unwrap() {
             OpOutput::ListTabs(_) => 0,
             OpOutput::ReadPage(_) => 1,
             OpOutput::Screenshot(_) => 2,
+            OpOutput::Tab(_) => 3,
+            OpOutput::ClosedTab(_) => 4,
         };
         assert_eq!(variant, i, "{sample}");
     }
@@ -588,4 +615,116 @@ fn skip_reasons_are_closed() {
         assert_eq!(serde_json::to_string(&reason).unwrap(), wire);
     }
     assert!(serde_json::from_str::<SkipReason>("\"hidden\"").is_err());
+}
+
+#[test]
+fn each_browse_op_carries_exactly_its_own_arguments() {
+    let link = || Some(LinkRef::new("e12").unwrap());
+    let url = || Some(PageUrl::new("https://example.com/").unwrap());
+    let down = || Some(ScrollDirection::Down);
+    let call = |op, tab: Option<TabRef>, link, url, direction| {
+        Body::OpCall(OpCallBody {
+            op,
+            tab,
+            cursor: None,
+            link,
+            url,
+            direction,
+        })
+    };
+    let to_ext = Direction::DesktopToExtension;
+    let t = || Some(tab());
+    for body in [
+        call(Op::Navigate, t(), link(), None, None),
+        call(Op::Navigate, t(), None, url(), None),
+        call(Op::OpenTab, t(), link(), None, None),
+        call(Op::CloseTab, t(), None, None, None),
+        call(Op::Scroll, t(), None, None, down()),
+    ] {
+        assert!(accepted(&body, to_ext), "{body:?}");
+    }
+    for body in [
+        call(Op::Navigate, t(), link(), url(), None),
+        call(Op::Navigate, t(), None, None, None),
+        call(Op::Navigate, None, link(), None, None),
+        call(Op::Navigate, t(), link(), None, down()),
+        call(Op::OpenTab, t(), None, url(), None),
+        call(Op::OpenTab, None, link(), None, None),
+        call(Op::CloseTab, None, None, None, None),
+        call(Op::CloseTab, t(), link(), None, None),
+        call(Op::Scroll, t(), None, None, None),
+        call(Op::Scroll, t(), link(), None, down()),
+        call(Op::ReadPage, t(), link(), None, None),
+        call(Op::Screenshot, t(), None, url(), None),
+        call(Op::ListTabs, None, None, None, down()),
+    ] {
+        assert!(!accepted(&body, to_ext), "{body:?}");
+    }
+}
+
+#[test]
+fn site_approved_names_an_origin_and_no_tab_and_nav_navigated_both() {
+    let event = |kind, tab: Option<TabRef>, origin: Option<Origin>| {
+        Body::Event(EventBody {
+            kind,
+            tab,
+            origin,
+            title: None,
+            blocker: None,
+        })
+    };
+    let to_desktop = Direction::ExtensionToDesktop;
+    assert!(accepted(
+        &event(EventKind::SiteApproved, None, Some(origin())),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &event(EventKind::SiteApproved, Some(tab()), Some(origin())),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &event(EventKind::SiteApproved, None, None),
+        to_desktop
+    ));
+    assert!(accepted(
+        &event(EventKind::NavNavigated, Some(tab()), Some(origin())),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &event(EventKind::NavNavigated, Some(tab()), None),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &event(EventKind::NavNavigated, None, Some(origin())),
+        to_desktop
+    ));
+}
+
+#[test]
+fn a_session_policy_travels_to_the_extension_with_at_most_the_rule_limit() {
+    let sites = |n: usize| SitesPolicy {
+        mode: SitesMode::Ask,
+        rules: (0..n)
+            .map(|i| Site::new(format!("https://s{i}.example")).unwrap())
+            .collect(),
+    };
+    let to_ext = Direction::DesktopToExtension;
+    let policy = |n| {
+        Body::SessionPolicy(SessionPolicyBody {
+            level: Level::Browse,
+            sites: sites(n),
+        })
+    };
+    let open = |n| {
+        Body::SessionOpen(SessionOpenBody {
+            project_label: "demo".into(),
+            level: Level::Browse,
+            sites: sites(n),
+        })
+    };
+    assert!(accepted(&policy(MAX_SITE_RULES), to_ext));
+    assert!(accepted(&open(MAX_SITE_RULES), to_ext));
+    assert!(!accepted(&policy(MAX_SITE_RULES + 1), to_ext));
+    assert!(!accepted(&open(MAX_SITE_RULES + 1), to_ext));
+    assert!(!accepted(&policy(0), Direction::ExtensionToDesktop));
 }
