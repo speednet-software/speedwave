@@ -2,12 +2,9 @@ use std::collections::HashSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use speedwave_browser_protocol::{denied, Origin, Site, SitesMode, SitesPolicy, MAX_SITE_RULES};
 
 use crate::decide::{screenshot_access, ScreenshotAccess};
-
-const MAX_ALLOWLIST_RULES: usize = 100;
-const MAX_HOST_BYTES: usize = 253;
-const MAX_LABEL_BYTES: usize = 63;
 
 /// What the agent may do in the browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -18,17 +15,6 @@ pub enum BrowserLevel {
     View,
     /// Also load pages on allowed sites.
     Browse,
-}
-
-/// How the agent reaches unlisted sites.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SitesMode {
-    /// Only sites on the allowlist.
-    #[default]
-    List,
-    /// The person approves each new site.
-    Ask,
 }
 
 /// One allowlist rule.
@@ -43,7 +29,7 @@ pub struct SiteRule {
 }
 
 /// Browser settings of a project.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserSettings {
     /// Level.
@@ -56,6 +42,17 @@ pub struct BrowserSettings {
     pub screenshot: bool,
 }
 
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            level: BrowserLevel::View,
+            sites: SitesMode::List,
+            allowlist: Vec::new(),
+            screenshot: false,
+        }
+    }
+}
+
 /// Settings that cannot be stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvalidSettings {
@@ -63,6 +60,12 @@ pub enum InvalidSettings {
     TooManyRules(usize),
     /// A rule whose site has no valid shape.
     InvalidSite(String),
+    /// A wildcard with no registrable domain.
+    PublicSuffix(String),
+    /// A site on the fixed denylist.
+    DeniedSite(String),
+    /// A wildcard that lets the agent build addresses.
+    BuildUrlsOnWildcard(String),
     /// A site listed twice.
     DuplicateSite(String),
 }
@@ -72,12 +75,27 @@ impl fmt::Display for InvalidSettings {
         match self {
             Self::TooManyRules(count) => write!(
                 f,
-                "The allowlist has {count} rules; at most {MAX_ALLOWLIST_RULES} are allowed."
+                "The allowlist has {count} rules; at most {MAX_SITE_RULES} are allowed."
             ),
             Self::InvalidSite(site) => write!(
                 f,
                 "\"{site}\" is not a site. Use an origin such as https://example.com or a \
                  wildcard such as *.example.com."
+            ),
+            Self::PublicSuffix(site) => write!(
+                f,
+                "\"{site}\" covers a public suffix that many unrelated owners share. Use a \
+                 wildcard below a domain one owner controls, such as *.example.com."
+            ),
+            Self::DeniedSite(site) => write!(
+                f,
+                "\"{site}\" is a site Speedwave never opens (extension stores, password \
+                 managers, account and sign-in pages)."
+            ),
+            Self::BuildUrlsOnWildcard(site) => write!(
+                f,
+                "\"{site}\" is a wildcard. The agent can build page addresses only for an \
+                 exact site address."
             ),
             Self::DuplicateSite(site) => write!(f, "\"{site}\" is on the allowlist twice."),
         }
@@ -89,11 +107,11 @@ impl std::error::Error for InvalidSettings {}
 impl BrowserSettings {
     /// Checks every rule.
     pub fn validate(&self) -> Result<(), InvalidSettings> {
-        if self.allowlist.len() > MAX_ALLOWLIST_RULES {
+        if self.allowlist.len() > MAX_SITE_RULES {
             return Err(InvalidSettings::TooManyRules(self.allowlist.len()));
         }
-        if let Some(rule) = self.allowlist.iter().find(|rule| !is_site(&rule.site)) {
-            return Err(InvalidSettings::InvalidSite(rule.site.clone()));
+        for rule in &self.allowlist {
+            check_rule(rule)?;
         }
         let mut seen = HashSet::new();
         match self
@@ -104,6 +122,31 @@ impl BrowserSettings {
             Some(rule) => Err(InvalidSettings::DuplicateSite(rule.site.clone())),
             None => Ok(()),
         }
+    }
+
+    /// Adds an origin the person approved in ask mode.
+    pub fn approve(&mut self, origin: &Origin) -> bool {
+        let allowed = SitesPolicy {
+            mode: self.sites,
+            rules: self
+                .allowlist
+                .iter()
+                .filter_map(|rule| check_rule(rule).ok())
+                .collect(),
+        }
+        .allows(origin);
+        let rule = SiteRule {
+            site: origin.as_str().to_string(),
+            build_urls: false,
+        };
+        let fits = self.sites == SitesMode::Ask
+            && !allowed
+            && self.allowlist.len() < MAX_SITE_RULES
+            && check_rule(&rule).is_ok();
+        if fits {
+            self.allowlist.push(rule);
+        }
+        fits
     }
 
     /// These settings under the project's PII policy.
@@ -151,44 +194,25 @@ pub fn effective_level(level: BrowserLevel, read_only: bool) -> BrowserLevel {
     }
 }
 
-fn is_site(text: &str) -> bool {
-    if let Some(domain) = text.strip_prefix("*.") {
-        return domain.contains('.') && is_host(domain);
-    }
-    let Some(authority) = text
-        .strip_prefix("https://")
-        .or_else(|| text.strip_prefix("http://"))
-    else {
-        return false;
+pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
+    let named = |make: fn(String) -> InvalidSettings| make(rule.site.clone());
+    let site = Site::new(rule.site.as_str()).map_err(|_| named(InvalidSettings::InvalidSite))?;
+    let host = match site.wildcard_domain() {
+        Some(domain) => {
+            if psl::domain_str(domain).is_none() {
+                return Err(named(InvalidSettings::PublicSuffix));
+            }
+            if rule.build_urls {
+                return Err(named(InvalidSettings::BuildUrlsOnWildcard));
+            }
+            format!("https://{domain}")
+        }
+        None => site.as_str().to_string(),
     };
-    match authority.split_once(':') {
-        Some((host, port)) => is_host(host) && is_port(port),
-        None => is_host(authority),
+    match Origin::new(host) {
+        Ok(origin) if !denied(&origin) => Ok(site),
+        _ => Err(named(InvalidSettings::DeniedSite)),
     }
-}
-
-fn is_host(host: &str) -> bool {
-    host.len() <= MAX_HOST_BYTES
-        && host.split('.').all(is_label)
-        && host
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn is_label(label: &str) -> bool {
-    (1..=MAX_LABEL_BYTES).contains(&label.len())
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && label
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-fn is_port(port: &str) -> bool {
-    (1..=5).contains(&port.len())
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && port.parse::<u32>().is_ok_and(|n| (1..=65_535).contains(&n))
 }
 
 #[cfg(test)]
@@ -275,8 +299,18 @@ mod tests {
         }
     }
 
+    fn rule(site: &str, build_urls: bool) -> BrowserSettings {
+        BrowserSettings {
+            allowlist: vec![SiteRule {
+                site: site.into(),
+                build_urls,
+            }],
+            ..BrowserSettings::default()
+        }
+    }
+
     #[test]
-    fn origins_and_wildcards_are_sites() {
+    fn origins_and_wildcards_below_a_registrable_domain_are_stored() {
         for site in [
             "https://example.com",
             "http://example.com",
@@ -284,48 +318,127 @@ mod tests {
             "http://localhost:3000",
             "https://xn--bcher-kva.example",
             "*.example.com",
-            "*.co.uk",
-            "https://a-b.example",
+            "*.atlassian.net",
+            "*.speednet.pl",
+            "*.example.co.uk",
+            "*.google.com",
         ] {
-            assert!(is_site(site), "{site}");
+            assert_eq!(with_sites(&[site]).validate(), Ok(()), "{site}");
         }
     }
 
     #[test]
-    fn anything_else_is_not_a_site() {
+    fn a_site_of_the_wrong_shape_is_refused_through_the_protocol_rule() {
         for site in [
             "",
             "*",
-            "*.",
-            "*.com",
             "example.com",
-            "ftp://example.com",
-            "https://",
             "https://Example.com",
-            "https://example.com/",
             "https://example.com/path",
-            "https://example.com?q=1",
-            "https://example.com#top",
-            "https://user@example.com",
-            "https://example.com:0",
-            "https://example.com:65536",
-            "https://example.com:",
-            "https://example..com",
-            "https://example.com.",
-            "https://-example.com",
-            "https://exa_mple.com",
+            "https://example.com:443",
+            "http://example.com:80",
             "https://127.0.0.1",
-            "http://192.168.1.10:8080",
-            "*.10.0.0.1",
-            "https://[::1]",
-            "*.*.example.com",
-            "https://żółw.example",
             "https://*.example.com",
         ] {
-            assert!(!is_site(site), "{site}");
+            assert_eq!(
+                with_sites(&[site]).validate(),
+                Err(InvalidSettings::InvalidSite(site.into())),
+                "{site}"
+            );
         }
-        assert!(!is_site(&format!("https://{}.example", "a".repeat(64))));
-        assert!(is_site(&format!("https://{}.example", "a".repeat(63))));
+    }
+
+    #[test]
+    fn a_wildcard_over_a_public_suffix_is_refused() {
+        for site in ["*.co.uk", "*.github.io", "*.com.pl", "*.blogspot.com"] {
+            let err = invalid(&with_sites(&[site]));
+            assert_eq!(err, InvalidSettings::PublicSuffix(site.into()), "{site}");
+            assert!(err.to_string().contains(&format!("\"{site}\"")));
+            assert!(err.to_string().contains("public suffix"));
+        }
+        for site in ["*.com", "*.pl"] {
+            assert!(with_sites(&[site]).validate().is_err(), "{site}");
+        }
+    }
+
+    #[test]
+    fn a_site_on_the_fixed_denylist_is_refused() {
+        for site in [
+            "https://accounts.google.com",
+            "http://chromewebstore.google.com:8080",
+            "https://my.1password.com",
+            "*.1password.com",
+            "*.lastpass.com",
+            "*.accounts.google.com",
+        ] {
+            let err = invalid(&with_sites(&[site]));
+            assert_eq!(err, InvalidSettings::DeniedSite(site.into()), "{site}");
+            assert!(err.to_string().contains("never opens"));
+        }
+    }
+
+    #[test]
+    fn building_addresses_is_allowed_only_for_an_exact_site() {
+        assert_eq!(rule("https://jira.example.com", true).validate(), Ok(()));
+        assert_eq!(rule("*.example.com", false).validate(), Ok(()));
+        let err = invalid(&rule("*.example.com", true));
+        assert_eq!(
+            err,
+            InvalidSettings::BuildUrlsOnWildcard("*.example.com".into())
+        );
+        assert!(err.to_string().contains("only for an exact site address"));
+    }
+
+    fn origin(text: &str) -> Origin {
+        Origin::new(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+    }
+
+    #[test]
+    fn an_ask_mode_approval_adds_an_exact_rule_without_built_addresses() {
+        let mut settings = BrowserSettings {
+            sites: SitesMode::Ask,
+            ..with_sites(&["*.example.com"])
+        };
+        assert!(settings.approve(&origin("https://new.test")));
+        assert_eq!(
+            settings.allowlist.last(),
+            Some(&SiteRule {
+                site: "https://new.test".into(),
+                build_urls: false,
+            })
+        );
+        assert_eq!(settings.validate(), Ok(()));
+        assert!(
+            !settings.approve(&origin("https://new.test")),
+            "already there"
+        );
+        assert!(
+            !settings.approve(&origin("https://docs.example.com")),
+            "a wildcard allows it already"
+        );
+        assert!(!settings.approve(&origin("https://accounts.google.com")));
+        assert!(!settings.approve(&origin(
+            "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda"
+        )));
+        assert!(!settings.approve(&origin("http://[::1]:3000")));
+        assert_eq!(settings.allowlist.len(), 2);
+    }
+
+    #[test]
+    fn an_approval_outside_ask_mode_or_over_the_limit_adds_nothing() {
+        let mut list = with_sites(&[]);
+        assert!(!list.approve(&origin("https://new.test")));
+        assert!(list.allowlist.is_empty());
+        let sites: Vec<String> = (0..MAX_SITE_RULES)
+            .map(|i| format!("https://s{i}.example"))
+            .collect();
+        let refs: Vec<&str> = sites.iter().map(String::as_str).collect();
+        let mut full = BrowserSettings {
+            sites: SitesMode::Ask,
+            ..with_sites(&refs)
+        };
+        assert!(!full.approve(&origin("https://new.test")));
+        assert_eq!(full.allowlist.len(), MAX_SITE_RULES);
     }
 
     #[test]
@@ -341,11 +454,13 @@ mod tests {
 
     #[test]
     fn at_most_a_hundred_rules_are_stored() {
-        let sites: Vec<String> = (0..=100).map(|i| format!("https://s{i}.example")).collect();
+        let sites: Vec<String> = (0..=MAX_SITE_RULES)
+            .map(|i| format!("https://s{i}.example"))
+            .collect();
         let refs: Vec<&str> = sites.iter().map(String::as_str).collect();
-        assert_eq!(with_sites(&refs[..100]).validate(), Ok(()));
+        assert_eq!(with_sites(&refs[..MAX_SITE_RULES]).validate(), Ok(()));
         let err = invalid(&with_sites(&refs));
-        assert_eq!(err, InvalidSettings::TooManyRules(101));
+        assert_eq!(err, InvalidSettings::TooManyRules(MAX_SITE_RULES + 1));
         assert!(err.to_string().contains("at most 100"));
     }
 

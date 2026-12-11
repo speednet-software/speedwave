@@ -1,8 +1,13 @@
 use serde_json::{json, Value};
-use speedwave_browser_protocol::{ErrorCode, Op, ReadPageOutput, TabInfo, TabRef};
+use speedwave_browser_protocol::{
+    ErrorCode, Level, LinkRef, OpCallBody, PageUrl, ReadPageOutput, ScrollDirection, TabInfo,
+    TabOutput, TabRef,
+};
 
 use crate::catalogue::Tool;
+use crate::policy::ProjectPolicy;
 use crate::session::Session;
+use crate::settings::BrowserLevel;
 use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
 
 const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
@@ -18,6 +23,26 @@ const CURSOR_HINT: &str = "Call readPage without cursor for the first part, then
 const SCREENSHOT_DISABLED_HINT: &str = "Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.";
 const SCREENSHOT_PII_HINT: &str = "Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.";
 const TAB_NOT_VISIBLE_HINT: &str = "The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.";
+const LINK_HINT: &str =
+    "Pass the part after # of a link in the readPage text of the tab, such as e12.";
+const FRAME_LINK_HINT: &str = "Links inside embedded frames cannot be followed. Use a link of the page itself, or ask the user to open the frame's page in a tab.";
+const NAVIGATE_TARGET_HINT: &str =
+    "Call navigate with exactly one of linkRef (a link from readPage) or url.";
+const URL_HINT: &str = "Pass a full http or https address without spaces.";
+const DIRECTION_HINT: &str = "Call scroll with direction up or down.";
+const URL_NOT_FROM_PAGE_HINT: &str = "Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop.";
+const ORIGIN_NOT_ALLOWED_HINT: &str = "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.";
+const ORIGIN_DENIED_FIXED_HINT: &str = "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages). Ask the user to open it themselves.";
+const CONSENT_PENDING_HINT: &str = "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.";
+const CONSENT_DENIED_HINT: &str = "The user declined this site in the Speedwave panel in Chrome. Do not open it again in this session.";
+const STALE_REF_HINT: &str = "The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text.";
+const NAV_BLOCKED_HINT: &str = "The site answered with a file download, which Speedwave blocks. Ask the user to download the file themselves.";
+const NAVIGATION_FAILED_HINT: &str =
+    "The page did not load. Check the link, or ask the user to look at the tab.";
+const BROWSE_DISABLED_HINT: &str = "This project lets the agent only read the tabs the user adds. Ask the user to choose Browse in the project's browser settings in Speedwave Desktop.";
+const READ_ONLY_HINT: &str = "Read-only mode lets the agent only read the tabs the user adds. Ask the user to open the page and add the tab in the Speedwave panel in Chrome.";
+const TAB_NOT_OPENED_BY_AGENT_HINT: &str =
+    "closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab.";
 const CAPTURE_HINT: &str = "The screenshot could not be taken with form fields painted over, so none was returned. Read the page with readPage, or call screenshot again.";
 
 /// What the calling project reaches.
@@ -36,15 +61,8 @@ pub enum Reach<'a> {
 /// Outcome of a tool call decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// Send `op` to the extension.
-    Allow {
-        /// Operation to send.
-        op: Op,
-        /// Target tab of the operation.
-        tab: Option<TabRef>,
-        /// Text offset of `read_page`.
-        cursor: Option<u32>,
-    },
+    /// Send the operation to the extension.
+    Allow(OpCallBody),
     /// Refuse the call.
     Deny(Denial),
 }
@@ -78,13 +96,17 @@ pub fn screenshot_access(switch_on: bool, pii_policy_active: bool) -> Screenshot
     }
 }
 
+/// What the calling project may do.
+#[derive(Debug, Clone, Copy)]
+pub struct Access<'a> {
+    /// Screenshot access.
+    pub screenshot: ScreenshotAccess,
+    /// Browser policy.
+    pub policy: &'a ProjectPolicy,
+}
+
 /// Decides one tool call.
-pub fn decide(
-    tool: &str,
-    args: &Value,
-    reach: Reach<'_>,
-    screenshot: ScreenshotAccess,
-) -> Decision {
+pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) -> Decision {
     let Some(tool) = Tool::from_name(tool) else {
         let names: Vec<&str> = Tool::ALL.iter().map(|t| t.name()).collect();
         let next_step = match names.split_last() {
@@ -104,49 +126,12 @@ pub fn decide(
             },
         );
     };
-    let tab_text = match tool {
-        Tool::ListTabs => None,
-        Tool::ReadPage | Tool::Screenshot => {
-            let received = args.get("tabRef");
-            let Some(text) = received.and_then(Value::as_str) else {
-                let next_step = format!(
-                    "Call {} with the tabRef of a tab listTabs returns.",
-                    tool.name()
-                );
-                return deny(
-                    ErrorCode::TabNotInSession,
-                    &TeachingMessage {
-                        param_name: Some("tabRef"),
-                        received,
-                        correct_value_tool: Some("listTabs"),
-                        next_step: &next_step,
-                    },
-                );
-            };
-            Some(text)
-        }
-    };
-    let cursor = match (tool, args.get("cursor")) {
-        (Tool::ReadPage, Some(received)) if !received.is_null() => {
-            match received.as_u64().and_then(|n| u32::try_from(n).ok()) {
-                Some(cursor) => Some(cursor),
-                None => {
-                    return deny(
-                        ErrorCode::InvalidArgument,
-                        &TeachingMessage {
-                            param_name: Some("cursor"),
-                            received: Some(received),
-                            correct_value_tool: Some("readPage"),
-                            next_step: CURSOR_HINT,
-                        },
-                    )
-                }
-            }
-        }
-        _ => None,
+    let call = match arguments(tool, args) {
+        Ok(call) => call,
+        Err(denial) => return denial,
     };
     if tool == Tool::Screenshot {
-        match screenshot {
+        match access.screenshot {
             ScreenshotAccess::Enabled => {}
             ScreenshotAccess::Disabled => {
                 return Decision::Deny(failure(ErrorCode::ScreenshotDisabled))
@@ -156,35 +141,166 @@ pub fn decide(
             }
         }
     }
+    if tool.level() == Level::Browse && access.policy.level() != BrowserLevel::Browse {
+        return Decision::Deny(failure(if access.policy.read_only() {
+            ErrorCode::ReadOnly
+        } else {
+            ErrorCode::BrowseDisabled
+        }));
+    }
+    if let Some(url) = &call.url {
+        if let Err(code) = access.policy.url_target(url) {
+            return Decision::Deny(failure(code));
+        }
+    }
     let session = match reach {
         Reach::NotConnected => return Decision::Deny(failure(ErrorCode::BrowserNotConnected)),
         Reach::Busy => return Decision::Deny(failure(ErrorCode::SessionBusy)),
         Reach::NoSession => None,
         Reach::Session(session) => Some(session),
     };
-    match tool {
-        Tool::ListTabs => match session {
-            Some(_) => Decision::Allow {
-                op: tool.op(),
-                tab: None,
-                cursor: None,
+    let Some(session) = session else {
+        return add_tab_denial(match tool {
+            Tool::ListTabs => ErrorCode::NoSession,
+            _ => ErrorCode::TabNotInSession,
+        });
+    };
+    let held = match (tool, &call.tab) {
+        (Tool::ListTabs, _) => None,
+        (_, Some(tab)) if session.tab(tab).is_some() => session.tab(tab),
+        _ => return add_tab_denial(ErrorCode::TabNotInSession),
+    };
+    if tool == Tool::CloseTab && !held.is_some_and(|t| t.opened_by_agent) {
+        return Decision::Deny(failure(ErrorCode::TabNotOpenedByAgent));
+    }
+    Decision::Allow(call)
+}
+
+fn arguments(tool: Tool, args: &Value) -> Result<OpCallBody, Decision> {
+    let mut call = OpCallBody {
+        op: tool.op(),
+        tab: None,
+        cursor: None,
+        link: None,
+        url: None,
+        direction: None,
+    };
+    if tool == Tool::ListTabs {
+        return Ok(call);
+    }
+    let received = args.get("tabRef");
+    let Some(text) = received.and_then(Value::as_str) else {
+        let next_step = format!(
+            "Call {} with the tabRef of a tab listTabs returns.",
+            tool.name()
+        );
+        return Err(deny(
+            ErrorCode::TabNotInSession,
+            &TeachingMessage {
+                param_name: Some("tabRef"),
+                received,
+                correct_value_tool: Some("listTabs"),
+                next_step: &next_step,
             },
-            None => add_tab_denial(ErrorCode::NoSession),
-        },
-        Tool::ReadPage | Tool::Screenshot => {
-            let held = tab_text
-                .and_then(|text| TabRef::new(text).ok())
-                .filter(|tab| session.is_some_and(|s| s.tab(tab).is_some()));
-            match held {
-                Some(tab) => Decision::Allow {
-                    op: tool.op(),
-                    tab: Some(tab),
-                    cursor,
-                },
-                None => add_tab_denial(ErrorCode::TabNotInSession),
+        ));
+    };
+    call.tab = TabRef::new(text).ok();
+    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
+    match tool {
+        Tool::ReadPage => {
+            if let Some(received) = given("cursor") {
+                call.cursor = Some(
+                    received
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| {
+                            invalid("cursor", received, Some("readPage"), CURSOR_HINT)
+                        })?,
+                );
             }
         }
+        Tool::Navigate => match (given("linkRef"), given("url")) {
+            (Some(link), None) => call.link = Some(link_ref(link)?),
+            (None, Some(url)) => call.url = Some(page_url(url)?),
+            _ => {
+                return Err(deny(
+                    ErrorCode::InvalidArgument,
+                    &TeachingMessage {
+                        param_name: None,
+                        received: None,
+                        correct_value_tool: None,
+                        next_step: NAVIGATE_TARGET_HINT,
+                    },
+                ))
+            }
+        },
+        Tool::OpenTab => {
+            let link = given("linkRef").ok_or_else(|| missing("linkRef", LINK_HINT))?;
+            call.link = Some(link_ref(link)?);
+        }
+        Tool::Scroll => {
+            let direction =
+                given("direction").ok_or_else(|| missing("direction", DIRECTION_HINT))?;
+            call.direction = Some(
+                direction
+                    .as_str()
+                    .and_then(ScrollDirection::from_wire)
+                    .ok_or_else(|| invalid("direction", direction, None, DIRECTION_HINT))?,
+            );
+        }
+        Tool::ListTabs | Tool::Screenshot | Tool::CloseTab => {}
     }
+    Ok(call)
+}
+
+fn link_ref(received: &Value) -> Result<LinkRef, Decision> {
+    let text = received.as_str().unwrap_or_default();
+    let bare = text.strip_prefix('#').unwrap_or(text);
+    if is_frame_link(bare) {
+        return Err(invalid("linkRef", received, None, FRAME_LINK_HINT));
+    }
+    LinkRef::new(bare).map_err(|_| invalid("linkRef", received, Some("readPage"), LINK_HINT))
+}
+
+fn is_frame_link(text: &str) -> bool {
+    text.strip_prefix('f')
+        .and_then(|rest| rest.split_once('e'))
+        .is_some_and(|(frame, element)| {
+            [frame, element]
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+fn page_url(received: &Value) -> Result<PageUrl, Decision> {
+    received
+        .as_str()
+        .and_then(|text| PageUrl::new(text).ok())
+        .ok_or_else(|| invalid("url", received, None, URL_HINT))
+}
+
+fn invalid(param: &str, received: &Value, tool: Option<&str>, next_step: &str) -> Decision {
+    deny(
+        ErrorCode::InvalidArgument,
+        &TeachingMessage {
+            param_name: Some(param),
+            received: Some(received),
+            correct_value_tool: tool,
+            next_step,
+        },
+    )
+}
+
+fn missing(param: &str, next_step: &str) -> Decision {
+    deny(
+        ErrorCode::InvalidArgument,
+        &TeachingMessage {
+            param_name: Some(param),
+            received: None,
+            correct_value_tool: None,
+            next_step,
+        },
+    )
 }
 
 /// `structuredContent` of `listTabs`.
@@ -224,6 +340,16 @@ pub fn read_page_output(page: &ReadPageOutput) -> Value {
     })
 }
 
+/// `structuredContent` of `navigate`, `openTab` and `scroll`.
+pub fn tab_output(output: &TabOutput) -> Value {
+    json!({ "tabRef": output.tab.as_str(), "origin": output.origin.as_str() })
+}
+
+/// `structuredContent` of `closeTab`.
+pub fn closed_tab_output(tab: &TabRef) -> Value {
+    json!({ "tabRef": tab.as_str() })
+}
+
 /// The denial of a failed call.
 pub fn failure(code: ErrorCode) -> Denial {
     let next_step = match code {
@@ -242,6 +368,17 @@ pub fn failure(code: ErrorCode) -> Denial {
         ErrorCode::ScreenshotBlockedByPiiPolicy => SCREENSHOT_PII_HINT,
         ErrorCode::TabNotVisible => TAB_NOT_VISIBLE_HINT,
         ErrorCode::CaptureFailed | ErrorCode::RedactionFailed => CAPTURE_HINT,
+        ErrorCode::UrlNotFromPage => URL_NOT_FROM_PAGE_HINT,
+        ErrorCode::OriginNotAllowed => ORIGIN_NOT_ALLOWED_HINT,
+        ErrorCode::OriginDeniedFixed => ORIGIN_DENIED_FIXED_HINT,
+        ErrorCode::ConsentPending => CONSENT_PENDING_HINT,
+        ErrorCode::ConsentDenied => CONSENT_DENIED_HINT,
+        ErrorCode::StaleRef => STALE_REF_HINT,
+        ErrorCode::NavBlocked => NAV_BLOCKED_HINT,
+        ErrorCode::NavigationFailed => NAVIGATION_FAILED_HINT,
+        ErrorCode::BrowseDisabled => BROWSE_DISABLED_HINT,
+        ErrorCode::ReadOnly => READ_ONLY_HINT,
+        ErrorCode::TabNotOpenedByAgent => TAB_NOT_OPENED_BY_AGENT_HINT,
         _ => RETRY_HINT,
     };
     Denial {
@@ -277,11 +414,35 @@ fn deny(code: ErrorCode, message: &TeachingMessage<'_>) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::LazyLock;
+
     use speedwave_browser_protocol::{
-        Origin, SessionId, SkipReason, SkippedFrame, MAX_PAGE_TEXT_CHARS,
+        Op, Origin, SessionId, SkipReason, SkippedFrame, MAX_PAGE_TEXT_CHARS,
     };
 
-    const OFF: ScreenshotAccess = ScreenshotAccess::Disabled;
+    static VIEW: LazyLock<ProjectPolicy> = LazyLock::new(ProjectPolicy::default);
+
+    fn with(screenshot: ScreenshotAccess) -> Access<'static> {
+        Access {
+            screenshot,
+            policy: &VIEW,
+        }
+    }
+
+    fn off() -> Access<'static> {
+        with(ScreenshotAccess::Disabled)
+    }
+
+    fn allow(op: Op, tab: Option<&str>, cursor: Option<u32>) -> Decision {
+        Decision::Allow(OpCallBody {
+            op,
+            tab: tab.map(self::tab),
+            cursor,
+            link: None,
+            url: None,
+            direction: None,
+        })
+    }
 
     fn tab(text: &str) -> TabRef {
         TabRef::new(text).unwrap_or_else(|_| panic!("tab"))
@@ -305,13 +466,13 @@ mod tests {
     fn denial(decision: Decision) -> Denial {
         match decision {
             Decision::Deny(denial) => denial,
-            Decision::Allow { .. } => panic!("expected a denial"),
+            Decision::Allow(_) => panic!("expected a denial"),
         }
     }
 
     #[test]
     fn list_tabs_needs_a_session() {
-        let d = denial(decide("listTabs", &json!({}), Reach::NoSession, OFF));
+        let d = denial(decide("listTabs", &json!({}), Reach::NoSession, off()));
         assert_eq!(d.code, ErrorCode::NoSession);
         assert_eq!(d.message, ADD_TAB_HINT);
         assert_eq!(
@@ -319,13 +480,9 @@ mod tests {
                 "listTabs",
                 &json!({}),
                 Reach::Session(&session_with(&[])),
-                OFF
+                off()
             ),
-            Decision::Allow {
-                op: Op::ListTabs,
-                tab: None,
-                cursor: None,
-            }
+            allow(Op::ListTabs, None, None)
         );
     }
 
@@ -337,13 +494,9 @@ mod tests {
                 "readPage",
                 &json!({"tabRef": "t1"}),
                 Reach::Session(&session),
-                OFF
+                off()
             ),
-            Decision::Allow {
-                op: Op::ReadPage,
-                tab: Some(tab("t1")),
-                cursor: None,
-            }
+            allow(Op::ReadPage, Some("t1"), None)
         );
     }
 
@@ -361,13 +514,9 @@ mod tests {
                     "readPage",
                     &json!({"tabRef": "t1", "cursor": cursor}),
                     Reach::Session(&session),
-                    OFF
+                    off()
                 ),
-                Decision::Allow {
-                    op: Op::ReadPage,
-                    tab: Some(tab("t1")),
-                    cursor: expected,
-                },
+                allow(Op::ReadPage, Some("t1"), expected),
                 "{cursor}"
             );
         }
@@ -386,7 +535,7 @@ mod tests {
                 "readPage",
                 &json!({"tabRef": "t1", "cursor": cursor}),
                 Reach::NotConnected,
-                OFF,
+                off(),
             ));
             assert_eq!(d.code, ErrorCode::InvalidArgument, "{cursor}");
             assert_eq!(
@@ -411,19 +560,19 @@ mod tests {
                 tool,
                 &json!({"tabRef": "t2"}),
                 Reach::Session(&session),
-                access,
+                with(access),
             ));
             let malformed = denial(decide(
                 tool,
                 &json!({"tabRef": "t.2"}),
                 Reach::Session(&session),
-                access,
+                with(access),
             ));
             let no_session = denial(decide(
                 tool,
                 &json!({"tabRef": "t1"}),
                 Reach::NoSession,
-                access,
+                with(access),
             ));
             for d in [&outside, &malformed, &no_session] {
                 assert_eq!(d.code, ErrorCode::TabNotInSession, "{tool}");
@@ -438,7 +587,7 @@ mod tests {
             "readPage",
             &json!({}),
             Reach::Session(&session_with(&["t1"])),
-            OFF,
+            off(),
         ));
         assert_eq!(d.code, ErrorCode::TabNotInSession);
         assert_eq!(
@@ -449,12 +598,12 @@ mod tests {
             "readPage",
             &json!({"tabRef": 7}),
             Reach::NotConnected,
-            OFF,
+            off(),
         ));
         assert!(d.message.starts_with("Invalid tabRef (received: 7)."));
-        let d = denial(decide("readPage", &Value::Null, Reach::NotConnected, OFF));
+        let d = denial(decide("readPage", &Value::Null, Reach::NotConnected, off()));
         assert!(d.message.starts_with("Invalid tabRef."));
-        let d = denial(decide("screenshot", &json!({}), Reach::NotConnected, OFF));
+        let d = denial(decide("screenshot", &json!({}), Reach::NotConnected, off()));
         assert_eq!(
             d.message,
             "Invalid tabRef. Get a valid value from listTabs. Call screenshot with the tabRef of a tab listTabs returns."
@@ -463,11 +612,16 @@ mod tests {
 
     #[test]
     fn an_unknown_tool_is_unknown_op() {
-        let d = denial(decide("clickElement", &json!({}), Reach::NotConnected, OFF));
+        let d = denial(decide(
+            "clickElement",
+            &json!({}),
+            Reach::NotConnected,
+            off(),
+        ));
         assert_eq!(d.code, ErrorCode::UnknownOp);
         assert_eq!(
             d.message,
-            "The browser service has the tools listTabs, readPage and screenshot."
+            "The browser service has the tools listTabs, readPage, screenshot, navigate, openTab, closeTab and scroll."
         );
     }
 
@@ -483,7 +637,7 @@ mod tests {
                 tool,
                 &args,
                 Reach::NotConnected,
-                ScreenshotAccess::Enabled,
+                with(ScreenshotAccess::Enabled),
             ));
             assert_eq!(d, failure(ErrorCode::BrowserNotConnected), "{tool} {args}");
         }
@@ -495,11 +649,11 @@ mod tests {
             ("listTabs", json!({})),
             ("readPage", json!({"tabRef": "t1"})),
         ] {
-            let d = denial(decide(tool, &args, Reach::Busy, OFF));
+            let d = denial(decide(tool, &args, Reach::Busy, off()));
             assert_eq!(d.code, ErrorCode::SessionBusy, "{tool}");
             assert_eq!(d.message, SESSION_BUSY_HINT);
         }
-        let d = denial(decide("readPage", &json!({}), Reach::Busy, OFF));
+        let d = denial(decide("readPage", &json!({}), Reach::Busy, off()));
         assert_eq!(d.code, ErrorCode::TabNotInSession);
     }
 
@@ -572,7 +726,7 @@ mod tests {
                 Reach::NoSession,
                 Reach::Session(&session),
             ] {
-                let d = denial(decide("screenshot", &args, reach, access));
+                let d = denial(decide("screenshot", &args, reach, with(access)));
                 assert_eq!(d.code, code);
                 assert_eq!(d.message, hint);
                 assert_eq!(d, failure(code));
@@ -582,7 +736,7 @@ mod tests {
             "screenshot",
             &json!({}),
             Reach::Session(&session),
-            OFF,
+            off(),
         ));
         assert_eq!(d.code, ErrorCode::TabNotInSession);
         assert_eq!(
@@ -590,13 +744,9 @@ mod tests {
                 "screenshot",
                 &args,
                 Reach::Session(&session),
-                ScreenshotAccess::Enabled
+                with(ScreenshotAccess::Enabled)
             ),
-            Decision::Allow {
-                op: Op::Screenshot,
-                tab: Some(tab("t1")),
-                cursor: None,
-            }
+            allow(Op::Screenshot, Some("t1"), None)
         );
     }
 
@@ -608,17 +758,22 @@ mod tests {
             ScreenshotAccess::BlockedByPiiPolicy,
         ] {
             assert!(matches!(
-                decide("listTabs", &json!({}), Reach::Session(&session), access),
-                Decision::Allow { .. }
+                decide(
+                    "listTabs",
+                    &json!({}),
+                    Reach::Session(&session),
+                    with(access)
+                ),
+                Decision::Allow(_)
             ));
             assert!(matches!(
                 decide(
                     "readPage",
                     &json!({"tabRef": "t1"}),
                     Reach::Session(&session),
-                    access
+                    with(access)
                 ),
-                Decision::Allow { .. }
+                Decision::Allow(_)
             ));
         }
     }
@@ -725,5 +880,315 @@ mod tests {
             read_page_output(&last),
             json!({"tabRef": "t1", "origin": "https://example.com", "text": "", "cursor": null, "skippedFrames": []})
         );
+    }
+
+    fn browse_policy(read_only: bool, level: BrowserLevel) -> ProjectPolicy {
+        ProjectPolicy::new(
+            &crate::settings::BrowserSettings {
+                level,
+                allowlist: vec![
+                    crate::settings::SiteRule {
+                        site: "https://wiki.example.com".into(),
+                        build_urls: false,
+                    },
+                    crate::settings::SiteRule {
+                        site: "https://jira.example.com".into(),
+                        build_urls: true,
+                    },
+                ],
+                ..crate::settings::BrowserSettings::default()
+            },
+            read_only,
+        )
+    }
+
+    fn browsing(policy: &ProjectPolicy) -> Access<'_> {
+        Access {
+            screenshot: ScreenshotAccess::Disabled,
+            policy,
+        }
+    }
+
+    fn body(decision: Decision) -> OpCallBody {
+        match decision {
+            Decision::Allow(body) => body,
+            Decision::Deny(denial) => panic!("expected an allow: {denial:?}"),
+        }
+    }
+
+    fn agent_session() -> Session {
+        let mut session = session_with(&["t1"]);
+        session.mark_opened_by_agent(tab("t2"), origin());
+        session
+    }
+
+    #[test]
+    fn navigate_sends_a_bare_link_ref_and_accepts_the_hash_form() {
+        let policy = browse_policy(false, BrowserLevel::Browse);
+        let session = agent_session();
+        for given in ["e12", "#e12"] {
+            let call = body(decide(
+                "navigate",
+                &json!({"tabRef": "t1", "linkRef": given}),
+                Reach::Session(&session),
+                browsing(&policy),
+            ));
+            assert_eq!(call.op, Op::Navigate);
+            assert_eq!(call.tab, Some(tab("t1")));
+            assert_eq!(call.link.as_ref().map(LinkRef::as_str), Some("e12"));
+            assert_eq!(call.url, None);
+        }
+    }
+
+    #[test]
+    fn navigate_takes_exactly_one_of_link_and_url() {
+        let policy = browse_policy(false, BrowserLevel::Browse);
+        let session = agent_session();
+        for args in [
+            json!({"tabRef": "t1"}),
+            json!({"tabRef": "t1", "linkRef": "e1", "url": "https://wiki.example.com/"}),
+            json!({"tabRef": "t1", "linkRef": null, "url": null}),
+        ] {
+            let d = denial(decide(
+                "navigate",
+                &args,
+                Reach::Session(&session),
+                browsing(&policy),
+            ));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{args}");
+            assert_eq!(d.message, NAVIGATE_TARGET_HINT);
+        }
+    }
+
+    #[test]
+    fn a_link_ref_of_a_frame_or_of_a_wrong_shape_is_an_invalid_argument() {
+        let policy = browse_policy(false, BrowserLevel::Browse);
+        let session = agent_session();
+        let frame = denial(decide(
+            "openTab",
+            &json!({"tabRef": "t1", "linkRef": "#f2e7"}),
+            Reach::NotConnected,
+            browsing(&policy),
+        ));
+        assert_eq!(frame.code, ErrorCode::InvalidArgument);
+        assert!(
+            frame.message.contains("embedded frames cannot be followed"),
+            "{}",
+            frame.message
+        );
+        for bad in [
+            json!("e0"),
+            json!("x12"),
+            json!(12),
+            json!("https://a.example"),
+        ] {
+            let d = denial(decide(
+                "navigate",
+                &json!({"tabRef": "t1", "linkRef": bad}),
+                Reach::Session(&session),
+                browsing(&policy),
+            ));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{bad}");
+            assert!(
+                d.message.starts_with("Invalid linkRef (received: "),
+                "{}",
+                d.message
+            );
+            assert!(d.message.ends_with(LINK_HINT));
+        }
+        let missing = denial(decide(
+            "openTab",
+            &json!({"tabRef": "t1"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!(missing.message, format!("Invalid linkRef. {LINK_HINT}"));
+    }
+
+    #[test]
+    fn a_built_address_without_the_flag_is_url_not_from_page() {
+        let policy = browse_policy(false, BrowserLevel::Browse);
+        let session = agent_session();
+        let refused = denial(decide(
+            "navigate",
+            &json!({"tabRef": "t1", "url": "https://wiki.example.com/search?q=secret"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!(refused, failure(ErrorCode::UrlNotFromPage));
+        assert_eq!(refused.message, URL_NOT_FROM_PAGE_HINT);
+        for allowed in [
+            "https://wiki.example.com/",
+            "https://jira.example.com/issues/?jql=text~%22x%22",
+        ] {
+            let call = body(decide(
+                "navigate",
+                &json!({"tabRef": "t1", "url": allowed}),
+                Reach::Session(&session),
+                browsing(&policy),
+            ));
+            assert_eq!(call.url.as_ref().map(PageUrl::as_str), Some(allowed));
+            assert_eq!(call.link, None);
+        }
+        let denied = denial(decide(
+            "navigate",
+            &json!({"tabRef": "t1", "url": "https://accounts.google.com/"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!(denied, failure(ErrorCode::OriginDeniedFixed));
+        let shape = denial(decide(
+            "navigate",
+            &json!({"tabRef": "t1", "url": "javascript:alert(1)"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!(shape.code, ErrorCode::InvalidArgument);
+        assert!(shape.message.ends_with(URL_HINT));
+    }
+
+    #[test]
+    fn the_browse_tools_need_the_browse_level_and_say_why_they_are_off() {
+        let view = browse_policy(false, BrowserLevel::View);
+        let read_only = browse_policy(true, BrowserLevel::Browse);
+        let session = agent_session();
+        for (tool, args) in [
+            ("navigate", json!({"tabRef": "t1", "linkRef": "e1"})),
+            ("openTab", json!({"tabRef": "t1", "linkRef": "e1"})),
+            ("closeTab", json!({"tabRef": "t2"})),
+            ("scroll", json!({"tabRef": "t1", "direction": "down"})),
+        ] {
+            for reach in [Reach::NotConnected, Reach::Session(&session)] {
+                assert_eq!(
+                    denial(decide(tool, &args, reach, browsing(&view))),
+                    failure(ErrorCode::BrowseDisabled),
+                    "{tool}"
+                );
+                assert_eq!(
+                    denial(decide(tool, &args, reach, browsing(&read_only))),
+                    failure(ErrorCode::ReadOnly),
+                    "{tool}"
+                );
+            }
+        }
+        assert!(matches!(
+            decide(
+                "readPage",
+                &json!({"tabRef": "t1"}),
+                Reach::Session(&session),
+                browsing(&read_only)
+            ),
+            Decision::Allow(_)
+        ));
+    }
+
+    #[test]
+    fn scroll_takes_up_or_down() {
+        let policy = browse_policy(false, BrowserLevel::Browse);
+        let session = agent_session();
+        let call = body(decide(
+            "scroll",
+            &json!({"tabRef": "t1", "direction": "up"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!(call.direction, Some(ScrollDirection::Up));
+        for bad in [json!("left"), json!(1), json!(null)] {
+            let d = denial(decide(
+                "scroll",
+                &json!({"tabRef": "t1", "direction": bad}),
+                Reach::Session(&session),
+                browsing(&policy),
+            ));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{bad}");
+            assert!(d.message.ends_with(DIRECTION_HINT));
+        }
+    }
+
+    #[test]
+    fn close_tab_works_only_on_a_tab_the_agent_opened() {
+        let policy = browse_policy(false, BrowserLevel::Browse);
+        let session = agent_session();
+        let call = body(decide(
+            "closeTab",
+            &json!({"tabRef": "t2"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!((call.op, call.tab), (Op::CloseTab, Some(tab("t2"))));
+        let mine = denial(decide(
+            "closeTab",
+            &json!({"tabRef": "t1"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!(mine, failure(ErrorCode::TabNotOpenedByAgent));
+        let outside = denial(decide(
+            "closeTab",
+            &json!({"tabRef": "t9"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!(outside.code, ErrorCode::TabNotInSession);
+    }
+
+    #[test]
+    fn a_browse_call_on_a_tab_outside_the_session_teaches_to_add_it() {
+        let policy = browse_policy(false, BrowserLevel::Browse);
+        let session = agent_session();
+        for (tool, args) in [
+            ("navigate", json!({"tabRef": "t9", "linkRef": "e1"})),
+            ("openTab", json!({"tabRef": "t9", "linkRef": "e1"})),
+            ("scroll", json!({"tabRef": "t9", "direction": "down"})),
+        ] {
+            assert_eq!(
+                denial(decide(
+                    tool,
+                    &args,
+                    Reach::Session(&session),
+                    browsing(&policy)
+                ))
+                .message,
+                ADD_TAB_HINT,
+                "{tool}"
+            );
+            assert_eq!(
+                denial(decide(tool, &args, Reach::NotConnected, browsing(&policy))),
+                failure(ErrorCode::BrowserNotConnected),
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_browse_codes_teach_their_next_step() {
+        for (code, text) in [
+            (ErrorCode::UrlNotFromPage, "Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop."),
+            (ErrorCode::OriginNotAllowed, "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again."),
+            (ErrorCode::OriginDeniedFixed, "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages). Ask the user to open it themselves."),
+            (ErrorCode::ConsentPending, "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again."),
+            (ErrorCode::ConsentDenied, "The user declined this site in the Speedwave panel in Chrome. Do not open it again in this session."),
+            (ErrorCode::StaleRef, "The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text."),
+            (ErrorCode::NavBlocked, "The site answered with a file download, which Speedwave blocks. Ask the user to download the file themselves."),
+            (ErrorCode::NavigationFailed, "The page did not load. Check the link, or ask the user to look at the tab."),
+            (ErrorCode::BrowseDisabled, "This project lets the agent only read the tabs the user adds. Ask the user to choose Browse in the project's browser settings in Speedwave Desktop."),
+            (ErrorCode::ReadOnly, "Read-only mode lets the agent only read the tabs the user adds. Ask the user to open the page and add the tab in the Speedwave panel in Chrome."),
+            (ErrorCode::TabNotOpenedByAgent, "closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab."),
+        ] {
+            assert_eq!(failure(code).message, text, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn the_tab_outputs_carry_the_tab_and_origin() {
+        let output = TabOutput {
+            tab: tab("t2"),
+            origin: origin(),
+        };
+        assert_eq!(
+            tab_output(&output),
+            json!({"tabRef": "t2", "origin": "https://example.com"})
+        );
+        assert_eq!(closed_tab_output(&tab("t2")), json!({"tabRef": "t2"}));
     }
 }
