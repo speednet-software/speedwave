@@ -33,6 +33,7 @@ const BLOCK_ELEMENTS = new Set([
   "H5",
   "H6",
 ]);
+const CELL_ELEMENTS = new Set(["TD", "TH"]);
 const HEADING = /^H([1-6])$/;
 const WEB_URL = /^https?:\/\//i;
 const INHERITING_URL = /^about:(blank|srcdoc)([?#]|$)/;
@@ -90,7 +91,7 @@ class TextWriter {
   }
 
   text(value: string): void {
-    this.top.push(" ", value, " ");
+    this.top.push(value);
   }
 
   lineBreak(): void {
@@ -102,9 +103,10 @@ class TextWriter {
   }
 
   closeLink(ref: string): void {
-    const inner = (this.buffers.pop() ?? []).join("").replace(/\s+/g, " ").trim();
-    if (inner !== "") {
-      this.top.push(" ", `[${inner}](${ref})`, " ");
+    const inner = (this.buffers.pop() ?? []).join("").replace(/\s+/g, " ");
+    const label = inner.trim();
+    if (label !== "") {
+      this.top.push(inner.startsWith(" ") ? " " : "", `[${label}](${ref})`, inner.endsWith(" ") ? " " : "");
     }
   }
 
@@ -176,11 +178,14 @@ function documentText(doc: unknown, strings: string[], refPrefix: string): strin
     if (BLOCK_ELEMENTS.has(name)) {
       writer.lineBreak();
       closers.push(() => writer.lineBreak());
+    } else if (CELL_ELEMENTS.has(name)) {
+      writer.text(" ");
+      closers.push(() => writer.text(" "));
     }
     if (heading !== null) {
-      writer.text("#".repeat(Number(heading[1])));
+      writer.text(`${"#".repeat(Number(heading[1]))} `);
     } else if (name === "LI") {
-      writer.text("-");
+      writer.text("- ");
     }
     const id = backendNodeId[i];
     if (name === "A" && id !== undefined && hasHref(Array.isArray(attributes) ? attributes[i] : undefined, strings)) {

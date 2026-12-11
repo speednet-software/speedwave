@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { redactSecrets, SECRET_MARKER } from "../src/sw/secrets.ts";
 import { extractPage, type FrameCapture } from "../src/sw/text.ts";
 
 function fixture(name: string): unknown {
@@ -122,4 +123,64 @@ test("a main document without a web origin gives a null origin", () => {
   const snapshot = textSnapshot("x") as { strings: string[] };
   snapshot.strings[0] = "chrome://settings/";
   assert.equal(extractPage([tab(snapshot)], new Set()).origin, null);
+});
+
+type Tree = string | [string, ...Tree[]];
+
+function treeSnapshot(body: Tree): unknown {
+  const strings = ["https://example.com/", "#document", "#text"];
+  const parentIndex = [-1];
+  const nodeType = [9];
+  const nodeName = [1];
+  const nodeValue = [-1];
+  const add = (node: Tree, parent: number): void => {
+    const index = nodeType.length;
+    parentIndex.push(parent);
+    if (typeof node === "string") {
+      strings.push(node);
+      nodeType.push(3);
+      nodeName.push(2);
+      nodeValue.push(strings.length - 1);
+      return;
+    }
+    const [name, ...children] = node;
+    strings.push(name);
+    nodeType.push(1);
+    nodeName.push(strings.length - 1);
+    nodeValue.push(-1);
+    children.forEach((child) => add(child, index));
+  };
+  add(body, 0);
+  return {
+    strings,
+    documents: [
+      {
+        documentURL: 0,
+        nodes: { parentIndex, nodeType, nodeName, nodeValue },
+        layout: { nodeIndex: nodeType.map((_, i) => i) },
+      },
+    ],
+  };
+}
+
+function textOf(body: Tree): string {
+  return extractPage([tab(treeSnapshot(body))], new Set()).text;
+}
+
+test("adjacent inline text nodes join without a separator, as the browser renders them", () => {
+  assert.equal(textOf(["BODY", ["P", ["SPAN", "foo"], ["SPAN", "bar"]]]), "foobar");
+  assert.equal(textOf(["BODY", ["P", "foo ", ["B", "bar"], " baz"]]), "foo bar baz");
+  assert.equal(textOf(["BODY", ["P", "one", ["BR"], "two"], ["DIV", "three"]]), "one\ntwo\nthree");
+});
+
+test("a token split across two or three inline elements is redacted", () => {
+  const two = textOf(["BODY", ["PRE", "key ", ["SPAN", "ghp_"], ["SPAN", "A1b2C3d4E5f6G7h8I9j0"], " end"]]);
+  assert.equal(redactSecrets(two), `key ${SECRET_MARKER} end`);
+  const three = textOf(["BODY", ["P", ["CODE", ["SPAN", "sk-"], ["SPAN", "proj_ABCDEFGHIJ"], ["SPAN", "-1234567"]]]]);
+  assert.equal(redactSecrets(three), SECRET_MARKER);
+});
+
+test("table cells in a row stay separated by one space, rows by a line", () => {
+  const table: Tree = ["TABLE", ["TBODY", ["TR", ["TH", "a"], ["TH", "b"]], ["TR", ["TD", "1"], ["TD", ["SPAN", "2"]]]]];
+  assert.equal(textOf(["BODY", table]), "a b\n1 2");
 });
