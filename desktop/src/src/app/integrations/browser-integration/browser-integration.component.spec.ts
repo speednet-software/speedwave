@@ -3,8 +3,35 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { BrowserIntegrationComponent } from './browser-integration.component';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
+import { provideRouter } from '@angular/router';
 import { MockTauriService } from '../../testing/mock-tauri.service';
-import type { BrowserStatus } from '../../models/browser';
+import type { BrowserPairing, BrowserSettingsView, BrowserStatus } from '../../models/browser';
+
+const BANNED_WORDS = /\b(safe|secure|protects)\b/i;
+
+function pairing(overrides: Partial<BrowserPairing> = {}): BrowserPairing {
+  return {
+    pairing_id: 'p1',
+    label: 'Work',
+    browser: 'Google Chrome 140',
+    created: '2026-12-10T08:00:00.000Z',
+    last_seen: '2026-12-10T08:00:00.000Z',
+    connected: true,
+    ...overrides,
+  };
+}
+
+const SETTINGS: BrowserSettingsView = {
+  settings: {
+    level: 'browse',
+    sites: 'ask',
+    allowlist: [{ site: 'https://example.com', build_urls: true }],
+    screenshot: true,
+  },
+  effective_level: 'view',
+  read_only: 'project',
+  pii_policy_active: true,
+};
 
 function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {
   return {
@@ -25,7 +52,8 @@ describe('BrowserIntegrationComponent', () => {
   let mockTauri: MockTauriService;
   let current: BrowserStatus;
   let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
-  const requestRestart = vi.fn();
+  const requestRestartFor = vi.fn();
+  let sessionError: string | null;
 
   async function settle(): Promise<void> {
     await fixture.whenStable();
@@ -48,7 +76,8 @@ describe('BrowserIntegrationComponent', () => {
   beforeEach(async () => {
     current = status();
     calls = [];
-    requestRestart.mockReset();
+    requestRestartFor.mockReset();
+    sessionError = null;
     mockTauri = new MockTauriService();
     mockTauri.invokeHandler = async (cmd, args) => {
       calls.push({ cmd, args });
@@ -79,6 +108,27 @@ describe('BrowserIntegrationComponent', () => {
         case 'set_integration_enabled':
           current = status({ running: false, enabled: false, bridge_mode: null });
           return undefined;
+        case 'browser_session_open':
+          if (sessionError) throw new Error(sessionError);
+          current = status({
+            pairings: current.pairings,
+            sessions: [
+              {
+                pairing_id: args?.['pairingId'] as string,
+                project: 'demo',
+                tabs: 0,
+                stopped: false,
+              },
+            ],
+          });
+          return current;
+        case 'browser_session_end':
+          current = status({ pairings: current.pairings });
+          return current;
+        case 'browser_settings':
+          return SETTINGS;
+        case 'get_integration_access':
+          return { mode: 'full', global_read_only: true, global_locked: false };
         default:
           return undefined;
       }
@@ -88,7 +138,8 @@ describe('BrowserIntegrationComponent', () => {
       imports: [BrowserIntegrationComponent],
       providers: [
         { provide: TauriService, useValue: mockTauri },
-        { provide: ProjectStateService, useValue: { requestRestart } },
+        { provide: ProjectStateService, useValue: { requestRestartFor } },
+        provideRouter([]),
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(BrowserIntegrationComponent);
@@ -109,7 +160,7 @@ describe('BrowserIntegrationComponent', () => {
     current = status({ bridge_mode: 'ipv4_fallback' });
     const root = await render();
     expect(byTestId(root, 'browser-fallback')?.textContent?.trim()).toBe(
-      'Channel in fallback mode (IPv6 unavailable)'
+      'Browser channel in fallback mode (IPv6 unavailable).'
     );
   });
 
@@ -197,7 +248,7 @@ describe('BrowserIntegrationComponent', () => {
       cmd: 'set_integration_enabled',
       args: { project: 'demo', service: 'browser', enabled: false },
     });
-    expect(requestRestart).toHaveBeenCalledTimes(1);
+    expect(requestRestartFor).toHaveBeenCalledWith('demo');
     expect(byTestId(root, 'browser-connection')?.textContent?.trim()).toBe('Off');
   });
 
@@ -217,5 +268,116 @@ describe('BrowserIntegrationComponent', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('says where to load the extension from next to the pair button', async () => {
+    const root = await render();
+    expect(byTestId(root, 'browser-pair-hint')?.textContent?.trim()).toBe(
+      'Load the Speedwave extension from a folder outside your Speedwave projects: the agent can change files inside a project.'
+    );
+  });
+
+  it('shows whether each paired browser is connected', async () => {
+    current = status({
+      pairings: [pairing(), pairing({ pairing_id: 'p2', label: 'Home', connected: false })],
+    });
+    const root = await render();
+    const states = Array.from(root.querySelectorAll('[data-testid="browser-pairing-state"]')).map(
+      (e) => e.textContent?.trim()
+    );
+    expect(states).toEqual(['Connected', 'Not connected']);
+  });
+
+  it('starts a session only from a connected browser without one', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing(), pairing({ pairing_id: 'p2', label: 'Home', connected: false })],
+    });
+    const root = await render();
+    const starts = root.querySelectorAll('[data-testid="browser-session-start"]');
+    expect(starts.length).toBe(1);
+    (starts[0] as HTMLButtonElement).click();
+    await settle();
+    expect(calls).toContainEqual({ cmd: 'browser_session_open', args: { pairingId: 'p1' } });
+    expect(byTestId(root, 'browser-session')?.textContent).toContain('demo');
+    expect(root.querySelectorAll('[data-testid="browser-session-start"]').length).toBe(0);
+  });
+
+  it('shows the error of a session that cannot start', async () => {
+    current = status({ connected: true, pairings: [pairing()] });
+    sessionError =
+      'This browser or the active project already has a Speedwave session. End it first.';
+    const root = await render();
+    (byTestId(root, 'browser-session-start') as HTMLButtonElement).click();
+    await settle();
+    expect(byTestId(root, 'browser-error')?.textContent).toContain(
+      'already has a Speedwave session'
+    );
+  });
+
+  it('shows a session with its project, tabs and stop, and ends it', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'other', tabs: 3, stopped: true }],
+    });
+    const root = await render();
+    const session = byTestId(root, 'browser-session');
+    expect(session?.textContent).toContain('other');
+    expect(session?.textContent).toContain('3 tab(s)');
+    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Stopped');
+    (byTestId(root, 'browser-session-end') as HTMLButtonElement).click();
+    await settle();
+    expect(calls).toContainEqual({ cmd: 'browser_session_end', args: { pairingId: 'p1' } });
+    expect(byTestId(root, 'browser-session')).toBeNull();
+  });
+
+  it('has no stopped marker on a running session', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session')).not.toBeNull();
+    expect(byTestId(root, 'browser-session-stopped')).toBeNull();
+  });
+
+  it('shows the project settings while the integration is on', async () => {
+    const root = await render();
+    await settle();
+    expect(calls).toContainEqual({ cmd: 'browser_settings', args: { project: 'demo' } });
+    expect(byTestId(root, 'browser-settings')).not.toBeNull();
+  });
+
+  it('hides the project settings while the integration is off', async () => {
+    current = status({ running: false, enabled: false, bridge_mode: null });
+    const root = await render();
+    expect(byTestId(root, 'browser-settings')).toBeNull();
+  });
+
+  it('uses none of the words safe, secure or protects', async () => {
+    current = status({
+      bridge_mode: 'ipv4_fallback',
+      connected: true,
+      pairings: [pairing(), pairing({ pairing_id: 'p2', label: 'Home', connected: false })],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 2, stopped: true }],
+    });
+    const root = await render();
+    await settle();
+    const shown = [
+      root.textContent ?? '',
+      ...Array.from(root.querySelectorAll('[aria-label],[placeholder],[title]')).flatMap((e) => [
+        e.getAttribute('aria-label') ?? '',
+        e.getAttribute('placeholder') ?? '',
+        e.getAttribute('title') ?? '',
+      ]),
+    ].join('\n');
+    expect(shown).toContain('What these levels do not cover');
+    expect(shown).not.toMatch(BANNED_WORDS);
+    byTestId(root, 'browser-pair')?.click();
+    await settle();
+    expect(byTestId(root, 'browser-code')).not.toBeNull();
+    expect(root.textContent ?? '').not.toMatch(BANNED_WORDS);
   });
 });
