@@ -25,6 +25,12 @@ use speedwave_runtime::api::consts;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_IN_FLIGHT_HANDSHAKES: usize = 16;
 const HOST_ONLY_LOCK_ADDR_KEY: &str = "addr";
+#[cfg(windows)]
+const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 10047;
+#[cfg(target_os = "macos")]
+const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 47;
+#[cfg(not(any(windows, target_os = "macos")))]
+const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 97;
 
 #[derive(Clone, Debug)]
 pub enum AuthScheme {
@@ -727,7 +733,7 @@ fn bind_host_only(
     use speedwave_runtime::api::compose::{HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6};
     match bind(HOST_ONLY_BIND_IPV6) {
         Ok(listener) => Ok((listener, BindMode::Ipv6)),
-        Err(e) => {
+        Err(e) if ipv6_unavailable(&e) => {
             log::warn!(
                 target: "host_bridge",
                 "bridge {name} could not bind {HOST_ONLY_BIND_IPV6} ({e}), listening on {HOST_ONLY_BIND_IPV4_FALLBACK} instead"
@@ -739,7 +745,15 @@ fn bind_host_only(
             })?;
             Ok((listener, BindMode::Ipv4Fallback))
         }
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "HostBridge '{name}': bind on {HOST_ONLY_BIND_IPV6} failed"
+        ))),
     }
+}
+
+fn ipv6_unavailable(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::AddrNotAvailable
+        || e.raw_os_error() == Some(ADDRESS_FAMILY_NOT_SUPPORTED)
 }
 
 pub(crate) fn bind_with_retry(
@@ -3922,11 +3936,54 @@ mod tests {
     }
 
     #[test]
+    fn bind_host_only_falls_back_when_the_address_family_is_not_supported() {
+        let (_listener, mode) = bind_host_only("t", |ip| {
+            if ip.is_ipv6() {
+                Err(std::io::Error::from_raw_os_error(
+                    ADDRESS_FAMILY_NOT_SUPPORTED,
+                ))
+            } else {
+                std::net::TcpListener::bind((ip, 0))
+            }
+        })
+        .unwrap();
+        assert_eq!(mode, BindMode::Ipv4Fallback);
+    }
+
+    #[test]
     fn bind_host_only_fails_when_both_binds_fail() {
         let result = bind_host_only("t", |_| {
-            Err(std::io::Error::from(std::io::ErrorKind::AddrInUse))
+            Err(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable))
         });
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn any_other_ipv6_bind_error_fails_without_the_ipv4_fallback() {
+        for kind in [
+            std::io::ErrorKind::AddrInUse,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+        ] {
+            let attempts = Mutex::new(Vec::new());
+            let result = bind_host_only("t", |ip| {
+                attempts.lock().unwrap().push(ip);
+                if ip.is_ipv6() {
+                    Err(std::io::Error::from(kind))
+                } else {
+                    std::net::TcpListener::bind((ip, 0))
+                }
+            });
+            let err = result
+                .err()
+                .unwrap_or_else(|| panic!("{kind:?} must fail the start"));
+            assert!(format!("{err:#}").contains("::1"), "{err:#}");
+            assert_eq!(
+                *attempts.lock().unwrap(),
+                vec![speedwave_runtime::api::compose::HOST_ONLY_BIND_IPV6],
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]
