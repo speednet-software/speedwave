@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, test } from "node:test";
 import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
+import { DESKTOP_HELLO_TIMEOUT_MS } from "../src/sw/link.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
 import { CDP_COMMAND_TIMEOUT_MS, CDP_METHODS } from "../src/sw/debugger.ts";
 import { serialized } from "../src/sw/session.ts";
@@ -115,6 +116,42 @@ test("handshake fills ext.hello and an unpaired extension closes the connection 
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(status(), { state: "unpaired", code: null, error: null });
   assert.ok(!desktop.sent.some((f) => f.type === "error"));
+});
+
+test("a link without desktop.hello for 35 s closes as disconnected and Connect opens a new one", async () => {
+  assert.equal(DESKTOP_HELLO_TIMEOUT_MS, 5_000 + HANDSHAKE_STEP_TIMEOUT_MS);
+  const clock = new ManualClock();
+  controller = testController({ clock });
+  await controller.start();
+  const link = controller.link;
+  assert.ok(link !== null);
+  const silent = fake.nativeConnections.at(-1);
+  assert.ok(silent !== undefined);
+  await waitFor(() => status().state === "connecting");
+  clock.advance(DESKTOP_HELLO_TIMEOUT_MS - 1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(link.isClosed, false);
+  assert.equal(status().state, "connecting");
+  clock.advance(1);
+  await waitFor(() => link.isClosed && !silent.hostEnd.connected);
+  assert.deepEqual(status(), { state: "disconnected", code: null, error: null });
+
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "connect" }), { ok: true, detail: "connecting" });
+  assert.notEqual(controller.link, link);
+  assert.equal(fake.nativeConnections.length, 2);
+  const desktop = latestDesktop();
+  await waitFor(() => status().state === "unpaired" && desktop.received.length === 1);
+});
+
+test("desktop.hello stops the extension's handshake timer", async () => {
+  const clock = new ManualClock();
+  controller = testController({ clock });
+  await pairedAndReady();
+  assert.equal(clock.pending, 0);
+  clock.advance(DESKTOP_HELLO_TIMEOUT_MS);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(status().state, "ready");
+  assert.equal(controller.link?.isReady, true);
 });
 
 test("Pair connects and sends pair.request on the new connection before Desktop's handshake step ends", async () => {

@@ -1,5 +1,5 @@
 import type { KeyStore } from "./keystore.ts";
-import { Link } from "./link.ts";
+import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
 import { runOp } from "./ops.ts";
 import type { Channel } from "./protocol.ts";
@@ -23,6 +23,7 @@ export interface ControllerDeps {
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
   cdpTimeoutMs?: number;
+  clock?: Clock;
 }
 
 export interface Controller {
@@ -61,6 +62,11 @@ export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
   return url.href === chrome.runtime.getURL("panel.html");
 }
 
+const timerClock: Clock = {
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
 export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
 
@@ -76,6 +82,7 @@ export function createController(deps: ControllerDeps): Controller {
       keyStore: deps.keyStore,
       randomBytes: deps.randomBytes,
       generateKeyPair: deps.generateKeyPair,
+      clock: deps.clock ?? timerClock,
       handlers: {
         onSessionOpen: async (id, body) => {
           try {

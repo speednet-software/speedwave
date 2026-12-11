@@ -44,6 +44,12 @@ import {
 import type { LinkState } from "../shared/types.ts";
 
 export const NONCE_LENGTH = 32;
+export const DESKTOP_HELLO_TIMEOUT_MS = 35_000;
+
+export interface Clock {
+  setTimeout(run: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
 
 export interface LinkHandlers {
   onSessionOpen(session: string, body: Bodies["session.open"]): Promise<void>;
@@ -61,6 +67,7 @@ export interface LinkDeps {
   keyStore: KeyStore;
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
+  clock: Clock;
   handlers: LinkHandlers;
 }
 
@@ -108,6 +115,7 @@ export class Link {
   private closing: Promise<void> | null = null;
   private pairingRequested = false;
   private reportedLostSessions: string[] = [];
+  private helloTimer: unknown = null;
 
   constructor(port: NativePort, deps: LinkDeps) {
     this.port = port;
@@ -133,7 +141,23 @@ export class Link {
   }
 
   async start(): Promise<void> {
+    this.helloTimer = this.deps.clock.setTimeout(() => this.helloTimedOut(), DESKTOP_HELLO_TIMEOUT_MS);
     await this.status("connecting");
+  }
+
+  private helloTimedOut(): void {
+    this.helloTimer = null;
+    if (this.phase === "await_desktop_hello" && this.desktopHello === null) {
+      this.finalState = "disconnected";
+      void this.close();
+    }
+  }
+
+  private stopHelloTimer(): void {
+    if (this.helloTimer !== null) {
+      this.deps.clock.clearTimeout(this.helloTimer);
+      this.helloTimer = null;
+    }
   }
 
   requestPairing(): void {
@@ -272,6 +296,7 @@ export class Link {
   }
 
   private async onDesktopHello(envelope: Envelope, body: Bodies["desktop.hello"]): Promise<void> {
+    this.stopHelloTimer();
     this.desktopHello = envelope;
     this.desktopHelloBody = body;
     let pairingId = await getPairingId();
@@ -544,6 +569,7 @@ export class Link {
   }
 
   private async finish(): Promise<void> {
+    this.stopHelloTimer();
     this.phase = "closed";
     this.attempt = null;
     this.directionKeys = null;
