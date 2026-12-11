@@ -23,7 +23,7 @@
 
 ## Consequences
 
-- RM-86955 ticket 05 also says that Desktop does not open a session at a level whose enforcement the extension did not announce in `capabilities`. Stage 1 (P1) has one level, `Level::View`, which every extension that speaks v1 enforces, so v1 announces no level and `session.open` always carries `view`. The check is deferred to the issue that adds a second level (P2, RM-87102): that issue adds the capability string the extension announces and the refusal in Desktop.
+- RM-86955 ticket 05 also says that Desktop does not open a session at a level whose enforcement the extension did not announce in `capabilities`. Stage 1 (P1) has one level, `Level::View`, which every extension that speaks v1 enforces, so v1 announces no level and `session.open` always carries `view`. The check is deferred to the issue that adds a second level (P2, RM-87102): that issue adds the capability string the extension announces and the refusal in Desktop. Done in RM-87102: the extension announces `level.browse` (`CAPABILITY_LEVEL_BROWSE`) and Desktop opens a session at `browse` only on a link that announced it ([ADR-125](ADR-125-browser-browsing-level.md) point 9).
 - A field added to a body is a protocol change: a new version or, for optional behaviour, a capability. This is slower than "ignore unknown fields" and is the price of one reading of every frame on both sides.
 - The extension repository depends on this crate through committed files, not through a package. Updating the copy and its hashes is a manual step in the extension repository.
 
