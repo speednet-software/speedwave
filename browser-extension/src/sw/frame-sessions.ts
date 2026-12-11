@@ -73,10 +73,12 @@ export class FrameSessions {
 
   forget(tabId: number): void {
     this.tabs.delete(tabId);
+    this.pending.delete(tabId);
   }
 
   clear(): void {
     this.tabs.clear();
+    this.pending.clear();
   }
 }
 

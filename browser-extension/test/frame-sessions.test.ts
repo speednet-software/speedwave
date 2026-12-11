@@ -125,3 +125,36 @@ test("events outside the allowlist are dropped without reading their params", ()
   assert.deepEqual(seen, []);
   assert.deepEqual(frames.list(7), []);
 });
+
+test("forget and clear also drop the arming still in progress, so the next arm does not wait for it", async () => {
+  fake.addTab({ id: 8 });
+  fake.attached.add(8);
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.cdp.set("Target.setAutoAttach", async (call) => {
+    if (call.sessionId !== undefined) {
+      await gate;
+    }
+    return {};
+  });
+  const attach = (tabId: number, sessionId: string): void =>
+    fake.onEvent.fire({ tabId }, "Target.attachedToTarget", {
+      sessionId,
+      targetInfo: { targetId: `T-${sessionId}`, type: "iframe", url: "https://example.com/" },
+    });
+  const armsAtOnce = async (tabId: number): Promise<boolean> => {
+    const late = new Promise<false>((resolve) => setTimeout(() => resolve(false), 50));
+    return Promise.race([frames.arm(tabId).then(() => true as const), late]);
+  };
+  attach(7, "S1");
+  frames.forget(7);
+  assert.equal(await armsAtOnce(7), true);
+  attach(7, "S2");
+  attach(8, "S3");
+  frames.clear();
+  assert.equal(await armsAtOnce(7), true);
+  assert.equal(await armsAtOnce(8), true);
+  release();
+});
