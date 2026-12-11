@@ -254,12 +254,22 @@ fn install_secret(data_dir: &Path) -> InstallSecret {
     })
 }
 
+type ManagedPiiPolicy = fn() -> anyhow::Result<Option<ManagedPiiPolicyConfig>>;
+
 fn authorize(data_dir: &Path) -> Authorize {
-    let data_dir = data_dir.to_path_buf();
-    Arc::new(move |presented: &str| bearer_project(&data_dir, presented))
+    authorize_with(data_dir, managed_pii_policy)
 }
 
-fn bearer_project(data_dir: &Path, presented: &str) -> Option<Caller> {
+fn managed_pii_policy() -> anyhow::Result<Option<ManagedPiiPolicyConfig>> {
+    managed_config::load_managed_config().map(|m| m.and_then(|m| m.pii_policy))
+}
+
+fn authorize_with(data_dir: &Path, managed: ManagedPiiPolicy) -> Authorize {
+    let data_dir = data_dir.to_path_buf();
+    Arc::new(move |presented: &str| bearer_project(&data_dir, presented, managed))
+}
+
+fn bearer_project(data_dir: &Path, presented: &str, managed: ManagedPiiPolicy) -> Option<Caller> {
     let cfg = config::load_user_config_from(&data_dir.join("config.json")).ok()?;
     let store = SecretStore::open(data_dir).ok()?;
     let mut matched = None;
@@ -277,10 +287,9 @@ fn bearer_project(data_dir: &Path, presented: &str) -> Option<Caller> {
         }
     }
     let entry = matched?;
-    let managed = managed_config::load_managed_config().map(|m| m.and_then(|m| m.pii_policy));
     Some(Caller {
         project: entry.name.clone(),
-        screenshot: screenshot_access_of(entry, managed),
+        screenshot: screenshot_access_of(entry, managed()),
     })
 }
 
@@ -491,9 +500,10 @@ mod tests {
             r#"{"integrations": {"browser": {"enabled": true}, "browser_screenshot": true}}"#,
         )
         .unwrap();
-        let caller = authorize(tmp.path())(bearer(tmp.path(), "alpha").as_str()).unwrap();
+        let caller =
+            authorize_with(tmp.path(), || Ok(None))(bearer(tmp.path(), "alpha").as_str()).unwrap();
         assert_eq!(caller.project, "alpha");
-        assert_ne!(caller.screenshot, ScreenshotAccess::Enabled);
+        assert_eq!(caller.screenshot, ScreenshotAccess::Disabled);
     }
 
     #[test]
@@ -507,15 +517,18 @@ mod tests {
             .get_or_insert_with(Default::default)
             .browser_screenshot = Some(true);
         config::save_user_config_to(&cfg, &path).unwrap();
-        let check = authorize(tmp.path());
-        let expected = screenshot_access_of(
-            &cfg.projects[0],
-            managed_config::load_managed_config().map(|m| m.and_then(|m| m.pii_policy)),
-        );
+        let check = authorize_with(tmp.path(), || Ok(None));
         let alpha = check(bearer(tmp.path(), "alpha").as_str()).unwrap();
-        assert_eq!(alpha.screenshot, expected);
+        assert_eq!(alpha.screenshot, ScreenshotAccess::Enabled);
         let beta = check(bearer(tmp.path(), "beta").as_str()).unwrap();
-        assert_ne!(beta.screenshot, ScreenshotAccess::Enabled);
+        assert_eq!(beta.screenshot, ScreenshotAccess::Disabled);
+        let forced = authorize_with(tmp.path(), || {
+            Ok(Some(ManagedPiiPolicyConfig {
+                forced_policies: vec!["gdpr-art32".into()],
+            }))
+        });
+        let alpha = forced(bearer(tmp.path(), "alpha").as_str()).unwrap();
+        assert_eq!(alpha.screenshot, ScreenshotAccess::BlockedByPiiPolicy);
     }
 
     #[test]
