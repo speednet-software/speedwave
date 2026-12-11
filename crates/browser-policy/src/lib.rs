@@ -4,9 +4,13 @@ mod catalogue;
 mod decide;
 mod result;
 mod session;
+mod settings;
 mod teaching;
 
 pub use catalogue::{tools_list, Tool};
 pub use decide::{decide, failure, list_tabs_output, read_page_output, Decision, Denial, Reach};
 pub use result::{error_result, success_result};
 pub use session::{Session, SessionTab};
+pub use settings::{
+    effective_level, BrowserLevel, BrowserSettings, InvalidSettings, SiteRule, SitesMode,
+};
