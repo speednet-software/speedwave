@@ -5,7 +5,7 @@ use crate::codes::{
     ByeReason, Channel, ErrorCode, EventKind, FrameType, Level, Op, SessionCloseReason,
 };
 use crate::wire::{
-    nullable, BrowserBrand, Bytes, InstallId, InstanceId, Origin, SessionId, TabRef,
+    nullable, BrowserBrand, Bytes, ExtensionId, InstallId, InstanceId, Origin, SessionId, TabRef,
 };
 
 /// Pairing id.
@@ -275,6 +275,9 @@ pub struct EventBody {
     #[serde(deserialize_with = "nullable")]
     #[schemars(length(max = MAX_TITLE_CHARS))]
     pub title: Option<String>,
+    /// Extension that took the debugger.
+    #[serde(deserialize_with = "nullable")]
+    pub blocker: Option<ExtensionId>,
 }
 
 /// Body of `error`.

@@ -50,14 +50,13 @@ impl FrameType {
     pub fn travels(self, direction: Direction) -> bool {
         use Direction::{DesktopToExtension as ToExt, ExtensionToDesktop as ToDesktop};
         match self {
-            Self::PairRevoke | Self::Error | Self::Bye => true,
+            Self::PairRevoke | Self::SessionClose | Self::Error | Self::Bye => true,
             Self::DesktopHello
             | Self::PairOffer
             | Self::PairDone
             | Self::AuthChallenge
             | Self::AuthOk
             | Self::SessionOpen
-            | Self::SessionClose
             | Self::OpCall => direction == ToExt,
             Self::HostHello
             | Self::ExtHello
@@ -131,6 +130,9 @@ wire_enum!(
         PairingNotStarted => "PAIRING_NOT_STARTED",
         BadMac => "BAD_MAC",
         NoProject => "NO_PROJECT",
+        BlockedByOtherExtension => "BLOCKED_BY_OTHER_EXTENSION",
+        AuditUnavailable => "AUDIT_UNAVAILABLE",
+        ProjectNotActive => "PROJECT_NOT_ACTIVE",
     }
 );
 
@@ -151,6 +153,9 @@ wire_enum!(
         HumanTakeover => "human.takeover",
         PolicyChanged => "policy.changed",
         UpdatePending => "update.pending",
+        TabPaused => "tab.paused",
+        TabResumed => "tab.resumed",
+        Resume => "resume",
     }
 );
 
@@ -181,6 +186,8 @@ wire_enum!(
         ProjectChanged => "project_changed",
         IntegrationDisabled => "integration_disabled",
         Shutdown => "shutdown",
+        Ended => "ended",
+        TabsClosed => "tabs_closed",
     }
 );
 
@@ -212,7 +219,15 @@ mod tests {
             assert!(text.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
             assert_eq!(ErrorCode::from_wire(text), Some(*code));
         }
-        for required in ["PAIRING_NOT_STARTED", "BAD_MAC", "NO_SESSION", "NO_PROJECT"] {
+        for required in [
+            "PAIRING_NOT_STARTED",
+            "BAD_MAC",
+            "NO_SESSION",
+            "NO_PROJECT",
+            "BLOCKED_BY_OTHER_EXTENSION",
+            "AUDIT_UNAVAILABLE",
+            "PROJECT_NOT_ACTIVE",
+        ] {
             assert!(ErrorCode::from_wire(required).is_some(), "{required}");
         }
     }
@@ -226,6 +241,12 @@ mod tests {
         for kind in EventKind::ALL {
             let json = serde_json::to_string(kind).unwrap_or_default();
             assert_eq!(serde_json::from_str::<EventKind>(&json).ok(), Some(*kind));
+        }
+        for kind in ["tab.paused", "tab.resumed", "resume"] {
+            assert!(EventKind::from_wire(kind).is_some(), "{kind}");
+        }
+        for reason in ["ended", "tabs_closed"] {
+            assert!(SessionCloseReason::from_wire(reason).is_some(), "{reason}");
         }
         assert!(serde_json::from_str::<EventKind>("\"tab.unknown\"").is_err());
         assert!(serde_json::from_str::<ErrorCode>("\"bad_frame\"").is_err());
@@ -243,5 +264,7 @@ mod tests {
         assert!(FrameType::OpCall.travels(Direction::DesktopToExtension));
         assert!(!FrameType::OpCall.travels(Direction::ExtensionToDesktop));
         assert!(FrameType::Error.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SessionClose.travels(Direction::DesktopToExtension));
+        assert!(FrameType::SessionClose.travels(Direction::ExtensionToDesktop));
     }
 }

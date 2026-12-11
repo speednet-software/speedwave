@@ -362,6 +362,7 @@ fn a_title_counts_characters_and_stops_at_512() {
             tab: Some(TabRef::new("t1").unwrap()),
             origin: Some(Origin::new("https://example.com").unwrap()),
             title: Some(title),
+            blocker: None,
         })
     };
     let mut out = FrameSender::new(Direction::ExtensionToDesktop);

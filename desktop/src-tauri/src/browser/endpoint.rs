@@ -516,6 +516,7 @@ mod tests {
                 tab: Some(tab.clone()),
                 origin: Some(origin.clone()),
                 title: Some("SENTINEL-997-title".into()),
+                blocker: None,
             },
         );
         let answering = tokio::spawn(async move {

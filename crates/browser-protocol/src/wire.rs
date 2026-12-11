@@ -197,6 +197,10 @@ fn is_lower_hex(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
 }
 
+fn is_extension_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
+
 fn is_brand(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
@@ -293,6 +297,14 @@ checked_string!(
     "instance id",
     "^[0-9a-f]{16}$",
     is_instance_id
+);
+
+checked_string!(
+    /// Chrome extension id.
+    ExtensionId,
+    "extension id",
+    "^[a-p]{32}$",
+    is_extension_id
 );
 
 checked_string!(
@@ -416,6 +428,18 @@ mod tests {
         assert!(InstallId::new("0f8fad5bd9cb469fa16570867728950e").is_err());
         assert!(InstanceId::new("0123456789abcdef").is_ok());
         assert!(InstanceId::new("0123456789abcde").is_err());
+    }
+
+    #[test]
+    fn extension_ids_are_32_letters_a_to_p() {
+        assert!(ExtensionId::new("idfhaokoogcmdgjaippibfcflfaoafda").is_ok());
+        assert!(ExtensionId::new("a".repeat(32)).is_ok());
+        assert!(ExtensionId::new("p".repeat(32)).is_ok());
+        assert!(ExtensionId::new("a".repeat(31)).is_err());
+        assert!(ExtensionId::new("a".repeat(33)).is_err());
+        assert!(ExtensionId::new("q".repeat(32)).is_err());
+        assert!(ExtensionId::new("A".repeat(32)).is_err());
+        assert!(ExtensionId::new("").is_err());
     }
 
     #[test]

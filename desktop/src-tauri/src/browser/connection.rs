@@ -804,6 +804,7 @@ mod tests {
                 tab: Some(tab.clone()),
                 origin: Some(Origin::new("https://example.com").unwrap()),
                 title: Some("Example".into()),
+                blocker: None,
             }),
             None,
             Some(session.clone()),
@@ -1029,6 +1030,7 @@ mod tests {
                 tab: Some(TabRef::new("t1").unwrap()),
                 origin: None,
                 title: None,
+                blocker: None,
             }))
             .await;
         }

@@ -13,8 +13,8 @@ use speedwave_browser_protocol::{
     pair_transcript_hash, pairing_code, pairing_key, protocol_schema, session_keys, AuthHelloBody,
     Body, BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel, DesktopHelloBody, Direction,
     EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody, EventKind, ExtHelloBody, ExtPolicy,
-    FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId, Level, Limits,
-    ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PairOfferBody,
+    ExtensionId, FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId, Level,
+    Limits, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PairOfferBody,
     PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript, PairingId, ProofBody,
     ReadPageOutput, SessionCloseBody, SessionCloseReason, SessionId, SessionKeys, SessionOpenBody,
     TabInfo, TabRef, ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
@@ -73,6 +73,20 @@ fn tab() -> TabRef {
 
 fn origin() -> Origin {
     Origin::new("https://example.com").unwrap()
+}
+
+fn blocker() -> ExtensionId {
+    ExtensionId::new("nngceckbapebfimnlniiiahkandclblb").unwrap()
+}
+
+fn lifecycle_event(kind: EventKind, tab: Option<TabRef>, blocker: Option<ExtensionId>) -> Body {
+    Body::Event(EventBody {
+        kind,
+        tab,
+        origin: None,
+        title: None,
+        blocker,
+    })
 }
 
 fn limits() -> Limits {
@@ -441,7 +455,34 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                 tab: Some(tab()),
                 origin: Some(origin()),
                 title: Some("Example".into()),
+                blocker: None,
             }),
+        ),
+        (
+            "session.close from the extension",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::SessionClose(SessionCloseBody {
+                reason: SessionCloseReason::TabsClosed,
+            }),
+        ),
+        (
+            "event tab.paused",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            lifecycle_event(EventKind::TabPaused, Some(tab()), Some(blocker())),
+        ),
+        (
+            "event tab.resumed",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            lifecycle_event(EventKind::TabResumed, Some(tab()), None),
+        ),
+        (
+            "event resume",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            lifecycle_event(EventKind::Resume, None, None),
         ),
         (
             "pair.revoke",
@@ -587,6 +628,33 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             &body.replacen("\"title\":\"Example\"", &long_title, 1),
         )
     };
+    let paused_body = {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, "event tab.paused")).unwrap();
+        parsed["body"].as_str().unwrap().to_string()
+    };
+    let blocker_not_an_extension_id = resend(
+        ToDesktop,
+        &d.keys,
+        "event",
+        &paused_body.replacen(blocker().as_str(), "nngceckbapebfimnlniiiahkandclblq", 1),
+    );
+    let event_without_blocker = resend(
+        ToDesktop,
+        &d.keys,
+        "event",
+        &paused_body.replacen(&format!(",\"blocker\":\"{}\"", blocker()), "", 1),
+    );
+    let unknown_close_reason = {
+        let parsed: Value =
+            serde_json::from_str(&frame_of(valid, "session.close from the extension")).unwrap();
+        let body = parsed["body"].as_str().unwrap();
+        resend(
+            ToDesktop,
+            &d.keys,
+            "session.close",
+            &body.replacen("tabs_closed", "tab_closed", 1),
+        )
+    };
     let mut cases = vec![
         invalid(
             "unknown envelope key",
@@ -721,6 +789,27 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             ToDesktop,
             Some("k_e2d"),
             vec![event_title_too_long],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "event blocker that is not an extension id",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![blocker_not_an_extension_id],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "event without the blocker key",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![event_without_blocker],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "unknown session.close reason",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![unknown_close_reason],
             ErrorCode::BadFrame,
         ),
         invalid(

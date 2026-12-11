@@ -215,7 +215,10 @@
         "NAVIGATION_FAILED",
         "PAIRING_NOT_STARTED",
         "BAD_MAC",
-        "NO_PROJECT"
+        "NO_PROJECT",
+        "BLOCKED_BY_OTHER_EXTENSION",
+        "AUDIT_UNAVAILABLE",
+        "PROJECT_NOT_ACTIVE"
       ],
       "type": "string"
     },
@@ -223,6 +226,17 @@
       "additionalProperties": false,
       "description": "Body of `event`.",
       "properties": {
+        "blocker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtensionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Extension that took the debugger."
+        },
         "kind": {
           "$ref": "#/$defs/EventKind",
           "description": "Event kind."
@@ -259,6 +273,7 @@
         }
       },
       "required": [
+        "blocker",
         "kind",
         "origin",
         "tab",
@@ -281,7 +296,10 @@
         "rule.denied",
         "human.takeover",
         "policy.changed",
-        "update.pending"
+        "update.pending",
+        "tab.paused",
+        "tab.resumed",
+        "resume"
       ],
       "type": "string"
     },
@@ -384,6 +402,10 @@
         "managed"
       ],
       "type": "object"
+    },
+    "ExtensionId": {
+      "pattern": "^[a-p]{32}$",
+      "type": "string"
     },
     "FrameId": {
       "pattern": "^[A-Za-z0-9_-]{1,64}$",
@@ -706,7 +728,9 @@
         "closed",
         "project_changed",
         "integration_disabled",
-        "shutdown"
+        "shutdown",
+        "ended",
+        "tabs_closed"
       ],
       "type": "string"
     },

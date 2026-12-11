@@ -33,5 +33,6 @@ pub use frame::{Frame, FrameError, FrameReceiver, FrameSender};
 pub use schema::protocol_schema;
 pub use version::{negotiate, UpdateSide, VersionRange};
 pub use wire::{
-    BrowserBrand, Bytes, FrameId, InstallId, InstanceId, InvalidValue, Origin, SessionId, TabRef,
+    BrowserBrand, Bytes, ExtensionId, FrameId, InstallId, InstanceId, InvalidValue, Origin,
+    SessionId, TabRef,
 };

@@ -579,6 +579,7 @@ pub(super) mod tests {
             tab: Some(TabRef::new(tab).unwrap()),
             origin: origin.map(|o| Origin::new(o).unwrap()),
             title: None,
+            blocker: None,
         }
     }
 
