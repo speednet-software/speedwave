@@ -1870,6 +1870,44 @@ for (const [what, interrupt, code] of [
   });
 }
 
+for (const [what, interrupt, code] of [
+  ["Stop", async () => void (await controller.handlePanelRequest({ cmd: "stop" })), "STOPPED_BY_USER"],
+  ["a pause", async () => fake.detachFromOutside(7, "target_closed"), "BLOCKED_BY_OTHER_EXTENSION"],
+] as const) {
+  test(`a screenshot that completes after ${what} returns no image`, async () => {
+    const desktop = await screenshotSetup();
+    fake.attachFailures.set(7, "Cannot access a chrome-extension:// URL of different extension");
+    const held = gate();
+    fake.cdp.set("Page.captureScreenshot", async () => {
+      await held.wait;
+      return { data: SHOT_PNG };
+    });
+    const id = desktop.call("s1", "screenshot", "t1");
+    await waitFor(() => fake.cdpCalls.some((c) => c.method === "Page.captureScreenshot"));
+    await interrupt();
+    await waitFor(() => desktop.events.length === 3);
+    held.release();
+    assert.deepEqual(await result(desktop, id), { result: null, error: code });
+    assert.doesNotMatch(JSON.stringify(desktop.received), /_9j_/);
+  });
+
+  test(`a screenshot that fails after ${what} answers with the code of the new state`, async () => {
+    const desktop = await screenshotSetup();
+    fake.attachFailures.set(7, "Cannot access a chrome-extension:// URL of different extension");
+    const held = gate();
+    fake.cdp.set("Page.captureScreenshot", async () => {
+      await held.wait;
+      throw new Error("Target closed");
+    });
+    const id = desktop.call("s1", "screenshot", "t1");
+    await waitFor(() => fake.cdpCalls.some((c) => c.method === "Page.captureScreenshot"));
+    await interrupt();
+    await waitFor(() => desktop.events.length === 3);
+    held.release();
+    assert.deepEqual(await result(desktop, id), { result: null, error: code });
+  });
+}
+
 test("Resume sends resume and lets calls in only after every tab is re-attached", async () => {
   const desktop = await sessionWithTabs();
   await controller.handlePanelRequest({ cmd: "stop" });

@@ -47,7 +47,7 @@ async function readTab(
     body.op === "screenshot"
       ? await screenshot(tab, context.canvas, context.timeoutMs)
       : await readPage(tab, body.cursor, context.frames, context.timeoutMs);
-  if (read.error === "TIMEOUT" || read.error === "TAB_UNAVAILABLE") {
+  if (read.error !== null) {
     return failure((await currentRefusal(sessionId, tab.ref)) ?? read.error);
   }
   if (read.result === null || !("origin" in read.result)) {
