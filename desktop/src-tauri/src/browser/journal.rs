@@ -86,8 +86,9 @@ impl Journal {
             .map_err(|_| "the clock".to_string())?;
         let line = encode(&Record { ts, project, event });
         ensure_dir(&self.browser_dir, dir)?;
-        let mut handle = open_for_append(&day_file(dir, now))?;
-        append_line(&mut handle, &line, write_all)
+        let file = day_file(dir, now);
+        let mut handle = open_for_append(&file)?;
+        append_line(&file, &mut handle, &line, write_all)
     }
 }
 
@@ -130,6 +131,7 @@ fn open_for_append(file: &Path) -> Result<File, String> {
 }
 
 fn append_line(
+    file: &Path,
     handle: &mut File,
     line: &str,
     write: impl FnOnce(&mut File, &[u8]) -> std::io::Result<()>,
@@ -139,11 +141,21 @@ fn append_line(
         .map_err(|e| format!("stat ({:?})", e.kind()))?
         .len();
     write(handle, format!("{line}\n").as_bytes()).map_err(|e| {
-        if handle.set_len(before).is_err() {
-            log::error!("cutting a partial browser journal line failed");
+        if let Err(cut) = cut_to(file, before) {
+            log::error!(
+                "cutting a partial browser journal line failed ({:?})",
+                cut.kind()
+            );
         }
         format!("write ({:?})", e.kind())
     })
+}
+
+fn cut_to(file: &Path, len: u64) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(file)?
+        .set_len(len)
 }
 
 fn write_all(handle: &mut File, bytes: &[u8]) -> std::io::Result<()> {
@@ -401,13 +413,13 @@ mod tests {
             })
         };
         let mut file = open_for_append(&path).unwrap();
-        append_line(&mut file, &line(1), write_all).unwrap();
+        append_line(&path, &mut file, &line(1), write_all).unwrap();
         let half = |file: &mut File, bytes: &[u8]| {
             file.write_all(&bytes[..bytes.len() / 2])?;
             Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
         };
-        assert!(append_line(&mut file, &line(2), half).is_err());
-        append_line(&mut file, &line(3), write_all).unwrap();
+        assert!(append_line(&path, &mut file, &line(2), half).is_err());
+        append_line(&path, &mut file, &line(3), write_all).unwrap();
         let records = lines(&path);
         assert_eq!(records.len(), 2);
         assert_eq!(records[1].ts.as_str(), "2026-12-10T00:00:03.000Z");
