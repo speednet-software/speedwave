@@ -8,6 +8,8 @@ import {
   macInput,
   negotiate,
   ProtocolError,
+  TITLE_MAX_LENGTH,
+  truncateTitle,
   type Envelope,
 } from "../src/sw/protocol.ts";
 
@@ -146,6 +148,32 @@ test("a pair.reveal label over 64 characters or a host.hello origin over 256 is 
   assert.equal(await code(() => decodeValue(envelope("host.hello", { ...host, origin: "o".repeat(257) }))), "BAD_FRAME");
 });
 
+test("a list_tabs or tab.added title over 512 characters is BAD_FRAME, counted in code points", async () => {
+  const listed = (title: string) =>
+    envelope("op.result", { result: { tabs: [{ tab: "t1", title, origin: "https://example.com" }] }, error: null });
+  const added = (title: string) => envelope("event", { kind: "tab.added", tab: "t1", origin: "https://example.com", title });
+  for (const frame of [listed, added]) {
+    assert.equal((await decodeValue(frame("x".repeat(512)))).type, frame("").type);
+    assert.equal((await decodeValue(frame("\u{1f600}".repeat(512)))).type, frame("").type);
+    assert.equal(await code(() => decodeValue(frame("x".repeat(513)))), "BAD_FRAME");
+    assert.equal(await code(() => decodeValue(frame("\u{1f600}".repeat(513)))), "BAD_FRAME");
+  }
+});
+
+test("truncateTitle keeps at most 512 code points and never splits a surrogate pair", () => {
+  assert.equal(TITLE_MAX_LENGTH, 512);
+  assert.equal(truncateTitle(""), "");
+  assert.equal(truncateTitle("x".repeat(512)), "x".repeat(512));
+  assert.equal(truncateTitle("x".repeat(513)), "x".repeat(512));
+  const emoji = "\u{1f600}";
+  assert.equal(truncateTitle(emoji.repeat(300)), emoji.repeat(300));
+  assert.equal(truncateTitle(emoji.repeat(513)), emoji.repeat(512));
+  const shifted = truncateTitle("x" + emoji.repeat(512));
+  assert.equal(shifted, "x" + emoji.repeat(511));
+  assert.doesNotMatch(shifted, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  assert.equal([...truncateTitle("\u00e9".repeat(600))].length, 512);
+});
+
 test("a non-integer number or a lone surrogate in a body is BAD_FRAME, as serde rejects them", async () => {
   const hello = JSON.stringify(BODIES["desktop.hello"]);
   for (const body of [hello.replace('"protocol_min":1', '"protocol_min":1.0'), hello.replace('"protocol_min":1', '"protocol_min":1e0')]) {
@@ -239,4 +267,11 @@ test("version negotiation picks the highest common version and names the side to
 
 test("error codes are unique", () => {
   assert.equal(new Set(ERROR_CODES).size, ERROR_CODES.length);
+});
+
+test("the session error code is SESSION_BUSY; SESSION_LIMIT is gone", async () => {
+  assert.ok((ERROR_CODES as readonly string[]).includes("SESSION_BUSY"));
+  assert.ok(!(ERROR_CODES as readonly string[]).includes("SESSION_LIMIT"));
+  assert.equal((await decodeValue(envelope("error", { code: "SESSION_BUSY" }))).type, "error");
+  assert.equal(await code(() => decodeValue(envelope("error", { code: "SESSION_LIMIT" }))), "BAD_FRAME");
 });

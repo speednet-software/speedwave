@@ -38,6 +38,7 @@ import {
   parseEnvelope,
   ProtocolError,
   SESSION_CLOSE_REASONS,
+  TITLE_MAX_LENGTH,
   type AnyFrame,
 } from "../src/sw/protocol.ts";
 import { sameHmacKey } from "./support/keys.ts";
@@ -156,6 +157,8 @@ test("length limits match the pinned schema", () => {
   assert.equal(ORIGIN_MAX_LENGTH, defs["Origin"]?.maxLength);
   assert.equal(HOST_ORIGIN_MAX_LENGTH, defs["HostHelloBody"]?.properties?.["origin"]?.maxLength);
   assert.equal(LABEL_MAX_LENGTH, defs["PairRevealBody"]?.properties?.["label"]?.maxLength);
+  assert.equal(TITLE_MAX_LENGTH, defs["TabInfo"]?.properties?.["title"]?.maxLength);
+  assert.equal(TITLE_MAX_LENGTH, defs["EventBody"]?.properties?.["title"]?.maxLength);
 });
 
 async function reader(direction: Direction, key: string | null): Promise<FrameReader> {

@@ -1,6 +1,6 @@
 import { attachTab, detachTab, sendCommand } from "./debugger.ts";
 import { webOrigin } from "./origin.ts";
-import type { Bodies } from "./protocol.ts";
+import { truncateTitle, type Bodies } from "./protocol.ts";
 import { addLostSession, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
@@ -31,7 +31,7 @@ export async function describeTab(tabId: number, timeoutMs?: number): Promise<Ta
   };
   const url = typeof response.targetInfo?.url === "string" ? response.targetInfo.url : "";
   const title = typeof response.targetInfo?.title === "string" ? response.targetInfo.title : "";
-  return { origin: webOrigin(url), title };
+  return { origin: webOrigin(url), title: truncateTitle(title) };
 }
 
 async function notify(link: SessionLink | null, session: string, body: Bodies["event"]): Promise<void> {

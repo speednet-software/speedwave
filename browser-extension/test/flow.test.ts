@@ -413,6 +413,35 @@ test("list_tabs returns the session tabs with their current title and origin", a
   });
 });
 
+test("tab.added and list_tabs carry a title over 512 code points cut to 512, also from the stored title when CDP times out", async () => {
+  controller = testController({ cdpTimeoutMs: 50 });
+  const desktop = await pairedAndReady();
+  const long = "\u{1f600}".repeat(600);
+  const cut = "\u{1f600}".repeat(512);
+  fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: long });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 1);
+  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: cut });
+  assert.equal(session()?.tabs[0]?.title, cut);
+
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.title = "x".repeat(513);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), {
+    result: { tabs: [{ tab: "t1", title: "x".repeat(512), origin: "https://example.com" }] },
+    error: null,
+  });
+
+  fake.hung.add(7);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), {
+    result: { tabs: [{ tab: "t1", title: cut, origin: "https://example.com" }] },
+    error: null,
+  });
+  assert.equal(status().state, "ready");
+});
+
 test("read_page returns visible text only, never input values or scripts", async () => {
   const desktop = await sessionWithTabs();
   fake.snapshots.set(7, snapshotSample);

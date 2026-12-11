@@ -62,7 +62,7 @@ export const ERROR_CODES = [
   "AUTH_FAILED",
   "HALTED",
   "NO_SESSION",
-  "SESSION_LIMIT",
+  "SESSION_BUSY",
   "DISABLED_BY_POLICY",
   "INSTANCE_NOT_ALLOWED",
   "UPDATE_DESKTOP",
@@ -222,7 +222,12 @@ export const ORIGIN_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/([a-z0-9._-]+|\[[0-9a-f:]+
 export const ORIGIN_MAX_LENGTH = 300;
 export const HOST_ORIGIN_MAX_LENGTH = 256;
 export const LABEL_MAX_LENGTH = 64;
+export const TITLE_MAX_LENGTH = 512;
 export const BROWSER_BRAND_PATTERN = /^[A-Za-z0-9 ._-]{1,64}$/;
+
+export function truncateTitle(title: string): string {
+  return Array.from(title).slice(0, TITLE_MAX_LENGTH).join("");
+}
 
 export function isOrigin(value: string): boolean {
   return value.length <= ORIGIN_MAX_LENGTH && ORIGIN_PATTERN.test(value);
@@ -335,7 +340,8 @@ const ecPublicKey = b64(65);
 const limits = obj({ max_frame_to_extension: u64, max_frame_to_desktop: u64 });
 const capabilities = arrayOf(str);
 const errorCode = oneOf(ERROR_CODES);
-const tabInfo = obj({ tab: idString, title: str, origin });
+const title = strMax(TITLE_MAX_LENGTH);
+const tabInfo = obj({ tab: idString, title, origin });
 
 const listTabsResult = obj({ tabs: arrayOf(tabInfo) });
 const readPageResult = obj({ tab: idString, origin, text: str });
@@ -357,7 +363,7 @@ const opResult: Check = (value, path) => {
 };
 
 const eventBody: Check = (value, path) => {
-  obj({ kind: oneOf(EVENT_KINDS), tab: nullable(idString), origin: nullable(origin), title: nullable(str) })(
+  obj({ kind: oneOf(EVENT_KINDS), tab: nullable(idString), origin: nullable(origin), title: nullable(title) })(
     value,
     path,
   );
