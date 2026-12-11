@@ -111,6 +111,7 @@ export interface FakeChrome {
   snapshots: Map<number, unknown>;
   hung: Set<number>;
   failingMethods: Set<string>;
+  commandGates: Map<number, Promise<void>>;
   attachGates: Map<number, Promise<void>>;
   nativeConnections: { name: string; extensionEnd: FakePortEnd; hostEnd: FakePortEnd }[];
   onRemoved: FakeEvent<[number]>;
@@ -143,6 +144,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
   const snapshots = new Map<number, unknown>();
   const hung = new Set<number>();
   const failingMethods = new Set<string>();
+  const commandGates = new Map<number, Promise<void>>();
   const attachGates = new Map<number, Promise<void>>();
   const nativeConnections: FakeChrome["nativeConnections"] = [];
   const onRemoved = new FakeEvent<[number]>();
@@ -268,6 +270,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
             pendingCommands.set(target.tabId, [...(pendingCommands.get(target.tabId) ?? []), reject]);
           });
         }
+        await commandGates.get(target.tabId);
         if (failingMethods.has(method)) {
           throw new Error(`${method} failed`);
         }
@@ -304,6 +307,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
     snapshots,
     hung,
     failingMethods,
+    commandGates,
     attachGates,
     nativeConnections,
     onRemoved,

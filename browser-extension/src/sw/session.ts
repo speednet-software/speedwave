@@ -55,7 +55,7 @@ function event(
 async function notify(env: SessionEnv, session: string, body: Bodies["event"]): Promise<void> {
   const link = env.link;
   if (link?.isReady === true) {
-    await link.sendEvent(session, body);
+    await link.sendEvent(session, body).catch(() => undefined);
   }
 }
 
@@ -221,8 +221,14 @@ export function closeSession(id: string | null): Promise<void> {
 
 async function sendClose(env: SessionEnv, session: string, reason: SessionCloseReason): Promise<void> {
   const link = env.link;
-  if (link?.isReady === true) {
-    await link.sendSessionClose(session, reason).catch(() => undefined);
+  const sent =
+    link?.isReady === true &&
+    (await link.sendSessionClose(session, reason).then(
+      () => true,
+      () => false,
+    ));
+  if (!sent) {
+    await addLostSession(session);
   }
 }
 
