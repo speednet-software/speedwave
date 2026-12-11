@@ -651,6 +651,108 @@ test("read_page returns visible text only, never input values or scripts", async
   }
 });
 
+function fixture(name: string): unknown {
+  return JSON.parse(readFileSync(new URL(`./data/${name}.json`, import.meta.url), "utf8"));
+}
+
+function childFrame(sessionId: string, url: string, parent: string | null = null) {
+  return { sessionId, targetId: `T-${sessionId}`, type: "iframe", url, parent };
+}
+
+test("read_page reads frame sessions of the tab's origin, skips ads and foreign origins, and lists them", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, fixture("snapshot-page"));
+  fake.frameTargets.set(7, [
+    childFrame("S1", "https://example.com/embedded"),
+    childFrame("S2", "https://example.com/attach-url", "S1"),
+    childFrame("S3", "https://down.example/frame"),
+    childFrame("S4", "https://gone.example/frame"),
+  ]);
+  fake.sessionSnapshots.set("S1", fixture("snapshot-child"));
+  fake.sessionSnapshots.set("S2", fixture("snapshot-foreign"));
+  fake.cdpErrors.set("S3:DOMSnapshot.captureSnapshot", { code: -32000, message: "Internal error" });
+  fake.cdpErrors.set("S4:DOMSnapshot.captureSnapshot", { code: -32001, message: "Session with given id not found." });
+  fake.frameTrees.set("7", {
+    frameTree: { frame: { id: "F0" }, childFrames: [{ frame: { id: "AD1", adFrameStatus: { adFrameType: "root" } } }] },
+  });
+  const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.deepEqual(res, {
+    result: {
+      tab: "t1",
+      origin: "https://example.com",
+      text: [
+        "# Title here",
+        "- [Home](#e101)",
+        "- Plain item",
+        "Read [the docs](#e103) now.",
+        "anchor text",
+        "nested",
+        "line1",
+        "line2",
+        "a b",
+        "[Frame 1: https://example.com]",
+        "Srcdoc text [srcdoc link](#e201)",
+        "[Frame 2: https://example.com]",
+        "## Child heading",
+        "[child link](#f2e7)",
+      ].join("\n"),
+      cursor: null,
+      skipped_frames: [
+        { origin: "https://sub.example.com", reason: "origin_not_allowed" },
+        { origin: "https://sub.example.com", reason: "origin_not_allowed" },
+        { origin: "https://example.com", reason: "ad" },
+        { origin: null, reason: "origin_not_allowed" },
+        { origin: "https://other.example", reason: "origin_not_allowed" },
+        { origin: "https://evil.example", reason: "origin_not_allowed" },
+        { origin: "https://down.example", reason: "unavailable" },
+      ],
+    },
+    error: null,
+  });
+  assert.doesNotMatch(JSON.stringify(desktop.received), /SECRET|HREF/);
+  const frameTreeTargets = fake.cdpCalls.filter((c) => c.method === "Page.getFrameTree").map((c) => c.sessionId ?? null);
+  assert.deepEqual(frameTreeTargets, [null, "S1", "S2"]);
+  for (const call of fake.cdpCalls) {
+    assert.ok((CDP_METHODS as readonly string[]).includes(call.method), call.method);
+  }
+});
+
+test("read_page replaces secrets, pages the text with the cursor and keeps at most 64 skipped frames", async () => {
+  const desktop = await sessionWithTabs();
+  const token = "ghp_" + "Z".repeat(30);
+  const long = "w ".repeat(30_000) + token + " end";
+  const snapshot = {
+    strings: ["https://example.com/", "#document", "BODY", "#text", long, "IFRAME"],
+    documents: [
+      {
+        documentURL: 0,
+        nodes: { parentIndex: [-1, 0, 1], nodeType: [9, 1, 3], nodeName: [1, 2, 3], nodeValue: [-1, -1, 4] },
+        layout: { nodeIndex: [0, 1, 2] },
+      },
+    ],
+  };
+  fake.snapshots.set(7, snapshot);
+  fake.frameTargets.set(
+    7,
+    Array.from({ length: 70 }, (_, i) => childFrame(`D${i}`, `https://down${i}.example/`)),
+  );
+  for (let i = 0; i < 70; i++) {
+    fake.cdpErrors.set(`D${i}:DOMSnapshot.captureSnapshot`, { code: -32000, message: "x" });
+  }
+  const first = (await result(desktop, desktop.call("s1", "read_page", "t1")))["result"] as Record<string, unknown>;
+  assert.equal([...(first["text"] as string)].length, 48_000);
+  assert.equal(first["cursor"], 48_000);
+  assert.equal((first["skipped_frames"] as unknown[]).length, 64);
+  assert.deepEqual((first["skipped_frames"] as unknown[])[0], { origin: "https://down0.example", reason: "unavailable" });
+  const second = (await result(desktop, desktop.call("s1", "read_page", "t1", 48_000)))["result"] as Record<string, unknown>;
+  assert.match(second["text"] as string, /\[ukryto sekret\] end$/);
+  assert.equal(second["cursor"], null);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /ghp_/);
+  const past = (await result(desktop, desktop.call("s1", "read_page", "t1", 4_000_000_000)))["result"] as Record<string, unknown>;
+  assert.equal(past["text"], "");
+  assert.equal(past["cursor"], null);
+});
+
 test("a tab outside the session gives TAB_NOT_IN_SESSION and a wrong session gives NO_SESSION", async () => {
   const desktop = await sessionWithTabs();
   fake.addTab({ id: 9, url: "https://bank.example/", title: "Bank" });
@@ -670,10 +772,18 @@ test("read_page on a tab whose renderer does not answer gives TIMEOUT once, with
   controller = testController({ cdpTimeoutMs: 50 });
   const desktop = await sessionWithTabs();
   fake.hung.add(7);
+  const before = fake.cdpCalls.length;
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "TIMEOUT" });
-  assert.equal(fake.cdpCalls.filter((c) => c.tabId === 7 && c.method === "DOMSnapshot.captureSnapshot").length, 1);
+  assert.deepEqual(
+    fake.cdpCalls.slice(before).map((c) => c.method),
+    ["Target.setAutoAttach"],
+  );
   assert.equal(status().state, "ready");
   fake.hung.delete(7);
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => new Promise(() => undefined));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "TIMEOUT" });
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "DOMSnapshot.captureSnapshot").length, 1);
+  fake.cdp.delete("DOMSnapshot.captureSnapshot");
   fake.snapshots.set(7, snapshotSample);
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
 });
@@ -683,7 +793,7 @@ test("session.close and pair.revoke are handled while an op waits for a tab", as
   const desktop = await sessionWithTabs();
   fake.hung.add(7);
   const id = desktop.call("s1", "read_page", "t1");
-  await waitFor(() => fake.cdpCalls.some((c) => c.tabId === 7 && c.method === "DOMSnapshot.captureSnapshot"));
+  await waitFor(() => fake.cdpCalls.some((c) => c.tabId === 7 && c.method === "Target.setAutoAttach"));
   desktop.send("session.close", { reason: "closed" }, { session: "s1" });
   await waitFor(() => session() === null && fake.attached.size === 0, 1_000);
   desktop.send("pair.revoke", { pairing_id: [...desktop.pairings.keys()][0] });

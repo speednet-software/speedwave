@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CDP_METHODS } from "../src/sw/debugger.ts";
+import { CDP_EVENTS, CDP_METHODS } from "../src/sw/debugger.ts";
 import { FORBIDDEN, sourceFiles } from "./support/source.ts";
 
 const files = sourceFiles();
@@ -30,15 +30,52 @@ test("connectNative is used only in src/sw/native.ts", () => {
   assert.deepEqual(users, ["src/sw/native.ts"]);
 });
 
-test("the CDP allowlist is pinned and every CDP method name in the source is on it", () => {
-  assert.deepEqual([...CDP_METHODS], ["Target.getTargetInfo", "DOMSnapshot.captureSnapshot"]);
+test("the CDP method and event allowlists are pinned and every CDP name in the source is on them", () => {
+  assert.deepEqual(
+    [...CDP_METHODS],
+    [
+      "Target.getTargetInfo",
+      "DOMSnapshot.captureSnapshot",
+      "Target.setAutoAttach",
+      "Page.getFrameTree",
+      "Page.getLayoutMetrics",
+      "Page.captureScreenshot",
+    ],
+  );
+  assert.deepEqual([...CDP_EVENTS], ["Target.attachedToTarget", "Target.detachedFromTarget"]);
   const named = new Set<string>();
   for (const { text } of files) {
     for (const match of text.matchAll(/["'`]([A-Z][A-Za-z]+\.[a-z][A-Za-z]+)["'`]/g)) {
       named.add(match[1] ?? "");
     }
   }
-  assert.deepEqual([...named].sort(), [...CDP_METHODS].sort());
+  assert.deepEqual([...named].sort(), [...CDP_METHODS, ...CDP_EVENTS].sort());
+});
+
+test("the source reads no DOM, accessibility or runtime domain, no form values and never pierces", () => {
+  const banned: [string, RegExp][] = [
+    ["pierce", /pierce/i],
+    ["DOM domain", /\bDOM\.[A-Za-z]/],
+    ["getDocument", /getDocument/],
+    ["inputValue", /inputValue/],
+    ["textValue", /textValue/],
+    ["Accessibility domain", /\bAccessibility\./],
+    ["Runtime domain", /\bRuntime\.[a-z]/],
+  ];
+  for (const { path, text } of files) {
+    for (const [name, pattern] of banned) {
+      assert.doesNotMatch(text, pattern, `${name} in ${path}`);
+    }
+  }
+});
+
+test("the CDP event listener handles the allowlisted events only and returns before reading params", () => {
+  const source = files.find((f) => f.path === "src/sw/debugger.ts")?.text ?? "";
+  assert.equal(source.match(/onEvent\.addListener/g)?.length, 1);
+  const start = source.indexOf("onEvent.addListener");
+  const body = source.slice(source.indexOf("=> {", start));
+  assert.ok(body.indexOf("CDP_EVENTS") > 0);
+  assert.ok(body.indexOf("CDP_EVENTS") < body.indexOf("params"), "the event name check comes before params");
 });
 
 test("the panel builds DOM with createElement and textContent only", () => {

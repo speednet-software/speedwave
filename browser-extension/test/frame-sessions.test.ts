@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { onFrameEvent, type FrameEvent } from "../src/sw/debugger.ts";
+import { adFrameIds, AUTO_ATTACH, FrameSessions } from "../src/sw/frame-sessions.ts";
+import { installFakeChrome, type FakeChrome } from "./support/fake-chrome.ts";
+
+let fake: FakeChrome;
+let frames: FrameSessions;
+
+beforeEach(() => {
+  fake = installFakeChrome();
+  fake.addTab({ id: 7 });
+  fake.attached.add(7);
+  frames = new FrameSessions(200);
+  onFrameEvent((tabId, event) => frames.handle(tabId, event));
+});
+
+function frame(sessionId: string, parent: string | null, type = "iframe") {
+  return { sessionId, targetId: `T-${sessionId}`, type, url: `https://example.com/${sessionId}`, parent };
+}
+
+test("adFrameIds collects root and child ad frames from the whole tree", () => {
+  const tree = {
+    frameTree: {
+      frame: { id: "main", adFrameStatus: { adFrameType: "none" } },
+      childFrames: [
+        { frame: { id: "ad-root", adFrameStatus: { adFrameType: "root" } }, childFrames: [{ frame: { id: "ad-child", adFrameStatus: { adFrameType: "child" } } }] },
+        { frame: { id: "plain" } },
+        { frame: null },
+      ],
+    },
+  };
+  assert.deepEqual(adFrameIds(tree), ["ad-root", "ad-child"]);
+  assert.deepEqual(adFrameIds(null), []);
+  assert.deepEqual(adFrameIds({ frameTree: "x" }), []);
+});
+
+test("arm turns auto-attach off and on for the tab, then arms every iframe session it reports, recursively", async () => {
+  fake.frameTargets.set(7, [frame("S1", null), frame("S2", "S1"), frame("W1", null, "worker")]);
+  await frames.arm(7);
+  assert.deepEqual(
+    fake.cdpCalls.map((c) => [c.sessionId ?? null, c.method, c.params["autoAttach"]]),
+    [
+      [null, "Target.setAutoAttach", false],
+      [null, "Target.setAutoAttach", true],
+      ["S1", "Target.setAutoAttach", true],
+      ["S2", "Target.setAutoAttach", true],
+    ],
+  );
+  assert.deepEqual(fake.cdpCalls[1]?.params, AUTO_ATTACH);
+  assert.deepEqual(
+    frames.list(7).map((s) => s.sessionId),
+    ["S1", "S2"],
+  );
+});
+
+test("arm waits until every child session is armed, and a child that fails does not fail the read", async () => {
+  fake.frameTargets.set(7, [frame("S1", null), frame("S2", null)]);
+  fake.cdpErrors.set("S2:Target.setAutoAttach", { code: -32001, message: "Session with given id not found." });
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let armed = false;
+  fake.cdp.set("Target.setAutoAttach", async (call) => {
+    if (call.sessionId === "S1") {
+      await gate;
+      armed = true;
+      return {};
+    }
+    if (call.params["autoAttach"] === true && call.sessionId === undefined) {
+      for (const target of fake.frameTargets.get(7) ?? []) {
+        fake.onEvent.fire({ tabId: 7 }, "Target.attachedToTarget", {
+          sessionId: target.sessionId,
+          targetInfo: { targetId: target.targetId, type: target.type, url: target.url },
+        });
+      }
+    }
+    return {};
+  });
+  const arming = frames.arm(7).then(() => armed);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  release();
+  assert.equal(await arming, true);
+  assert.equal(frames.list(7).length, 2);
+});
+
+test("detachedFromTarget removes the session; forget and clear drop the tab's sessions", async () => {
+  fake.frameTargets.set(7, [frame("S1", null), frame("S2", null)]);
+  await frames.arm(7);
+  fake.onEvent.fire({ tabId: 7 }, "Target.detachedFromTarget", { sessionId: "S1" });
+  assert.deepEqual(
+    frames.list(7).map((s) => s.sessionId),
+    ["S2"],
+  );
+  frames.drop(7, "S2");
+  assert.deepEqual(frames.list(7), []);
+  await frames.arm(7);
+  frames.forget(7);
+  assert.deepEqual(frames.list(7), []);
+});
+
+test("events outside the allowlist are dropped without reading their params", () => {
+  const seen: FrameEvent[] = [];
+  onFrameEvent((_, event) => seen.push(event));
+  const trap = new Proxy({}, {
+    get() {
+      throw new Error("params read");
+    },
+  }) as Record<string, unknown>;
+  for (const method of ["DOM.childNodeInserted", "DOM.setChildNodes", "Runtime.consoleAPICalled", "Network.requestWillBeSent"]) {
+    fake.onEvent.fire({ tabId: 7 }, method, trap);
+  }
+  fake.onEvent.fire({}, "Target.attachedToTarget", { sessionId: "X", targetInfo: { targetId: "T", type: "iframe", url: "" } });
+  fake.onEvent.fire({ tabId: 7 }, "Target.attachedToTarget", { sessionId: 5 });
+  assert.deepEqual(seen, []);
+  assert.deepEqual(frames.list(7), []);
+});
