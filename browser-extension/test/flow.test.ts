@@ -2517,6 +2517,22 @@ test("a paused request outside an agent navigation continues and turns Fetch off
   assert.equal(fake.cdpCalls[0]?.method, "Fetch.continueRequest");
 });
 
+test("a restarted worker fails a paused request when the main frame cannot be read, and decides one without a frame id", async () => {
+  await linkedSession();
+  fake.session.data.set("agent_navigations", { "7": Date.now() + 10_000 });
+  fake.cdp.set("Page.getFrameTree", () => {
+    throw new Error("No target with given id");
+  });
+  pauseFrame("B1", "https://example.com/next", "main");
+  await waitFor(() => released(["B1"]).length === 1);
+  assert.deepEqual(released(["B1"]), [["Fetch.failRequest", "B1"]]);
+  fake.cdp.delete("Page.getFrameTree");
+  fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "B2", request: { url: "https://evil.example/" }, resourceType: "Document" });
+  await waitFor(() => released(["B2"]).length === 1);
+  assert.deepEqual(released(["B2"]), [["Fetch.failRequest", "B2"]]);
+  assert.deepEqual(session()?.consents, []);
+});
+
 test("openTab opens the link in an inactive tab without an opener, in the group, marked as the agent's; closeTab closes only such tabs", async () => {
   const desktop = await linkedSession();
   const groupId = fake.tabs.get(7)?.groupId;

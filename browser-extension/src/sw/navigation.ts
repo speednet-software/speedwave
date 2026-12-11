@@ -68,7 +68,7 @@ export async function requestPaused(tabId: number, event: Paused, env: Navigatio
     return;
   }
   const mainFrame = navigation?.mainFrame ?? (await mainFrameId(tabId, DECISION_LIMIT_MS).catch(() => null));
-  if (mainFrame !== null && event.frameId !== mainFrame) {
+  if (mainFrame !== null && event.frameId !== null && event.frameId !== mainFrame) {
     await sendCommand({ tabId }, "Fetch.continueRequest", { requestId: event.requestId }).catch(() => undefined);
     return;
   }
