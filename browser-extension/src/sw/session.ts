@@ -8,7 +8,8 @@ import type { SessionState, SessionTab } from "../shared/types.ts";
 const GROUP_TITLE_PREFIX = "Speedwave: ";
 const GROUP_COLOR = "blue";
 const GROUP_CHECK_DELAY_MS = 500;
-const REATTACH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
+const REATTACH_CAP_MS = 30_000;
+const REATTACH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, REATTACH_CAP_MS] as const;
 
 const PROJECT_CHANGED = "The project changed. Check the project shown and add the tab again.";
 
@@ -439,7 +440,7 @@ async function pause(session: SessionState, tab: SessionTab, env: SessionEnv): P
 }
 
 function scheduleReattach(env: SessionEnv, sessionId: string, tabId: number, run: symbol, attempt: number): void {
-  const delay = REATTACH_DELAYS_MS[Math.min(attempt, REATTACH_DELAYS_MS.length - 1)] ?? 30_000;
+  const delay = REATTACH_DELAYS_MS[attempt] ?? REATTACH_CAP_MS;
   env.clock.setTimeout(() => {
     void serialized(() => retryAttach(env, sessionId, tabId, run, attempt));
   }, delay);
