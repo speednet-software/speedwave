@@ -1,3 +1,5 @@
+import { field } from "./unknown.ts";
+
 export const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED"]);
 export const MASK_MARGIN = 4;
 
@@ -20,10 +22,6 @@ interface Edges {
   top: number;
   right: number;
   bottom: number;
-}
-
-function field(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 }
 
 function maskedEdges(snapshot: unknown): Edges[] {

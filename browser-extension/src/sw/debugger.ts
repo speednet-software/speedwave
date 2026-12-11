@@ -1,3 +1,5 @@
+import { field, numberField, stringField } from "./unknown.ts";
+
 export const CDP_PROTOCOL_VERSION = "1.3";
 export const CDP_METHODS = [
   "Target.getTargetInfo",
@@ -67,16 +69,10 @@ export function cdpErrorCode(error: unknown): number | null {
   }
   try {
     const parsed: unknown = JSON.parse(error.message);
-    const code = typeof parsed === "object" && parsed !== null ? (parsed as { code?: unknown }).code : undefined;
-    return typeof code === "number" ? code : null;
+    return numberField(parsed, "code");
   } catch {
     return null;
   }
-}
-
-function text(value: unknown, key: string): string | null {
-  const field = typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
-  return typeof field === "string" ? field : null;
 }
 
 export function onFrameEvent(listener: (tabId: number, event: FrameEvent) => void): void {
@@ -84,7 +80,7 @@ export function onFrameEvent(listener: (tabId: number, event: FrameEvent) => voi
     if (source.tabId === undefined || !(CDP_EVENTS as readonly string[]).includes(method)) {
       return;
     }
-    const sessionId = text(params, "sessionId");
+    const sessionId = stringField(params, "sessionId");
     if (sessionId === null) {
       return;
     }
@@ -92,10 +88,10 @@ export function onFrameEvent(listener: (tabId: number, event: FrameEvent) => voi
       listener(source.tabId, { kind: "detached", sessionId });
       return;
     }
-    const info = params?.["targetInfo"];
-    const targetId = text(info, "targetId");
-    const type = text(info, "type");
-    const url = text(info, "url");
+    const info = field(params, "targetInfo");
+    const targetId = stringField(info, "targetId");
+    const type = stringField(info, "type");
+    const url = stringField(info, "url");
     if (targetId !== null && type !== null && url !== null) {
       listener(source.tabId, { kind: "attached", sessionId, targetId, type, url });
     }

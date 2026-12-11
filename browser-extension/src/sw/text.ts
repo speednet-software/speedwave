@@ -1,6 +1,7 @@
 import { webOrigin } from "./origin.ts";
 import type { SkippedFrame } from "./protocol.ts";
 import { ELEMENT_BOUNDARY, redactSecrets } from "./secrets.ts";
+import { field } from "./unknown.ts";
 
 const SKIPPED_ELEMENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "INPUT", "TEXTAREA", "SELECT"]);
 const BLOCK_ELEMENTS = new Set([
@@ -60,10 +61,6 @@ interface Snapshot {
 
 function numbers(value: unknown): number[] {
   return Array.isArray(value) && value.every((n) => typeof n === "number") ? value : [];
-}
-
-function field(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 }
 
 function stringAt(strings: string[], index: unknown): string {
@@ -243,10 +240,20 @@ function documentOrigins(snapshot: Snapshot): (string | null)[] {
   return snapshot.documents.map((_, index) => originOf(index, new Set()));
 }
 
+export function mainDocumentOrigin(snapshot: unknown): string | null {
+  let parsed: Snapshot;
+  try {
+    parsed = asSnapshot(snapshot);
+  } catch {
+    return null;
+  }
+  return documentOrigins(parsed)[0] ?? null;
+}
+
 export function extractPage(captures: readonly FrameCapture[], adFrames: ReadonlySet<string>): PageExtract {
   const [main, ...children] = captures;
   const tabSnapshot = asSnapshot(main?.snapshot);
-  const pageOrigin = documentOrigins(tabSnapshot)[0] ?? null;
+  const pageOrigin = mainDocumentOrigin(tabSnapshot);
   if (pageOrigin === null) {
     return { origin: null, text: "", skippedFrames: [] };
   }

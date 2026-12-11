@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { redactSecrets, SECRET_MARKER } from "../src/sw/secrets.ts";
-import { extractPage, type FrameCapture } from "../src/sw/text.ts";
+import { extractPage, mainDocumentOrigin, type FrameCapture } from "../src/sw/text.ts";
 
 function fixture(name: string): unknown {
   return JSON.parse(readFileSync(new URL(`./data/${name}.json`, import.meta.url), "utf8"));
@@ -206,4 +206,10 @@ test("a prefix glued to a word inside one text node stays, element boundaries le
 test("a link label is redacted on its own; a token split by a link boundary keeps its prefix outside", () => {
   assert.equal(textOf(["BODY", ["P", "Copy", ["A", "ghp_A1b2C3d4E5f6G7h8I9j0"]]]), `Copy[${SECRET_MARKER}](#e4)`);
   assert.equal(textOf(["BODY", ["P", "ghp_", ["A", "A1b2C3d4E5f6G7h8I9j0"]]]), "ghp_[A1b2C3d4E5f6G7h8I9j0](#e4)");
+});
+
+test("mainDocumentOrigin gives the origin of the snapshot's main document, null for another shape", () => {
+  assert.equal(mainDocumentOrigin(page), "https://example.com");
+  assert.equal(mainDocumentOrigin({ documents: "x" }), null);
+  assert.equal(mainDocumentOrigin(null), null);
 });

@@ -1,4 +1,5 @@
 import { sendCommand, type FrameEvent } from "./debugger.ts";
+import { field, stringField } from "./unknown.ts";
 
 export const AUTO_ATTACH = {
   autoAttach: true,
@@ -82,19 +83,17 @@ export class FrameSessions {
 export function adFrameIds(frameTree: unknown): string[] {
   const ids: string[] = [];
   const visit = (node: unknown): void => {
-    if (typeof node !== "object" || node === null) {
-      return;
-    }
-    const { frame, childFrames } = node as { frame?: unknown; childFrames?: unknown };
-    const id = (frame as { id?: unknown } | undefined)?.id;
-    const status = (frame as { adFrameStatus?: { adFrameType?: unknown } } | undefined)?.adFrameStatus;
-    if (typeof id === "string" && typeof status?.adFrameType === "string" && AD_FRAME_TYPES.has(status.adFrameType)) {
+    const frame = field(node, "frame");
+    const id = stringField(frame, "id");
+    const adType = stringField(field(frame, "adFrameStatus"), "adFrameType");
+    if (id !== null && adType !== null && AD_FRAME_TYPES.has(adType)) {
       ids.push(id);
     }
+    const childFrames = field(node, "childFrames");
     if (Array.isArray(childFrames)) {
       childFrames.forEach(visit);
     }
   };
-  visit((frameTree as { frameTree?: unknown } | null)?.frameTree);
+  visit(field(frameTree, "frameTree"));
   return ids;
 }

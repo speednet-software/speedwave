@@ -2,8 +2,9 @@ import { base64urlEncode } from "./bytes.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS } from "./debugger.ts";
 import { maskRects, type Viewport } from "./mask.ts";
-import { webOrigin } from "./origin.ts";
 import { failure, isJpeg, type ErrorCode, type OpResult } from "./protocol.ts";
+import { mainDocumentOrigin } from "./text.ts";
+import { field, numberField, stringField } from "./unknown.ts";
 import type { SessionTab } from "../shared/types.ts";
 
 const JPEG_QUALITY = 0.7;
@@ -38,24 +39,19 @@ async function visible(tabId: number): Promise<boolean> {
   }
 }
 
-function number(value: unknown, key: string): number | null {
-  const field = typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
-  return typeof field === "number" && Number.isFinite(field) ? field : null;
-}
-
 function parseMetrics(value: unknown): Metrics {
-  const viewport = typeof value === "object" && value !== null ? (value as Record<string, unknown>)["cssVisualViewport"] : null;
-  const pageX = number(viewport, "pageX");
-  const pageY = number(viewport, "pageY");
-  const clientWidth = number(viewport, "clientWidth");
-  const clientHeight = number(viewport, "clientHeight");
+  const viewport = field(value, "cssVisualViewport");
+  const pageX = numberField(viewport, "pageX");
+  const pageY = numberField(viewport, "pageY");
+  const clientWidth = numberField(viewport, "clientWidth");
+  const clientHeight = numberField(viewport, "clientHeight");
   if (pageX === null || pageY === null || clientWidth === null || clientHeight === null) {
     return fail("CAPTURE_FAILED");
   }
   if (clientWidth <= 0 || clientHeight <= 0) {
     return fail("CAPTURE_FAILED");
   }
-  return { pageX, pageY, clientWidth, clientHeight, zoom: number(viewport, "zoom") };
+  return { pageX, pageY, clientWidth, clientHeight, zoom: numberField(viewport, "zoom") };
 }
 
 function sameMetrics(a: Metrics, b: Metrics): boolean {
@@ -68,16 +64,9 @@ function sameMetrics(a: Metrics, b: Metrics): boolean {
   );
 }
 
-function mainOrigin(snapshot: unknown): string | null {
-  const record = snapshot as { strings?: unknown; documents?: unknown } | null;
-  const main = Array.isArray(record?.documents) ? (record.documents[0] as { documentURL?: unknown } | undefined) : undefined;
-  const url = Array.isArray(record?.strings) && typeof main?.documentURL === "number" ? record.strings[main.documentURL] : null;
-  return typeof url === "string" ? webOrigin(url) : null;
-}
-
 function pngBytes(value: unknown): Uint8Array {
-  const data = typeof value === "object" && value !== null ? (value as Record<string, unknown>)["data"] : undefined;
-  if (typeof data !== "string") {
+  const data = stringField(value, "data");
+  if (data === null) {
     return fail("CAPTURE_FAILED");
   }
   try {
@@ -109,8 +98,8 @@ async function capture(tabId: number, timeoutMs: number | undefined) {
   if (!sameMetrics(before, after)) {
     fail("CAPTURE_FAILED");
   }
-  const origin = mainOrigin(first);
-  if (origin === null || mainOrigin(second) !== origin) {
+  const origin = mainDocumentOrigin(first);
+  if (origin === null || mainDocumentOrigin(second) !== origin) {
     fail("CAPTURE_FAILED");
   }
   return { viewport: before, snapshots: [first, second], png: pngBytes(shot), origin };
