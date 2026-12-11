@@ -2,6 +2,7 @@ import { attachTab, blockedByExtension, detachTab, findBlocker, sendCommand } fr
 import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
 import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
+import { allows } from "./sites.ts";
 import { addLostSession, getActiveProject, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
@@ -102,6 +103,9 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       tabs: [],
       offered: [],
       halted: false,
+      denied: [],
+      consents: [],
+      downloadBlocked: false,
     };
     await setSession(session);
     const pending = (await getPendingTabs()) ?? [];
@@ -232,6 +236,10 @@ export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, env
       return;
     }
     if (change.status === "loading" || change.status === "complete") {
+      if (change.status === "loading" && tab.links.length > 0) {
+        tab.links = [];
+        await setSession(session);
+      }
       const summary = await describeTab(tabId).catch(() => null);
       if (summary === null) {
         tab.originUnconfirmed = true;
@@ -395,6 +403,8 @@ async function addToSession(session: SessionState, tabId: number, env: SessionEn
     paused: false,
     blocker: null,
     originUnconfirmed: false,
+    openedByAgent: false,
+    links: [],
   };
   session.nextRef += 1;
   session.tabs.push(tab);
@@ -526,6 +536,10 @@ async function liveTab(tabId: number): Promise<chrome.tabs.Tab | null> {
 }
 
 async function checkOrigin(session: SessionState, tab: SessionTab, origin: string | null, env: SessionEnv): Promise<boolean> {
+  if (origin !== tab.origin && origin !== null && keeps(session, origin)) {
+    await moveTab(session, tab, origin, env);
+    return true;
+  }
   if (origin !== tab.origin) {
     await offer(session, tab.tabId, origin);
     await leave(session, tab, "offered", env);
@@ -536,6 +550,18 @@ async function checkOrigin(session: SessionState, tab: SessionTab, origin: strin
     await setSession(session);
   }
   return true;
+}
+
+function keeps(session: SessionState, origin: string): boolean {
+  return session.level === "browse" && allows(session.sites, origin);
+}
+
+async function moveTab(session: SessionState, tab: SessionTab, origin: string, env: SessionEnv): Promise<void> {
+  tab.origin = origin;
+  tab.links = [];
+  tab.originUnconfirmed = false;
+  await setSession(session);
+  await notify(env, session.id, event("nav.navigated", tab.ref, { origin }));
 }
 
 async function offer(session: SessionState, tabId: number, origin: string | null): Promise<void> {

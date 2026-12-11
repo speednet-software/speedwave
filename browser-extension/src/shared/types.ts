@@ -31,6 +31,13 @@ export interface SessionTab {
   paused: boolean;
   blocker: string | null;
   originUnconfirmed: boolean;
+  openedByAgent: boolean;
+  links: number[];
+}
+
+export interface PendingConsent {
+  origin: string;
+  mode: "first_use" | "ask";
 }
 
 interface OfferedTab {
@@ -48,6 +55,9 @@ export interface SessionState {
   tabs: SessionTab[];
   offered: OfferedTab[];
   halted: boolean;
+  denied: string[];
+  consents: PendingConsent[];
+  downloadBlocked: boolean;
 }
 
 export type PanelRequest =
@@ -68,9 +78,12 @@ export const SESSION_KEYS = {
   lostSessions: "lost_sessions",
   reconnectFailures: "reconnect_failures",
   activeProject: "active_project",
+  agentNavigations: "agent_navigations",
+  downloadWindow: "download_window",
 } as const;
 
 export const LOCAL_KEYS = {
   pairingId: "pairing_id",
   installId: "ext_install_id",
+  confirmedOrigins: "confirmed_origins",
 } as const;

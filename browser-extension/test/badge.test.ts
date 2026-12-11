@@ -4,11 +4,11 @@ import { badgeText } from "../src/sw/badge.ts";
 import type { SessionState, SessionTab } from "../src/shared/types.ts";
 
 function tab(ref: string, paused: boolean): SessionTab {
-  return { ref, tabId: 1, origin: "https://example.com", title: "", paused, blocker: null, originUnconfirmed: false };
+  return { ref, tabId: 1, origin: "https://example.com", title: "", paused, blocker: null, originUnconfirmed: false, openedByAgent: false, links: [] };
 }
 
 function session(halted: boolean, tabs: SessionTab[]): SessionState {
-  return { id: "s1", projectLabel: "p", level: "view", sites: { mode: "list", rules: [] }, groupId: 1, nextRef: 3, tabs, offered: [], halted };
+  return { id: "s1", projectLabel: "p", level: "view", sites: { mode: "list", rules: [] }, groupId: 1, nextRef: 3, tabs, offered: [], halted, denied: [], consents: [], downloadBlocked: false };
 }
 
 test("the badge shows a stop before a pause before a running operation", () => {

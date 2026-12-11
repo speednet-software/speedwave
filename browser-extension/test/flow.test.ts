@@ -18,6 +18,7 @@ import {
   HANDSHAKE_STEP_TIMEOUT_MS,
   ManualClock,
   type FakeDesktopOptions,
+  type SessionPolicy,
 } from "./support/fake-desktop.ts";
 import { RecordingCanvas, FAKE_JPEG } from "./support/fake-canvas.ts";
 import { sameHmacKey } from "./support/keys.ts";
@@ -1331,6 +1332,58 @@ test("a session tab that navigates to another origin leaves the session as an of
   assert.deepEqual(session()?.offered, []);
 });
 
+const BROWSE = { level: "browse", sites: { mode: "list", rules: ["https://example.com", "*.example.org"] } } as const;
+
+async function browseSession(policy: SessionPolicy = BROWSE): Promise<FakeDesktop> {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave", null, policy);
+  await waitFor(() => desktop.events.length === 1);
+  return desktop;
+}
+
+test("in a browse session a tab that moves to an allowed origin stays and reports nav.navigated, any other origin is offered", async () => {
+  const desktop = await browseSession();
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "https://docs.example.org/start";
+  fake.onUpdated.fire(7, { status: "loading" });
+  await waitFor(() => desktop.events.length === 2);
+  assert.deepEqual(desktop.events[1], {
+    kind: "nav.navigated",
+    tab: "t1",
+    origin: "https://docs.example.org",
+    title: null,
+    blocker: null,
+  });
+  assert.equal(session()?.tabs[0]?.origin, "https://docs.example.org");
+  assert.ok(fake.attached.has(7));
+
+  tab.url = "https://accounts.example.org.evil.test/";
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
+  assert.equal(session(), null);
+});
+
+test("in a browse session a tab that moves to a denied host under an allowed wildcard is offered", async () => {
+  const desktop = await browseSession({ level: "browse", sites: { mode: "list", rules: ["*.google.com"] } });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  fake.addTab({ id: 8, url: "https://docs.google.com/d", title: "Doc" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
+  await waitFor(() => desktop.events.length === 2);
+  const docs = fake.tabs.get(8);
+  assert.ok(docs !== undefined);
+  docs.url = "https://accounts.google.com/signin";
+  fake.onUpdated.fire(8, { status: "complete" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.equal(desktop.events[2]?.["kind"], "tab.removed");
+  assert.deepEqual(session()?.offered, [{ tabId: 8, origin: "https://accounts.google.com" }]);
+});
+
 function snapshotOf(url: string): unknown {
   const snapshot = structuredClone(snapshotSample) as { strings: string[] };
   snapshot.strings[0] = url;
@@ -1728,6 +1781,9 @@ test("ext.hello reports a stopped session as halted", async () => {
     tabs: [],
     offered: [],
     halted: true,
+    denied: [],
+    consents: [],
+    downloadBlocked: false,
   });
   await controller.connect();
   const next = latestDesktop({}, desktop.pairings);
