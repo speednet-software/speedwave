@@ -569,6 +569,9 @@ impl Channel {
                         .as_ref()
                         .and_then(|t| open.session.tab(t))
                         .map(|t| t.origin.clone());
+                    if open.stopped {
+                        return Err((failure(ErrorCode::StoppedByUser), tab, origin));
+                    }
                     (link.tx.clone(), open.session.id().clone(), op, tab, origin)
                 }
             }
@@ -607,6 +610,10 @@ impl Channel {
             (None, Some(OpOutput::ReadPage(page)))
                 if op == Op::ReadPage && Some(&page.tab) == tab.as_ref() =>
             {
+                if Some(&page.origin) != origin.as_ref() {
+                    self.drop_tab(project, &page.tab);
+                    return Err(failed(ErrorCode::TabNotInSession));
+                }
                 read_page_output(&page)
             }
             _ => return Err(failed(ErrorCode::Internal)),
@@ -616,6 +623,18 @@ impl Channel {
             tab,
             origin,
         })
+    }
+
+    fn drop_tab(&self, project: &str, tab: &TabRef) {
+        let removed = self
+            .lock()
+            .sessions
+            .values_mut()
+            .find(|o| o.session.project() == project)
+            .is_some_and(|open| open.session.remove_tab(tab));
+        if removed {
+            self.journal_project(project, Event::TabRemoved { tab: tab.clone() });
+        }
     }
 
     pub(super) fn status(&self) -> ChannelStatus {
@@ -1342,6 +1361,68 @@ pub(super) mod tests {
             "the active project passes the gate"
         );
         call.abort();
+    }
+
+    #[tokio::test]
+    async fn a_page_read_from_another_origin_drops_the_tab_and_returns_no_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let mut rx = link(&channel, 1);
+        let session = channel.request_session(&pairing(1), "demo").unwrap().id;
+        channel.event(
+            &pairing(1),
+            Some(&session),
+            event(EventKind::TabAdded, "t1", Some("https://a.example")),
+        );
+        let caller = Arc::clone(&channel);
+        let call = tokio::spawn(async move {
+            caller
+                .call("demo", "readPage", &json!({"tabRef": "t1"}))
+                .await
+        });
+        let Some(LinkCommand::OpCall { reply, .. }) = rx.recv().await else {
+            panic!("expected op.call");
+        };
+        reply
+            .send(OpResultBody {
+                result: Some(OpOutput::ReadPage(
+                    speedwave_browser_protocol::ReadPageOutput {
+                        tab: TabRef::new("t1").unwrap(),
+                        origin: Origin::new("https://b.example").unwrap(),
+                        text: "SENTINEL-moved".into(),
+                    },
+                )),
+                error: None,
+            })
+            .unwrap();
+        let result = call.await.unwrap();
+        assert_eq!(text(&result), refusal(ErrorCode::TabNotInSession));
+        assert!(!result.to_string().contains("SENTINEL-moved"));
+        assert_eq!(sessions(&channel)[0].2, 0, "the tab left the session");
+        let journal = audit(tmp.path(), "demo");
+        assert_eq!(journal.matches("\"kind\":\"tab.removed\"").count(), 1);
+        assert!(journal.contains("\"outcome\":\"TAB_NOT_IN_SESSION\""));
+        assert!(!journal.contains("b.example"));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_session_refuses_calls_before_any_op() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let mut rx = link(&channel, 1);
+        let session = channel.request_session(&pairing(1), "demo").unwrap().id;
+        let on = |body: EventBody| channel.event(&pairing(1), Some(&session), body);
+        on(event(EventKind::TabAdded, "t1", Some("https://a.example")));
+        on(event(EventKind::Stop, "t1", None));
+        for (tool, args) in [
+            ("listTabs", json!({})),
+            ("readPage", json!({"tabRef": "t1"})),
+        ] {
+            let result = channel.call("demo", tool, &args).await;
+            assert_eq!(text(&result), refusal(ErrorCode::StoppedByUser), "{tool}");
+        }
+        assert!(drain(&mut rx).is_empty(), "no op.call goes out");
+        assert!(audit(tmp.path(), "demo").contains("\"outcome\":\"STOPPED_BY_USER\""));
     }
 
     #[tokio::test]
