@@ -1,6 +1,6 @@
 import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
-import { onFrameEvent } from "./debugger.ts";
+import { onCdpEvent } from "./debugger.ts";
 import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
@@ -72,7 +72,7 @@ export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
   const clock = deps.clock ?? timerClock;
   const frames = new FrameSessions(deps.cdpTimeoutMs);
-  onFrameEvent((tabId, event) => frames.handle(tabId, event));
+  onCdpEvent((tabId, event) => frames.handle(tabId, event));
   const context = { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs };
   const env: SessionEnv = {
     get link() {

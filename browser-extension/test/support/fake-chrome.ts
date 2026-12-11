@@ -344,6 +344,9 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
             return structuredClone(snapshot);
           }
         }
+        if (["Page.enable", "Fetch.enable", "Fetch.disable", "Fetch.continueRequest", "Fetch.failRequest", "Input.dispatchMouseEvent"].includes(method)) {
+          return {};
+        }
         if (method === "Page.getFrameTree") {
           return structuredClone(frameTrees.get(target.sessionId ?? String(tabId)) ?? { frameTree: { frame: { id: "main" } } });
         }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CDP_EVENTS, CDP_METHODS } from "../src/sw/debugger.ts";
+import { BROWSE_CDP_METHODS, CDP_EVENTS, CDP_METHODS, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
 import { FORBIDDEN, ROOT, sourceFiles } from "./support/source.ts";
 
 const files = sourceFiles();
@@ -44,7 +44,7 @@ test("connectNative is used only in src/sw/native.ts", () => {
 
 test("the CDP method and event allowlists are pinned and every CDP name in the source is on them", () => {
   assert.deepEqual(
-    [...CDP_METHODS],
+    [...VIEW_CDP_METHODS],
     [
       "Target.getTargetInfo",
       "DOMSnapshot.captureSnapshot",
@@ -54,7 +54,29 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Page.captureScreenshot",
     ],
   );
-  assert.deepEqual([...CDP_EVENTS], ["Target.attachedToTarget", "Target.detachedFromTarget"]);
+  assert.deepEqual(
+    [...BROWSE_CDP_METHODS],
+    [
+      "Page.enable",
+      "Page.navigate",
+      "Fetch.enable",
+      "Fetch.disable",
+      "Fetch.continueRequest",
+      "Fetch.failRequest",
+      "Input.dispatchMouseEvent",
+    ],
+  );
+  assert.deepEqual([...CDP_METHODS], [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS]);
+  assert.deepEqual(
+    [...CDP_EVENTS],
+    [
+      "Target.attachedToTarget",
+      "Target.detachedFromTarget",
+      "Fetch.requestPaused",
+      "Page.frameNavigated",
+      "Page.downloadWillBegin",
+    ],
+  );
   const named = new Set<string>();
   for (const { text } of files) {
     for (const match of text.matchAll(/["'`]([A-Z][A-Za-z]+\.[a-z][A-Za-z]+)["'`]/g)) {
@@ -62,6 +84,18 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
     }
   }
   assert.deepEqual([...named].sort(), [...CDP_METHODS, ...CDP_EVENTS].sort());
+});
+
+test("sendCommand checks the allowlist and the browse level before it calls chrome.debugger", () => {
+  const source = files.find((f) => f.path === "src/sw/debugger.ts")?.text ?? "";
+  const start = source.indexOf("export async function sendCommand(");
+  const body = source.slice(start, source.indexOf("\n}\n", start));
+  const call = body.indexOf("chrome.debugger.sendCommand");
+  assert.ok(call > 0);
+  assert.ok(body.indexOf("CDP_METHODS") > 0 && body.indexOf("CDP_METHODS") < call);
+  assert.ok(body.indexOf("needsBrowseLevel(method)") > 0 && body.indexOf("needsBrowseLevel(method)") < call);
+  assert.ok(body.indexOf('level !== "browse"') > 0 && body.indexOf('level !== "browse"') < call);
+  assert.equal(source.match(/chrome\.debugger\.sendCommand/g)?.length, 1);
 });
 
 test("the source reads no DOM, accessibility or runtime domain, no form values and never pierces", () => {
