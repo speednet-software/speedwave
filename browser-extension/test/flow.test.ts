@@ -650,6 +650,58 @@ test("session.close and pair.revoke are handled while an op waits for a tab", as
   assert.equal(desktop.results.has(id), false);
 });
 
+async function openingOnHungAttach(): Promise<{ desktop: FakeDesktop; release: () => void }> {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
+  let release = (): void => undefined;
+  fake.attachGates.set(
+    7,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => session()?.id === "s1" && (fake.tabs.get(7)?.groupId ?? -1) !== -1);
+  return { desktop, release };
+}
+
+test("pair.revoke is handled while session.open waits for a tab's debugger attach", async () => {
+  const { desktop, release } = await openingOnHungAttach();
+  try {
+    desktop.send("session.close", { reason: "closed" }, { session: "s1" });
+    desktop.send("pair.revoke", { pairing_id: [...desktop.pairings.keys()][0] });
+    await waitFor(() => keyStore.key === null && controller.link?.isClosed === true, 1_000);
+    assert.equal(status().state, "unpaired");
+  } finally {
+    release();
+  }
+  await waitFor(() => session() === null && !fake.attached.has(7) && fake.tabs.get(7)?.groupId === -1);
+});
+
+test("bye is handled while session.open waits for a tab's debugger attach", async () => {
+  const { desktop, release } = await openingOnHungAttach();
+  try {
+    desktop.send("bye", { reason: "update" });
+    await waitFor(() => controller.link?.isClosed === true && status().state === "update_desktop", 1_000);
+  } finally {
+    release();
+  }
+  await waitFor(() => session() === null && !fake.attached.has(7) && fake.tabs.get(7)?.groupId === -1);
+});
+
+test("session.close for a session still opening leaves no tab attached once the attach ends", async () => {
+  const { desktop, release } = await openingOnHungAttach();
+  desktop.send("session.close", { reason: "closed" }, { session: "s1" });
+  const id = desktop.call("s1", "list_tabs", null);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  await waitFor(() => session() === null && !fake.attached.has(7) && fake.tabs.get(7)?.groupId === -1);
+  assert.deepEqual(await result(desktop, id), { result: null, error: "NO_SESSION" });
+  assert.equal(status().state, "ready");
+});
+
 test("op.call before any session gives NO_SESSION", async () => {
   const desktop = await pairedAndReady();
   assert.deepEqual(await result(desktop, desktop.call(null, "list_tabs", null)), { result: null, error: "NO_SESSION" });

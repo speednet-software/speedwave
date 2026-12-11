@@ -90,6 +90,7 @@ export interface FakeChrome {
   cdpCalls: { tabId: number; method: string; params: unknown }[];
   snapshots: Map<number, unknown>;
   hung: Set<number>;
+  attachGates: Map<number, Promise<void>>;
   nativeConnections: { name: string; extensionEnd: FakePortEnd; hostEnd: FakePortEnd }[];
   onRemoved: FakeEvent<[number]>;
   onUpdated: FakeEvent<[number, Record<string, unknown>]>;
@@ -108,6 +109,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
   const cdpCalls: FakeChrome["cdpCalls"] = [];
   const snapshots = new Map<number, unknown>();
   const hung = new Set<number>();
+  const attachGates = new Map<number, Promise<void>>();
   const nativeConnections: FakeChrome["nativeConnections"] = [];
   const onRemoved = new FakeEvent<[number]>();
   const onUpdated = new FakeEvent<[number, Record<string, unknown>]>();
@@ -181,6 +183,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
         if (version !== "1.3") {
           throw new Error("unexpected protocol version");
         }
+        await attachGates.get(target.tabId);
         if (attached.has(target.tabId)) {
           throw new Error("Another debugger is already attached to the tab with id: " + target.tabId);
         }
@@ -222,6 +225,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
     cdpCalls,
     snapshots,
     hung,
+    attachGates,
     nativeConnections,
     onRemoved,
     onUpdated,

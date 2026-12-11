@@ -250,10 +250,12 @@ export class Link {
           if (frame.envelope.session === null) {
             throw new ProtocolError("BAD_FRAME", "session.open without a session id");
           }
-          return this.deps.handlers.onSessionOpen(frame.envelope.session, frame.body);
+          this.outsideInbound(this.deps.handlers.onSessionOpen(frame.envelope.session, frame.body));
+          return;
         }
         if (frame.type === "session.close") {
-          return this.deps.handlers.onSessionClose(frame.envelope.session, frame.body);
+          this.outsideInbound(this.deps.handlers.onSessionClose(frame.envelope.session, frame.body));
+          return;
         }
         if (frame.type === "op.call") {
           this.queueOpCall(frame.envelope, frame.body);
@@ -479,6 +481,10 @@ export class Link {
 
   private profileLabel(): string {
     return `${this.deps.browser.brand} ${this.deps.browser.major}`.slice(0, 64);
+  }
+
+  private outsideInbound(work: Promise<void>): void {
+    void work.catch((error: unknown) => this.failWith(error));
   }
 
   private queueOpCall(call: Envelope, body: Bodies["op.call"]): void {
