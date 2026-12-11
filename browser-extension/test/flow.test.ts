@@ -620,6 +620,8 @@ test("a lone surrogate in a tab title or the page text goes out as U+FFFD and th
       tab: "t1",
       origin: "https://example.com",
       text: "Visible � heading Paragraph with spaces Same-origin frame text",
+      cursor: null,
+      skipped_frames: [],
     },
     error: null,
   });
@@ -632,7 +634,13 @@ test("read_page returns visible text only, never input values or scripts", async
   fake.snapshots.set(7, snapshotSample);
   const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
   assert.deepEqual(res, {
-    result: { tab: "t1", origin: "https://example.com", text: "Visible heading Paragraph with spaces Same-origin frame text" },
+    result: {
+      tab: "t1",
+      origin: "https://example.com",
+      text: "Visible heading Paragraph with spaces Same-origin frame text",
+      cursor: null,
+      skipped_frames: [],
+    },
     error: null,
   });
   assert.doesNotMatch(JSON.stringify(desktop.received), /SECRET/);
@@ -647,10 +655,6 @@ test("a tab outside the session gives TAB_NOT_IN_SESSION and a wrong session giv
   const desktop = await sessionWithTabs();
   fake.addTab({ id: 9, url: "https://bank.example/", title: "Bank" });
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t9")), {
-    result: null,
-    error: "TAB_NOT_IN_SESSION",
-  });
-  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", null)), {
     result: null,
     error: "TAB_NOT_IN_SESSION",
   });

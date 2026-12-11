@@ -1,10 +1,10 @@
 {
   "source": "speednet-software/speedwave crates/browser-protocol",
-  "commit": "31907724e938433834fc6799084fd1df5a2b9402",
+  "commit": "f59729ad978e1e8159f2eb78fbf6af901ce1545e",
   "sha256": {
-    "schema/browser-protocol-v1.schema.json": "1df37352fa57557e61bda5193facb00b6f98b5b576d6f75f5c72938cea3cc35c",
+    "schema/browser-protocol-v1.schema.json": "906febe4a5fadc3d5f905fa4c6d88b612586096d961d84248e759affafbe2946",
     "fixtures/crypto-v1.json": "f3a6d592d5f1675558a37b76426be39ced766ce0421cbcc950f9a848e27c28dc",
-    "fixtures/frames-valid.json": "c2d24957555acd57aa8d852ba107c651e8a09364d4a48202b7caa8fa9bb858bb",
-    "fixtures/frames-invalid.json": "d059908e7ea7417895118020f487f1f309130ff4b9961eca07f6eccb4c378c3c"
+    "fixtures/frames-valid.json": "d284875cb53ec793c8087592682b64041d75ede648b851ca9ec42d0dc7a6c6bb",
+    "fixtures/frames-invalid.json": "9cf47dcec2565fda01d06798f9bb12fe6f647136600f1796ef4b06b9b955425e"
   }
 }

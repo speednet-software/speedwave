@@ -46,7 +46,7 @@ async function readPage(session: SessionState, ref: string | null, timeoutMs: nu
   if (page.origin === null) {
     return failure("TAB_UNAVAILABLE");
   }
-  return { result: { tab: tab.ref, origin: page.origin, text: page.text }, error: null };
+  return { result: { tab: tab.ref, origin: page.origin, text: page.text, cursor: null, skipped_frames: [] }, error: null };
 }
 
 export async function runOp(
@@ -63,5 +63,7 @@ export async function runOp(
       return listTabs(session, timeoutMs);
     case "read_page":
       return readPage(session, body.tab, timeoutMs);
+    case "screenshot":
+      return failure("CAPTURE_FAILED");
   }
 }

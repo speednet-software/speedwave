@@ -215,7 +215,10 @@
         "NAVIGATION_FAILED",
         "PAIRING_NOT_STARTED",
         "BAD_MAC",
-        "NO_PROJECT"
+        "NO_PROJECT",
+        "SCREENSHOT_DISABLED",
+        "SCREENSHOT_BLOCKED_BY_PII_POLICY",
+        "INVALID_ARGUMENT"
       ],
       "type": "string"
     },
@@ -442,6 +445,10 @@
       "pattern": "^[0-9a-f]{16}$",
       "type": "string"
     },
+    "JpegImage": {
+      "pattern": "^_9j_[A-Za-z0-9_-]*$",
+      "type": "string"
+    },
     "Level": {
       "enum": [
         "view"
@@ -491,7 +498,8 @@
     "Op": {
       "enum": [
         "list_tabs",
-        "read_page"
+        "read_page",
+        "screenshot"
       ],
       "type": "string"
     },
@@ -499,6 +507,15 @@
       "additionalProperties": false,
       "description": "Body of `op.call`.",
       "properties": {
+        "cursor": {
+          "description": "Text offset of the page to read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "op": {
           "$ref": "#/$defs/Op",
           "description": "Operation."
@@ -516,6 +533,7 @@
         }
       },
       "required": [
+        "cursor",
         "op",
         "tab"
       ],
@@ -530,6 +548,10 @@
         {
           "$ref": "#/$defs/ReadPageOutput",
           "description": "Result of `read_page`."
+        },
+        {
+          "$ref": "#/$defs/ScreenshotOutput",
+          "description": "Result of `screenshot`."
         }
       ],
       "description": "Operation output."
@@ -667,9 +689,26 @@
       "additionalProperties": false,
       "description": "Result of `read_page`.",
       "properties": {
+        "cursor": {
+          "description": "Text offset of the next page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "origin": {
           "$ref": "#/$defs/Origin",
           "description": "Page origin."
+        },
+        "skipped_frames": {
+          "description": "Frames left out.",
+          "items": {
+            "$ref": "#/$defs/SkippedFrame"
+          },
+          "maxItems": 64,
+          "type": "array"
         },
         "tab": {
           "$ref": "#/$defs/TabRef",
@@ -677,13 +716,61 @@
         },
         "text": {
           "description": "Page text.",
+          "maxLength": 48000,
           "type": "string"
         }
       },
       "required": [
+        "cursor",
         "origin",
+        "skipped_frames",
         "tab",
         "text"
+      ],
+      "type": "object"
+    },
+    "ScreenshotOutput": {
+      "additionalProperties": false,
+      "description": "Result of `screenshot`.",
+      "properties": {
+        "height": {
+          "description": "Height in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "image": {
+          "$ref": "#/$defs/JpegImage",
+          "description": "Image."
+        },
+        "masked": {
+          "description": "Painted-over rectangles.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab captured."
+        },
+        "width": {
+          "description": "Width in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "height",
+        "image",
+        "masked",
+        "origin",
+        "tab",
+        "width"
       ],
       "type": "object"
     },
@@ -730,6 +817,40 @@
       "required": [
         "level",
         "project_label"
+      ],
+      "type": "object"
+    },
+    "SkipReason": {
+      "enum": [
+        "origin_not_allowed",
+        "ad",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "SkippedFrame": {
+      "additionalProperties": false,
+      "description": "A frame `read_page` left out.",
+      "properties": {
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Frame origin."
+        },
+        "reason": {
+          "$ref": "#/$defs/SkipReason",
+          "description": "Reason."
+        }
+      },
+      "required": [
+        "origin",
+        "reason"
       ],
       "type": "object"
     },
