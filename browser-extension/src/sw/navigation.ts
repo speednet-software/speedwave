@@ -4,7 +4,7 @@ import { sendCommand, type PageEvent } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import type { ErrorCode } from "./protocol.ts";
 import { getAgentNavigations, setAgentNavigation } from "./state.ts";
-import { stringField } from "./unknown.ts";
+import { field, stringField } from "./unknown.ts";
 
 export interface NavigationEnv {
   clock: Clock;
@@ -12,6 +12,7 @@ export interface NavigationEnv {
 }
 
 interface Navigation {
+  mainFrame: string;
   refusal: ErrorCode | null;
   committed(): void;
 }
@@ -30,11 +31,12 @@ const running = new Map<number, Navigation>();
 
 export async function navigateTab(tabId: number, url: string, deadline: Deadline, env: NavigationEnv): Promise<ErrorCode | null> {
   await sendCommand({ tabId }, "Page.enable", {}, deadline.left());
+  const mainFrame = await mainFrameId(tabId, deadline.left());
   let committed = (): void => undefined;
   const commit = new Promise<void>((resolve) => {
     committed = resolve;
   });
-  const navigation: Navigation = { refusal: null, committed };
+  const navigation: Navigation = { mainFrame, refusal: null, committed };
   running.set(tabId, navigation);
   try {
     await setAgentNavigation(tabId, env.now() + MARK_VALID_MS);
@@ -65,7 +67,12 @@ export async function requestPaused(tabId: number, event: Paused, env: Navigatio
     await sendCommand({ tabId }, "Fetch.disable", {}).catch(() => undefined);
     return;
   }
-  const refusal = event.stage === "response" ? (event.attachment ? "NAV_BLOCKED" : null) : await decide(event.url, env);
+  const mainFrame = navigation?.mainFrame ?? (await mainFrameId(tabId, DECISION_LIMIT_MS).catch(() => null));
+  if (mainFrame !== null && event.frameId !== mainFrame) {
+    await sendCommand({ tabId }, "Fetch.continueRequest", { requestId: event.requestId }).catch(() => undefined);
+    return;
+  }
+  const refusal = mainFrame === null ? "TAB_UNAVAILABLE" : await refusalOf(event, env);
   if (refusal === null) {
     await sendCommand({ tabId }, "Fetch.continueRequest", { requestId: event.requestId }).catch(() => undefined);
     return;
@@ -76,6 +83,21 @@ export async function requestPaused(tabId: number, event: Paused, env: Navigatio
   await sendCommand({ tabId }, "Fetch.failRequest", { requestId: event.requestId, errorReason: "BlockedByClient" }).catch(
     () => undefined,
   );
+}
+
+function refusalOf(event: Paused, env: NavigationEnv): Promise<ErrorCode | null> {
+  if (event.stage === "response") {
+    return Promise.resolve(event.attachment ? "NAV_BLOCKED" : null);
+  }
+  return decide(event.url, env);
+}
+
+async function mainFrameId(tabId: number, timeoutMs: number): Promise<string> {
+  const id = stringField(field(field(await sendCommand({ tabId }, "Page.getFrameTree", {}, timeoutMs), "frameTree"), "frame"), "id");
+  if (id === null) {
+    throw new Error("Page.getFrameTree without a main frame id");
+  }
+  return id;
 }
 
 async function agentNavigating(tabId: number, env: NavigationEnv): Promise<boolean> {

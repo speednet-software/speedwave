@@ -52,6 +52,7 @@ test("Fetch and Page events of the tab's own session become page events without 
   fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", {
     requestId: "R2",
     request: { url: "https://example.com/f.zip" },
+    frameId: "C",
     responseStatusCode: 200,
     responseHeaders: [
       { name: "Content-Type", value: "application/zip" },
@@ -72,9 +73,9 @@ test("Fetch and Page events of the tab's own session become page events without 
   fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: 5, request: { url: "https://x/" } });
   fake.onEvent.fire({ tabId: 7 }, "Page.downloadWillBegin", {});
   assert.deepEqual(seen, [
-    [7, { kind: "paused", requestId: "R1", url: "https://example.com/a", stage: "request", attachment: false }],
-    [7, { kind: "paused", requestId: "R2", url: "https://example.com/f.zip", stage: "response", attachment: true }],
-    [7, { kind: "paused", requestId: "R3", url: "https://example.com/b", stage: "response", attachment: false }],
+    [7, { kind: "paused", requestId: "R1", frameId: "F", url: "https://example.com/a", stage: "request", attachment: false }],
+    [7, { kind: "paused", requestId: "R2", frameId: "C", url: "https://example.com/f.zip", stage: "response", attachment: true }],
+    [7, { kind: "paused", requestId: "R3", frameId: null, url: "https://example.com/b", stage: "response", attachment: false }],
     [7, { kind: "main_frame_navigated" }],
     [7, { kind: "download", url: "blob:https://example.com/1" }],
   ]);

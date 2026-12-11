@@ -48,7 +48,7 @@ export type FrameEvent =
   | { kind: "detached"; sessionId: string };
 
 export type PageEvent =
-  | { kind: "paused"; requestId: string; url: string; stage: "request" | "response"; attachment: boolean }
+  | { kind: "paused"; requestId: string; frameId: string | null; url: string; stage: "request" | "response"; attachment: boolean }
   | { kind: "main_frame_navigated" }
   | { kind: "download"; url: string };
 
@@ -157,7 +157,14 @@ function pageEvent(source: chrome.debugger.DebuggerSession, method: string, para
     return null;
   }
   const response = field(params, "responseStatusCode") !== undefined || field(params, "responseErrorReason") !== undefined;
-  return { kind: "paused", requestId, url, stage: response ? "response" : "request", attachment: isAttachment(params) };
+  return {
+    kind: "paused",
+    requestId,
+    frameId: stringField(params, "frameId"),
+    url,
+    stage: response ? "response" : "request",
+    attachment: isAttachment(params),
+  };
 }
 
 function isAttachment(params: unknown): boolean {

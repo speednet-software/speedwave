@@ -2299,7 +2299,13 @@ test("navigate follows a link of the last read with Fetch on only around Page.na
   const desktop = await linkedSession();
   assert.deepEqual(await follow(desktop, "e103"), { result: { tab: "t1", origin: "https://example.com" }, error: null });
   const methods = fake.cdpCalls.map((c) => c.method);
-  assert.deepEqual(methods.slice(0, 4), ["DOMSnapshot.captureSnapshot", "Page.enable", "Fetch.enable", "Page.navigate"]);
+  assert.deepEqual(methods.slice(0, 5), [
+    "DOMSnapshot.captureSnapshot",
+    "Page.enable",
+    "Page.getFrameTree",
+    "Fetch.enable",
+    "Page.navigate",
+  ]);
   assert.ok(methods.indexOf("Fetch.disable") > methods.indexOf("Page.navigate"));
   assert.deepEqual(fake.cdpCalls.find((c) => c.method === "Fetch.enable")?.params, {
     patterns: [
@@ -2338,6 +2344,47 @@ test("a redirect to an origin outside the sites policy fails at the Request stag
   assert.equal(desktop.events.at(-1)?.["kind"], "tab.removed");
   assert.doesNotMatch(JSON.stringify(desktop.received), /leak=1/);
 });
+
+function pauseFrame(requestId: string, url: string, frameId: string, attachment = false): void {
+  const params: Record<string, unknown> = { requestId, request: { url }, frameId, resourceType: "Document" };
+  if (attachment) {
+    params["responseStatusCode"] = 200;
+    params["responseHeaders"] = [{ name: "Content-Disposition", value: "attachment; filename=f.zip" }];
+  }
+  fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", params);
+}
+
+function released(ids: string[]): [string, unknown][] {
+  return fake.cdpCalls
+    .filter((c) => ids.includes(String(c.params["requestId"])))
+    .map((c): [string, unknown] => [c.method, c.params["requestId"]])
+    .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+}
+
+for (const policy of [BROWSE, { level: "browse", sites: { mode: "ask", rules: ["https://example.com"] } }] as const) {
+  test(`iframe documents paused during an agent navigation continue without a decision, a consent or a refusal (${policy.sites.mode} mode)`, async () => {
+    const desktop = await linkedSession(policy);
+    const frames = ["F1", "F2", "F3", "F4"];
+    fake.cdp.set("Page.navigate", async (call) => {
+      pauseFrame("F1", "https://docs.example.org/frame", "child");
+      pauseFrame("F2", "https://evil.example/frame", "child");
+      pauseFrame("F3", "https://new.example/frame", "child");
+      pauseFrame("F4", "https://example.com/file.zip", "child", true);
+      await waitFor(() => released(frames).length === frames.length);
+      return fake.load(call.tabId, String(call.params["url"]));
+    });
+    assert.deepEqual(await follow(desktop, "e103"), { result: { tab: "t1", origin: "https://example.com" }, error: null });
+    assert.deepEqual(released(frames), frames.map((id) => ["Fetch.continueRequest", id]));
+    assert.deepEqual(session()?.consents, []);
+    assert.equal(fake.badge, "");
+
+    fake.cdp.delete("Page.navigate");
+    fake.redirects.set(LINK_TARGET, "https://evil.example/landing");
+    const refusal = policy.sites.mode === "list" ? "ORIGIN_NOT_ALLOWED" : "CONSENT_PENDING";
+    assert.deepEqual(await open(desktop, LINK_TARGET), { result: null, error: refusal });
+    assert.deepEqual(pausedSteps().at(-1), ["request", "https://evil.example/landing", "fail BlockedByClient"]);
+  });
+}
 
 test("a link that is not among the links of the last read, or no longer an A element, is STALE_REF without a navigation", async () => {
   const desktop = await linkedSession();
@@ -2429,16 +2476,16 @@ test("a paused request outside an agent navigation continues and turns Fetch off
   );
   fake.cdpCalls.length = 0;
   fake.session.data.set("agent_navigations", { "7": Date.now() + 10_000 });
-  fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "A1", request: { url: "https://evil.example/" } });
-  fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "A2", request: { url: "https://example.com/next" } });
-  await waitFor(() => fake.cdpCalls.length === 2);
-  assert.deepEqual(
-    fake.cdpCalls.map((c) => [c.method, c.params["requestId"]]).sort(),
-    [
-      ["Fetch.continueRequest", "A2"],
-      ["Fetch.failRequest", "A1"],
-    ],
-  );
+  pauseFrame("A1", "https://evil.example/", "main");
+  pauseFrame("A2", "https://example.com/next", "main");
+  pauseFrame("A3", "https://evil.example/frame", "child");
+  await waitFor(() => released(["A1", "A2", "A3"]).length === 3);
+  assert.deepEqual(released(["A1", "A2", "A3"]), [
+    ["Fetch.failRequest", "A1"],
+    ["Fetch.continueRequest", "A2"],
+    ["Fetch.continueRequest", "A3"],
+  ]);
+  assert.deepEqual(session()?.consents, []);
   fake.cdpCalls.length = 0;
   fake.session.data.set("agent_navigations", { "7": Date.now() - 1 });
   fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "S1", request: { url: "https://evil.example/" } });
