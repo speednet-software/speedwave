@@ -111,6 +111,9 @@ export const ERROR_CODES = [
   "PAIRING_NOT_STARTED",
   "BAD_MAC",
   "NO_PROJECT",
+  "SCREENSHOT_DISABLED",
+  "SCREENSHOT_BLOCKED_BY_PII_POLICY",
+  "INVALID_ARGUMENT",
   "BLOCKED_BY_OTHER_EXTENSION",
   "AUDIT_UNAVAILABLE",
   "PROJECT_NOT_ACTIVE",
@@ -121,7 +124,7 @@ export const CHANNELS = ["dev", "beta", "store"] as const;
 export type Channel = (typeof CHANNELS)[number];
 export const BYE_REASONS = ["update", "policy", "auth_failed", "shutdown", "revoked"] as const;
 export type ByeReason = (typeof BYE_REASONS)[number];
-export const OPS = ["list_tabs", "read_page"] as const;
+export const OPS = ["list_tabs", "read_page", "screenshot"] as const;
 export type Op = (typeof OPS)[number];
 export const LEVELS = ["view"] as const;
 export const SESSION_CLOSE_REASONS = [
@@ -133,6 +136,11 @@ export const SESSION_CLOSE_REASONS = [
   "tabs_closed",
 ] as const;
 export type SessionCloseReason = (typeof SESSION_CLOSE_REASONS)[number];
+export const SKIP_REASONS = ["origin_not_allowed", "ad", "unavailable"] as const;
+export type SkipReason = (typeof SKIP_REASONS)[number];
+export const MAX_PAGE_TEXT_CHARS = 48_000;
+export const MAX_SKIPPED_FRAMES = 64;
+export const JPEG_IMAGE_PATTERN = /^_9j_[A-Za-z0-9_-]*$/;
 
 export interface Envelope {
   v: number;
@@ -160,10 +168,26 @@ export interface ListTabsResult {
   tabs: TabInfo[];
 }
 
+export interface SkippedFrame {
+  origin: string | null;
+  reason: SkipReason;
+}
+
 export interface ReadPageResult {
   tab: string;
   origin: string;
   text: string;
+  cursor: number | null;
+  skipped_frames: SkippedFrame[];
+}
+
+export interface ScreenshotResult {
+  tab: string;
+  origin: string;
+  image: string;
+  width: number;
+  height: number;
+  masked: number;
 }
 
 export interface Bodies {
@@ -204,11 +228,21 @@ export interface Bodies {
   "session.request": { project_label: string };
   "session.open": { project_label: string; level: "view" };
   "session.close": { reason: SessionCloseReason };
-  "op.call": { op: Op; tab: string | null };
-  "op.result": { result: ListTabsResult | ReadPageResult | null; error: ErrorCode | null };
+  "op.call": { op: Op; tab: string | null; cursor: number | null };
+  "op.result": { result: ListTabsResult | ReadPageResult | ScreenshotResult | null; error: ErrorCode | null };
   event: { kind: EventKind; tab: string | null; origin: string | null; title: string | null; blocker: string | null };
   error: { code: ErrorCode };
   bye: { reason: ByeReason };
+}
+
+export type OpResult = Bodies["op.result"];
+
+export function failure(error: ErrorCode): OpResult {
+  return { result: null, error };
+}
+
+export function isJpeg(bytes: Uint8Array): boolean {
+  return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
 }
 
 export type AnyFrame = { [T in FrameType]: { type: T; envelope: Envelope; body: Bodies[T] } }[FrameType];
@@ -315,10 +349,10 @@ const b64 =
   };
 
 const arrayOf =
-  (inner: Check): Check =>
+  (inner: Check, max = Number.MAX_SAFE_INTEGER): Check =>
   (value, path) => {
-    if (!Array.isArray(value)) {
-      badFrame(`${path} must be an array`);
+    if (!Array.isArray(value) || value.length > max) {
+      badFrame(`${path} must be an array of at most ${max} items`);
     }
     value.forEach((item, i) => inner(item, `${path}[${i}]`));
   };
@@ -359,8 +393,23 @@ const errorCode = oneOf(ERROR_CODES);
 const title = strMax(TITLE_MAX_LENGTH);
 const tabInfo = obj({ tab: idString, title, origin });
 
+const jpegImage: Check = (value, path) => {
+  const bytes = typeof value === "string" && JPEG_IMAGE_PATTERN.test(value) ? base64urlDecode(value) : null;
+  if (bytes === null || !isJpeg(bytes)) {
+    badFrame(`${path} must be a base64url JPEG`);
+  }
+};
+
+const skippedFrame = obj({ origin: nullable(origin), reason: oneOf(SKIP_REASONS) });
 const listTabsResult = obj({ tabs: arrayOf(tabInfo) });
-const readPageResult = obj({ tab: idString, origin, text: str });
+const readPageResult = obj({
+  tab: idString,
+  origin,
+  text: strMax(MAX_PAGE_TEXT_CHARS),
+  cursor: nullable(u32),
+  skipped_frames: arrayOf(skippedFrame, MAX_SKIPPED_FRAMES),
+});
+const screenshotResult = obj({ tab: idString, origin, image: jpegImage, width: u32, height: u32, masked: u32 });
 
 const opResult: Check = (value, path) => {
   obj({ result: () => undefined, error: nullable(errorCode) })(value, path);
@@ -372,9 +421,25 @@ const opResult: Check = (value, path) => {
   if (result !== null) {
     if (isObject(result) && Object.hasOwn(result, "tabs")) {
       listTabsResult(result, `${path}.result`);
+    } else if (isObject(result) && Object.hasOwn(result, "image")) {
+      screenshotResult(result, `${path}.result`);
     } else {
       readPageResult(result, `${path}.result`);
     }
+  }
+};
+
+const opCall: Check = (value, path) => {
+  obj({ op: oneOf(OPS), tab: nullable(idString), cursor: nullable(u32) })(value, path);
+  const body = value as JsonObject;
+  const consistent =
+    body["op"] === "list_tabs"
+      ? body["tab"] === null && body["cursor"] === null
+      : body["op"] === "read_page"
+        ? body["tab"] !== null
+        : body["tab"] !== null && body["cursor"] === null;
+  if (!consistent) {
+    badFrame(`${path} has a tab or cursor its op does not take`);
   }
 };
 
@@ -430,7 +495,7 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "session.request": obj({ project_label: str }),
   "session.open": obj({ project_label: str, level: oneOf(LEVELS) }),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
-  "op.call": obj({ op: oneOf(OPS), tab: nullable(idString) }),
+  "op.call": opCall,
   "op.result": opResult,
   event: eventBody,
   error: obj({ code: errorCode }),

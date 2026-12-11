@@ -1,4 +1,7 @@
 import { showSession, trackOp } from "./badge.ts";
+import type { CanvasPort } from "./canvas.ts";
+import { onFrameEvent } from "./debugger.ts";
+import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
@@ -36,6 +39,7 @@ export interface ControllerDeps {
   keyStore: KeyStore;
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
+  canvas: CanvasPort;
   cdpTimeoutMs?: number;
   clock?: Clock;
 }
@@ -66,6 +70,9 @@ type ConnectSource = "person" | "panel_open" | "alarm" | "worker_start";
 export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
   const clock = deps.clock ?? timerClock;
+  const frames = new FrameSessions(deps.cdpTimeoutMs);
+  onFrameEvent((tabId, event) => frames.handle(tabId, event));
+  const context = { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs };
   const env: SessionEnv = {
     get link() {
       return link;
@@ -121,12 +128,16 @@ export function createController(deps: ControllerDeps): Controller {
             await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
           }
         },
-        onSessionClose: (id) => closeSession(id),
-        onOpCall: (session, body) => trackOp(() => runOp(session, body, env, deps.cdpTimeoutMs)),
+        onSessionClose: async (id) => {
+          await closeSession(id);
+          frames.clear();
+        },
+        onOpCall: (session, body) => trackOp(() => runOp(session, body, env, context)),
         onDesktopError: () => clearPendingTabs(),
         onClosed: async () => {
           await forgetActiveProject();
           await abandonSession();
+          frames.clear();
           await scheduleReconnect(current);
         },
       },
@@ -177,20 +188,28 @@ export function createController(deps: ControllerDeps): Controller {
           return { ok: true, detail: await addTab(request.tabId, request.projectLabel, env) };
         case "stop":
           await stopSession(env);
+          frames.clear();
           return { ok: true, detail: "stopped" };
         case "resume":
           await resumeSession(env);
           return { ok: true, detail: "resumed" };
         case "end":
           await endSession(env);
+          frames.clear();
           return { ok: true, detail: "ended" };
       }
     },
-    tabRemoved: (tabId) => tabClosed(tabId, env),
+    tabRemoved: async (tabId) => {
+      frames.forget(tabId);
+      await tabClosed(tabId, env);
+    },
     tabCreated: (tabId, openerTabId) => tabCreated(tabId, openerTabId),
     tabUpdated: (tabId, change) => tabUpdated(tabId, change, env),
     groupRemoved: (groupId) => groupRemoved(groupId, env),
-    debuggerDetached: (tabId, reason) => debuggerDetached(tabId, reason, env),
+    debuggerDetached: async (tabId, reason) => {
+      frames.forget(tabId);
+      await debuggerDetached(tabId, reason, env);
+    },
   };
 }
 

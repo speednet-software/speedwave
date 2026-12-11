@@ -20,6 +20,7 @@ import type { KeyStore } from "./keystore.ts";
 import { disconnectCause, type NativePort } from "./native.ts";
 import { FrameReader, FrameWriter } from "./frames.ts";
 import {
+  failure,
   LOCAL_RANGE,
   MAX_FRAME_TO_DESKTOP,
   MAX_FRAME_TO_EXTENSION,
@@ -32,6 +33,7 @@ import {
   type Envelope,
   type ErrorCode,
   type FrameType,
+  type OpResult,
   type SessionCloseReason,
 } from "./protocol.ts";
 import {
@@ -57,7 +59,7 @@ export interface LinkHandlers {
   onProjectActive(label: string | null): Promise<void>;
   onSessionOpen(session: string, body: Bodies["session.open"]): Promise<void>;
   onSessionClose(session: string | null, body: Bodies["session.close"]): Promise<void>;
-  onOpCall(session: string | null, body: Bodies["op.call"]): Promise<Bodies["op.result"]>;
+  onOpCall(session: string | null, body: Bodies["op.call"]): Promise<OpResult>;
   onDesktopError(code: ErrorCode): Promise<void>;
   onClosed(): Promise<void>;
 }
@@ -553,7 +555,8 @@ export class Link {
       if (!(error instanceof ProtocolError)) {
         throw error;
       }
-      await this.send("op.result", { result: null, error: "INTERNAL" }, address);
+      const tooLargeImage = error.code === "FRAME_TOO_LARGE" && body.op === "screenshot";
+      await this.send("op.result", failure(tooLargeImage ? "CAPTURE_FAILED" : "INTERNAL"), address);
     }
   }
 

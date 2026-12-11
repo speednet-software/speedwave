@@ -31,14 +31,18 @@ import {
   FRAME_TYPES,
   HOST_ORIGIN_MAX_LENGTH,
   LABEL_MAX_LENGTH,
+  JPEG_IMAGE_PATTERN,
   LEVELS,
   macInput,
+  MAX_PAGE_TEXT_CHARS,
+  MAX_SKIPPED_FRAMES,
   OPS,
   ORIGIN_MAX_LENGTH,
   ORIGIN_PATTERN,
   parseEnvelope,
   ProtocolError,
   SESSION_CLOSE_REASONS,
+  SKIP_REASONS,
   TITLE_MAX_LENGTH,
   type AnyFrame,
 } from "../src/sw/protocol.ts";
@@ -96,7 +100,7 @@ interface SchemaDef {
   enum?: string[];
   pattern?: string;
   maxLength?: number;
-  properties?: Record<string, { maxLength?: number }>;
+  properties?: Record<string, { maxLength?: number; maxItems?: number }>;
 }
 
 const schema = readJson<{ $defs: Record<string, SchemaDef> }>(
@@ -149,6 +153,8 @@ test("closed lists and patterns match the pinned schema", () => {
   assert.deepEqual([...OPS], defs["Op"]?.enum);
   assert.deepEqual([...LEVELS], defs["Level"]?.enum);
   assert.deepEqual([...SESSION_CLOSE_REASONS], defs["SessionCloseReason"]?.enum);
+  assert.deepEqual([...SKIP_REASONS], defs["SkipReason"]?.enum);
+  assert.equal(JPEG_IMAGE_PATTERN.source, new RegExp(defs["JpegImage"]?.pattern ?? "").source);
   assert.equal(ORIGIN_PATTERN.source, new RegExp(defs["Origin"]?.pattern ?? "").source);
   assert.equal(BROWSER_BRAND_PATTERN.source, new RegExp(defs["BrowserBrand"]?.pattern ?? "").source);
   assert.equal(EXTENSION_ID_PATTERN.source, new RegExp(defs["ExtensionId"]?.pattern ?? "").source);
@@ -161,6 +167,8 @@ test("length limits match the pinned schema", () => {
   assert.equal(LABEL_MAX_LENGTH, defs["PairRevealBody"]?.properties?.["label"]?.maxLength);
   assert.equal(TITLE_MAX_LENGTH, defs["TabInfo"]?.properties?.["title"]?.maxLength);
   assert.equal(TITLE_MAX_LENGTH, defs["EventBody"]?.properties?.["title"]?.maxLength);
+  assert.equal(MAX_PAGE_TEXT_CHARS, defs["ReadPageOutput"]?.properties?.["text"]?.maxLength);
+  assert.equal(MAX_SKIPPED_FRAMES, defs["ReadPageOutput"]?.properties?.["skipped_frames"]?.maxItems);
 });
 
 async function reader(direction: Direction, key: string | null): Promise<FrameReader> {

@@ -62,7 +62,7 @@ test("the dev key maps to the dev extension id", () => {
 test("bundles are readable: names are not mangled and the channel is baked in", () => {
   for (const variant of ["store", "dev"]) {
     const sw = read(variant, "sw.js");
-    assert.match(sw, /function extractVisibleText\(/);
+    assert.match(sw, /function extractPage\(/);
     assert.match(sw, /var Link = class \{/);
     assert.match(sw, /function createController\(/);
     assert.doesNotMatch(sw, /__SPEEDWAVE_CHANNEL__/);

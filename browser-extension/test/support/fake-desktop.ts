@@ -247,8 +247,8 @@ export class FakeDesktop {
     this.send("session.open", { project_label: projectLabel, level: "view" }, { session, re });
   }
 
-  call(session: string | null, op: string, tab: string | null): string {
-    return this.send("op.call", { op, tab }, { session }).id;
+  call(session: string | null, op: string, tab: string | null, cursor: number | null = null): string {
+    return this.send("op.call", { op, tab, cursor }, { session }).id;
   }
 
   private verifyInbound(env: WireEnvelope): void {
