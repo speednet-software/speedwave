@@ -6,6 +6,12 @@ export async function attachTab(tabId: number): Promise<void> {
   await chrome.debugger.attach({ tabId }, CDP_PROTOCOL_VERSION);
 }
 
+const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
+
+export function blockedByExtension(error: unknown): boolean {
+  return error instanceof Error && BLOCKED_ATTACH.test(error.message);
+}
+
 export async function detachTab(tabId: number): Promise<void> {
   try {
     await chrome.debugger.detach({ tabId });

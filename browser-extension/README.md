@@ -10,7 +10,7 @@ How it works:
 - Speedwave Desktop can also open a session itself ("Start session"); the panel then asks the person to add tabs to it.
 - A tab leaves the session when it is closed, when it stays out of the session group for 500 ms (a group moved to another window keeps its tabs), or when it moves to another site. A tab opened from a session tab, such as a popup, is taken out of the group at once. Both kinds are listed in the panel as offered tabs; the agent cannot read them until the person adds them.
 - "End" in the panel ends the session; it also ends when its last tab leaves.
-- "Stop" in the panel, or Cancel on Chrome's debugging bar, stops the session: the debugger is detached from every tab, the tabs stay in the group, and the agent's calls fail until the person presses "Resume", which attaches the debugger again.
+- "Stop" in the panel, or Cancel on Chrome's debugging bar, stops the session: the debugger is detached from every tab, the tabs stay in the group, and the agent's calls fail until the person presses "Resume", which attaches the debugger again. A tab another extension blocks is paused; a tab that cannot be attached for another reason, or whose origin cannot be read, leaves the session.
 - When another extension takes a tab from the debugger while the tab stays open (a password manager's menu in a login form does this), the tab is paused: the panel marks it "Paused by another extension", the agent's calls on it fail, and the extension tries to attach again after 1, 2, 4, 8, 16 and 30 s, then every 30 s, until it succeeds.
 - The toolbar badge shows `!` for a stopped session, `II` for a paused tab and `...` while the agent reads; it is empty otherwise.
 

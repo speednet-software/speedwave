@@ -1552,7 +1552,7 @@ test("Resume sends resume and lets calls in only after every tab is re-attached"
   assert.equal(session()?.halted, false);
 });
 
-test.skip("a Resume whose re-attach fails for another reason than another extension drops the tab as detached", async () => {
+test("a Resume whose re-attach fails for another reason than another extension drops the tab as detached", async () => {
   const desktop = await sessionWithTabs();
   await controller.handlePanelRequest({ cmd: "stop" });
   await waitFor(() => desktop.events.length === 3);

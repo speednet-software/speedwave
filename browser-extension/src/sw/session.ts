@@ -1,4 +1,4 @@
-import { attachTab, detachTab, findBlocker, sendCommand } from "./debugger.ts";
+import { attachTab, blockedByExtension, detachTab, findBlocker, sendCommand } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
 import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
@@ -493,25 +493,28 @@ async function retryAttach(env: SessionEnv, sessionId: string, tabId: number, ru
   if (!(await tabExists(tabId))) {
     return;
   }
-  if (!(await reattach(session, tab, env))) {
+  const outcome = await reattach(session, tab, env);
+  if (outcome === "blocked" || outcome === "failed") {
     scheduleReattach(env, sessionId, tabId, run, attempt + 1);
   }
 }
 
-async function reattach(session: SessionState, tab: SessionTab, env: SessionEnv): Promise<boolean> {
+type Reattach = "attached" | "left" | "blocked" | "failed";
+
+async function reattach(session: SessionState, tab: SessionTab, env: SessionEnv): Promise<Reattach> {
   try {
     await attachTab(tab.tabId);
-  } catch {
-    return false;
+  } catch (error) {
+    return blockedByExtension(error) ? "blocked" : "failed";
   }
   const summary = await describeTab(tab.tabId).catch(() => null);
   if (summary === null) {
     await detachTab(tab.tabId);
-    return false;
+    return "failed";
   }
   if (!(await checkOrigin(session, tab, summary.origin, env))) {
     reattachRuns.delete(tab.tabId);
-    return true;
+    return "left";
   }
   if (tab.paused) {
     reattachRuns.delete(tab.tabId);
@@ -520,7 +523,7 @@ async function reattach(session: SessionState, tab: SessionTab, env: SessionEnv)
     await setSession(session);
     await notify(env, session.id, event("tab.resumed", tab.ref));
   }
-  return true;
+  return "attached";
 }
 
 export function stopSession(env: SessionEnv): Promise<void> {
@@ -544,12 +547,16 @@ export function resumeSession(env: SessionEnv): Promise<void> {
     if (!session.halted) {
       return;
     }
+    const blocked: SessionTab[] = [];
     const failed: SessionTab[] = [];
     for (const tab of [...session.tabs]) {
       if ((await getSession())?.id !== session.id) {
         return;
       }
-      if (!(await reattach(session, tab, env))) {
+      const outcome = await reattach(session, tab, env);
+      if (outcome === "blocked") {
+        blocked.push(tab);
+      } else if (outcome === "failed") {
         failed.push(tab);
       }
     }
@@ -559,8 +566,11 @@ export function resumeSession(env: SessionEnv): Promise<void> {
     session.halted = false;
     await setSession(session);
     await notify(env, session.id, event("resume", null));
-    for (const tab of failed) {
+    for (const tab of blocked) {
       await pause(session, tab, env);
+    }
+    for (const tab of failed) {
+      await leave(session, tab, (await tabExists(tab.tabId)) ? "detached" : "removed", env);
     }
   });
 }
