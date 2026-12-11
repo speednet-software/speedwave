@@ -53,43 +53,11 @@ export interface Controller {
 }
 
 export const RECONNECT_ALARM = "speedwave-reconnect";
-export const RECONNECT_PERIOD_MINUTES = 1;
-export const RECONNECT_SLOW_PERIOD_MINUTES = 5;
-export const RECONNECT_SLOW_AFTER_FAILURES = 10;
+const RECONNECT_PERIOD_MINUTES = 1;
+const RECONNECT_SLOW_PERIOD_MINUTES = 5;
+const RECONNECT_SLOW_AFTER_FAILURES = 10;
 
-export type ConnectSource = "person" | "panel_open" | "alarm" | "worker_start";
-
-export function isPanelRequest(value: unknown): value is PanelRequest {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  const cmd = (value as { cmd?: unknown }).cmd;
-  if (cmd === "add_tab") {
-    const { tabId, projectLabel } = value as { tabId?: unknown; projectLabel?: unknown };
-    return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");
-  }
-  return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
-}
-
-export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
-  if (sender.id !== chrome.runtime.id || sender.url === undefined) {
-    return false;
-  }
-  let url: URL;
-  try {
-    url = new URL(sender.url);
-  } catch {
-    return false;
-  }
-  url.search = "";
-  url.hash = "";
-  return url.href === chrome.runtime.getURL("panel.html");
-}
-
-const timerClock: Clock = {
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
+type ConnectSource = "person" | "panel_open" | "alarm" | "worker_start";
 
 export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
@@ -101,17 +69,30 @@ export function createController(deps: ControllerDeps): Controller {
     clock,
   };
 
-  const scheduleReconnect = async (closed: Link): Promise<void> => {
-    if ((await getLinkStatus()).state === "host_missing") {
-      await chrome.alarms.clear(RECONNECT_ALARM);
-      return;
+  let opening: Promise<Link> | null = null;
+
+  const connect = async (source: ConnectSource = "person"): Promise<Link> => {
+    for (;;) {
+      const previous = link;
+      if (previous !== null && !previous.isClosed) {
+        return previous;
+      }
+      if (opening !== null) {
+        return opening;
+      }
+      if (previous === null) {
+        break;
+      }
+      await previous.whenClosed();
+      if (link === previous && opening === null) {
+        break;
+      }
     }
-    const failures = closed.reachedReady ? 0 : (await getReconnectFailures()) + 1;
-    await setReconnectFailures(failures);
-    const period =
-      failures >= RECONNECT_SLOW_AFTER_FAILURES ? RECONNECT_SLOW_PERIOD_MINUTES : RECONNECT_PERIOD_MINUTES;
-    if ((await chrome.alarms.get(RECONNECT_ALARM))?.periodInMinutes !== period) {
-      await chrome.alarms.create(RECONNECT_ALARM, { delayInMinutes: period, periodInMinutes: period });
+    opening = open(source);
+    try {
+      return await opening;
+    } finally {
+      opening = null;
     }
   };
 
@@ -151,30 +132,17 @@ export function createController(deps: ControllerDeps): Controller {
     return current;
   };
 
-  let opening: Promise<Link> | null = null;
-
-  const connect = async (source: ConnectSource = "person"): Promise<Link> => {
-    for (;;) {
-      const previous = link;
-      if (previous !== null && !previous.isClosed) {
-        return previous;
-      }
-      if (opening !== null) {
-        return opening;
-      }
-      if (previous === null) {
-        break;
-      }
-      await previous.whenClosed();
-      if (link === previous && opening === null) {
-        break;
-      }
+  const scheduleReconnect = async (closed: Link): Promise<void> => {
+    if ((await getLinkStatus()).state === "host_missing") {
+      await chrome.alarms.clear(RECONNECT_ALARM);
+      return;
     }
-    opening = open(source);
-    try {
-      return await opening;
-    } finally {
-      opening = null;
+    const failures = closed.reachedReady ? 0 : (await getReconnectFailures()) + 1;
+    await setReconnectFailures(failures);
+    const period =
+      failures >= RECONNECT_SLOW_AFTER_FAILURES ? RECONNECT_SLOW_PERIOD_MINUTES : RECONNECT_PERIOD_MINUTES;
+    if ((await chrome.alarms.get(RECONNECT_ALARM))?.periodInMinutes !== period) {
+      await chrome.alarms.create(RECONNECT_ALARM, { delayInMinutes: period, periodInMinutes: period });
     }
   };
 
@@ -221,3 +189,35 @@ export function createController(deps: ControllerDeps): Controller {
     debuggerDetached: (tabId, reason) => debuggerDetached(tabId, reason, env),
   };
 }
+
+export function isPanelRequest(value: unknown): value is PanelRequest {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const cmd = (value as { cmd?: unknown }).cmd;
+  if (cmd === "add_tab") {
+    const { tabId, projectLabel } = value as { tabId?: unknown; projectLabel?: unknown };
+    return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");
+  }
+  return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
+}
+
+export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
+  if (sender.id !== chrome.runtime.id || sender.url === undefined) {
+    return false;
+  }
+  let url: URL;
+  try {
+    url = new URL(sender.url);
+  } catch {
+    return false;
+  }
+  url.search = "";
+  url.hash = "";
+  return url.href === chrome.runtime.getURL("panel.html");
+}
+
+const timerClock: Clock = {
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};

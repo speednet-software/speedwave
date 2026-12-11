@@ -31,7 +31,7 @@ export interface SessionTab {
   originUnconfirmed: boolean;
 }
 
-export interface OfferedTab {
+interface OfferedTab {
   tabId: number;
   origin: string | null;
 }
