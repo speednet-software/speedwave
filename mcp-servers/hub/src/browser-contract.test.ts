@@ -39,7 +39,7 @@ function teachingText(result: ErrorResult | undefined): string {
 describe('browser tools contract', () => {
   it('merges every tool without validation errors under the hub names', () => {
     const metadata = merged();
-    expect(metadata.map((m) => m.name)).toEqual(['listTabs', 'readPage']);
+    expect(metadata.map((m) => m.name)).toEqual(['listTabs', 'readPage', 'screenshot']);
     for (const m of metadata) {
       expect(validateMergeResult(SERVICE, m.name, m)).toEqual([]);
       expect(m.deferLoading).toBe(false);
@@ -47,7 +47,7 @@ describe('browser tools contract', () => {
     }
   });
 
-  it('lets read-only mode call both tools', () => {
+  it('lets read-only mode call every tool', () => {
     for (const m of merged()) {
       expect(decideAccess(ALL_READ_ONLY, m)).toEqual({ allowed: true });
     }
@@ -82,6 +82,45 @@ describe('browser error results', () => {
       buildTeachingMessage({
         nextStep:
           'Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.',
+      })
+    );
+  });
+
+  it('teaches readPage or the project setting when screenshots are off', () => {
+    expect(teachingText(errors.screenshotDisabled)).toBe(
+      buildTeachingMessage({
+        nextStep:
+          "Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.",
+      })
+    );
+  });
+
+  it('teaches readPage when a PII policy blocks screenshots', () => {
+    expect(teachingText(errors.screenshotBlockedByPii)).toBe(
+      buildTeachingMessage({
+        nextStep:
+          'Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.',
+      })
+    );
+  });
+
+  it('asks the user to bring a hidden tab to the front', () => {
+    expect(teachingText(errors.tabNotVisible)).toBe(
+      buildTeachingMessage({
+        nextStep:
+          'The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.',
+      })
+    );
+  });
+
+  it('names an invalid cursor and where a valid one comes from', () => {
+    expect(teachingText(errors.invalidCursor)).toBe(
+      buildTeachingMessage({
+        paramName: 'cursor',
+        received: -1,
+        correctValueTool: 'readPage',
+        nextStep:
+          'Call readPage without cursor for the first part, then with the cursor the previous result returned.',
       })
     );
   });

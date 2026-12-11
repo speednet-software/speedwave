@@ -131,6 +131,9 @@ wire_enum!(
         PairingNotStarted => "PAIRING_NOT_STARTED",
         BadMac => "BAD_MAC",
         NoProject => "NO_PROJECT",
+        ScreenshotDisabled => "SCREENSHOT_DISABLED",
+        ScreenshotBlockedByPiiPolicy => "SCREENSHOT_BLOCKED_BY_PII_POLICY",
+        InvalidArgument => "INVALID_ARGUMENT",
     }
 );
 
@@ -189,6 +192,16 @@ wire_enum!(
     Op {
         ListTabs => "list_tabs",
         ReadPage => "read_page",
+        Screenshot => "screenshot",
+    }
+);
+
+wire_enum!(
+    /// Why `read_page` left a frame out.
+    SkipReason {
+        OriginNotAllowed => "origin_not_allowed",
+        Ad => "ad",
+        Unavailable => "unavailable",
     }
 );
 
@@ -212,7 +225,18 @@ mod tests {
             assert!(text.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
             assert_eq!(ErrorCode::from_wire(text), Some(*code));
         }
-        for required in ["PAIRING_NOT_STARTED", "BAD_MAC", "NO_SESSION", "NO_PROJECT"] {
+        for required in [
+            "PAIRING_NOT_STARTED",
+            "BAD_MAC",
+            "NO_SESSION",
+            "NO_PROJECT",
+            "SCREENSHOT_DISABLED",
+            "SCREENSHOT_BLOCKED_BY_PII_POLICY",
+            "INVALID_ARGUMENT",
+            "TAB_NOT_VISIBLE",
+            "CAPTURE_FAILED",
+            "REDACTION_FAILED",
+        ] {
             assert!(ErrorCode::from_wire(required).is_some(), "{required}");
         }
     }

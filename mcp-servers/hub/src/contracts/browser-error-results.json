@@ -1,4 +1,13 @@
 {
+  "invalidCursor": {
+    "content": [
+      {
+        "text": "Error: Invalid cursor (received: -1). Get a valid value from readPage. Call readPage without cursor for the first part, then with the cursor the previous result returned.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "missingTabRef": {
     "content": [
       {
@@ -21,6 +30,33 @@
     "content": [
       {
         "text": "Error: Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "screenshotBlockedByPii": {
+    "content": [
+      {
+        "text": "Error: Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "screenshotDisabled": {
+    "content": [
+      {
+        "text": "Error: Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "tabNotVisible": {
+    "content": [
+      {
+        "text": "Error: The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.",
         "type": "text"
       }
     ],

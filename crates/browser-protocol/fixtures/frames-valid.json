@@ -97,15 +97,27 @@
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null}\",\"mac\":\"_YaF_k_yoio2_SeQbk6L6E38PZIbL9IRwmH3Pukxq7I\"}",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null,\\\"cursor\\\":null}\",\"mac\":\"zHSqp--Y0nE5eLj1VNvRsX0NtkL7BlsFygh9xzQ4rSc\"}",
     "key": "k_d2e",
     "name": "op.call list_tabs"
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\"}\",\"mac\":\"WKj7bz1rG3daS3S_80cfhPvM7QlGcZmTN3GQ--Ei5gM\"}",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null}\",\"mac\":\"WDJz0rnhas0DrtGlqvwKEnAdaxH3Np4OrauuP8TooTY\"}",
     "key": "k_d2e",
     "name": "op.call read_page"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":48000}\",\"mac\":\"Sdz6NLkroVldEr7PPKZrP4QDVqwU1M-qxKbSXo-Ci3k\"}",
+    "key": "k_d2e",
+    "name": "op.call read_page with a cursor"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"screenshot\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null}\",\"mac\":\"Iptb4xdrZkiT2NUT3R5TXCKZbYjTVlwdCcW0qvh6ppw\"}",
+    "key": "k_d2e",
+    "name": "op.call screenshot"
   },
   {
     "direction": "extension_to_desktop",
@@ -115,9 +127,21 @@
   },
   {
     "direction": "extension_to_desktop",
-    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Example Domain\\\"},\\\"error\\\":null}\",\"mac\":\"xWcymFaZHRbfUVo-6sm6OMJQ_sYvsLN3wPhe2E1C_gY\"}",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Example Domain\\\",\\\"cursor\\\":null,\\\"skipped_frames\\\":[]},\\\"error\\\":null}\",\"mac\":\"ykjnGCwIQyHz4BzcG2TN42ualUpiRqtFjz_VuYbGYHA\"}",
     "key": "k_e2d",
     "name": "op.result read_page"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"# Example Domain\\\\n[More information](#e12)\\\",\\\"cursor\\\":42,\\\"skipped_frames\\\":[{\\\"origin\\\":\\\"https://ads.example\\\",\\\"reason\\\":\\\"ad\\\"},{\\\"origin\\\":\\\"https://other.example\\\",\\\"reason\\\":\\\"origin_not_allowed\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"}]},\\\"error\\\":null}\",\"mac\":\"TVuOkqsnKC6mBLiqwFHuq8Cf_9woP9mjjZjwuXFFuU4\"}",
+    "key": "k_e2d",
+    "name": "op.result read_page with a cursor and skipped frames"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"image\\\":\\\"_9j_2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH_wAALCAAIAAgBAREA_8QAFAABAAAAAAAAAAAAAAAAAAAAAP_EABQQAQAAAAAAAAAAAAAAAAAAAAD_2gAIAQEAAD8AP__Z\\\",\\\"width\\\":8,\\\"height\\\":8,\\\"masked\\\":1},\\\"error\\\":null}\",\"mac\":\"ItTlE5FQsRGq6rZYlr2DaxWsLgl4e1TbsNFsMzvpWhA\"}",
+    "key": "k_e2d",
+    "name": "op.result screenshot"
   },
   {
     "direction": "extension_to_desktop",

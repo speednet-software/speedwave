@@ -533,6 +533,9 @@ pub struct IntegrationsConfig {
     /// User choice for the Slack message footer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slack_message_footer: Option<bool>,
+    /// User choice for browser screenshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_screenshot: Option<bool>,
 }
 
 impl IntegrationsConfig {
@@ -5790,6 +5793,21 @@ mod tests {
     }
 
     #[test]
+    fn the_browser_screenshot_switch_is_absent_by_default_and_round_trips() {
+        let absent: IntegrationsConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent.browser_screenshot, None);
+        assert!(!serde_json::to_string(&absent)
+            .unwrap()
+            .contains("browser_screenshot"));
+        let on: IntegrationsConfig =
+            serde_json::from_str(r#"{"browser_screenshot": true}"#).unwrap();
+        assert_eq!(on.browser_screenshot, Some(true));
+        let again: IntegrationsConfig =
+            serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert_eq!(again.browser_screenshot, Some(true));
+    }
+
+    #[test]
     fn test_integrations_serde_roundtrip() {
         let config = IntegrationsConfig {
             slack: Some(IntegrationConfig {
@@ -5819,6 +5837,7 @@ mod tests {
             }),
             plugins: None,
             slack_message_footer: None,
+            browser_screenshot: None,
         };
         let json = serde_json::to_string(&config).unwrap();
         let parsed: IntegrationsConfig = serde_json::from_str(&json).unwrap();
@@ -5873,6 +5892,7 @@ mod tests {
                     os: None,
                     plugins: None,
                     slack_message_footer: None,
+                    browser_screenshot: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -6060,6 +6080,7 @@ mod tests {
                     }),
                     plugins: None,
                     slack_message_footer: None,
+                    browser_screenshot: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -6104,6 +6125,7 @@ mod tests {
                     os: None,
                     plugins: None,
                     slack_message_footer: None,
+                    browser_screenshot: None,
                 }),
                 plugin_settings: None,
                 policy: None,
@@ -7060,6 +7082,7 @@ mod tests {
                         },
                     )])),
                     slack_message_footer: None,
+                    browser_screenshot: None,
                 }),
                 plugin_settings: None,
                 policy: None,

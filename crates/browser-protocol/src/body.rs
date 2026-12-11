@@ -2,10 +2,11 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use crate::codes::{
-    ByeReason, Channel, ErrorCode, EventKind, FrameType, Level, Op, SessionCloseReason,
+    ByeReason, Channel, ErrorCode, EventKind, FrameType, Level, Op, SessionCloseReason, SkipReason,
 };
+use crate::consts::{MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES};
 use crate::wire::{
-    nullable, BrowserBrand, Bytes, InstallId, InstanceId, Origin, SessionId, TabRef,
+    nullable, BrowserBrand, Bytes, InstallId, InstanceId, JpegImage, Origin, SessionId, TabRef,
 };
 
 /// Pairing id.
@@ -202,6 +203,9 @@ pub struct OpCallBody {
     /// Target tab.
     #[serde(deserialize_with = "nullable")]
     pub tab: Option<TabRef>,
+    /// Text offset of the page to read.
+    #[serde(deserialize_with = "nullable")]
+    pub cursor: Option<u32>,
 }
 
 /// A listed tab.
@@ -234,7 +238,43 @@ pub struct ReadPageOutput {
     /// Page origin.
     pub origin: Origin,
     /// Page text.
+    #[schemars(length(max = MAX_PAGE_TEXT_CHARS))]
     pub text: String,
+    /// Text offset of the next page.
+    #[serde(deserialize_with = "nullable")]
+    pub cursor: Option<u32>,
+    /// Frames left out.
+    #[schemars(length(max = MAX_SKIPPED_FRAMES))]
+    pub skipped_frames: Vec<SkippedFrame>,
+}
+
+/// A frame `read_page` left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkippedFrame {
+    /// Frame origin.
+    #[serde(deserialize_with = "nullable")]
+    pub origin: Option<Origin>,
+    /// Reason.
+    pub reason: SkipReason,
+}
+
+/// Result of `screenshot`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenshotOutput {
+    /// Tab captured.
+    pub tab: TabRef,
+    /// Page origin.
+    pub origin: Origin,
+    /// Image.
+    pub image: JpegImage,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Painted-over rectangles.
+    pub masked: u32,
 }
 
 /// Operation output.
@@ -245,6 +285,8 @@ pub enum OpOutput {
     ListTabs(ListTabsOutput),
     /// Result of `read_page`.
     ReadPage(ReadPageOutput),
+    /// Result of `screenshot`.
+    Screenshot(ScreenshotOutput),
 }
 
 /// Body of `op.result`.
@@ -367,14 +409,19 @@ impl Body {
             Self::ExtHello(b) => b.protocol_min <= b.protocol_max,
             Self::PairReveal(b) => b.label.chars().count() <= MAX_LABEL_CHARS,
             Self::OpCall(b) => match b.op {
-                Op::ListTabs => b.tab.is_none(),
+                Op::ListTabs => b.tab.is_none() && b.cursor.is_none(),
                 Op::ReadPage => b.tab.is_some(),
+                Op::Screenshot => b.tab.is_some() && b.cursor.is_none(),
             },
             Self::OpResult(b) => {
                 b.result.is_some() != b.error.is_some()
                     && match &b.result {
                         Some(OpOutput::ListTabs(list)) => {
                             list.tabs.iter().all(|t| title_fits(&t.title))
+                        }
+                        Some(OpOutput::ReadPage(page)) => {
+                            page.text.chars().count() <= MAX_PAGE_TEXT_CHARS
+                                && page.skipped_frames.len() <= MAX_SKIPPED_FRAMES
                         }
                         _ => true,
                     }
