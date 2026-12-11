@@ -531,19 +531,6 @@ const CONNECTION_FAILURE_CODES: ReadonlySet<string> = new Set([
   'UND_ERR_SOCKET',
 ]);
 
-function connectionFailureCode(error: unknown): string | undefined {
-  const codes = [error, (error as { cause?: unknown } | null)?.cause].map(
-    (e) => (e as { code?: unknown } | null | undefined)?.code
-  );
-  return codes.find(
-    (code): code is string => typeof code === 'string' && CONNECTION_FAILURE_CODES.has(code)
-  );
-}
-
-function errorClass(error: unknown): string {
-  return error instanceof Error && /^[A-Za-z]\w{0,63}$/.test(error.name) ? error.name : 'Unknown';
-}
-
 function workerError(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });
 }
@@ -699,6 +686,19 @@ export async function callWorker<T = unknown>(
     );
     throw error;
   }
+}
+
+function connectionFailureCode(error: unknown): string | undefined {
+  const codes = [error, (error as { cause?: unknown } | null)?.cause].map(
+    (e) => (e as { code?: unknown } | null | undefined)?.code
+  );
+  return codes.find(
+    (code): code is string => typeof code === 'string' && CONNECTION_FAILURE_CODES.has(code)
+  );
+}
+
+function errorClass(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z]\w{0,63}$/.test(error.name) ? error.name : 'Unknown';
 }
 
 /** Create Slack bridge for executor sandbox. */
