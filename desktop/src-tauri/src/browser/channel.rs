@@ -13,8 +13,8 @@ use speedwave_browser_policy::{
 };
 use speedwave_browser_protocol::{
     instance_id, Body, EcdhKeyPair, ErrorCode, EventBody, EventKind, InstanceId, Level, Op,
-    OpCallBody, OpOutput, OpResultBody, Origin, PairRevokeBody, PairingId, SessionCloseBody,
-    SessionCloseReason, SessionId, SessionOpenBody, TabRef, INSTANCE_PURPOSE,
+    OpCallBody, OpOutput, OpResultBody, Origin, PairRevokeBody, PairingId, ProjectActiveBody,
+    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, TabRef, INSTANCE_PURPOSE,
 };
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -144,8 +144,14 @@ impl Channel {
     pub(super) fn set_projects(&self, active: Option<String>, enabled: BTreeSet<String>) {
         let closed = {
             let mut state = self.lock();
+            let before = serving_project(&state).ok();
             state.active = active;
             state.enabled = enabled;
+            if serving_project(&state).ok() != before {
+                for link in state.links.values() {
+                    announce_project(&state, link);
+                }
+            }
             let disabled: Vec<PairingId> = state
                 .sessions
                 .iter()
@@ -295,7 +301,9 @@ impl Channel {
     ) {
         let closed = {
             let mut state = self.lock();
-            if let Some(older) = state.links.insert(pairing, Link { conn, tx }) {
+            let link = Link { conn, tx };
+            announce_project(&state, &link);
+            if let Some(older) = state.links.insert(pairing, link) {
                 let _ = older.tx.send(LinkCommand::Close);
             }
             let lost = state
@@ -318,10 +326,17 @@ impl Channel {
         }
     }
 
-    pub(super) fn request_session(&self, pairing: &PairingId) -> Result<SessionGrant, ErrorCode> {
+    pub(super) fn request_session(
+        &self,
+        pairing: &PairingId,
+        shown: &str,
+    ) -> Result<SessionGrant, ErrorCode> {
         let (grant, replaced) = {
             let mut state = self.lock();
             let project = serving_project(&state)?;
+            if project != shown {
+                return Err(ErrorCode::NoProject);
+            }
             if held_elsewhere(&state, pairing, &project) {
                 return Err(ErrorCode::SessionBusy);
             }
@@ -679,6 +694,15 @@ fn serving_project(state: &State) -> Result<String, ErrorCode> {
         .ok_or(ErrorCode::NoProject)
 }
 
+fn announce_project(state: &State, link: &Link) {
+    let _ = link.tx.send(LinkCommand::Send {
+        body: Body::ProjectActive(ProjectActiveBody {
+            project_label: serving_project(state).ok(),
+        }),
+        session: None,
+    });
+}
+
 fn held_elsewhere(state: &State, pairing: &PairingId, project: &str) -> bool {
     state
         .sessions
@@ -773,8 +797,9 @@ pub(super) mod tests {
     }
 
     fn link(channel: &Channel, id: u8) -> mpsc::UnboundedReceiver<LinkCommand> {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::unbounded_channel();
         channel.attach_link(pairing(id), u64::from(id), tx, &[]);
+        assert_eq!(drain(&mut rx), ["project.active"]);
         rx
     }
 
@@ -827,33 +852,78 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         channel.set_projects(None, projects(&["demo"]));
         assert_eq!(
-            channel.request_session(&pairing(1)).err(),
+            channel.request_session(&pairing(1), "demo").err(),
             Some(ErrorCode::NoProject)
         );
         channel.set_projects(Some("off".into()), projects(&["demo"]));
         assert_eq!(
-            channel.request_session(&pairing(1)).err(),
+            channel.request_session(&pairing(1), "off").err(),
             Some(ErrorCode::NoProject)
         );
         channel.set_projects(Some("demo".into()), projects(&["demo"]));
-        let grant = channel.request_session(&pairing(1)).unwrap();
+        assert_eq!(
+            channel.request_session(&pairing(1), "other").err(),
+            Some(ErrorCode::NoProject),
+            "the panel showed another project than the one Desktop would open"
+        );
+        let grant = channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.project, "demo");
         assert_eq!(grant.level, Level::View);
         assert_eq!(grant.replaced, None);
+    }
+
+    fn announced(rx: &mut mpsc::UnboundedReceiver<LinkCommand>) -> Vec<Option<String>> {
+        let mut seen = Vec::new();
+        while let Ok(command) = rx.try_recv() {
+            if let LinkCommand::Send {
+                body: Body::ProjectActive(active),
+                session: None,
+            } = command
+            {
+                seen.push(active.project_label);
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn every_link_hears_the_project_a_panel_session_would_get() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let attach = |id: u8| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            channel.attach_link(pairing(id), u64::from(id), tx, &[]);
+            rx
+        };
+        let mut one = attach(1);
+        assert_eq!(announced(&mut one), [Some("demo".to_string())]);
+        let mut two = attach(2);
+        assert_eq!(announced(&mut two), [Some("demo".to_string())]);
+        channel.set_projects(Some("demo".into()), projects(&["demo", "other"]));
+        assert!(announced(&mut one).is_empty(), "nothing changed");
+        channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
+        channel.set_projects(Some("other".into()), projects(&["demo"]));
+        channel.set_projects(None, projects(&["demo"]));
+        channel.set_projects(Some("demo".into()), projects(&["demo"]));
+        assert_eq!(
+            announced(&mut one),
+            [Some("other".to_string()), None, Some("demo".to_string())]
+        );
+        assert_eq!(announced(&mut two).len(), 3);
     }
 
     #[test]
     fn each_profile_holds_its_own_session_and_a_project_only_one() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(
-            channel.request_session(&pairing(2)).err(),
+            channel.request_session(&pairing(2), "demo").err(),
             Some(ErrorCode::SessionBusy),
             "the active project already has a session in another profile"
         );
         channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
-        let second = channel.request_session(&pairing(2)).unwrap();
+        let second = channel.request_session(&pairing(2), "other").unwrap();
         assert_eq!(second.project, "other");
         assert_eq!(
             sessions(&channel),
@@ -869,8 +939,8 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut rx = link(&channel, 1);
-        let first = channel.request_session(&pairing(1)).unwrap();
-        let second = channel.request_session(&pairing(1)).unwrap();
+        let first = channel.request_session(&pairing(1), "demo").unwrap();
+        let second = channel.request_session(&pairing(1), "demo").unwrap();
         assert_ne!(second.id, first.id);
         assert_eq!(second.replaced, Some(first.id));
         assert!(drain(&mut rx).is_empty());
@@ -928,7 +998,7 @@ pub(super) mod tests {
             Err(ErrorCode::SessionBusy),
             "the profile holds a session of another project"
         );
-        assert!(drain(&mut two).is_empty());
+        assert_eq!(drain(&mut two), ["project.active"]);
         channel.set_projects(None, projects(&["demo", "other"]));
         assert_eq!(channel.open_session(&pairing(2)), Err(ErrorCode::NoProject));
     }
@@ -938,7 +1008,7 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut rx = link(&channel, 1);
-        let id = channel.request_session(&pairing(1)).unwrap().id;
+        let id = channel.request_session(&pairing(1), "demo").unwrap().id;
         assert!(channel.end_session(&pairing(1)));
         let Ok(LinkCommand::Send {
             body: Body::SessionClose(close),
@@ -958,10 +1028,10 @@ pub(super) mod tests {
     fn desktop_ends_the_session_of_a_disconnected_profile() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         assert!(channel.end_session(&pairing(1)));
         let _two = link(&channel, 2);
-        assert!(channel.request_session(&pairing(2)).is_ok());
+        assert!(channel.request_session(&pairing(2), "demo").is_ok());
     }
 
     #[test]
@@ -969,7 +1039,7 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut rx = link(&channel, 1);
-        let id = channel.request_session(&pairing(1)).unwrap().id;
+        let id = channel.request_session(&pairing(1), "demo").unwrap().id;
         let stale = SessionId::new("s0").unwrap();
         channel.extension_closed(&pairing(1), Some(&stale), SessionCloseReason::Ended);
         channel.extension_closed(&pairing(2), Some(&id), SessionCloseReason::Ended);
@@ -984,7 +1054,7 @@ pub(super) mod tests {
     fn events_add_move_and_remove_tabs_of_the_open_session_only() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
-        let session = channel.request_session(&pairing(1)).unwrap().id;
+        let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         let tabs = || sessions(&channel)[0].2;
         channel.event(
             &pairing(1),
@@ -1035,7 +1105,7 @@ pub(super) mod tests {
     fn pauses_stops_and_resumes_are_journaled_without_a_page_address() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
-        let session = channel.request_session(&pairing(1)).unwrap().id;
+        let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         let on = |body: EventBody| channel.event(&pairing(1), Some(&session), body);
         on(event(EventKind::TabAdded, "t1", Some("https://a.example")));
         let blocker = ExtensionId::new("aeblfdkhhhdcdjpifhhbdiojplfjncoa").unwrap();
@@ -1078,11 +1148,11 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut rx = link(&channel, 1);
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
         channel.set_projects(None, projects(&["demo", "other"]));
         assert_eq!(sessions(&channel).len(), 1);
-        assert!(drain(&mut rx).is_empty());
+        assert_eq!(drain(&mut rx), ["project.active", "project.active"]);
         assert_eq!(channel.status().active_project, None);
     }
 
@@ -1092,12 +1162,12 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         let mut one = link(&channel, 1);
         let mut two = link(&channel, 2);
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
-        channel.request_session(&pairing(2)).unwrap();
+        channel.request_session(&pairing(2), "other").unwrap();
         channel.set_projects(Some("other".into()), projects(&["other"]));
-        assert_eq!(drain(&mut one), ["session.close"]);
-        assert!(drain(&mut two).is_empty());
+        assert_eq!(drain(&mut one), ["project.active", "session.close"]);
+        assert_eq!(drain(&mut two), ["project.active"]);
         assert_eq!(sessions(&channel).len(), 1);
         assert!(audit(tmp.path(), "demo").contains("\"reason\":\"integration_disabled\""));
     }
@@ -1107,7 +1177,7 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let _first = link(&channel, 1);
-        let session = channel.request_session(&pairing(1)).unwrap().id;
+        let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         let (tx, _second) = mpsc::unbounded_channel();
         channel.attach_link(pairing(1), 9, tx, &[session]);
         assert!(sessions(&channel).is_empty());
@@ -1127,7 +1197,7 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         channel.store().add(record(1)).unwrap();
         let mut rx = link(&channel, 1);
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         assert!(channel.revoke(&pairing(1), RevokedBy::Desktop).unwrap());
         assert_eq!(drain(&mut rx), ["session.close", "pair.revoke", "close"]);
         assert!(channel.store().list().is_empty());
@@ -1191,7 +1261,7 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut one = link(&channel, 1);
-        let session = channel.request_session(&pairing(1)).unwrap().id;
+        let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         channel.event(
             &pairing(1),
             Some(&session),
@@ -1221,7 +1291,7 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let _other = link(&channel, 2);
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         let result = channel.call("demo", "listTabs", &json!({})).await;
         assert_eq!(text(&result), refusal(ErrorCode::BrowserNotConnected));
     }
@@ -1231,8 +1301,9 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut rx = link(&channel, 1);
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
+        assert_eq!(drain(&mut rx), ["project.active"]);
         let caller = Arc::clone(&channel);
         let call = tokio::spawn(async move { caller.call("demo", "listTabs", &json!({})).await });
         let Some(LinkCommand::OpCall { reply, .. }) = rx.recv().await else {
@@ -1255,14 +1326,15 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel_with_ner(tmp.path(), |project| project == "demo");
         let mut rx = link(&channel, 1);
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
         let result = channel.call("demo", "listTabs", &json!({})).await;
         assert_eq!(text(&result), refusal(ErrorCode::ProjectNotActive));
-        assert!(drain(&mut rx).is_empty());
+        assert_eq!(drain(&mut rx), ["project.active"], "no op.call");
         assert!(audit(tmp.path(), "demo").contains("\"outcome\":\"PROJECT_NOT_ACTIVE\""));
 
         channel.set_projects(Some("demo".into()), projects(&["demo", "other"]));
+        assert_eq!(drain(&mut rx), ["project.active"]);
         let caller = Arc::clone(&channel);
         let call = tokio::spawn(async move { caller.call("demo", "listTabs", &json!({})).await });
         assert!(
@@ -1277,7 +1349,7 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut rx = link(&channel, 1);
-        let session = channel.request_session(&pairing(1)).unwrap().id;
+        let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         channel.event(
             &pairing(1),
             Some(&session),
@@ -1306,7 +1378,7 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut rx = link(&channel, 1);
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         let browser = tmp.path().join("browser");
         let caller = Arc::clone(&channel);
         let call = tokio::spawn(async move { caller.call("demo", "listTabs", &json!({})).await });
@@ -1333,12 +1405,18 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         let mut first = link(&channel, 1);
         let mut second = link(&channel, 2);
-        channel.request_session(&pairing(1)).unwrap();
+        channel.request_session(&pairing(1), "demo").unwrap();
         channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
-        channel.request_session(&pairing(2)).unwrap();
+        channel.request_session(&pairing(2), "other").unwrap();
         channel.shutdown();
-        assert_eq!(drain(&mut first), ["session.close", "close"]);
-        assert_eq!(drain(&mut second), ["session.close", "close"]);
+        assert_eq!(
+            drain(&mut first),
+            ["project.active", "session.close", "close"]
+        );
+        assert_eq!(
+            drain(&mut second),
+            ["project.active", "session.close", "close"]
+        );
         assert!(channel.status().connected.is_empty());
         assert!(sessions(&channel).is_empty());
     }

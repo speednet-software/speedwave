@@ -494,7 +494,7 @@ mod tests {
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
         let pairing = PairingId::new([1; 16]);
-        let session = channel.request_session(&pairing).unwrap().id;
+        let session = channel.request_session(&pairing, "demo").unwrap().id;
         let tab = TabRef::new("t1").unwrap();
         let origin = Origin::new("https://example.com").unwrap();
         channel.event(
@@ -556,7 +556,7 @@ mod tests {
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
         let pairing = PairingId::new([1; 16]);
-        channel.request_session(&pairing).unwrap();
+        channel.request_session(&pairing, "demo").unwrap();
         tokio::spawn(async move {
             while let Some(command) = link.recv().await {
                 if let LinkCommand::OpCall { reply, .. } = command {
@@ -578,7 +578,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
-        channel.request_session(&PairingId::new([1; 16])).unwrap();
+        channel
+            .request_session(&PairingId::new([1; 16]), "demo")
+            .unwrap();
         crate::browser::journal::tests::block_audit(&tmp.path().join("browser"), "demo");
         let (status, body) = post(router(channel), Some(TOKEN), call("listTabs", json!({}))).await;
         assert_eq!(status, StatusCode::OK);
@@ -600,7 +602,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
-        channel.request_session(&PairingId::new([1; 16])).unwrap();
+        channel
+            .request_session(&PairingId::new([1; 16]), "demo")
+            .unwrap();
         tokio::spawn(async move {
             while let Some(command) = link.recv().await {
                 if let LinkCommand::OpCall { reply, .. } = command {
