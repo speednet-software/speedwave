@@ -170,10 +170,27 @@ pub struct AuthHelloBody {
     pub ext_nonce: Nonce,
 }
 
-/// Body of `auth.ok` and `session.request`.
+/// Body of `auth.ok`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmptyBody {}
+
+/// Body of `project.active`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectActiveBody {
+    /// Project label.
+    #[serde(deserialize_with = "nullable")]
+    pub project_label: Option<String>,
+}
+
+/// Body of `session.request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRequestBody {
+    /// Project label.
+    pub project_label: String,
+}
 
 /// Body of `session.open`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -344,7 +361,8 @@ bodies! {
     AuthChallenge(ProofBody),
     AuthResponse(ProofBody),
     AuthOk(EmptyBody),
-    SessionRequest(EmptyBody),
+    ProjectActive(ProjectActiveBody),
+    SessionRequest(SessionRequestBody),
     SessionOpen(SessionOpenBody),
     SessionClose(SessionCloseBody),
     OpCall(OpCallBody),

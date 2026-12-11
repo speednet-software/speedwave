@@ -15,10 +15,10 @@ use speedwave_browser_protocol::{
     EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody, EventKind, ExtHelloBody, ExtPolicy,
     ExtensionId, FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId, Level,
     Limits, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PairOfferBody,
-    PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript, PairingId, ProofBody,
-    ReadPageOutput, SessionCloseBody, SessionCloseReason, SessionId, SessionKeys, SessionOpenBody,
-    TabInfo, TabRef, ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
-    PROTOCOL_CURRENT,
+    PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript, PairingId, ProjectActiveBody,
+    ProofBody, ReadPageOutput, SessionCloseBody, SessionCloseReason, SessionId, SessionKeys,
+    SessionOpenBody, SessionRequestBody, TabInfo, TabRef, ALLOWED_EXTENSION_IDS,
+    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -369,10 +369,28 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Body::AuthOk(EmptyBody {}),
         ),
         (
+            "project.active",
+            Direction::DesktopToExtension,
+            None,
+            Body::ProjectActive(ProjectActiveBody {
+                project_label: Some("demo".into()),
+            }),
+        ),
+        (
+            "project.active without a project",
+            Direction::DesktopToExtension,
+            None,
+            Body::ProjectActive(ProjectActiveBody {
+                project_label: None,
+            }),
+        ),
+        (
             "session.request",
             Direction::ExtensionToDesktop,
             None,
-            Body::SessionRequest(EmptyBody {}),
+            Body::SessionRequest(SessionRequestBody {
+                project_label: "demo".into(),
+            }),
         ),
         (
             "session.open",
@@ -644,6 +662,7 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
         "event",
         &paused_body.replacen(&format!(",\"blocker\":\"{}\"", blocker()), "", 1),
     );
+    let session_request_without_project = resend(ToDesktop, &d.keys, "session.request", "{}");
     let unknown_close_reason = {
         let parsed: Value =
             serde_json::from_str(&frame_of(valid, "session.close from the extension")).unwrap();
@@ -775,6 +794,13 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             ToDesktop,
             Some("k_e2d"),
             vec![both_set],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "session.request without a project label",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![session_request_without_project],
             ErrorCode::BadFrame,
         ),
         invalid(

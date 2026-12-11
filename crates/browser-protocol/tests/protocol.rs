@@ -324,7 +324,9 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
         FrameId::new("a").unwrap(),
         None,
         None,
-        &Body::SessionRequest(speedwave_browser_protocol::EmptyBody {}),
+        &Body::SessionRequest(speedwave_browser_protocol::SessionRequestBody {
+            project_label: "demo".into(),
+        }),
     );
     assert_eq!(wrong_way.err().map(|e| e.code()), Some(ErrorCode::BadFrame));
     let inconsistent = desktop_out.send(

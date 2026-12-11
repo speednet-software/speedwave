@@ -34,6 +34,7 @@ wire_enum!(
         AuthChallenge => "auth.challenge",
         AuthResponse => "auth.response",
         AuthOk => "auth.ok",
+        ProjectActive => "project.active",
         SessionRequest => "session.request",
         SessionOpen => "session.open",
         SessionClose => "session.close",
@@ -56,6 +57,7 @@ impl FrameType {
             | Self::PairDone
             | Self::AuthChallenge
             | Self::AuthOk
+            | Self::ProjectActive
             | Self::SessionOpen
             | Self::OpCall => direction == ToExt,
             Self::HostHello

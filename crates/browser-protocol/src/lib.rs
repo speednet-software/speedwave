@@ -13,7 +13,8 @@ pub use body::{
     AuthHelloBody, Body, BrowserInfo, ByeBody, DesktopHelloBody, Digest, EmptyBody, ErrorBody,
     EventBody, ExtHelloBody, ExtPolicy, HostHelloBody, Limits, ListTabsOutput, Nonce, OpCallBody,
     OpOutput, OpResultBody, PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody,
-    PairingId, ProofBody, PublicKey, ReadPageOutput, SessionCloseBody, SessionOpenBody, TabInfo,
+    PairingId, ProjectActiveBody, ProofBody, PublicKey, ReadPageOutput, SessionCloseBody,
+    SessionOpenBody, SessionRequestBody, TabInfo,
 };
 pub use codes::{
     ByeReason, Channel, Direction, ErrorCode, EventKind, FrameType, Level, Op, SessionCloseReason,
