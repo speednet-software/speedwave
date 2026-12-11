@@ -1,6 +1,6 @@
 import { CdpTimeout, sendCommand } from "./debugger.ts";
 import type { Bodies, TabInfo } from "./protocol.ts";
-import { describeTab, serialized } from "./session.ts";
+import { currentRefusal, describeTab, refusal, serialized } from "./session.ts";
 import { getSession } from "./state.ts";
 import { extractVisibleText } from "./text.ts";
 import type { SessionState } from "../shared/types.ts";
@@ -35,7 +35,8 @@ async function readPage(session: SessionState, ref: string | null, timeoutMs: nu
   try {
     snapshot = await sendCommand(tab.tabId, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, timeoutMs);
   } catch (error) {
-    return failure(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");
+    const refused = await currentRefusal(session.id, tab.ref);
+    return failure(refused ?? (error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE"));
   }
   let page: ReturnType<typeof extractVisibleText>;
   try {
@@ -57,6 +58,10 @@ export async function runOp(
   const session = await serialized(getSession);
   if (session === null || sessionId === null || session.id !== sessionId) {
     return failure("NO_SESSION");
+  }
+  const refused = refusal(session, body.op === "read_page" ? body.tab : null);
+  if (refused !== null) {
+    return failure(refused);
   }
   switch (body.op) {
     case "list_tabs":

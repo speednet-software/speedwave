@@ -12,6 +12,8 @@ import {
   endSession,
   groupRemoved,
   openSession,
+  resumeSession,
+  stopSession,
   tabClosed,
   tabCreated,
   tabUpdated,
@@ -50,7 +52,7 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   if (cmd === "add_tab") {
     return Number.isSafeInteger((value as { tabId?: unknown }).tabId);
   }
-  return cmd === "connect" || cmd === "pair" || cmd === "end";
+  return cmd === "connect" || cmd === "pair" || cmd === "stop" || cmd === "resume" || cmd === "end";
 }
 
 export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
@@ -135,6 +137,12 @@ export function createController(deps: ControllerDeps): Controller {
           return { ok: true, detail: "pairing" };
         case "add_tab":
           return { ok: true, detail: await addTab(request.tabId, env) };
+        case "stop":
+          await stopSession(env);
+          return { ok: true, detail: "stopped" };
+        case "resume":
+          await resumeSession(env);
+          return { ok: true, detail: "resumed" };
         case "end":
           await endSession(env);
           return { ok: true, detail: "ended" };

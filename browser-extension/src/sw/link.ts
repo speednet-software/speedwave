@@ -39,6 +39,7 @@ import {
   getLostSessions,
   getOrCreateInstallId,
   getPairingId,
+  getSession,
   setLinkStatus,
   setPairingId,
 } from "./state.ts";
@@ -326,7 +327,7 @@ export class Link {
       browser: this.deps.browser,
       limits: { max_frame_to_extension: MAX_FRAME_TO_EXTENSION, max_frame_to_desktop: MAX_FRAME_TO_DESKTOP },
       policy: { managed: false },
-      halted: false,
+      halted: (await getSession())?.halted === true,
       lost_sessions: lostSessions,
     };
     this.extHello = await this.send("ext.hello", extHello, { v: LOCAL_RANGE.max });

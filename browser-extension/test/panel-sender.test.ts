@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { isFromPanel } from "../src/sw/controller.ts";
+import { isFromPanel, isPanelRequest } from "../src/sw/controller.ts";
 import { installFakeChrome } from "./support/fake-chrome.ts";
 
 const OWN_ID = "idfhaokoogcmdgjaippibfcflfaoafda";
@@ -29,5 +29,15 @@ test("a message from another extension, another page or without a URL is rejecte
   ];
   for (const sender of rejected) {
     assert.equal(isFromPanel(sender), false, JSON.stringify(sender));
+  }
+});
+
+test("only the panel's commands are accepted as requests", () => {
+  for (const cmd of ["connect", "pair", "stop", "resume", "end"]) {
+    assert.equal(isPanelRequest({ cmd }), true, cmd);
+  }
+  assert.equal(isPanelRequest({ cmd: "add_tab", tabId: 7 }), true);
+  for (const request of [{ cmd: "add_tab" }, { cmd: "add_tab", tabId: "7" }, { cmd: "detach" }, null, "stop"]) {
+    assert.equal(isPanelRequest(request), false, JSON.stringify(request));
   }
 });

@@ -45,3 +45,21 @@ export function onTabDetached(listener: (tabId: number, reason: string) => void)
     }
   });
 }
+
+const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;
+
+export async function findBlocker(): Promise<string | null> {
+  let targets: chrome.debugger.TargetInfo[];
+  try {
+    targets = await chrome.debugger.getTargets();
+  } catch {
+    return null;
+  }
+  for (const target of targets) {
+    const id = target.type === "other" ? EXTENSION_FRAME_URL.exec(target.url)?.[1] : undefined;
+    if (id !== undefined && id !== chrome.runtime.id) {
+      return id;
+    }
+  }
+  return null;
+}

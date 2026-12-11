@@ -1009,6 +1009,216 @@ test("a popup from a session tab leaves the group at once, is offered and stays 
   await waitFor(() => session()?.offered.length === 0);
 });
 
+const OTHER_EXTENSION = "nngceckbapebfimnlniiiahkandclblb";
+
+function events(desktop: FakeDesktop, from: number): [unknown, unknown][] {
+  return desktop.events.slice(from).map((e) => [e["kind"], e["tab"]]);
+}
+
+test("Cancel on Chrome's debugging bar stops the session: tabs stay, debugger off, one stop, calls get STOPPED_BY_USER", async () => {
+  const desktop = await sessionWithTabs();
+  const groupId = fake.tabs.get(7)?.groupId ?? -1;
+  fake.detachFromOutside(7, "canceled_by_user");
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], { kind: "stop", tab: null, origin: null, title: null, blocker: null });
+  assert.equal(fake.attached.size, 0);
+  assert.equal(session()?.halted, true);
+  assert.deepEqual(
+    session()?.tabs.map((t) => t.ref),
+    ["t1", "t2"],
+  );
+  assert.equal(fake.tabs.get(7)?.groupId, groupId);
+  assert.equal(fake.tabs.get(8)?.groupId, groupId);
+  fake.onDetach.fire({ tabId: 8 }, "canceled_by_user");
+  await settle();
+  assert.equal(desktop.events.length, 3);
+  fake.snapshots.set(7, snapshotSample);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), {
+    result: null,
+    error: "STOPPED_BY_USER",
+  });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), {
+    result: null,
+    error: "STOPPED_BY_USER",
+  });
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "DOMSnapshot.captureSnapshot"));
+  fake.addTab({ id: 9, url: "https://example.org/", title: "Nine" });
+  await assert.rejects(controller.handlePanelRequest({ cmd: "add_tab", tabId: 9 }), /stopped/);
+  assert.ok(!fake.attached.has(9));
+});
+
+test("Stop and Resume in the panel detach and re-attach every tab through the attach routine", async () => {
+  const desktop = await sessionWithTabs();
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "stop" }), { ok: true, detail: "stopped" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(events(desktop, 2), [["stop", null]]);
+  assert.equal(fake.attached.size, 0);
+  await controller.handlePanelRequest({ cmd: "stop" });
+  await settle();
+  assert.equal(desktop.events.length, 3);
+
+  fake.attachCalls.length = 0;
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "resume" }), { ok: true, detail: "resumed" });
+  await waitFor(() => desktop.events.length === 4);
+  assert.deepEqual(events(desktop, 3), [["resume", null]]);
+  assert.deepEqual(fake.attachCalls, [7, 8]);
+  assert.ok(fake.attached.has(7) && fake.attached.has(8));
+  assert.equal(session()?.halted, false);
+  fake.snapshots.set(7, snapshotSample);
+  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+});
+
+test("ext.hello reports a stopped session as halted", async () => {
+  const desktop = await pairedAndReady();
+  assert.equal(body(desktop, "ext.hello")["halted"], false);
+  desktop.port.disconnect();
+  await waitFor(() => status().state === "disconnected" && session() === null);
+  fake.session.data.set("session", {
+    id: "s1",
+    projectLabel: "speedwave",
+    level: "view",
+    groupId: null,
+    nextRef: 1,
+    tabs: [],
+    offered: [],
+    halted: true,
+  });
+  controller.connect();
+  const next = latestDesktop({}, desktop.pairings);
+  await waitFor(() => next.received.some((f) => f.type === "ext.hello"));
+  assert.equal(body(next, "ext.hello")["halted"], true);
+});
+
+test("target_closed on a present tab pauses it with the blocking extension and re-attaches on its own", async () => {
+  const clock = new ManualClock();
+  const desktop = await sessionOnClock(clock);
+  fake.targets.push(
+    { id: "P", type: "page", url: "https://example.com/page", attached: false, tabId: 7 },
+    { id: "O", type: "other", url: "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/panel.html", attached: false },
+    { id: "B", type: "other", url: `chrome-extension://${OTHER_EXTENSION}/overlay/menu.html`, attached: false },
+  );
+  fake.attachFailures.set(7, "Cannot access a chrome-extension:// URL of different extension");
+  fake.detachFromOutside(7, "target_closed");
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], {
+    kind: "tab.paused",
+    tab: "t1",
+    origin: null,
+    title: null,
+    blocker: OTHER_EXTENSION,
+  });
+  assert.equal(session()?.tabs[0]?.paused, true);
+  assert.equal(fake.tabs.get(7)?.groupId, fake.tabs.get(8)?.groupId);
+  fake.snapshots.set(7, snapshotSample);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), {
+    result: null,
+    error: "BLOCKED_BY_OTHER_EXTENSION",
+  });
+  assert.equal((await result(desktop, desktop.call("s1", "list_tabs", null)))["error"], null);
+
+  fake.attachCalls.length = 0;
+  const attemptsAfter = async (ms: number): Promise<number> => {
+    clock.advance(ms);
+    await settle();
+    return fake.attachCalls.length;
+  };
+  assert.equal(await attemptsAfter(999), 0);
+  assert.equal(await attemptsAfter(1), 1);
+  assert.equal(await attemptsAfter(1999), 1);
+  assert.equal(await attemptsAfter(1), 2);
+  assert.equal(await attemptsAfter(4000), 3);
+  assert.equal(await attemptsAfter(8000), 4);
+  assert.equal(await attemptsAfter(16000), 5);
+  assert.equal(await attemptsAfter(29999), 5);
+  assert.equal(await attemptsAfter(1), 6);
+  assert.equal(await attemptsAfter(30000), 7);
+  assert.equal(desktop.events.length, 3);
+
+  fake.attachFailures.delete(7);
+  assert.equal(await attemptsAfter(30000), 8);
+  await waitFor(() => desktop.events.length === 4);
+  assert.deepEqual(desktop.events[3], { kind: "tab.resumed", tab: "t1", origin: null, title: null, blocker: null });
+  assert.equal(session()?.tabs[0]?.paused, false);
+  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+  assert.equal(await attemptsAfter(60000), 8);
+});
+
+test("a pause without another extension's frame among the targets has no blocker", async () => {
+  const desktop = await sessionWithTabs();
+  fake.targets.push({ id: "W", type: "worker", url: `chrome-extension://${OTHER_EXTENSION}/background.js`, attached: false });
+  fake.attachFailures.set(7, "Another debugger is already attached");
+  fake.detachFromOutside(7, "target_closed");
+  await waitFor(() => desktop.events.length === 3);
+  assert.equal(desktop.events[2]?.["blocker"], null);
+});
+
+test("a stop ends the re-attach of a paused tab and Resume attaches it again", async () => {
+  const clock = new ManualClock();
+  const desktop = await sessionOnClock(clock);
+  fake.attachFailures.set(7, "Cannot access a chrome-extension:// URL of different extension");
+  fake.detachFromOutside(7, "target_closed");
+  await waitFor(() => desktop.events.length === 3);
+  await controller.handlePanelRequest({ cmd: "stop" });
+  await waitFor(() => desktop.events.length === 4);
+  fake.attachCalls.length = 0;
+  clock.advance(120_000);
+  await settle();
+  assert.deepEqual(fake.attachCalls, []);
+
+  await controller.handlePanelRequest({ cmd: "resume" });
+  await waitFor(() => desktop.events.length === 6);
+  assert.deepEqual(events(desktop, 3), [
+    ["stop", null],
+    ["resume", null],
+    ["tab.paused", "t1"],
+  ]);
+  assert.ok(fake.attached.has(8));
+  fake.attachFailures.delete(7);
+  clock.advance(1000);
+  await waitFor(() => desktop.events.length === 7);
+  assert.deepEqual(events(desktop, 6), [["tab.resumed", "t1"]]);
+  assert.ok(fake.attached.has(7));
+});
+
+test("a paused tab that navigated to another origin leaves the session as offered when it re-attaches", async () => {
+  const clock = new ManualClock();
+  const desktop = await sessionOnClock(clock);
+  fake.detachFromOutside(7, "target_closed");
+  await waitFor(() => desktop.events.length === 3);
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "https://other.example.net/";
+  fake.onUpdated.fire(7, { status: "complete" });
+  await settle();
+  clock.advance(1000);
+  await waitFor(() => desktop.events.length === 4);
+  assert.deepEqual(events(desktop, 3), [["tab.removed", "t1"]]);
+  assert.deepEqual(session()?.offered, [{ tabId: 7, origin: "https://other.example.net" }]);
+  assert.ok(!fake.attached.has(7));
+});
+
+test("an op in flight when the debugger detaches answers with the code of the new state", async () => {
+  controller = testController({ cdpTimeoutMs: 2_000 });
+  const desktop = await sessionWithTabs();
+  fake.hung.add(7);
+  const paused = desktop.call("s1", "read_page", "t1");
+  await waitFor(() => fake.cdpCalls.some((c) => c.tabId === 7 && c.method === "DOMSnapshot.captureSnapshot"));
+  fake.attachFailures.set(7, "Cannot access a chrome-extension:// URL of different extension");
+  fake.detachFromOutside(7, "target_closed");
+  assert.deepEqual(await result(desktop, paused), { result: null, error: "BLOCKED_BY_OTHER_EXTENSION" });
+
+  fake.hung.add(8);
+  const stopped = desktop.call("s1", "read_page", "t2");
+  await waitFor(() => fake.cdpCalls.some((c) => c.tabId === 8 && c.method === "DOMSnapshot.captureSnapshot"));
+  fake.detachFromOutside(8, "canceled_by_user");
+  assert.deepEqual(await result(desktop, stopped), { result: null, error: "STOPPED_BY_USER" });
+  assert.equal(
+    fake.cdpCalls.filter((c) => c.method === "DOMSnapshot.captureSnapshot").length,
+    2,
+    "no retry after the detach",
+  );
+});
+
 test("session.close for the old session followed by session.open replaces the session", async () => {
   const desktop = await sessionWithTabs();
   desktop.send("session.close", { reason: "closed" }, { session: "s1" });

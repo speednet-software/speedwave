@@ -50,6 +50,8 @@ export type PanelRequest =
   | { cmd: "connect" }
   | { cmd: "pair" }
   | { cmd: "add_tab"; tabId: number }
+  | { cmd: "stop" }
+  | { cmd: "resume" }
   | { cmd: "end" };
 
 export type PanelResponse = { ok: true; detail: string } | { ok: false; error: string };

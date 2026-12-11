@@ -1,13 +1,14 @@
-import { attachTab, detachTab, sendCommand } from "./debugger.ts";
+import { attachTab, detachTab, findBlocker, sendCommand } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
-import { truncateTitle, type Bodies, type EventKind, type SessionCloseReason } from "./protocol.ts";
+import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
 import { addLostSession, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
 export const GROUP_TITLE_PREFIX = "Speedwave: ";
 export const GROUP_COLOR = "blue";
 export const GROUP_CHECK_DELAY_MS = 500;
+export const REATTACH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 
 export interface SessionLink {
   readonly isReady: boolean;
@@ -149,6 +150,9 @@ export function addTab(tabId: number, env: SessionEnv): Promise<AddTabOutcome> {
     }
     if (session.tabs.some((t) => t.tabId === tabId)) {
       return "already_in_session";
+    }
+    if (session.halted) {
+      throw new Error("The session is stopped. Resume it before you add tabs.");
     }
     await addToSession(session, tabId, env);
     return "added";
@@ -386,13 +390,142 @@ async function tabExists(tabId: number): Promise<boolean> {
   }
 }
 
-export function debuggerDetached(tabId: number, _reason: string, env: SessionEnv): Promise<void> {
+export function refusal(session: SessionState, ref: string | null): ErrorCode | null {
+  if (session.halted) {
+    return "STOPPED_BY_USER";
+  }
+  return session.tabs.some((t) => t.ref === ref && t.paused) ? "BLOCKED_BY_OTHER_EXTENSION" : null;
+}
+
+export async function currentRefusal(sessionId: string, ref: string | null): Promise<ErrorCode | null> {
+  const session = await serialized(getSession);
+  return session?.id === sessionId ? refusal(session, ref) : null;
+}
+
+const reattachRuns = new Map<number, symbol>();
+
+async function halt(session: SessionState, env: SessionEnv): Promise<void> {
+  session.halted = true;
+  for (const tab of session.tabs) {
+    tab.paused = false;
+    tab.blocker = null;
+    reattachRuns.delete(tab.tabId);
+  }
+  await setSession(session);
+  for (const tab of session.tabs) {
+    await detachTab(tab.tabId);
+  }
+  await notify(env, session.id, event("stop", null));
+}
+
+async function pause(session: SessionState, tab: SessionTab, env: SessionEnv): Promise<void> {
+  tab.paused = true;
+  tab.blocker = await findBlocker();
+  await setSession(session);
+  await notify(env, session.id, event("tab.paused", tab.ref, { blocker: tab.blocker }));
+  const run = Symbol(tab.ref);
+  reattachRuns.set(tab.tabId, run);
+  scheduleReattach(env, session.id, tab.tabId, run, 0);
+}
+
+function scheduleReattach(env: SessionEnv, sessionId: string, tabId: number, run: symbol, attempt: number): void {
+  const delay = REATTACH_DELAYS_MS[Math.min(attempt, REATTACH_DELAYS_MS.length - 1)] ?? 30_000;
+  env.clock.setTimeout(() => {
+    void serialized(() => retryAttach(env, sessionId, tabId, run, attempt));
+  }, delay);
+}
+
+async function retryAttach(env: SessionEnv, sessionId: string, tabId: number, run: symbol, attempt: number): Promise<void> {
+  const session = await getSession();
+  const tab = session?.tabs.find((t) => t.tabId === tabId);
+  if (session?.id !== sessionId || session.halted || tab?.paused !== true || reattachRuns.get(tabId) !== run) {
+    return;
+  }
+  if (!(await tabExists(tabId))) {
+    return;
+  }
+  if (!(await reattach(session, tab, env))) {
+    scheduleReattach(env, sessionId, tabId, run, attempt + 1);
+  }
+}
+
+async function reattach(session: SessionState, tab: SessionTab, env: SessionEnv): Promise<boolean> {
+  try {
+    await attachTab(tab.tabId);
+  } catch {
+    return false;
+  }
+  const summary = await describeTab(tab.tabId).catch(() => null);
+  if (summary !== null && summary.origin !== tab.origin) {
+    reattachRuns.delete(tab.tabId);
+    await offer(session, tab.tabId, summary.origin);
+    await leave(session, tab, "offered", env);
+    return true;
+  }
+  if (tab.paused) {
+    reattachRuns.delete(tab.tabId);
+    tab.paused = false;
+    tab.blocker = null;
+    await setSession(session);
+    await notify(env, session.id, event("tab.resumed", tab.ref));
+  }
+  return true;
+}
+
+export function stopSession(env: SessionEnv): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session === null) {
+      throw new Error("No session");
+    }
+    if (!session.halted) {
+      await halt(session, env);
+    }
+  });
+}
+
+export function resumeSession(env: SessionEnv): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session === null) {
+      throw new Error("No session");
+    }
+    if (!session.halted) {
+      return;
+    }
+    session.halted = false;
+    await setSession(session);
+    await notify(env, session.id, event("resume", null));
+    for (const tab of [...session.tabs]) {
+      if ((await getSession())?.id !== session.id) {
+        return;
+      }
+      if (!(await reattach(session, tab, env))) {
+        await pause(session, tab, env);
+      }
+    }
+  });
+}
+
+export function debuggerDetached(tabId: number, reason: string, env: SessionEnv): Promise<void> {
   return serialized(async () => {
     const session = await getSession();
     const tab = session?.tabs.find((t) => t.tabId === tabId);
-    if (session === null || tab === undefined) {
+    if (session === null || tab === undefined || session.halted) {
       return;
     }
-    await leave(session, tab, (await tabExists(tabId)) ? "detached" : "removed", env);
+    if (reason === "canceled_by_user") {
+      await halt(session, env);
+      return;
+    }
+    const exists = await tabExists(tabId);
+    if (reason === "target_closed" && exists) {
+      if (!tab.paused) {
+        await pause(session, tab, env);
+      }
+      return;
+    }
+    reattachRuns.delete(tabId);
+    await leave(session, tab, exists ? "detached" : "removed", env);
   });
 }

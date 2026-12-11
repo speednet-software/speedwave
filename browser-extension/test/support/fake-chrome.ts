@@ -103,6 +103,7 @@ export interface FakeChrome {
   groupColors: Map<number, string>;
   attached: Set<number>;
   attachFailures: Map<number, string>;
+  attachCalls: number[];
   targets: FakeTarget[];
   badge: string;
   alarms: Map<string, FakeAlarm>;
@@ -131,6 +132,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
   const groupTitles = new Map<number, string>();
   const attached = new Set<number>();
   const attachFailures = new Map<number, string>();
+  const attachCalls: number[] = [];
   const targets: FakeTarget[] = [];
   const groupColors = new Map<number, string>();
   const alarms = new Map<string, FakeAlarm>();
@@ -237,6 +239,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
         if (version !== "1.3") {
           throw new Error("unexpected protocol version");
         }
+        attachCalls.push(target.tabId);
         await attachGates.get(target.tabId);
         const failure = attachFailures.get(target.tabId);
         if (failure !== undefined) {
@@ -287,6 +290,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
     groupColors,
     attached,
     attachFailures,
+    attachCalls,
     targets,
     badge: "",
     alarms,
