@@ -78,8 +78,20 @@
     "name": "auth.ok"
   },
   {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"project.active\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":null,\"body\":\"{\\\"project_label\\\":\\\"demo\\\"}\",\"mac\":\"yrxCThLIKlJ0sciwXyeIDC1Q-ntWptWvtVlQHRBs6ac\"}",
+    "key": "k_d2e",
+    "name": "project.active"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"project.active\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":null,\"body\":\"{\\\"project_label\\\":null}\",\"mac\":\"IdEZCd7HZ1P2zyTlvWN7ArnFTeViCGU3LQeICQuCv7U\"}",
+    "key": "k_d2e",
+    "name": "project.active without a project"
+  },
+  {
     "direction": "extension_to_desktop",
-    "frame": "{\"v\":1,\"type\":\"session.request\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":null,\"body\":\"{}\",\"mac\":\"z7xMBlWkucmP3lXqOBkkokWzf7cOdrPURNdO70NC21M\"}",
+    "frame": "{\"v\":1,\"type\":\"session.request\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":null,\"body\":\"{\\\"project_label\\\":\\\"demo\\\"}\",\"mac\":\"wH_m-1tii20_5Ns2yCPYVqqKJOrZ4Z2F0OTIJ1U0phc\"}",
     "key": "k_e2d",
     "name": "session.request"
   },

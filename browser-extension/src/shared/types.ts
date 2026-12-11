@@ -50,7 +50,7 @@ export type PanelRequest =
   | { cmd: "open" }
   | { cmd: "connect" }
   | { cmd: "pair" }
-  | { cmd: "add_tab"; tabId: number }
+  | { cmd: "add_tab"; tabId: number; projectLabel?: string }
   | { cmd: "stop" }
   | { cmd: "resume" }
   | { cmd: "end" };
@@ -63,6 +63,7 @@ export const SESSION_KEYS = {
   pendingTabs: "pending_tabs",
   lostSessions: "lost_sessions",
   reconnectFailures: "reconnect_failures",
+  activeProject: "active_project",
 } as const;
 
 export const LOCAL_KEYS = {

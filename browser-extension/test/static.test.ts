@@ -66,6 +66,9 @@ test("the panel shows the session controls and never claims the agent is safe", 
   const panel = files.filter((f) => f.path.startsWith("src/panel/")).map((f) => f.text).join("\n");
   for (const text of [
     "Add this tab",
+    "Add this tab to ${",
+    "No project in Speedwave Desktop has the browser integration on.",
+    "The project in Speedwave Desktop changed.",
     '"Stop"',
     '"Resume"',
     '"End"',

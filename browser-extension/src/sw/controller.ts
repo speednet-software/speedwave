@@ -20,7 +20,14 @@ import {
   tabUpdated,
   type SessionEnv,
 } from "./session.ts";
-import { getLinkStatus, getReconnectFailures, setLinkStatus, setReconnectFailures } from "./state.ts";
+import {
+  forgetActiveProject,
+  getLinkStatus,
+  getReconnectFailures,
+  setActiveProject,
+  setLinkStatus,
+  setReconnectFailures,
+} from "./state.ts";
 import type { PanelRequest, PanelResponse } from "../shared/types.ts";
 
 export interface ControllerDeps {
@@ -58,7 +65,8 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   }
   const cmd = (value as { cmd?: unknown }).cmd;
   if (cmd === "add_tab") {
-    return Number.isSafeInteger((value as { tabId?: unknown }).tabId);
+    const { tabId, projectLabel } = value as { tabId?: unknown; projectLabel?: unknown };
+    return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");
   }
   return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
 }
@@ -120,6 +128,7 @@ export function createController(deps: ControllerDeps): Controller {
       clock,
       keptError,
       handlers: {
+        onProjectActive: (label) => setActiveProject(label),
         onSessionOpen: async (id, body) => {
           try {
             await openSession(id, body, env);
@@ -131,6 +140,7 @@ export function createController(deps: ControllerDeps): Controller {
         onOpCall: (session, body) => trackOp(() => runOp(session, body, deps.cdpTimeoutMs)),
         onDesktopError: () => clearPendingTabs(),
         onClosed: async () => {
+          await forgetActiveProject();
           await abandonSession();
           await scheduleReconnect(current);
         },
@@ -173,6 +183,7 @@ export function createController(deps: ControllerDeps): Controller {
       return link;
     },
     async start() {
+      await forgetActiveProject();
       await abandonSession();
       await showSession(null);
       await setLinkStatus({ state: "disconnected", code: null, error: (await getLinkStatus()).error });
@@ -191,7 +202,7 @@ export function createController(deps: ControllerDeps): Controller {
           (await connect("person")).requestPairing();
           return { ok: true, detail: "pairing" };
         case "add_tab":
-          return { ok: true, detail: await addTab(request.tabId, env) };
+          return { ok: true, detail: await addTab(request.tabId, request.projectLabel, env) };
         case "stop":
           await stopSession(env);
           return { ok: true, detail: "stopped" };

@@ -23,6 +23,7 @@ const TYPES_BY_DIRECTION: Record<Direction, ReadonlySet<FrameType>> = {
     "pair.revoke",
     "auth.challenge",
     "auth.ok",
+    "project.active",
     "session.open",
     "session.close",
     "op.call",

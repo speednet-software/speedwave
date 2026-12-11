@@ -5,7 +5,7 @@ Chrome extension (Manifest V3) that lets the Speedwave agent read browser tabs t
 How it works:
 
 - The person pairs the extension with Speedwave Desktop once: "Pair with Speedwave Desktop" in the side panel shows a six-digit code, the person types it into Desktop. The pairing key is a non-extractable WebCrypto key in IndexedDB.
-- "Add this tab" in the side panel asks Desktop to open a session for the active project, puts the tab into the tab group "Speedwave: <project>" and attaches the debugger to it. Only tabs in that group are readable.
+- "Add this tab to <project>" in the side panel asks Desktop to open a session for the project Desktop last named in `project.active`; Desktop answers `NO_PROJECT` when its active project changed in the meantime. It puts the tab into the tab group "Speedwave: <project>" and attaches the debugger to it. Only tabs in that group are readable.
 - `read_page` takes a `DOMSnapshot` of the tab and returns the rendered text nodes, without form field values, scripts, styles or attributes.
 - Speedwave Desktop can also open a session itself ("Start session"); the panel then asks the person to add tabs to it.
 - A tab leaves the session when it is closed, when it stays out of the session group for 500 ms (a group moved to another window keeps its tabs), or when it moves to another site. A tab opened from a session tab, such as a popup, is taken out of the group at once. Both kinds are listed in the panel as offered tabs; the agent cannot read them until the person adds them.

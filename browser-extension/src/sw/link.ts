@@ -54,6 +54,7 @@ export interface Clock {
 }
 
 export interface LinkHandlers {
+  onProjectActive(label: string | null): Promise<void>;
   onSessionOpen(session: string, body: Bodies["session.open"]): Promise<void>;
   onSessionClose(session: string | null, body: Bodies["session.close"]): Promise<void>;
   onOpCall(session: string | null, body: Bodies["op.call"]): Promise<Bodies["op.result"]>;
@@ -191,9 +192,9 @@ export class Link {
     await this.send("pair.request", { commitment: base64urlEncode(await commitment(extPub, extNonce)) });
   }
 
-  async requestSession(): Promise<void> {
+  async requestSession(projectLabel: string): Promise<void> {
     this.requireReady();
-    await this.send("session.request", {});
+    await this.send("session.request", { project_label: projectLabel });
   }
 
   async sendEvent(session: string, body: Bodies["event"]): Promise<void> {
@@ -291,6 +292,9 @@ export class Link {
         }
         break;
       case "ready":
+        if (frame.type === "project.active") {
+          return this.deps.handlers.onProjectActive(frame.body.project_label);
+        }
         if (frame.type === "session.open") {
           if (frame.envelope.session === null) {
             throw new ProtocolError("BAD_FRAME", "session.open without a session id");

@@ -141,7 +141,7 @@
     },
     "EmptyBody": {
       "additionalProperties": false,
-      "description": "Body of `auth.ok` and `session.request`.",
+      "description": "Body of `auth.ok`.",
       "type": "object"
     },
     "ErrorBody": {
@@ -425,6 +425,7 @@
         "auth.challenge",
         "auth.response",
         "auth.ok",
+        "project.active",
         "session.request",
         "session.open",
         "session.close",
@@ -671,6 +672,23 @@
       ],
       "type": "object"
     },
+    "ProjectActiveBody": {
+      "additionalProperties": false,
+      "description": "Body of `project.active`.",
+      "properties": {
+        "project_label": {
+          "description": "Project label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project_label"
+      ],
+      "type": "object"
+    },
     "ProofBody": {
       "additionalProperties": false,
       "description": "Body of `pair.done`, `auth.challenge` and `auth.response`.",
@@ -753,6 +771,20 @@
       },
       "required": [
         "level",
+        "project_label"
+      ],
+      "type": "object"
+    },
+    "SessionRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.request`.",
+      "properties": {
+        "project_label": {
+          "description": "Project label.",
+          "type": "string"
+        }
+      },
+      "required": [
         "project_label"
       ],
       "type": "object"
@@ -907,6 +939,9 @@
     "pair.revoke": {
       "$ref": "#/$defs/PairRevokeBody"
     },
+    "project.active": {
+      "$ref": "#/$defs/ProjectActiveBody"
+    },
     "session.close": {
       "$ref": "#/$defs/SessionCloseBody"
     },
@@ -914,7 +949,7 @@
       "$ref": "#/$defs/SessionOpenBody"
     },
     "session.request": {
-      "$ref": "#/$defs/EmptyBody"
+      "$ref": "#/$defs/SessionRequestBody"
     }
   }
 }

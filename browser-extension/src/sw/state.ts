@@ -32,6 +32,19 @@ export async function setSession(session: SessionState | null): Promise<void> {
   await showSession(session);
 }
 
+export async function getActiveProject(): Promise<string | null | undefined> {
+  const items = await chrome.storage.session.get(SESSION_KEYS.activeProject);
+  return items[SESSION_KEYS.activeProject] as string | null | undefined;
+}
+
+export async function setActiveProject(label: string | null): Promise<void> {
+  await chrome.storage.session.set({ [SESSION_KEYS.activeProject]: label });
+}
+
+export async function forgetActiveProject(): Promise<void> {
+  await chrome.storage.session.remove(SESSION_KEYS.activeProject);
+}
+
 export async function getPendingTabs(): Promise<number[] | null> {
   return readSession<number[] | null>(SESSION_KEYS.pendingTabs, null);
 }

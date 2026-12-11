@@ -37,7 +37,8 @@ test("only the panel's commands are accepted as requests", () => {
     assert.equal(isPanelRequest({ cmd }), true, cmd);
   }
   assert.equal(isPanelRequest({ cmd: "add_tab", tabId: 7 }), true);
-  for (const request of [{ cmd: "add_tab" }, { cmd: "add_tab", tabId: "7" }, { cmd: "detach" }, null, "stop"]) {
+  assert.equal(isPanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" }), true);
+  for (const request of [{ cmd: "add_tab" }, { cmd: "add_tab", tabId: "7" }, { cmd: "add_tab", tabId: 7, projectLabel: null }, { cmd: "detach" }, null, "stop"]) {
     assert.equal(isPanelRequest(request), false, JSON.stringify(request));
   }
 });

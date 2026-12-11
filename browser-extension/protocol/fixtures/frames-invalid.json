@@ -154,6 +154,16 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"body\":\"{}\",\"id\":\"f1\",\"mac\":\"CdvGvmioN_kqyDhDHfvog3fA1jFQasuzkVOOcLn9-Jo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.request\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "session.request without a project label",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"body\":\"{\\\"result\\\":{\\\"tabs\\\":[{\\\"tab\\\":\\\"t1\\\",\\\"title\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"origin\\\":\\\"https://example.com\\\"}]},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"Kzm2HNDayRUKQsJ1FWkYN9jjooE1am2iwjx6mrCWCXI\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
     ],
     "key": "k_e2d",

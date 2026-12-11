@@ -2,7 +2,7 @@ import { attachTab, detachTab, findBlocker, sendCommand } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
 import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
-import { addLostSession, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
+import { addLostSession, getActiveProject, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
 export const GROUP_TITLE_PREFIX = "Speedwave: ";
@@ -12,7 +12,7 @@ export const REATTACH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] a
 
 export interface SessionLink {
   readonly isReady: boolean;
-  requestSession(): Promise<void>;
+  requestSession(projectLabel: string): Promise<void>;
   sendEvent(session: string, body: Bodies["event"]): Promise<void>;
   sendSessionClose(session: string, reason: SessionCloseReason): Promise<void>;
 }
@@ -118,9 +118,11 @@ async function addToSession(session: SessionState, tabId: number, env: SessionEn
   return tab;
 }
 
+const PROJECT_CHANGED = "The project changed. Check the project shown and add the tab again.";
+
 export type AddTabOutcome = "added" | "already_in_session" | "session_requested" | "queued_for_session";
 
-export function addTab(tabId: number, env: SessionEnv): Promise<AddTabOutcome> {
+export function addTab(tabId: number, shownProject: string | undefined, env: SessionEnv): Promise<AddTabOutcome> {
   return serialized(async () => {
     const tab = await chrome.tabs.get(tabId);
     if (tab.incognito) {
@@ -132,6 +134,10 @@ export function addTab(tabId: number, env: SessionEnv): Promise<AddTabOutcome> {
       if (link?.isReady !== true) {
         throw new Error("Speedwave Desktop is not connected");
       }
+      const active = await getActiveProject();
+      if (shownProject === undefined || active !== shownProject) {
+        throw new Error(PROJECT_CHANGED);
+      }
       const pending = await getPendingTabs();
       if (pending !== null) {
         if (!pending.includes(tabId)) {
@@ -141,12 +147,15 @@ export function addTab(tabId: number, env: SessionEnv): Promise<AddTabOutcome> {
       }
       await setPendingTabs([tabId]);
       try {
-        await link.requestSession();
+        await link.requestSession(shownProject);
       } catch (error) {
         await setPendingTabs(null);
         throw error;
       }
       return "session_requested";
+    }
+    if (shownProject !== undefined && shownProject !== session.projectLabel) {
+      throw new Error(PROJECT_CHANGED);
     }
     if (session.tabs.some((t) => t.tabId === tabId)) {
       return "already_in_session";

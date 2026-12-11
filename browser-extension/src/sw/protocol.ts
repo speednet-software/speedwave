@@ -21,6 +21,7 @@ export const FRAME_TYPES = [
   "auth.challenge",
   "auth.response",
   "auth.ok",
+  "project.active",
   "session.request",
   "session.open",
   "session.close",
@@ -199,7 +200,8 @@ export interface Bodies {
   "auth.challenge": { proof: string };
   "auth.response": { proof: string };
   "auth.ok": Record<string, never>;
-  "session.request": Record<string, never>;
+  "project.active": { project_label: string | null };
+  "session.request": { project_label: string };
   "session.open": { project_label: string; level: "view" };
   "session.close": { reason: SessionCloseReason };
   "op.call": { op: Op; tab: string | null };
@@ -424,7 +426,8 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "auth.challenge": obj({ proof }),
   "auth.response": obj({ proof }),
   "auth.ok": obj({}),
-  "session.request": obj({}),
+  "project.active": obj({ project_label: nullable(str) }),
+  "session.request": obj({ project_label: str }),
   "session.open": obj({ project_label: str, level: oneOf(LEVELS) }),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": obj({ op: oneOf(OPS), tab: nullable(idString) }),

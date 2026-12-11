@@ -41,18 +41,29 @@ async function run(req: PanelRequest, success: string): Promise<void> {
   await render();
 }
 
-async function addTab(tabId: number): Promise<void> {
-  await run({ cmd: "add_tab", tabId }, "Tab sent to Speedwave.");
+async function addTab(tabId: number, projectLabel?: string): Promise<void> {
+  const req: PanelRequest = projectLabel === undefined ? { cmd: "add_tab", tabId } : { cmd: "add_tab", tabId, projectLabel };
+  await run(req, "Tab sent to Speedwave.");
 }
 
-async function addThisTab(): Promise<void> {
+async function addThisTab(projectLabel?: string): Promise<void> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) {
     message = { text: "No active tab in this window.", error: true };
     await render();
     return;
   }
-  await addTab(tab.id);
+  await addTab(tab.id, projectLabel);
+}
+
+function addRefusal(link: LinkStatus, active: string | null | undefined): string | null {
+  if (link.state !== "ready") {
+    return "Connect to Speedwave Desktop to add tabs.";
+  }
+  if (active === undefined) {
+    return "Waiting for Speedwave Desktop to name the active project.";
+  }
+  return active === null ? "No project in Speedwave Desktop has the browser integration on." : null;
 }
 
 function button(label: string, enabled: boolean, onClick: () => Promise<void>): HTMLButtonElement {
@@ -75,10 +86,16 @@ async function render(): Promise<void> {
   if (root === null) {
     return;
   }
-  const items = await chrome.storage.session.get([SESSION_KEYS.link, SESSION_KEYS.session, SESSION_KEYS.pendingTabs]);
+  const items = await chrome.storage.session.get([
+    SESSION_KEYS.link,
+    SESSION_KEYS.session,
+    SESSION_KEYS.pendingTabs,
+    SESSION_KEYS.activeProject,
+  ]);
   const link = (items[SESSION_KEYS.link] as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
   const session = (items[SESSION_KEYS.session] as SessionState | undefined) ?? null;
   const waiting = session === null && items[SESSION_KEYS.pendingTabs] !== undefined;
+  const active = items[SESSION_KEYS.activeProject] as string | null | undefined;
 
   const children: HTMLElement[] = [el("h1", "Speedwave")];
 
@@ -88,7 +105,9 @@ async function render(): Promise<void> {
     children.push(el("p", formatCode(link.code), "code"));
     children.push(el("p", "Check that Speedwave Desktop shows the pairing request, then type the code there.", "muted"));
   }
-  if (link.error !== null) {
+  if (link.error === "NO_PROJECT") {
+    children.push(el("p", "The project in Speedwave Desktop changed. Check the project below and add the tab again.", "error"));
+  } else if (link.error !== null) {
     children.push(el("p", `Error code: ${link.error}`, "error"));
   }
   if (link.state === "unpaired") {
@@ -109,7 +128,16 @@ async function render(): Promise<void> {
       children.push(el("p", "Stopped. The agent cannot read the tabs until you resume.", "error"));
     }
   }
-  children.push(button("Add this tab", link.state === "ready" && !waiting && session?.halted !== true, addThisTab));
+  if (session === null) {
+    const refusal = addRefusal(link, active);
+    const label = typeof active === "string" ? `Add this tab to ${active}` : "Add this tab";
+    children.push(button(label, refusal === null && !waiting, () => addThisTab(active ?? undefined)));
+    if (refusal !== null) {
+      children.push(el("p", refusal, "muted"));
+    }
+  } else {
+    children.push(button("Add this tab", link.state === "ready" && !session.halted, () => addThisTab()));
+  }
 
   if (session !== null) {
     const list = el("ul");
