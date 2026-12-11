@@ -558,6 +558,38 @@ test("tab.added and list_tabs carry a title over 512 code points cut to 512, als
   assert.equal(status().state, "ready");
 });
 
+test("a lone surrogate in a tab title or the page text goes out as U+FFFD and the connection stays", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Inbox \ud800" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 1);
+  assert.deepEqual(desktop.events[0], { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Inbox �" });
+
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.title = "\udc00 renamed";
+  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), {
+    result: { tabs: [{ tab: "t1", title: "� renamed", origin: "https://example.com" }] },
+    error: null,
+  });
+
+  const snapshot = structuredClone(snapshotSample) as { strings: string[] };
+  snapshot.strings[11] = "Visible \ud800 heading";
+  fake.snapshots.set(7, snapshot);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), {
+    result: {
+      tab: "t1",
+      origin: "https://example.com",
+      text: "Visible � heading Paragraph with spaces Same-origin frame text",
+    },
+    error: null,
+  });
+  assert.equal(status().state, "ready");
+  assert.deepEqual(desktop.errors, []);
+});
+
 test("read_page returns visible text only, never input values or scripts", async () => {
   const desktop = await sessionWithTabs();
   fake.snapshots.set(7, snapshotSample);

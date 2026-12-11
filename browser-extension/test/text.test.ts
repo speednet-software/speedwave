@@ -39,6 +39,10 @@ test("cuts the text at 48 000 characters without splitting a surrogate pair", ()
   assert.doesNotMatch(cut, /[\ud800-\udbff]$/);
 });
 
+test("replaces a lone surrogate in the page text with U+FFFD", () => {
+  assert.equal(extractVisibleText(textSnapshot("a\ud800b \udc00c \u{1F600}")).text, "a\ufffdb \ufffdc \u{1F600}");
+});
+
 test("rejects a snapshot of an unexpected shape", () => {
   assert.throws(() => extractVisibleText({ documents: "x" }));
   assert.deepEqual(extractVisibleText({ strings: [], documents: [] }), { origin: null, text: "" });

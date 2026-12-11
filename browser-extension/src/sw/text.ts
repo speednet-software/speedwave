@@ -68,6 +68,6 @@ export function extractVisibleText(snapshot: unknown): PageText {
   const parts = documents
     .filter((doc) => doc === main || (origin !== null && webOrigin(urlOf(doc)) === origin))
     .flatMap((doc) => documentText(doc, strings));
-  const text = parts.join(" ").replace(/\s+/g, " ").trim();
+  const text = parts.join(" ").replace(/\s+/g, " ").trim().toWellFormed();
   return { origin, text: truncate(text, MAX_TEXT_LENGTH) };
 }

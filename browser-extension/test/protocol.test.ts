@@ -174,6 +174,13 @@ test("truncateTitle keeps at most 512 code points and never splits a surrogate p
   assert.equal([...truncateTitle("\u00e9".repeat(600))].length, 512);
 });
 
+test("truncateTitle replaces a lone surrogate with U+FFFD", () => {
+  assert.equal(truncateTitle("a\ud800b"), "a\ufffdb");
+  assert.equal(truncateTitle("a\udc00"), "a\ufffd");
+  assert.equal(truncateTitle("\ud800".repeat(600)), "\ufffd".repeat(512));
+  assert.equal(truncateTitle("\u{1f600}"), "\u{1f600}");
+});
+
 test("a non-integer number or a lone surrogate in a body is BAD_FRAME, as serde rejects them", async () => {
   const hello = JSON.stringify(BODIES["desktop.hello"]);
   for (const body of [hello.replace('"protocol_min":1', '"protocol_min":1.0'), hello.replace('"protocol_min":1', '"protocol_min":1e0')]) {

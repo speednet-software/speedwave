@@ -226,7 +226,7 @@ export const TITLE_MAX_LENGTH = 512;
 export const BROWSER_BRAND_PATTERN = /^[A-Za-z0-9 ._-]{1,64}$/;
 
 export function truncateTitle(title: string): string {
-  return Array.from(title).slice(0, TITLE_MAX_LENGTH).join("");
+  return Array.from(title.toWellFormed()).slice(0, TITLE_MAX_LENGTH).join("");
 }
 
 export function isOrigin(value: string): boolean {

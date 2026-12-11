@@ -3,6 +3,7 @@
     "target": "es2023",
     "lib": [
       "es2023",
+      "es2024.string",
       "dom",
       "dom.iterable"
     ],
