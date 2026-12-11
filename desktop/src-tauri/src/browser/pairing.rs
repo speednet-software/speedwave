@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 use crate::bridges::host_bridge::constant_time_eq;
 
 const PAIRINGS_FILE: &str = "pairings.json";
+const PAIRINGS_LOCK_FILE: &str = "pairings.json.lock";
 pub(super) const WINDOW: Duration = Duration::from_secs(120);
 const MAX_FAILED_WINDOWS: usize = 5;
 const FAILURE_PERIOD: Duration = Duration::from_secs(3600);
@@ -36,12 +37,14 @@ struct PairingsFile {
 
 pub(super) struct PairingStore {
     path: PathBuf,
+    lock: PathBuf,
 }
 
 impl PairingStore {
     pub(super) fn new(browser_dir: PathBuf) -> Self {
         Self {
             path: browser_dir.join(PAIRINGS_FILE),
+            lock: browser_dir.join(PAIRINGS_LOCK_FILE),
         }
     }
 
@@ -67,38 +70,46 @@ impl PairingStore {
     }
 
     pub(super) fn add(&self, record: PairingRecord) -> anyhow::Result<()> {
-        let mut pairings = self.list();
-        pairings.retain(|r| r.pairing_id != record.pairing_id);
-        pairings.push(record);
-        self.save(pairings)
+        self.modify(|pairings| {
+            pairings.retain(|r| r.pairing_id != record.pairing_id);
+            pairings.push(record);
+            true
+        })
+        .map(|_| ())
     }
 
     pub(super) fn touch(&self, id: &PairingId, now: &str) -> anyhow::Result<()> {
-        let mut pairings = self.list();
-        let Some(record) = pairings.iter_mut().find(|r| r.pairing_id == *id) else {
-            return Ok(());
-        };
-        record.last_seen = now.to_string();
-        self.save(pairings)
+        self.modify(|pairings| {
+            let Some(record) = pairings.iter_mut().find(|r| r.pairing_id == *id) else {
+                return false;
+            };
+            record.last_seen = now.to_string();
+            true
+        })
+        .map(|_| ())
     }
 
     pub(super) fn remove(&self, id: &PairingId) -> anyhow::Result<bool> {
-        let mut pairings = self.list();
-        let before = pairings.len();
-        pairings.retain(|r| r.pairing_id != *id);
-        if pairings.len() == before {
-            return Ok(false);
-        }
-        self.save(pairings)?;
-        Ok(true)
+        self.modify(|pairings| {
+            let before = pairings.len();
+            pairings.retain(|r| r.pairing_id != *id);
+            pairings.len() != before
+        })
     }
 
-    fn save(&self, pairings: Vec<PairingRecord>) -> anyhow::Result<()> {
+    fn modify(&self, change: impl FnOnce(&mut Vec<PairingRecord>) -> bool) -> anyhow::Result<bool> {
         if let Some(dir) = self.path.parent() {
             speedwave_fs::ensure_owner_only_dir(dir)?;
         }
-        let text = serde_json::to_string_pretty(&PairingsFile { pairings })?;
-        speedwave_fs::write_restricted_file_atomic(&self.path, &text)
+        speedwave_fs::with_file_lock_in(&self.lock, || {
+            let mut pairings = self.list();
+            if !change(&mut pairings) {
+                return Ok(false);
+            }
+            let text = serde_json::to_string_pretty(&PairingsFile { pairings })?;
+            speedwave_fs::write_restricted_file_atomic(&self.path, &text)?;
+            Ok(true)
+        })
     }
 }
 
@@ -318,6 +329,46 @@ pub(super) mod tests {
         assert!(store.remove(&PairingId::new([1; 16])).unwrap());
         assert!(!store.remove(&PairingId::new([1; 16])).unwrap());
         assert_eq!(store.list(), vec![record(2)]);
+    }
+
+    #[test]
+    fn concurrent_adds_and_touches_lose_no_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("browser");
+        PairingStore::new(dir.clone()).add(record(1)).unwrap();
+        let barrier = std::sync::Barrier::new(16);
+        std::thread::scope(|scope| {
+            for i in 0..16u8 {
+                let (dir, barrier) = (dir.clone(), &barrier);
+                scope.spawn(move || {
+                    let store = PairingStore::new(dir);
+                    barrier.wait();
+                    if i % 2 == 0 {
+                        store.add(record(i + 2)).unwrap();
+                    } else {
+                        for _ in 0..5 {
+                            store
+                                .touch(
+                                    &PairingId::new([1; 16]),
+                                    &format!("2026-12-11T00:00:0{i}.000Z"),
+                                )
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let ids: std::collections::BTreeSet<String> = PairingStore::new(dir.clone())
+            .list()
+            .into_iter()
+            .map(|r| r.pairing_id.to_text())
+            .collect();
+        let expected = std::iter::once(1)
+            .chain((0..16u8).filter(|i| i % 2 == 0).map(|i| i + 2))
+            .map(|id| PairingId::new([id; 16]).to_text())
+            .collect();
+        assert_eq!(ids, expected);
+        assert!(dir.join(PAIRINGS_LOCK_FILE).exists());
     }
 
     #[test]
