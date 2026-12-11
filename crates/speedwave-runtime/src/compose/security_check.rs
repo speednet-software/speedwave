@@ -122,11 +122,14 @@ fn mount_source(vol: &serde_yaml_ng::Value) -> Option<String> {
     }
 }
 
-/// A mount source in engine-path form: a Windows host path (`C:\...`,
-/// `\\?\C:\...`, `\\wsl.localhost\<distro>\...`) is converted the way the
-/// renderer converts its own sources; a source the conversion rejects is kept as is.
 fn engine_form_source(source: &str) -> String {
     str_to_engine_path(source).unwrap_or_else(|_| source.to_string())
+}
+
+fn names_a_volume(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    let windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    !source.is_empty() && !source.starts_with(['.', '/', '~', '\\']) && !windows_drive
 }
 
 /// True when a normalized mount target equals `area` or is nested below it
@@ -1864,13 +1867,21 @@ impl SecurityCheck {
         doc: &serde_yaml_ng::Value,
         data_dir: &std::path::Path,
     ) -> Vec<SecurityViolation> {
+        let data_root = to_engine_path(data_dir)
+            .ok()
+            .filter(|root| root.starts_with('/'));
+        Self::browser_mount_violations(doc, data_root.as_deref())
+    }
+
+    fn browser_mount_violations(
+        doc: &serde_yaml_ng::Value,
+        engine_data_root: Option<&str>,
+    ) -> Vec<SecurityViolation> {
         let mut violations = Vec::new();
         let Some(services) = get_services(doc) else {
             return violations;
         };
-        let data_root = to_engine_path(data_dir)
-            .ok()
-            .map(|p| normalize_mount_target(&p));
+        let data_root = engine_data_root.map(|root| normalize_mount_target(root).to_lowercase());
         let areas: Vec<String> = data_root
             .iter()
             .flat_map(|root| {
@@ -1878,7 +1889,7 @@ impl SecurityCheck {
                     speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR,
                     speedwave_browser_protocol::BROWSER_SUBDIR,
                 ]
-                .map(|sub| vm_path_join(root, sub))
+                .map(|sub| vm_path_join(root, &sub.to_lowercase()))
             })
             .collect();
         for (name, service) in services {
@@ -1889,17 +1900,30 @@ impl SecurityCheck {
                 let Some(host) = mount_source(vol) else {
                     continue;
                 };
-                let normalized = normalize_mount_target(&engine_form_source(&host));
-                let exposes = data_root.as_deref() == Some(normalized.as_str())
-                    || areas
-                        .iter()
-                        .any(|area| is_mount_area_target(&normalized, area));
-                if exposes {
+                if vol.is_string() && names_a_volume(&host) {
+                    continue;
+                }
+                let engine_source = engine_form_source(&host);
+                let reason = match &data_root {
+                    None => Some("the data directory has no engine path to compare it with"),
+                    Some(_) if !engine_source.starts_with('/') => Some(
+                        "a relative or home-relative source resolves outside the checked paths",
+                    ),
+                    Some(root) => {
+                        let normalized = normalize_mount_target(&engine_source).to_lowercase();
+                        let exposes = *root == normalized
+                            || areas
+                                .iter()
+                                .any(|area| is_mount_area_target(&normalized, area));
+                        exposes.then_some("it mounts the browser bridge or browser data")
+                    }
+                };
+                if let Some(reason) = reason {
                     violations.push(SecurityViolation::new(
                         name.clone(),
                         SecurityRule::NoBrowserBridgeMount,
-                        format!("{name} mounts the browser bridge or browser data: {host}"),
-                        "No container may receive the browser bridge token locks or the browser data directory.",
+                        format!("{name} mounts {host}: {reason}"),
+                        "No container may receive the browser bridge token locks or the browser data directory; every bind source must be an absolute path outside them.",
                     ));
                 }
             }
@@ -4179,7 +4203,6 @@ mod tests {
         }
     }
 
-    /// A source as the renderer writes it: the engine data root joined with `/`.
     fn engine_source_under(data_dir: &std::path::Path, sub: &str) -> String {
         vm_path_join(&to_engine_path(data_dir).unwrap(), sub)
     }
@@ -4188,7 +4211,6 @@ mod tests {
         engine_source_under(data_dir, speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR)
     }
 
-    /// A data directory in the host form of the platform the test runs on.
     fn host_form_data_dir() -> &'static std::path::Path {
         if cfg!(target_os = "windows") {
             std::path::Path::new(r"C:\Users\u\.speedwave")
@@ -4317,6 +4339,95 @@ mod tests {
         let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).unwrap();
         let v = SecurityCheck::check_no_browser_bridge_mount(&doc, data_dir);
         assert_eq!(v.len(), 1, "{v:?}");
+    }
+
+    #[test]
+    fn without_an_engine_data_root_every_bind_source_is_a_violation() {
+        let yaml = "services:\n  claude:\n    volumes:\n      - /home/user/project:/workspace\n      \
+                    - cache:/cache\n      - type: volume\n        source: cache2\n        target: /c\n      \
+                    - type: bind\n        source: /opt/x\n        target: /x\n";
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).unwrap();
+        let v = SecurityCheck::browser_mount_violations(&doc, None);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v
+            .iter()
+            .all(|x| x.rule == SecurityRule::NoBrowserBridgeMount
+                && x.message.contains("no engine path")));
+        let relative = SecurityCheck::check_no_browser_bridge_mount(
+            &service_doc("claude", &["/home/user/project:/workspace"], &[]),
+            std::path::Path::new("data"),
+        );
+        assert_eq!(
+            relative.len(),
+            1,
+            "a relative data dir is not compared: {relative:?}"
+        );
+    }
+
+    #[test]
+    fn relative_and_home_relative_bind_sources_are_violations() {
+        for mount in [
+            "../../browser-bridge:/x:ro",
+            "./browser:/x",
+            "..:/x",
+            ".:/x",
+            "~/.speedwave/browser-bridge:/x:ro",
+            "~:/x",
+        ] {
+            let doc = service_doc("mcp-hub", &[mount], &[]);
+            let v = browser_bridge_violations(&doc);
+            assert_eq!(v.len(), 1, "{mount}: {v:?}");
+            assert!(v[0].message.contains("relative"), "{v:?}");
+        }
+        let yaml = "services:\n  mcp-hub:\n    volumes:\n      - type: bind\n        \
+                    source: ../../browser-bridge\n        target: /x\n";
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(browser_bridge_violations(&doc).len(), 1);
+    }
+
+    #[test]
+    fn named_volumes_are_not_bind_sources() {
+        let yaml = "services:\n  mcp-hub:\n    volumes:\n      - cache:/cache\n      \
+                    - browser-bridge:/x:ro\n      - type: volume\n        source: browser\n        \
+                    target: /y\n";
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).unwrap();
+        assert!(browser_bridge_violations(&doc).is_empty());
+        for source in ["cache", "browser-bridge", "a_b.c"] {
+            assert!(names_a_volume(source), "{source}");
+        }
+        for source in [
+            "",
+            ".",
+            "./x",
+            "../x",
+            "/x",
+            "~",
+            "~/x",
+            r"C:\x",
+            "c:/x",
+            r"\\?\C:\x",
+        ] {
+            assert!(!names_a_volume(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn browser_areas_are_compared_without_case() {
+        let data = to_engine_path(std::path::Path::new("/data")).unwrap();
+        for source in [
+            format!("{}/Browser-Bridge", data.to_uppercase()),
+            format!("{data}/BROWSER/profile"),
+            data.to_uppercase(),
+        ] {
+            let mount = format!("{source}:/x:ro");
+            let doc = service_doc("claude", &[&mount], &[]);
+            assert_eq!(browser_bridge_violations(&doc).len(), 1, "{mount}");
+        }
+        let upper = SecurityCheck::browser_mount_violations(
+            &service_doc("claude", &["/users/u/.speedwave/browser-bridge:/x"], &[]),
+            Some("/Users/U/.Speedwave"),
+        );
+        assert_eq!(upper.len(), 1, "{upper:?}");
     }
 
     #[test]
