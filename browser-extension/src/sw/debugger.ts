@@ -10,6 +10,7 @@ export const CDP_METHODS = [
 export type CdpMethod = (typeof CDP_METHODS)[number];
 export const CDP_EVENTS = ["Target.attachedToTarget", "Target.detachedFromTarget"] as const;
 export const CDP_SESSION_NOT_FOUND = -32001;
+export const SNAPSHOT_PARAMS = { computedStyles: [] };
 
 export interface CdpTarget {
   tabId: number;

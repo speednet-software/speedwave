@@ -1,4 +1,11 @@
-import { CDP_SESSION_NOT_FOUND, cdpErrorCode, CdpTimeout, sendCommand, type CdpTarget } from "./debugger.ts";
+import {
+  CDP_SESSION_NOT_FOUND,
+  cdpErrorCode,
+  CdpTimeout,
+  sendCommand,
+  SNAPSHOT_PARAMS,
+  type CdpTarget,
+} from "./debugger.ts";
 import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
 import { MAX_SKIPPED_FRAMES, type Bodies } from "./protocol.ts";
@@ -8,7 +15,6 @@ import type { SessionTab } from "../shared/types.ts";
 
 type OpResult = Bodies["op.result"];
 
-const SNAPSHOT_PARAMS = { computedStyles: [] };
 
 async function childCaptures(
   tabId: number,

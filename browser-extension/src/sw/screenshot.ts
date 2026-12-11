@@ -1,6 +1,6 @@
 import { base64urlEncode } from "./bytes.ts";
 import type { CanvasPort } from "./canvas.ts";
-import { CdpTimeout, sendCommand } from "./debugger.ts";
+import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS } from "./debugger.ts";
 import { maskRects, type Viewport } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
 import type { Bodies, ErrorCode } from "./protocol.ts";
@@ -8,7 +8,6 @@ import type { SessionTab } from "../shared/types.ts";
 
 type OpResult = Bodies["op.result"];
 
-const SNAPSHOT_PARAMS = { computedStyles: [] };
 const JPEG_QUALITY = 0.7;
 
 interface Metrics extends Viewport {
