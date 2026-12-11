@@ -33,6 +33,7 @@ pub struct BundledAssetSpec {
 }
 
 pub(crate) const PII_NER_ASSET_DIR: &str = "pii-ner";
+const BROWSER_HOST_ASSET_DIR: &str = "browser-host";
 pub(crate) const PII_NER_MANIFEST: &str = "manifest.json";
 pub(crate) const PII_NER_DEV_ARTIFACT_DIR: &str = "desktop/src-tauri/pii-ner";
 
@@ -463,6 +464,15 @@ pub fn required_bundled_assets(target_os: &str) -> anyhow::Result<Vec<BundledAss
         other => anyhow::bail!("unsupported target OS for bundled assets validation: {other}"),
     }
     Ok(assets)
+}
+
+/// Bundle path of the browser native host.
+pub fn browser_host_asset(is_windows: bool) -> String {
+    let suffix = if is_windows { ".exe" } else { "" };
+    format!(
+        "{BROWSER_HOST_ASSET_DIR}/{}{suffix}",
+        speedwave_browser_protocol::HOST_BINARY
+    )
 }
 
 /// Validates every required bundled asset exists at `resources_root`.
@@ -2091,6 +2101,18 @@ mod tests {
                 body.contains(expected),
                 "scripts/{name} must reference {expected}; the staged filename drifted"
             );
+        }
+    }
+
+    #[test]
+    fn the_browser_host_is_a_required_asset_on_both_platforms() {
+        for (os, is_windows, expected) in [
+            ("macos", false, "browser-host/speedwave-browser-host"),
+            ("windows", true, "browser-host/speedwave-browser-host.exe"),
+        ] {
+            assert_eq!(browser_host_asset(is_windows), expected);
+            let assets = required_bundled_assets(os).unwrap();
+            assert!(assets.iter().any(|a| a.path == expected), "{os}");
         }
     }
 

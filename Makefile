@@ -461,7 +461,7 @@ test-cli: guard-not-prod-data-dir
 	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-cli)
 	@echo "✅ CLI tests passed"
 
-test-desktop: build-cli build-angular build-mcp build-os-cli generate-installer-nsh guard-not-prod-data-dir
+test-desktop: build-cli stage-browser-host-dev build-angular build-mcp build-os-cli generate-installer-nsh guard-not-prod-data-dir
 	@if [ "$$(uname)" = "Darwin" ] && [ ! -s desktop/src-tauri/lima/bin/limactl ]; then "$(MAKE)" download-lima; fi
 	@if [ "$(OS)" = "Windows_NT" ] && [ ! -s desktop/src-tauri/wsl/nerdctl-full.tar.gz ]; then "$(MAKE)" download-wsl-resources; fi
 	@if [ ! -s desktop/src-tauri/nodejs/bin/node ] && [ ! -s desktop/src-tauri/nodejs/node.exe ]; then "$(MAKE)" download-nodejs; fi

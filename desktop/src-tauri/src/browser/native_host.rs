@@ -4,17 +4,16 @@ use serde_json::{json, Value};
 use speedwave_browser_protocol::{
     extension_origin, ALLOWED_EXTENSION_IDS, HOST_BINARY, HOST_SUBDIR, NATIVE_HOST_NAME,
 };
-use speedwave_runtime::api::consts;
+use speedwave_runtime::api::{bundle, consts};
 
 const DESCRIPTION: &str = "Speedwave Desktop browser channel";
-const RESOURCE_SUBDIR: &str = "browser-host";
 #[cfg(target_os = "macos")]
 const MACOS_MANIFEST_DIR: &str = "Library/Application Support/Google/Chrome/NativeMessagingHosts";
 #[cfg(target_os = "macos")]
 const QUARANTINE: &str = "com.apple.quarantine";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Registration {
+enum Registration {
     Registered,
     HostMissing,
 }
@@ -41,7 +40,7 @@ pub(super) fn register(browser_dir: &Path) {
     }
 }
 
-pub(super) fn register_in(
+fn register_in(
     sources: &[PathBuf],
     browser_dir: &Path,
     manifest_path: &Path,
@@ -83,7 +82,7 @@ pub(super) fn unregister(browser_dir: &Path) {
     }
 }
 
-pub(super) fn unregister_in(
+fn unregister_in(
     browser_dir: &Path,
     manifest_path: &Path,
     unregister_manifest: impl Fn(&Path) -> Result<(), String>,
@@ -101,10 +100,11 @@ pub(super) fn unregister_in(
 }
 
 fn host_sources(resources: Option<PathBuf>, exe_dir: Option<PathBuf>) -> Vec<PathBuf> {
+    let asset = bundle::browser_host_asset(cfg!(windows));
     resources
         .into_iter()
         .chain(exe_dir)
-        .map(|dir| dir.join(RESOURCE_SUBDIR).join(host_binary()))
+        .map(|dir| dir.join(&asset))
         .collect()
 }
 
@@ -256,7 +256,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn bundled(dir: &Path, content: &[u8]) -> Vec<PathBuf> {
-        let source = dir.join(RESOURCE_SUBDIR).join(host_binary());
+        let source = dir.join(bundle::browser_host_asset(cfg!(windows)));
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, content).unwrap();
         vec![source]
@@ -305,21 +305,6 @@ mod tests {
             host_sources(None, Some(PathBuf::from("/exe"))),
             vec![Path::new("/exe").join("browser-host").join(host_binary())]
         );
-    }
-
-    #[test]
-    fn the_resource_path_is_a_required_bundled_asset_on_macos_and_windows() {
-        for (os, binary) in [
-            ("macos", HOST_BINARY.to_string()),
-            ("windows", format!("{HOST_BINARY}.exe")),
-        ] {
-            let expected = format!("{RESOURCE_SUBDIR}/{binary}");
-            let assets = speedwave_runtime::api::bundle::required_bundled_assets(os).unwrap();
-            assert!(
-                assets.iter().any(|asset| asset.path == expected),
-                "{os}: {expected}"
-            );
-        }
     }
 
     #[cfg(target_os = "macos")]
@@ -478,8 +463,9 @@ mod tests {
         let (browser, manifest_path) = registered(tmp.path());
         let copy = browser.join("host").join(host_binary());
         let unreadable = tmp.path().join("resources-v2");
-        std::fs::create_dir_all(unreadable.join(RESOURCE_SUBDIR).join(host_binary())).unwrap();
-        let sources = vec![unreadable.join(RESOURCE_SUBDIR).join(host_binary())];
+        std::fs::create_dir_all(unreadable.join(bundle::browser_host_asset(cfg!(windows))))
+            .unwrap();
+        let sources = vec![unreadable.join(bundle::browser_host_asset(cfg!(windows)))];
         assert_eq!(
             register_in(&sources, &browser, &manifest_path, |_| Ok(())).unwrap(),
             Registration::HostMissing,
