@@ -28,7 +28,7 @@ Access goes through MCP Hub via `search_tools` + `execute_code` and the injected
 
 The user turns browsing on per project in Speedwave Desktop and lists the sites it may reach. Without it these tools fail with `BROWSE_DISABLED`, and in read-only mode with `READ_ONLY`.
 
-- Links: `readPage` writes a link as `[Docs](#e12)`. The part after `#` is the `linkRef`. Pass it as `e12` (the form `#e12` works too) together with the `tabRef` of the tab whose text holds it. A link reference is valid only for the page the tab shows now: after a navigation, call `readPage` again; an old one fails with `STALE_REF`. Only links of the page itself get a reference; links inside embedded frames cannot be followed.
+- Links: `readPage` writes a link as `[Docs](#e12)`. The part after `#` is the `linkRef`. Pass it as `e12` (the form `#e12` works too) together with the `tabRef` of the tab whose text holds it. A link reference is valid only for the page the tab shows now: after a navigation, call `readPage` again; an old one fails with `STALE_REF`. Links inside embedded frames look like `[Docs](#f1e12)` and cannot be followed.
 - `navigate({ tabRef, linkRef })` loads the link in the same tab and returns `{ tabRef, origin }`.
 - `navigate({ tabRef, url })` takes an address only when it is the start address of an exact site on the project's list (such as `https://wiki.example.com/`), or any address on a site where the user allowed you to build addresses in Speedwave Desktop (a Jira search URL, for example). Any other address fails with `URL_NOT_FROM_PAGE`: find a link on the page instead. Do not put data from other sources into an address.
 - `openTab({ tabRef, linkRef })` opens the link in a new background tab of the session and returns the new tab's `tabRef` and `origin`.
