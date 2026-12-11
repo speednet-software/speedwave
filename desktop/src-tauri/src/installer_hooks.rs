@@ -7,6 +7,7 @@ mod tests {
     const FIREWALL_PS1: &str = include_str!("../windows/firewall.ps1");
     const SWEEP_WXS: &str = include_str!("../windows/sweep.wxs");
     const FIREWALL_WXS: &str = include_str!("../windows/firewall.wxs");
+    const BROWSER_HOST_WXS: &str = include_str!("../windows/browser-host.wxs");
     const RESET_PS1: &str = include_str!("../windows/reset.ps1");
     const TAURI_CONF: &str = include_str!("../tauri.conf.json");
     const TAURI_WINDOWS_CONF: &str = include_str!("../tauri.windows.conf.json");
@@ -186,6 +187,68 @@ mod tests {
             )),
             "POSTINSTALL must invoke firewall.ps1 -Mode install without a console window"
         );
+    }
+
+    fn native_host_key() -> String {
+        format!(
+            r"Software\Google\Chrome\NativeMessagingHosts\{}",
+            speedwave_browser_protocol::NATIVE_HOST_NAME
+        )
+    }
+
+    #[test]
+    fn postuninstall_removes_the_native_host_key_only_when_it_names_this_data_dir() {
+        let post = section(HOOKS, "NSIS_HOOK_POSTUNINSTALL");
+        let key = native_host_key();
+        assert!(
+            post.contains(&format!(r#"ReadRegStr $0 HKCU "{key}" """#)),
+            "POSTUNINSTALL must read the registered manifest first"
+        );
+        let manifest = format!(
+            r#"${{If}} $0 == "$1\{}\{}\{}.json""#,
+            speedwave_browser_protocol::BROWSER_SUBDIR,
+            speedwave_browser_protocol::HOST_SUBDIR,
+            speedwave_browser_protocol::NATIVE_HOST_NAME
+        );
+        let compare = post
+            .find(&manifest)
+            .expect("POSTUNINSTALL must compare the key with this data dir's manifest");
+        let delete = post
+            .find(&format!(r#"DeleteRegKey HKCU "{key}""#))
+            .expect("POSTUNINSTALL must delete the native host key");
+        assert!(compare < delete);
+        assert!(post.contains(r#"StrCpy $1 "$PROFILE\.speedwave""#));
+        assert!(post.contains(r#"StrCpy $1 "$SpeedwaveDataDirOverride""#));
+    }
+
+    #[test]
+    fn msi_uninstall_removes_the_native_host_key_as_the_user_but_not_on_upgrade() {
+        assert!(
+            BROWSER_HOST_WXS.contains(&format!(
+                r#"delete &quot;HKCU\{}&quot; /f"#,
+                native_host_key()
+            )),
+            "browser-host.wxs must delete the native host key"
+        );
+        assert!(BROWSER_HOST_WXS.contains(r#"Property="QtExec64CmdLine""#));
+        assert!(BROWSER_HOST_WXS.contains(r#"DllEntry="CAQuietExec64""#));
+        assert!(
+            !BROWSER_HOST_WXS.contains("deferred"),
+            "a deferred action runs as LocalSystem, whose HKCU is not the user's"
+        );
+        assert_eq!(
+            BROWSER_HOST_WXS
+                .matches(r#"REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE"#)
+                .count(),
+            2
+        );
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_WINDOWS_CONF).expect("tauri.windows.conf.json must parse");
+        assert!(conf["bundle"]["windows"]["wix"]["fragmentPaths"]
+            .as_array()
+            .expect("fragmentPaths must be a list")
+            .iter()
+            .any(|path| path == "windows/browser-host.wxs"));
     }
 
     #[test]
