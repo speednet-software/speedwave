@@ -95,6 +95,21 @@ pub(super) struct ChannelStatus {
 
 type Closed = (String, SessionId, SessionCloseReason);
 
+pub(super) struct SessionGrant {
+    pub(super) id: SessionId,
+    pub(super) project: String,
+    pub(super) level: Level,
+    pub(super) replaced: Option<SessionId>,
+}
+
+struct CallDone {
+    output: Value,
+    tab: Option<TabRef>,
+    origin: Option<Origin>,
+}
+
+type CallFailed = (Denial, Option<TabRef>, Option<Origin>);
+
 pub(super) struct Channel {
     secret: InstallSecret,
     ner_gate: NerGate,
@@ -689,20 +704,16 @@ impl Channel {
     }
 }
 
-pub(super) struct SessionGrant {
-    pub(super) id: SessionId,
-    pub(super) project: String,
-    pub(super) level: Level,
-    pub(super) replaced: Option<SessionId>,
+pub(super) fn pairing_view(record: &PairingRecord, connected: bool) -> PairingView {
+    PairingView {
+        pairing_id: record.pairing_id.to_text(),
+        label: record.label.clone(),
+        browser: format!("{} {}", record.browser.brand.as_str(), record.browser.major),
+        created: record.created.clone(),
+        last_seen: record.last_seen.clone(),
+        connected,
+    }
 }
-
-struct CallDone {
-    output: Value,
-    tab: Option<TabRef>,
-    origin: Option<Origin>,
-}
-
-type CallFailed = (Denial, Option<TabRef>, Option<Origin>);
 
 fn serving_project(state: &State) -> Result<String, ErrorCode> {
     state
@@ -719,6 +730,22 @@ fn announce_project(state: &State, link: &Link) {
         }),
         session: None,
     });
+}
+
+fn close_session_locked(
+    state: &mut State,
+    pairing: &PairingId,
+    reason: SessionCloseReason,
+) -> Option<Closed> {
+    let open = state.sessions.remove(pairing)?;
+    let id = open.session.id().clone();
+    if let Some(link) = state.links.get(pairing) {
+        let _ = link.tx.send(LinkCommand::Send {
+            body: Body::SessionClose(SessionCloseBody { reason }),
+            session: Some(id.clone()),
+        });
+    }
+    Some((open.session.project().to_string(), id, reason))
 }
 
 fn take_over(
@@ -750,33 +777,6 @@ fn new_session(project: &str) -> Result<(SessionId, OpenSession), ErrorCode> {
         stopped: false,
     };
     Ok((id, open))
-}
-
-fn close_session_locked(
-    state: &mut State,
-    pairing: &PairingId,
-    reason: SessionCloseReason,
-) -> Option<Closed> {
-    let open = state.sessions.remove(pairing)?;
-    let id = open.session.id().clone();
-    if let Some(link) = state.links.get(pairing) {
-        let _ = link.tx.send(LinkCommand::Send {
-            body: Body::SessionClose(SessionCloseBody { reason }),
-            session: Some(id.clone()),
-        });
-    }
-    Some((open.session.project().to_string(), id, reason))
-}
-
-pub(super) fn pairing_view(record: &PairingRecord, connected: bool) -> PairingView {
-    PairingView {
-        pairing_id: record.pairing_id.to_text(),
-        label: record.label.clone(),
-        browser: format!("{} {}", record.browser.brand.as_str(), record.browser.major),
-        created: record.created.clone(),
-        last_seen: record.last_seen.clone(),
-        connected,
-    }
 }
 
 #[cfg(test)]
