@@ -1,6 +1,6 @@
 import { CdpTimeout, sendCommand } from "./debugger.ts";
 import type { Bodies, TabInfo } from "./protocol.ts";
-import { currentRefusal, describeTab, refusal, serialized } from "./session.ts";
+import { confirmOrigin, currentRefusal, describeTab, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { extractVisibleText } from "./text.ts";
 import type { SessionState } from "../shared/types.ts";
@@ -26,10 +26,25 @@ async function listTabs(session: SessionState, timeoutMs: number | undefined): P
   return { result: { tabs }, error: null };
 }
 
-async function readPage(session: SessionState, ref: string | null, timeoutMs: number | undefined): Promise<OpResult> {
+async function readPage(
+  session: SessionState,
+  ref: string | null,
+  env: SessionEnv,
+  timeoutMs: number | undefined,
+): Promise<OpResult> {
   const tab = session.tabs.find((t) => t.ref === ref);
   if (tab === undefined) {
     return failure("TAB_NOT_IN_SESSION");
+  }
+  if (tab.originUnconfirmed) {
+    const live = await describeTab(tab.tabId, timeoutMs).catch(() => null);
+    if (live === null) {
+      return failure("TAB_UNAVAILABLE");
+    }
+    const refused = await confirmOrigin(session.id, tab.ref, live.origin, env);
+    if (refused !== null) {
+      return failure(refused);
+    }
   }
   let snapshot: unknown;
   try {
@@ -47,12 +62,17 @@ async function readPage(session: SessionState, ref: string | null, timeoutMs: nu
   if (page.origin === null) {
     return failure("TAB_UNAVAILABLE");
   }
+  const refused = await confirmOrigin(session.id, tab.ref, page.origin, env);
+  if (refused !== null) {
+    return failure(refused);
+  }
   return { result: { tab: tab.ref, origin: page.origin, text: page.text }, error: null };
 }
 
 export async function runOp(
   sessionId: string | null,
   body: Bodies["op.call"],
+  env: SessionEnv,
   timeoutMs?: number,
 ): Promise<OpResult> {
   const session = await serialized(getSession);
@@ -67,6 +87,6 @@ export async function runOp(
     case "list_tabs":
       return listTabs(session, timeoutMs);
     case "read_page":
-      return readPage(session, body.tab, timeoutMs);
+      return readPage(session, body.tab, env, timeoutMs);
   }
 }

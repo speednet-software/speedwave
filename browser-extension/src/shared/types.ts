@@ -28,6 +28,7 @@ export interface SessionTab {
   title: string;
   paused: boolean;
   blocker: string | null;
+  originUnconfirmed: boolean;
 }
 
 export interface OfferedTab {

@@ -110,6 +110,7 @@ export interface FakeChrome {
   cdpCalls: { tabId: number; method: string; params: unknown }[];
   snapshots: Map<number, unknown>;
   hung: Set<number>;
+  failingMethods: Set<string>;
   attachGates: Map<number, Promise<void>>;
   nativeConnections: { name: string; extensionEnd: FakePortEnd; hostEnd: FakePortEnd }[];
   onRemoved: FakeEvent<[number]>;
@@ -141,6 +142,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
   const cdpCalls: FakeChrome["cdpCalls"] = [];
   const snapshots = new Map<number, unknown>();
   const hung = new Set<number>();
+  const failingMethods = new Set<string>();
   const attachGates = new Map<number, Promise<void>>();
   const nativeConnections: FakeChrome["nativeConnections"] = [];
   const onRemoved = new FakeEvent<[number]>();
@@ -266,6 +268,9 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
             pendingCommands.set(target.tabId, [...(pendingCommands.get(target.tabId) ?? []), reject]);
           });
         }
+        if (failingMethods.has(method)) {
+          throw new Error(`${method} failed`);
+        }
         const tab = tabs.get(target.tabId);
         if (method === "Target.getTargetInfo" && tab !== undefined) {
           return { targetInfo: { targetId: "T", type: "page", url: tab.url, title: tab.title, attached: true } };
@@ -298,6 +303,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
     cdpCalls,
     snapshots,
     hung,
+    failingMethods,
     attachGates,
     nativeConnections,
     onRemoved,

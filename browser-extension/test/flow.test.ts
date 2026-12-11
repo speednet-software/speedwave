@@ -991,6 +991,78 @@ test("a session tab that navigates to another origin leaves the session as an of
   assert.deepEqual(session()?.offered, []);
 });
 
+function snapshotOf(url: string): unknown {
+  const snapshot = structuredClone(snapshotSample) as { strings: string[] };
+  snapshot.strings[0] = url;
+  return snapshot;
+}
+
+test("read_page on a document of another origin refuses the read and the tab leaves the session as offered", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, snapshotOf("https://login.example.net/sso?token=abc"));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), {
+    result: null,
+    error: "TAB_NOT_IN_SESSION",
+  });
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
+  assert.deepEqual(session()?.offered, [{ tabId: 7, origin: "https://login.example.net" }]);
+  assert.ok(!fake.attached.has(7));
+  assert.equal(fake.tabs.get(7)?.groupId, -1);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /token=abc|Visible/);
+});
+
+test("a navigation start to another origin removes the tab before the page completes", async () => {
+  const desktop = await sessionWithTabs();
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "https://other.example.net/";
+  fake.onUpdated.fire(7, { status: "loading" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(events(desktop, 2), [["tab.removed", "t1"]]);
+  assert.deepEqual(session()?.offered, [{ tabId: 7, origin: "https://other.example.net" }]);
+});
+
+test("a navigation whose origin cannot be read refuses reads until a describe confirms the origin", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, snapshotSample);
+  fake.failingMethods.add("Target.getTargetInfo");
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => session()?.tabs[0]?.originUnconfirmed === true);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), {
+    result: null,
+    error: "TAB_UNAVAILABLE",
+  });
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "DOMSnapshot.captureSnapshot"));
+  fake.failingMethods.delete("Target.getTargetInfo");
+  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+  assert.equal(session()?.tabs[0]?.originUnconfirmed, false);
+
+  fake.failingMethods.add("Target.getTargetInfo");
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => session()?.tabs[0]?.originUnconfirmed === true);
+  fake.failingMethods.delete("Target.getTargetInfo");
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "https://other.example.net/";
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), {
+    result: null,
+    error: "TAB_NOT_IN_SESSION",
+  });
+  assert.deepEqual(session()?.offered, [{ tabId: 7, origin: "https://other.example.net" }]);
+  assert.equal(desktop.events.length, 3);
+});
+
+test("a later describe that confirms the origin keeps the tab after a failed one", async () => {
+  const desktop = await sessionWithTabs();
+  fake.failingMethods.add("Target.getTargetInfo");
+  fake.onUpdated.fire(7, { status: "loading" });
+  await waitFor(() => session()?.tabs[0]?.originUnconfirmed === true);
+  fake.failingMethods.delete("Target.getTargetInfo");
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => session()?.tabs[0]?.originUnconfirmed === false);
+  assert.equal(desktop.events.length, 2);
+});
+
 test("a same-origin navigation keeps the tab and a navigation to a page without a web origin removes it", async () => {
   const desktop = await sessionWithTabs();
   const tab = fake.tabs.get(7);
@@ -1360,6 +1432,24 @@ test("a paused tab that navigated to another origin leaves the session as offere
   assert.deepEqual(events(desktop, 3), [["tab.removed", "t1"]]);
   assert.deepEqual(session()?.offered, [{ tabId: 7, origin: "https://other.example.net" }]);
   assert.ok(!fake.attached.has(7));
+});
+
+test("a re-attach whose origin cannot be read does not resume the tab and tries again", async () => {
+  const clock = new ManualClock();
+  const desktop = await sessionOnClock(clock);
+  fake.detachFromOutside(7, "target_closed");
+  await waitFor(() => desktop.events.length === 3);
+  fake.failingMethods.add("Target.getTargetInfo");
+  clock.advance(1000);
+  await settle();
+  assert.equal(desktop.events.length, 3);
+  assert.equal(session()?.tabs[0]?.paused, true);
+  assert.ok(!fake.attached.has(7));
+  fake.failingMethods.delete("Target.getTargetInfo");
+  clock.advance(2000);
+  await waitFor(() => desktop.events.length === 4);
+  assert.deepEqual(events(desktop, 3), [["tab.resumed", "t1"]]);
+  assert.ok(fake.attached.has(7));
 });
 
 test("an op in flight when the debugger detaches answers with the code of the new state", async () => {

@@ -109,6 +109,7 @@ async function addToSession(session: SessionState, tabId: number, env: SessionEn
     title: summary.title,
     paused: false,
     blocker: null,
+    originUnconfirmed: false,
   };
   session.nextRef += 1;
   session.tabs.push(tab);
@@ -375,18 +376,47 @@ export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, env
       checkGroupLater(env, session.id, [tabId]);
       return;
     }
-    if (change.status === "complete") {
-      let summary: TargetSummary;
-      try {
-        summary = await describeTab(tabId);
-      } catch {
+    if (change.status === "loading" || change.status === "complete") {
+      const summary = await describeTab(tabId).catch(() => null);
+      if (summary === null) {
+        tab.originUnconfirmed = true;
+        await setSession(session);
         return;
       }
-      if (summary.origin !== tab.origin) {
-        await offer(session, tabId, summary.origin);
-        await leave(session, tab, "offered", env);
-      }
+      await checkOrigin(session, tab, summary.origin, env);
     }
+  });
+}
+
+async function checkOrigin(session: SessionState, tab: SessionTab, origin: string | null, env: SessionEnv): Promise<boolean> {
+  if (origin !== tab.origin) {
+    await offer(session, tab.tabId, origin);
+    await leave(session, tab, "offered", env);
+    return false;
+  }
+  if (tab.originUnconfirmed) {
+    tab.originUnconfirmed = false;
+    await setSession(session);
+  }
+  return true;
+}
+
+export function confirmOrigin(
+  sessionId: string,
+  ref: string,
+  origin: string | null,
+  env: SessionEnv,
+): Promise<ErrorCode | null> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== sessionId) {
+      return "NO_SESSION";
+    }
+    const tab = session.tabs.find((t) => t.ref === ref);
+    if (tab === undefined || !(await checkOrigin(session, tab, origin, env))) {
+      return "TAB_NOT_IN_SESSION";
+    }
+    return null;
   });
 }
 
@@ -465,10 +495,12 @@ async function reattach(session: SessionState, tab: SessionTab, env: SessionEnv)
     return false;
   }
   const summary = await describeTab(tab.tabId).catch(() => null);
-  if (summary !== null && summary.origin !== tab.origin) {
+  if (summary === null) {
+    await detachTab(tab.tabId);
+    return false;
+  }
+  if (!(await checkOrigin(session, tab, summary.origin, env))) {
     reattachRuns.delete(tab.tabId);
-    await offer(session, tab.tabId, summary.origin);
-    await leave(session, tab, "offered", env);
     return true;
   }
   if (tab.paused) {

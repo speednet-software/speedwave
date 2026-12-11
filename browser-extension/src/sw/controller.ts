@@ -137,7 +137,7 @@ export function createController(deps: ControllerDeps): Controller {
           }
         },
         onSessionClose: (id) => closeSession(id),
-        onOpCall: (session, body) => trackOp(() => runOp(session, body, deps.cdpTimeoutMs)),
+        onOpCall: (session, body) => trackOp(() => runOp(session, body, env, deps.cdpTimeoutMs)),
         onDesktopError: () => clearPendingTabs(),
         onClosed: async () => {
           await forgetActiveProject();
