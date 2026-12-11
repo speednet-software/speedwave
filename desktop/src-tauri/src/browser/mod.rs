@@ -641,6 +641,13 @@ mod tests {
         assert!(settings_view(&settings_config(false, &[]), "other", None).is_err());
     }
 
+    fn shots_on() -> BrowserSettings {
+        BrowserSettings {
+            screenshot: true,
+            ..BrowserSettings::default()
+        }
+    }
+
     #[test]
     fn stored_settings_are_validated_and_a_pii_policy_turns_screenshots_off() {
         let mut cfg = settings_config(false, &[]);
@@ -653,10 +660,7 @@ mod tests {
         };
         let err = store_settings(&mut cfg, "proj", bad, None).unwrap_err();
         assert!(err.contains("\"https://example.com/path\""), "{err}");
-        let shots = BrowserSettings {
-            screenshot: true,
-            ..BrowserSettings::default()
-        };
+        let shots = shots_on();
         store_settings(&mut cfg, "proj", shots.clone(), None).unwrap();
         let view = settings_view(&cfg, "proj", None).unwrap();
         assert!(view.settings.screenshot);
@@ -690,6 +694,19 @@ mod tests {
         );
         store_settings(&mut cfg, "proj", forced.settings, Some(&mdm)).unwrap();
         assert!(store_settings(&mut cfg, "other", BrowserSettings::default(), None).is_err());
+
+        let mut detector = settings_config(false, &[]);
+        detector.find_project_mut("proj").unwrap().policy = Some(config::PiiPolicyUserConfig {
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        });
+        store_settings(&mut detector, "proj", shots_on(), None).unwrap();
+        let view = settings_view(&detector, "proj", None).unwrap();
+        assert!(
+            view.pii_policy_active,
+            "the detector alone blocks screenshots"
+        );
+        assert!(!view.settings.screenshot);
     }
 
     #[test]

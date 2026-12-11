@@ -1323,27 +1323,26 @@ pub(super) mod tests {
     async fn an_argument_error_is_reported_before_a_missing_browser() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
-        let text = |result: Value| result["content"][0]["text"].as_str().unwrap().to_string();
-        let unknown = text(channel.call(&demo(), "clickElement", &json!({})).await);
+        let unknown = text(&channel.call(&demo(), "clickElement", &json!({})).await);
         assert!(
             unknown.contains("listTabs, readPage and screenshot"),
             "{unknown}"
         );
-        let missing = text(channel.call(&demo(), "readPage", &json!({})).await);
+        let missing = text(&channel.call(&demo(), "readPage", &json!({})).await);
         assert!(missing.starts_with("Error: Invalid tabRef."), "{missing}");
         let cursor = text(
-            channel
+            &channel
                 .call(&demo(), "readPage", &json!({"tabRef": "t1", "cursor": -1}))
                 .await,
         );
         assert!(cursor.starts_with("Error: Invalid cursor"), "{cursor}");
         let off = text(
-            channel
+            &channel
                 .call(&demo(), "screenshot", &json!({"tabRef": "t1"}))
                 .await,
         );
         assert!(off.contains("Screenshots are turned off"), "{off}");
-        let valid = text(channel.call(&demo(), "listTabs", &json!({})).await);
+        let valid = text(&channel.call(&demo(), "listTabs", &json!({})).await);
         assert!(valid.contains("Chrome is not connected"), "{valid}");
     }
 
@@ -1499,8 +1498,11 @@ pub(super) mod tests {
         for (tool, args) in [
             ("listTabs", json!({})),
             ("readPage", json!({"tabRef": "t1"})),
+            ("screenshot", json!({"tabRef": "t1"})),
         ] {
-            let result = channel.call(&demo(), tool, &args).await;
+            let result = channel
+                .call(&caller("demo", ScreenshotAccess::Enabled), tool, &args)
+                .await;
             assert_eq!(text(&result), refusal(ErrorCode::StoppedByUser), "{tool}");
         }
         assert!(drain(&mut rx).is_empty(), "no op.call goes out");

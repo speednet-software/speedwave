@@ -2,7 +2,7 @@
 
 > **Status:** Proposed
 > **Date:** 2026-12-10
-> **Context:** RM-87100 and RM-87101 (Epic RM-86955). `readPage` gives the model the text of a tab the person added, and `screenshot` an image of its visible part. This ADR records how the extension reads a page, what it must never read, how much text reaches the model, when a screenshot is allowed, and where the local journal lives. Parts decided for the browser integration that land later (RM-87102, RM-87103) are listed with their source so earlier stages do not contradict them.
+> **Context:** RM-87100, RM-87101 and RM-87103 (Epic RM-86955). `readPage` gives the model the text of a tab the person added, and `screenshot` an image of its visible part. This ADR records how the extension reads a page, what it must never read, how much text reaches the model, when a screenshot is allowed, and where the local journal lives. Parts decided for the browser integration that land later (RM-87102) are listed with their source so earlier stages do not contradict them.
 
 ## Context
 
