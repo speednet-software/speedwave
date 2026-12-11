@@ -808,6 +808,63 @@ describe('http-bridge', () => {
     });
   });
 
+  describe('callWorker - unreachable browser endpoint', () => {
+    const DESKTOP_HINT =
+      'The browser integration needs Speedwave Desktop. Ask the user to open Speedwave Desktop, then call the tool again.';
+    let fetchMock: ReturnType<typeof vi.fn>;
+
+    function connectionFailure(code: string): Error {
+      return Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error(`connect ${code} 192.168.5.2:41234`), { code }),
+      });
+    }
+
+    beforeEach(() => {
+      process.env.WORKER_BROWSER_URL = 'http://host.docker.internal:41234';
+      fetchMock = vi.fn();
+      global.fetch = fetchMock as unknown as typeof fetch;
+    });
+
+    afterEach(() => {
+      delete process.env.WORKER_BROWSER_URL;
+      vi.restoreAllMocks();
+    });
+
+    it.each(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT'])(
+      'teaches to open Speedwave Desktop when the connection fails with %s',
+      async (code) => {
+        fetchMock.mockRejectedValue(connectionFailure(code));
+        const failure = callWorker('browser', 'listTabs', {});
+        await expect(failure).rejects.toThrow(DESKTOP_HINT);
+        await expect(failure).rejects.toMatchObject({ code: 'SERVICE_UNREACHABLE' });
+      }
+    );
+
+    it('reads the code on the error itself too', async () => {
+      fetchMock.mockRejectedValue(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      await expect(callWorker('browser', 'listTabs', {})).rejects.toThrow(DESKTOP_HINT);
+    });
+
+    it('keeps the timeout of a request Desktop accepted', async () => {
+      fetchMock.mockRejectedValue(new DOMException('The operation was aborted', 'TimeoutError'));
+      await expect(callWorker('browser', 'readPage', {}, { timeoutMs: 50 })).rejects.toThrow(
+        'Worker browser timeout after 50ms'
+      );
+    });
+
+    it('keeps other failures of the browser endpoint', async () => {
+      fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+      await expect(callWorker('browser', 'listTabs', {})).rejects.toThrow('fetch failed');
+    });
+
+    it('keeps a refused connection of another service as it is', async () => {
+      fetchMock.mockRejectedValue(connectionFailure('ECONNREFUSED'));
+      const failure = callWorker('gitlab', 'list_branches', {});
+      await expect(failure).rejects.toThrow('fetch failed');
+      await expect(failure).rejects.not.toMatchObject({ code: 'SERVICE_UNREACHABLE' });
+    });
+  });
+
   describe('callWorker - additional edge cases', () => {
     let fetchMock: ReturnType<typeof vi.fn>;
 

@@ -516,6 +516,28 @@ const TOOL_ERROR_LEADS: readonly { pattern: RegExp; code?: string }[] = [
   { pattern: /^Invalid [A-Za-z_][\w, .\-[\]]*?(?:\.(?: |$)| \(received: )/, code: 'INVALID_PARAM' },
 ];
 
+const UNREACHABLE_HINTS: Readonly<Record<string, string>> = {
+  browser:
+    'The browser integration needs Speedwave Desktop. Ask the user to open Speedwave Desktop, then call the tool again.',
+};
+
+const CONNECTION_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+function isConnectionFailure(error: unknown): boolean {
+  const codes = [error, (error as { cause?: unknown } | null)?.cause].map(
+    (e) => (e as { code?: unknown } | null | undefined)?.code
+  );
+  return codes.some((code) => typeof code === 'string' && CONNECTION_FAILURE_CODES.has(code));
+}
+
 function workerError(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });
 }
@@ -656,6 +678,13 @@ export async function callWorker<T = unknown>(
   } catch (error: unknown) {
     if (error instanceof Error && error.name === 'TimeoutError') {
       throw workerError(`Worker ${service} timeout after ${timeout}ms`, 'TIMEOUT');
+    }
+    const unreachableHint = UNREACHABLE_HINTS[service];
+    if (unreachableHint && isConnectionFailure(error)) {
+      console.warn(
+        `${ts()} [http-bridge] callWorker(${service}, ${toolName}) unreachable: ${describeError(error)}`
+      );
+      throw workerError(unreachableHint, 'SERVICE_UNREACHABLE');
     }
 
     console.error(
