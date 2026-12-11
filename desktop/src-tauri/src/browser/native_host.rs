@@ -531,4 +531,17 @@ mod tests {
         assert_eq!(err, "registry refused");
         assert!(manifest_path.exists());
     }
+
+    #[test]
+    fn a_manifest_that_vanished_after_the_registry_step_counts_as_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (browser, manifest_path) = registered(tmp.path());
+
+        let outcome = unregister_in(&browser, &manifest_path, |path| {
+            std::fs::remove_file(path).map_err(|e| format!("{:?}", e.kind()))
+        });
+
+        assert_eq!(outcome, Ok(true));
+        assert!(!manifest_path.exists());
+    }
 }
