@@ -1,5 +1,7 @@
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use speedwave_browser_journal::{encode, Event, ProjectName, Record, Timestamp};
@@ -14,11 +16,15 @@ pub(super) struct AuditUnavailable;
 
 pub(super) struct Journal {
     browser_dir: PathBuf,
+    audit: Mutex<()>,
 }
 
 impl Journal {
     pub(super) fn new(browser_dir: PathBuf) -> Self {
-        Self { browser_dir }
+        Self {
+            browser_dir,
+            audit: Mutex::new(()),
+        }
     }
 
     pub(super) fn connection(&self, event: Event) {
@@ -32,6 +38,7 @@ impl Journal {
     pub(super) fn ready(&self, project: &str) -> Result<(), AuditUnavailable> {
         let name = audit_name(project)?;
         let dir = self.audit_dir(&name);
+        let _audit = self.lock_audit();
         let checked = ensure_dir(&self.browser_dir, &dir)
             .and_then(|()| open_for_append(&day_file(&dir, Utc::now())).map(drop))
             .and_then(|()| ensure_reserve(&dir));
@@ -44,6 +51,7 @@ impl Journal {
     pub(super) fn project(&self, project: &str, event: Event) -> Result<(), AuditUnavailable> {
         let name = audit_name(project)?;
         let dir = self.audit_dir(&name);
+        let _audit = self.lock_audit();
         let first = self.append(&dir, Some(name.clone()), event.clone(), Utc::now());
         let Err(stage) = first else {
             return Ok(());
@@ -55,6 +63,12 @@ impl Journal {
                 log::error!("browser audit write failed again at {stage}");
                 AuditUnavailable
             })
+    }
+
+    fn lock_audit(&self) -> MutexGuard<'_, ()> {
+        self.audit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn audit_dir(&self, name: &ProjectName) -> PathBuf {
@@ -73,10 +87,7 @@ impl Journal {
         let line = encode(&Record { ts, project, event });
         ensure_dir(&self.browser_dir, dir)?;
         let mut handle = open_for_append(&day_file(dir, now))?;
-        writeln!(handle, "{line}").map_err(|e| format!("write ({:?})", e.kind()))?;
-        handle
-            .flush()
-            .map_err(|e| format!("flush ({:?})", e.kind()))
+        append_line(&mut handle, &line, write_all)
     }
 }
 
@@ -105,7 +116,7 @@ fn ensure_dir(browser_dir: &Path, dir: &Path) -> Result<(), String> {
     speedwave_fs::set_owner_only_dir(dir).map_err(|_| "restricting the directory".to_string())
 }
 
-fn open_for_append(file: &Path) -> Result<std::fs::File, String> {
+fn open_for_append(file: &Path) -> Result<File, String> {
     let created = !file.exists();
     let handle = std::fs::OpenOptions::new()
         .create(true)
@@ -116,6 +127,28 @@ fn open_for_append(file: &Path) -> Result<std::fs::File, String> {
         speedwave_fs::set_owner_only(file).map_err(|_| "restricting the file".to_string())?;
     }
     Ok(handle)
+}
+
+fn append_line(
+    handle: &mut File,
+    line: &str,
+    write: impl FnOnce(&mut File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let before = handle
+        .metadata()
+        .map_err(|e| format!("stat ({:?})", e.kind()))?
+        .len();
+    write(handle, format!("{line}\n").as_bytes()).map_err(|e| {
+        if handle.set_len(before).is_err() {
+            log::error!("cutting a partial browser journal line failed");
+        }
+        format!("write ({:?})", e.kind())
+    })
+}
+
+fn write_all(handle: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+    handle.write_all(bytes)?;
+    handle.flush()
 }
 
 fn ensure_reserve(dir: &Path) -> Result<(), String> {
@@ -320,6 +353,55 @@ pub(super) mod tests {
             !dir.join(RESERVE_FILE).exists(),
             "the reservation is freed for the retry"
         );
+    }
+
+    #[test]
+    fn concurrent_checks_never_refuse_over_the_reservation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let browser = tmp.path().join("browser");
+        let journal = std::sync::Arc::new(Journal::new(browser.clone()));
+        journal.ready("demo").unwrap();
+        let reserve = browser.join("audit/demo").join(RESERVE_FILE);
+        for _ in 0..20 {
+            std::fs::write(&reserve, "short").unwrap();
+            let checks: Vec<_> = (0..8)
+                .map(|_| {
+                    let journal = std::sync::Arc::clone(&journal);
+                    std::thread::spawn(move || journal.ready("demo"))
+                })
+                .collect();
+            for check in checks {
+                assert_eq!(check.join().unwrap(), Ok(()));
+            }
+            assert_eq!(
+                std::fs::metadata(&reserve).unwrap().len(),
+                RESERVE_BYTES as u64
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_partial_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("day.jsonl");
+        let line = |n: u8| {
+            encode(&Record {
+                ts: Timestamp::new(format!("2026-12-10T00:00:0{n}.000Z")).unwrap(),
+                project: Some(ProjectName::new("demo").unwrap()),
+                event: removed(),
+            })
+        };
+        let mut file = open_for_append(&path).unwrap();
+        append_line(&mut file, &line(1), write_all).unwrap();
+        let half = |file: &mut File, bytes: &[u8]| {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        };
+        assert!(append_line(&mut file, &line(2), half).is_err());
+        append_line(&mut file, &line(3), write_all).unwrap();
+        let records = lines(&path);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].ts.as_str(), "2026-12-10T00:00:03.000Z");
     }
 
     #[cfg(unix)]
