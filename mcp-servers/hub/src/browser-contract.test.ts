@@ -73,9 +73,16 @@ describe('browser error results', () => {
     );
   });
 
+  it('answers readPage on a tab outside the session with the same add-tab next step', () => {
+    expect(teachingText(errors.tabOutsideSession)).toBe(teachingText(errors.noSession));
+  });
+
   it('teaches a next step when Chrome is not connected', () => {
-    const text = teachingText(errors.notConnected);
-    expect(text).toBe(buildTeachingMessage({ nextStep: text }));
-    expect(text).toContain('Speedwave extension');
+    expect(teachingText(errors.notConnected)).toBe(
+      buildTeachingMessage({
+        nextStep:
+          'Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.',
+      })
+    );
   });
 });

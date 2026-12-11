@@ -25,5 +25,14 @@
       }
     ],
     "isError": true
+  },
+  "tabOutsideSession": {
+    "content": [
+      {
+        "text": "Error: Ask the user to add the tab in the Speedwave panel in Chrome.",
+        "type": "text"
+      }
+    ],
+    "isError": true
   }
 }

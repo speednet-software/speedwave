@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use serde_json::{json, Value};
-use speedwave_browser_policy::{decide, error_result, failure, tools_list, Decision};
-use speedwave_browser_protocol::ErrorCode;
+use speedwave_browser_policy::{decide, error_result, failure, tools_list, Decision, Session};
+use speedwave_browser_protocol::{ErrorCode, Origin, SessionId, TabRef};
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
 const TOOLS_CONTRACT: &str = "../../mcp-servers/hub/src/contracts/browser-tools.json";
@@ -17,13 +17,25 @@ fn the_hub_contract_file_is_current() {
 
 #[test]
 fn the_hub_error_samples_are_current() {
-    let denied = |tool: &str, args: Value| match decide(tool, &args, true, None) {
+    let denied = |tool: &str, args: Value, session: Option<&Session>| match decide(
+        tool, &args, true, session,
+    ) {
         Decision::Deny(denial) => error_result(&denial),
-        Decision::Allow { .. } => panic!("{tool} without a session is denied"),
+        Decision::Allow { .. } => panic!("{tool} is denied"),
     };
+    let mut session = Session::new(
+        SessionId::new("s1").unwrap_or_else(|e| panic!("{e}")),
+        "demo",
+    );
+    session.add_tab(
+        TabRef::new("t1").unwrap_or_else(|e| panic!("{e}")),
+        Origin::new("https://example.com").unwrap_or_else(|e| panic!("{e}")),
+        "Example",
+    );
     let samples = json!({
-        "noSession": denied("listTabs", json!({})),
-        "missingTabRef": denied("readPage", json!({})),
+        "noSession": denied("listTabs", json!({}), None),
+        "missingTabRef": denied("readPage", json!({}), None),
+        "tabOutsideSession": denied("readPage", json!({"tabRef": "t9"}), Some(&session)),
         "notConnected": error_result(&failure(ErrorCode::BrowserNotConnected)),
     });
     check_contract(ERRORS_CONTRACT, &samples);
