@@ -98,6 +98,8 @@ export interface FakeDesktopOptions {
   pairingWindowOpen?: boolean;
   clock?: StepClock;
   ignore?: string[];
+  badProof?: "pair.done" | "auth.challenge";
+  holdAuthOk?: boolean;
 }
 
 interface PairingRecord {
@@ -226,7 +228,8 @@ export class FakeDesktop {
       key: pending.key,
       extInstallId: String(this.extHelloBody["ext_install_id"]),
     });
-    this.send("pair.done", { proof: hmacLabel(pending.key, "speedwave-browser-pair-done-v1", pending.tPair).toString("base64url") });
+    const proof = hmacLabel(pending.key, "speedwave-browser-pair-done-v1", pending.tPair);
+    this.send("pair.done", { proof: this.proofToSend("pair.done", proof) });
     this.pending = null;
     this.awaitStep();
     return true;
@@ -365,9 +368,8 @@ export class FakeDesktop {
       lpBuffer(wireMacInput(this.extHello)),
       lpBuffer(wireMacInput(this.authHello)),
     );
-    this.send("auth.challenge", {
-      proof: hmacLabel(record.key, "speedwave-browser-auth-desktop-v1", this.tAuth).toString("base64url"),
-    });
+    const proof = hmacLabel(record.key, "speedwave-browser-auth-desktop-v1", this.tAuth);
+    this.send("auth.challenge", { proof: this.proofToSend("auth.challenge", proof) });
     this.awaitStep();
   }
 
@@ -383,9 +385,20 @@ export class FakeDesktop {
       return;
     }
     this.keyD2E = hmacLabel(this.pairingKeyInUse, "speedwave-browser-session-d2e-v1", this.tAuth);
-    this.keyE2D = hmacLabel(this.pairingKeyInUse, "speedwave-browser-session-e2d-v1", this.tAuth);
+    const keyE2D = hmacLabel(this.pairingKeyInUse, "speedwave-browser-session-e2d-v1", this.tAuth);
+    if (this.options.holdAuthOk === true) {
+      return;
+    }
+    this.keyE2D = keyE2D;
     this.send("auth.ok", {});
     this.authenticated = true;
+  }
+
+  private proofToSend(type: "pair.done" | "auth.challenge", proof: Buffer): string {
+    if (this.options.badProof === type) {
+      proof[0] = (proof[0] ?? 0) ^ 1;
+    }
+    return proof.toString("base64url");
   }
 
   forgetPairings(): void {

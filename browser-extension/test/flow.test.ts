@@ -266,6 +266,100 @@ test("only pair.revoke is refused before authentication: it closes the connectio
   assert.equal(fake.local.data.get("pairing_id"), pairingId);
 });
 
+test("a bad proof in auth.challenge fails with AUTH_FAILED, sends no auth.response and keeps the key", async () => {
+  const first = await pairedAndReady();
+  const pairingId = fake.local.data.get("pairing_id");
+  first.port.disconnect();
+  await waitFor(() => status().state === "disconnected");
+  const link = controller.connect();
+  const second = latestDesktop({ badProof: "auth.challenge" }, first.pairings);
+  await waitFor(() => link.isClosed && !second.port.connected);
+  assert.deepEqual(status(), { state: "failed", code: null, error: "AUTH_FAILED" });
+  assert.deepEqual(
+    second.received.map((f) => f.type),
+    ["ext.hello", "auth.hello", "bye"],
+  );
+  assert.deepEqual(body(second, "bye"), { reason: "auth_failed" });
+  assert.equal(second.authenticated, false);
+  assert.ok(keyStore.key !== null);
+  assert.equal(fake.local.data.get("pairing_id"), pairingId);
+});
+
+test("a bad proof in pair.done fails with AUTH_FAILED and stores neither the key nor the pairing id", async () => {
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
+  const link = controller.link;
+  const desktop = latestDesktop({ pairingWindowOpen: true, badProof: "pair.done" });
+  await waitFor(() => status().state === "code");
+  assert.ok(desktop.confirm(status().code ?? ""));
+  await waitFor(() => link?.isClosed === true && !desktop.port.connected);
+  assert.deepEqual(status(), { state: "failed", code: null, error: "AUTH_FAILED" });
+  assert.deepEqual(
+    desktop.received.map((f) => f.type),
+    ["ext.hello", "pair.request", "pair.reveal", "bye"],
+  );
+  assert.equal(keyStore.key, null);
+  assert.equal(fake.local.data.get("pairing_id"), undefined);
+});
+
+async function refusedBeforeAuthOk(
+  options: Partial<FakeDesktopOptions>,
+  reached: (desktop: FakeDesktop) => boolean,
+  frame: (desktop: FakeDesktop) => void,
+): Promise<FakeDesktop> {
+  const first = await pairedAndReady();
+  first.port.disconnect();
+  await waitFor(() => status().state === "disconnected");
+  const link = controller.connect();
+  const desktop = latestDesktop(options, first.pairings);
+  await waitFor(() => reached(desktop));
+  frame(desktop);
+  await waitFor(() => link.isClosed && desktop.errors.length > 0);
+  assert.deepEqual(desktop.errors, ["BAD_FRAME"]);
+  assert.deepEqual(status(), { state: "failed", code: null, error: "BAD_FRAME" });
+  assert.equal(link.isReady, false);
+  assert.equal(session(), null);
+  assert.equal(desktop.results.size, 0);
+  assert.ok(!desktop.received.some((f) => f.type === "op.result" || f.type === "event"));
+  assert.ok(keyStore.key !== null);
+  return desktop;
+}
+
+const awaitingChallenge: Partial<FakeDesktopOptions> = { ignore: ["auth.hello"] };
+const challengeSent = (desktop: FakeDesktop): boolean => desktop.received.some((f) => f.type === "auth.hello");
+const awaitingAuthOk: Partial<FakeDesktopOptions> = { holdAuthOk: true };
+const responseSent = (desktop: FakeDesktop): boolean => desktop.received.some((f) => f.type === "auth.response");
+
+test("session.open before authentication is BAD_FRAME and opens no session", async () => {
+  fake.addTab({ id: 7, active: true });
+  await refusedBeforeAuthOk(awaitingChallenge, challengeSent, (desktop) => {
+    fake.session.data.set("pending_tabs", [7]);
+    desktop.openSession("s1", "speedwave");
+  });
+  assert.ok(!fake.attached.has(7));
+});
+
+test("session.open with a valid MAC after auth.response and before auth.ok is BAD_FRAME and opens no session", async () => {
+  fake.addTab({ id: 7, active: true });
+  await refusedBeforeAuthOk(awaitingAuthOk, responseSent, (desktop) => {
+    fake.session.data.set("pending_tabs", [7]);
+    desktop.openSession("s1", "speedwave");
+  });
+  assert.ok(!fake.attached.has(7));
+});
+
+test("op.call before authentication is BAD_FRAME and gets no op.result", async () => {
+  await refusedBeforeAuthOk(awaitingChallenge, challengeSent, (desktop) => void desktop.call("s1", "list_tabs", null));
+});
+
+test("op.call with a valid MAC after auth.response and before auth.ok is BAD_FRAME and gets no op.result", async () => {
+  await refusedBeforeAuthOk(awaitingAuthOk, responseSent, (desktop) => void desktop.call("s1", "list_tabs", null));
+});
+
+test("auth.ok without a MAC before auth.response is BAD_FRAME and the link never becomes ready", async () => {
+  await refusedBeforeAuthOk(awaitingChallenge, challengeSent, (desktop) => void desktop.send("auth.ok", {}));
+});
+
 test("a frame with the expected seq and a bad MAC closes the connection with BAD_MAC", async () => {
   const desktop = await pairedAndReady();
   const next = desktop.build("session.close", { reason: "closed" });
