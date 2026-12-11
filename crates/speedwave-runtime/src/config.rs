@@ -439,11 +439,11 @@ pub struct IntegrationConfig {
 /// Browser integration entry.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct BrowserIntegrationConfig {
-    pub(crate) enabled: Option<bool>,
+    enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "AccessMode::is_full")]
-    pub(crate) access: AccessMode,
+    access: AccessMode,
     #[serde(flatten)]
-    pub(crate) settings: BrowserSettings,
+    settings: BrowserSettings,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
