@@ -26,6 +26,9 @@ impl ProjectPolicy {
         let mut rules = Vec::new();
         let mut build_urls = Vec::new();
         for rule in &settings.allowlist {
+            if rules.len() == MAX_SITE_RULES {
+                break;
+            }
             let Ok(site) = check_rule(rule) else {
                 continue;
             };
@@ -37,7 +40,6 @@ impl ProjectPolicy {
             }
             rules.push(site);
         }
-        rules.truncate(MAX_SITE_RULES);
         Self {
             level: effective_level(settings.level, read_only),
             read_only,
@@ -188,6 +190,23 @@ mod tests {
             policy.url_target(&url("https://a.example/x?q=1")),
             Err(ErrorCode::UrlNotFromPage),
             "the duplicate with build_urls is dropped"
+        );
+    }
+
+    #[test]
+    fn a_rule_past_the_limit_gives_no_built_addresses() {
+        let names: Vec<String> = (0..=MAX_SITE_RULES)
+            .map(|i| format!("https://s{i}.example.com"))
+            .collect();
+        let rules: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), true)).collect();
+        let policy = browse(&rules);
+        assert_eq!(policy.wire(true).1.rules.len(), MAX_SITE_RULES);
+        let last = &names[MAX_SITE_RULES - 1];
+        assert_eq!(policy.url_target(&url(&format!("{last}/a?q=1"))), Ok(()));
+        let cut = &names[MAX_SITE_RULES];
+        assert_eq!(
+            policy.url_target(&url(&format!("{cut}/a?q=1"))),
+            Err(ErrorCode::UrlNotFromPage)
         );
     }
 
