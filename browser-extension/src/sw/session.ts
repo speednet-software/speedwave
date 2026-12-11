@@ -407,7 +407,7 @@ async function checkOrigin(session: SessionState, tab: SessionTab, origin: strin
   return true;
 }
 
-export function confirmOrigin(
+export function confirmRead(
   sessionId: string,
   ref: string,
   origin: string | null,
@@ -417,6 +417,10 @@ export function confirmOrigin(
     const session = await getSession();
     if (session?.id !== sessionId) {
       return "NO_SESSION";
+    }
+    const refused = refusal(session, ref);
+    if (refused !== null) {
+      return refused;
     }
     const tab = session.tabs.find((t) => t.ref === ref);
     if (tab === undefined || !(await checkOrigin(session, tab, origin, env))) {

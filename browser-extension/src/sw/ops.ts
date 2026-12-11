@@ -1,6 +1,6 @@
 import { CdpTimeout, sendCommand } from "./debugger.ts";
 import type { Bodies, TabInfo } from "./protocol.ts";
-import { confirmOrigin, currentRefusal, describeTab, refusal, serialized, type SessionEnv } from "./session.ts";
+import { confirmRead, currentRefusal, describeTab, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { extractVisibleText } from "./text.ts";
 import type { SessionState } from "../shared/types.ts";
@@ -41,7 +41,7 @@ async function readPage(
     if (live === null) {
       return failure("TAB_UNAVAILABLE");
     }
-    const refused = await confirmOrigin(session.id, tab.ref, live.origin, env);
+    const refused = await confirmRead(session.id, tab.ref, live.origin, env);
     if (refused !== null) {
       return failure(refused);
     }
@@ -62,7 +62,7 @@ async function readPage(
   if (page.origin === null) {
     return failure("TAB_UNAVAILABLE");
   }
-  const refused = await confirmOrigin(session.id, tab.ref, page.origin, env);
+  const refused = await confirmRead(session.id, tab.ref, page.origin, env);
   if (refused !== null) {
     return failure(refused);
   }

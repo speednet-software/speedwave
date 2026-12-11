@@ -1517,7 +1517,7 @@ for (const [what, interrupt, code] of [
   ["Stop", async () => void (await controller.handlePanelRequest({ cmd: "stop" })), "STOPPED_BY_USER"],
   ["a pause", async () => fake.detachFromOutside(7, "target_closed"), "BLOCKED_BY_OTHER_EXTENSION"],
 ] as const) {
-  test.skip(`a snapshot that completes after ${what} is not returned`, async () => {
+  test(`a snapshot that completes after ${what} is not returned`, async () => {
     const clock = new ManualClock();
     const desktop = await sessionOnClock(clock);
     fake.snapshots.set(7, snapshotSample);
@@ -1526,10 +1526,8 @@ for (const [what, interrupt, code] of [
     fake.commandGates.set(7, held.wait);
     const id = desktop.call("s1", "read_page", "t1");
     await waitFor(() => fake.cdpCalls.some((c) => c.method === "DOMSnapshot.captureSnapshot"));
-    fake.attached.add(7);
     await interrupt();
     await waitFor(() => desktop.events.length === 3);
-    fake.attached.add(7);
     held.release();
     assert.deepEqual(await result(desktop, id), { result: null, error: code });
     assert.doesNotMatch(JSON.stringify(desktop.received), /Visible/);
