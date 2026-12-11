@@ -21,6 +21,7 @@ import {
   tabClosed,
   tabCreated,
   tabUpdated,
+  updatePolicy,
   type SessionEnv,
 } from "./session.ts";
 import {
@@ -128,6 +129,7 @@ export function createController(deps: ControllerDeps): Controller {
             await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
           }
         },
+        onSessionPolicy: (id, body) => updatePolicy(id, body),
         onSessionClose: async (id) => {
           await closeSession(id);
           frames.clear();

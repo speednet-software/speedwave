@@ -24,6 +24,7 @@ export const FRAME_TYPES = [
   "project.active",
   "session.request",
   "session.open",
+  "session.policy",
   "session.close",
   "op.call",
   "op.result",
@@ -51,6 +52,7 @@ export const EVENT_KINDS = [
   "tab.paused",
   "tab.resumed",
   "resume",
+  "site.approved",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -117,6 +119,9 @@ export const ERROR_CODES = [
   "BLOCKED_BY_OTHER_EXTENSION",
   "AUDIT_UNAVAILABLE",
   "PROJECT_NOT_ACTIVE",
+  "URL_NOT_FROM_PAGE",
+  "BROWSE_DISABLED",
+  "TAB_NOT_OPENED_BY_AGENT",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -124,9 +129,14 @@ export const CHANNELS = ["dev", "beta", "store"] as const;
 export type Channel = (typeof CHANNELS)[number];
 export const BYE_REASONS = ["update", "policy", "auth_failed", "shutdown", "revoked"] as const;
 export type ByeReason = (typeof BYE_REASONS)[number];
-export const OPS = ["list_tabs", "read_page", "screenshot"] as const;
+export const OPS = ["list_tabs", "read_page", "screenshot", "navigate", "open_tab", "close_tab", "scroll"] as const;
 export type Op = (typeof OPS)[number];
-export const LEVELS = ["view"] as const;
+export const LEVELS = ["view", "browse"] as const;
+export type Level = (typeof LEVELS)[number];
+export const SITES_MODES = ["list", "ask"] as const;
+export type SitesMode = (typeof SITES_MODES)[number];
+export const SCROLL_DIRECTIONS = ["up", "down"] as const;
+export type ScrollDirection = (typeof SCROLL_DIRECTIONS)[number];
 export const SESSION_CLOSE_REASONS = [
   "closed",
   "project_changed",
@@ -140,6 +150,9 @@ export const SKIP_REASONS = ["origin_not_allowed", "ad", "unavailable"] as const
 export type SkipReason = (typeof SKIP_REASONS)[number];
 export const MAX_PAGE_TEXT_CHARS = 48_000;
 export const MAX_SKIPPED_FRAMES = 64;
+export const MAX_SITE_RULES = 100;
+export const MAX_PAGE_URL_CHARS = 2048;
+export const CAPABILITY_LEVEL_BROWSE = "level.browse";
 export const JPEG_IMAGE_PATTERN = /^_9j_[A-Za-z0-9_-]*$/;
 
 export interface Envelope {
@@ -190,6 +203,22 @@ export interface ScreenshotResult {
   masked: number;
 }
 
+export interface TabResult {
+  tab: string;
+  origin: string;
+}
+
+export interface ClosedTabResult {
+  tab: string;
+}
+
+export type OpOutput = ListTabsResult | ReadPageResult | ScreenshotResult | TabResult | ClosedTabResult;
+
+export interface SitesPolicy {
+  mode: SitesMode;
+  rules: string[];
+}
+
 export interface Bodies {
   "host.hello": { host_version: string; origin: string };
   "desktop.hello": {
@@ -226,10 +255,18 @@ export interface Bodies {
   "auth.ok": Record<string, never>;
   "project.active": { project_label: string | null };
   "session.request": { project_label: string };
-  "session.open": { project_label: string; level: "view" };
+  "session.open": { project_label: string; level: Level; sites: SitesPolicy };
+  "session.policy": { level: Level; sites: SitesPolicy };
   "session.close": { reason: SessionCloseReason };
-  "op.call": { op: Op; tab: string | null; cursor: number | null };
-  "op.result": { result: ListTabsResult | ReadPageResult | ScreenshotResult | null; error: ErrorCode | null };
+  "op.call": {
+    op: Op;
+    tab: string | null;
+    cursor: number | null;
+    link: string | null;
+    url: string | null;
+    direction: ScrollDirection | null;
+  };
+  "op.result": { result: OpOutput | null; error: ErrorCode | null };
   event: { kind: EventKind; tab: string | null; origin: string | null; title: string | null; blocker: string | null };
   error: { code: ErrorCode };
   bye: { reason: ByeReason };
@@ -267,6 +304,11 @@ function isObject(value: JsonValue | undefined): value is JsonObject {
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const LINK_REF_PATTERN = /^e[1-9][0-9]{0,15}$/;
+const PAGE_URL_FORBIDDEN = /[\x00-\x20\x7f]/;
+const SITE_PORT = /^[1-9][0-9]{0,4}$/;
+const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+const MAX_HOST_LENGTH = 253;
 export const ORIGIN_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/([a-z0-9._-]+|\[[0-9a-f:]+\])(:[0-9]{1,5})?$/;
 export const ORIGIN_MAX_LENGTH = 300;
 export const HOST_ORIGIN_MAX_LENGTH = 256;
@@ -281,6 +323,39 @@ export function truncateTitle(title: string): string {
 
 export function isOrigin(value: string): boolean {
   return value.length <= ORIGIN_MAX_LENGTH && ORIGIN_PATTERN.test(value);
+}
+
+export function isLinkRef(value: string): boolean {
+  return LINK_REF_PATTERN.test(value);
+}
+
+export function isPageUrl(value: string): boolean {
+  const rest = value.startsWith("https://") ? value.slice(8) : value.startsWith("http://") ? value.slice(7) : null;
+  return rest !== null && rest !== "" && [...value].length <= MAX_PAGE_URL_CHARS && !PAGE_URL_FORBIDDEN.test(value);
+}
+
+export function isSite(value: string): boolean {
+  if (value.startsWith("*.")) {
+    const domain = value.slice(2);
+    return domain.includes(".") && isHost(domain);
+  }
+  const scheme = value.startsWith("https://") ? "https://" : value.startsWith("http://") ? "http://" : null;
+  if (scheme === null) {
+    return false;
+  }
+  const defaultPort = scheme === "https://" ? "443" : "80";
+  const authority = value.slice(scheme.length);
+  const colon = authority.indexOf(":");
+  if (colon === -1) {
+    return isHost(authority);
+  }
+  const port = authority.slice(colon + 1);
+  return isHost(authority.slice(0, colon)) && SITE_PORT.test(port) && Number(port) <= 65_535 && port !== defaultPort;
+}
+
+function isHost(host: string): boolean {
+  const labels = host.split(".");
+  return host.length <= MAX_HOST_LENGTH && labels.every((l) => HOST_LABEL.test(l)) && !/^[0-9]+$/.test(labels.at(-1) ?? "");
 }
 
 const str: Check = (value, path) => {
@@ -410,6 +485,20 @@ const readPageResult = obj({
   skipped_frames: arrayOf(skippedFrame, MAX_SKIPPED_FRAMES),
 });
 const screenshotResult = obj({ tab: idString, origin, image: jpegImage, width: u32, height: u32, masked: u32 });
+const tabResult = obj({ tab: idString, origin });
+const closedTabResult = obj({ tab: idString });
+const linkRef = pattern(LINK_REF_PATTERN, "a link ref");
+const pageUrl: Check = (value, path) => {
+  if (typeof value !== "string" || !isPageUrl(value)) {
+    badFrame(`${path} must be a page url`);
+  }
+};
+const site: Check = (value, path) => {
+  if (typeof value !== "string" || !isSite(value)) {
+    badFrame(`${path} must be a site`);
+  }
+};
+const sitesPolicy = obj({ mode: oneOf(SITES_MODES), rules: arrayOf(site, MAX_SITE_RULES) });
 
 const opResult: Check = (value, path) => {
   obj({ result: () => undefined, error: nullable(errorCode) })(value, path);
@@ -423,23 +512,40 @@ const opResult: Check = (value, path) => {
       listTabsResult(result, `${path}.result`);
     } else if (isObject(result) && Object.hasOwn(result, "image")) {
       screenshotResult(result, `${path}.result`);
-    } else {
+    } else if (isObject(result) && Object.hasOwn(result, "text")) {
       readPageResult(result, `${path}.result`);
+    } else if (isObject(result) && Object.hasOwn(result, "origin")) {
+      tabResult(result, `${path}.result`);
+    } else {
+      closedTabResult(result, `${path}.result`);
     }
   }
 };
 
+const OP_FIELDS: Record<Op, readonly (readonly string[])[]> = {
+  list_tabs: [[]],
+  read_page: [["tab"], ["tab", "cursor"]],
+  screenshot: [["tab"]],
+  navigate: [["tab", "link"], ["tab", "url"]],
+  open_tab: [["tab", "link"]],
+  close_tab: [["tab"]],
+  scroll: [["tab", "direction"]],
+};
+const OP_ARGUMENTS = ["tab", "cursor", "link", "url", "direction"] as const;
+
 const opCall: Check = (value, path) => {
-  obj({ op: oneOf(OPS), tab: nullable(idString), cursor: nullable(u32) })(value, path);
+  obj({
+    op: oneOf(OPS),
+    tab: nullable(idString),
+    cursor: nullable(u32),
+    link: nullable(linkRef),
+    url: nullable(pageUrl),
+    direction: nullable(oneOf(SCROLL_DIRECTIONS)),
+  })(value, path);
   const body = value as JsonObject;
-  const consistent =
-    body["op"] === "list_tabs"
-      ? body["tab"] === null && body["cursor"] === null
-      : body["op"] === "read_page"
-        ? body["tab"] !== null
-        : body["tab"] !== null && body["cursor"] === null;
-  if (!consistent) {
-    badFrame(`${path} has a tab or cursor its op does not take`);
+  const given = OP_ARGUMENTS.filter((key) => body[key] !== null).join(",");
+  if (!OP_FIELDS[body["op"] as Op].some((fields) => fields.join(",") === given)) {
+    badFrame(`${path} has arguments its op does not take`);
   }
 };
 
@@ -454,6 +560,12 @@ const eventBody: Check = (value, path) => {
   const body = value as JsonObject;
   if (body["title"] !== null && body["kind"] !== "tab.added") {
     badFrame(`${path}.title is only allowed with tab.added`);
+  }
+  if (body["kind"] === "site.approved" && (body["tab"] !== null || body["origin"] === null)) {
+    badFrame(`${path} site.approved carries an origin and no tab`);
+  }
+  if (body["kind"] === "nav.navigated" && (body["tab"] === null || body["origin"] === null)) {
+    badFrame(`${path} nav.navigated carries a tab and an origin`);
   }
 };
 
@@ -493,7 +605,8 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "auth.ok": obj({}),
   "project.active": obj({ project_label: nullable(str) }),
   "session.request": obj({ project_label: str }),
-  "session.open": obj({ project_label: str, level: oneOf(LEVELS) }),
+  "session.open": obj({ project_label: str, level: oneOf(LEVELS), sites: sitesPolicy }),
+  "session.policy": obj({ level: oneOf(LEVELS), sites: sitesPolicy }),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": opCall,
   "op.result": opResult,

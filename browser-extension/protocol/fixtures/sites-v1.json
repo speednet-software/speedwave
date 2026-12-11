@@ -1,0 +1,195 @@
+{
+  "cases": [
+    {
+      "allowed": true,
+      "origin": "https://example.com",
+      "rules": [
+        "https://example.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "http://example.com",
+      "rules": [
+        "https://example.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com:8443",
+      "rules": [
+        "https://example.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://www.example.com",
+      "rules": [
+        "https://example.com"
+      ]
+    },
+    {
+      "allowed": true,
+      "origin": "https://example.com:8443",
+      "rules": [
+        "https://example.com:8443"
+      ]
+    },
+    {
+      "allowed": true,
+      "origin": "http://localhost:3000",
+      "rules": [
+        "http://localhost:3000"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "http://localhost:3001",
+      "rules": [
+        "http://localhost:3000"
+      ]
+    },
+    {
+      "allowed": true,
+      "origin": "https://example.com",
+      "rules": [
+        "*.example.com"
+      ]
+    },
+    {
+      "allowed": true,
+      "origin": "https://docs.example.com",
+      "rules": [
+        "*.example.com"
+      ]
+    },
+    {
+      "allowed": true,
+      "origin": "https://a.b.example.com",
+      "rules": [
+        "*.example.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "http://docs.example.com",
+      "rules": [
+        "*.example.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://docs.example.com:8443",
+      "rules": [
+        "*.example.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://badexample.com",
+      "rules": [
+        "*.example.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com.evil.test",
+      "rules": [
+        "*.example.com"
+      ]
+    },
+    {
+      "allowed": true,
+      "origin": "https://docs.google.com",
+      "rules": [
+        "*.google.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://accounts.google.com",
+      "rules": [
+        "*.google.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://accounts.google.com",
+      "rules": [
+        "https://accounts.google.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://my.1password.com",
+      "rules": [
+        "*.1password.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://lastpass.com",
+      "rules": [
+        "*.lastpass.com"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "http://chromewebstore.google.com:8080",
+      "rules": [
+        "http://chromewebstore.google.com:8080"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com",
+      "rules": []
+    },
+    {
+      "allowed": true,
+      "origin": "https://wiki.example.org",
+      "rules": [
+        "https://example.com",
+        "*.example.org"
+      ]
+    },
+    {
+      "allowed": false,
+      "origin": "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda",
+      "rules": [
+        "*.example.com"
+      ]
+    }
+  ],
+  "denylist": [
+    "chromewebstore.google.com",
+    "chrome.google.com",
+    "microsoftedge.microsoft.com",
+    "vault.bitwarden.com",
+    "vault.bitwarden.eu",
+    "*.1password.com",
+    "*.1password.eu",
+    "*.1password.ca",
+    "*.lastpass.com",
+    "lastpass.com",
+    "app.dashlane.com",
+    "*.keepersecurity.com",
+    "*.keepersecurity.eu",
+    "app.nordpass.com",
+    "pass.proton.me",
+    "accounts.google.com",
+    "myaccount.google.com",
+    "passwords.google.com",
+    "login.microsoftonline.com",
+    "login.live.com",
+    "account.live.com",
+    "account.microsoft.com",
+    "mysignins.microsoft.com",
+    "id.atlassian.com",
+    "appleid.apple.com",
+    "account.apple.com",
+    "idmsa.apple.com",
+    "signin.aws.amazon.com",
+    "account.proton.me"
+  ]
+}

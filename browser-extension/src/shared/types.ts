@@ -1,3 +1,5 @@
+import type { Level, SitesPolicy } from "../sw/protocol.ts";
+
 export const LINK_STATES = [
   "disconnected",
   "connecting",
@@ -39,7 +41,8 @@ interface OfferedTab {
 export interface SessionState {
   id: string;
   projectLabel: string;
-  level: "view";
+  level: Level;
+  sites: SitesPolicy;
   groupId: number | null;
   nextRef: number;
   tabs: SessionTab[];

@@ -120,6 +120,7 @@ test("handshake fills ext.hello and an unpaired extension closes the connection 
   const hello = body(desktop, "ext.hello");
   assert.equal(hello["channel"], "dev");
   assert.equal(hello["pairing_id"], null);
+  assert.deepEqual(hello["capabilities"], ["level.browse"]);
   assert.deepEqual(hello["browser"], { brand: "Google Chrome", major: 159 });
   assert.deepEqual(hello["limits"], { max_frame_to_extension: 524288, max_frame_to_desktop: 8388608 });
   assert.match(String(hello["ext_install_id"]), /^[0-9a-f-]{36}$/);
@@ -1429,6 +1430,19 @@ test("a same-origin navigation keeps the tab and a navigation to a page without 
   assert.deepEqual(session()?.offered, [{ tabId: 7, origin: null }]);
 });
 
+test("session.open and session.policy set the level and sites of the open session only", async () => {
+  const desktop = await pairedAndReady();
+  desktop.openSession("s1", "speedwave", null, { level: "browse", sites: { mode: "list", rules: ["https://example.com"] } });
+  await waitFor(() => session() !== null);
+  assert.equal(session()?.level, "browse");
+  assert.deepEqual(session()?.sites, { mode: "list", rules: ["https://example.com"] });
+  desktop.policy("s2", { level: "view", sites: { mode: "ask", rules: [] } });
+  desktop.policy("s1", { level: "view", sites: { mode: "ask", rules: ["*.example.org"] } });
+  await waitFor(() => session()?.level === "view");
+  assert.deepEqual(session()?.sites, { mode: "ask", rules: ["*.example.org"] });
+  assert.equal(desktop.port.connected, true);
+});
+
 test("Desktop's session.open without a pending tab opens an empty session the panel adds tabs to", async () => {
   const desktop = await pairedAndReady();
   desktop.openSession("s1", "speedwave");
@@ -1708,6 +1722,7 @@ test("ext.hello reports a stopped session as halted", async () => {
     id: "s1",
     projectLabel: "speedwave",
     level: "view",
+    sites: { mode: "list", rules: [] },
     groupId: null,
     nextRef: 1,
     tabs: [],

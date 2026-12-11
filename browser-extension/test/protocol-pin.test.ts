@@ -33,15 +33,20 @@ import {
   LABEL_MAX_LENGTH,
   JPEG_IMAGE_PATTERN,
   LEVELS,
+  LINK_REF_PATTERN,
   macInput,
   MAX_PAGE_TEXT_CHARS,
+  MAX_PAGE_URL_CHARS,
+  MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
   OPS,
   ORIGIN_MAX_LENGTH,
   ORIGIN_PATTERN,
   parseEnvelope,
   ProtocolError,
+  SCROLL_DIRECTIONS,
   SESSION_CLOSE_REASONS,
+  SITES_MODES,
   SKIP_REASONS,
   TITLE_MAX_LENGTH,
   type AnyFrame,
@@ -154,6 +159,9 @@ test("closed lists and patterns match the pinned schema", () => {
   assert.deepEqual([...LEVELS], defs["Level"]?.enum);
   assert.deepEqual([...SESSION_CLOSE_REASONS], defs["SessionCloseReason"]?.enum);
   assert.deepEqual([...SKIP_REASONS], defs["SkipReason"]?.enum);
+  assert.deepEqual([...SITES_MODES], defs["SitesMode"]?.enum);
+  assert.deepEqual([...SCROLL_DIRECTIONS], defs["ScrollDirection"]?.enum);
+  assert.equal(LINK_REF_PATTERN.source, new RegExp(defs["LinkRef"]?.pattern ?? "").source);
   assert.equal(JPEG_IMAGE_PATTERN.source, new RegExp(defs["JpegImage"]?.pattern ?? "").source);
   assert.equal(ORIGIN_PATTERN.source, new RegExp(defs["Origin"]?.pattern ?? "").source);
   assert.equal(BROWSER_BRAND_PATTERN.source, new RegExp(defs["BrowserBrand"]?.pattern ?? "").source);
@@ -169,6 +177,8 @@ test("length limits match the pinned schema", () => {
   assert.equal(TITLE_MAX_LENGTH, defs["EventBody"]?.properties?.["title"]?.maxLength);
   assert.equal(MAX_PAGE_TEXT_CHARS, defs["ReadPageOutput"]?.properties?.["text"]?.maxLength);
   assert.equal(MAX_SKIPPED_FRAMES, defs["ReadPageOutput"]?.properties?.["skipped_frames"]?.maxItems);
+  assert.equal(MAX_PAGE_URL_CHARS, defs["PageUrl"]?.maxLength);
+  assert.equal(MAX_SITE_RULES, defs["SitesPolicy"]?.properties?.["rules"]?.maxItems);
 });
 
 async function reader(direction: Direction, key: string | null): Promise<FrameReader> {

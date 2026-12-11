@@ -96,6 +96,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       id,
       projectLabel: body.project_label,
       level: body.level,
+      sites: body.sites,
       groupId: null,
       nextRef: 1,
       tabs: [],
@@ -115,6 +116,17 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
     }
     if (failure !== null) {
       throw failure;
+    }
+  });
+}
+
+export function updatePolicy(id: string, body: Bodies["session.policy"]): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id === id) {
+      session.level = body.level;
+      session.sites = body.sites;
+      await setSession(session);
     }
   });
 }

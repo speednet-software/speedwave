@@ -74,6 +74,9 @@ export async function runOp(
   if (body.op === "list_tabs") {
     return listTabs(session, context.timeoutMs);
   }
+  if (body.op !== "read_page" && body.op !== "screenshot") {
+    return failure("BROWSE_DISABLED");
+  }
   const tab = session.tabs.find((t) => t.ref === body.tab);
   if (tab === undefined) {
     return failure("TAB_NOT_IN_SESSION");

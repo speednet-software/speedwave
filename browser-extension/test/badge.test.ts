@@ -8,7 +8,7 @@ function tab(ref: string, paused: boolean): SessionTab {
 }
 
 function session(halted: boolean, tabs: SessionTab[]): SessionState {
-  return { id: "s1", projectLabel: "p", level: "view", groupId: 1, nextRef: 3, tabs, offered: [], halted };
+  return { id: "s1", projectLabel: "p", level: "view", sites: { mode: "list", rules: [] }, groupId: 1, nextRef: 3, tabs, offered: [], halted };
 }
 
 test("the badge shows a stop before a pause before a running operation", () => {
