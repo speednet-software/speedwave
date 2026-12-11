@@ -22,22 +22,17 @@ export async function resolveLink(tab: SessionTab, link: string, timeoutMs: numb
 }
 
 export function linkUrl(snapshot: Snapshot, backendNodeId: number): string | null {
-  for (const doc of snapshot.documents) {
-    const nodes = field(doc, "nodes");
-    const index = numbers(field(nodes, "backendNodeId")).indexOf(backendNodeId);
-    if (index === -1) {
-      continue;
-    }
-    if (stringAt(snapshot.strings, numbers(field(nodes, "nodeName"))[index]).toUpperCase() !== "A") {
-      return null;
-    }
-    const attributes = field(nodes, "attributes");
-    const href = attributeValue(Array.isArray(attributes) ? attributes[index] : undefined, snapshot.strings, "href");
-    const base = stringAt(snapshot.strings, field(doc, "baseURL")) || stringAt(snapshot.strings, field(doc, "documentURL"));
-    if (href === null || !URL.canParse(href, base)) {
-      return null;
-    }
-    return new URL(href, base).href;
+  const doc = snapshot.documents[0];
+  const nodes = field(doc, "nodes");
+  const index = numbers(field(nodes, "backendNodeId")).indexOf(backendNodeId);
+  if (index === -1 || stringAt(snapshot.strings, numbers(field(nodes, "nodeName"))[index]).toUpperCase() !== "A") {
+    return null;
   }
-  return null;
+  const attributes = field(nodes, "attributes");
+  const href = attributeValue(Array.isArray(attributes) ? attributes[index] : undefined, snapshot.strings, "href");
+  const base = stringAt(snapshot.strings, field(doc, "baseURL")) || stringAt(snapshot.strings, field(doc, "documentURL"));
+  if (href === null || !URL.canParse(href, base)) {
+    return null;
+  }
+  return new URL(href, base).href;
 }

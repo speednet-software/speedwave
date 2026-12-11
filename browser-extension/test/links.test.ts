@@ -18,7 +18,11 @@ test("a link reference resolves to the href of its A element against the documen
   assert.equal(linkUrl(page, 102), "https://example.com/empty");
   assert.equal(linkUrl(page, 103), "https://example.com/doc?key=HREF-SECRET-2");
   assert.equal(linkUrl(withBase(page, 0, "https://cdn.example.net/base/"), 101), "https://cdn.example.net/home?token=HREF-SECRET-1");
-  assert.equal(linkUrl(withBase(page, 1, "https://example.com/app"), 201), "https://example.com/app#top");
+});
+
+test("a link inside a frame of the snapshot resolves to nothing, only the main document's links can be followed", () => {
+  assert.equal(linkUrl(page, 201), null);
+  assert.equal(linkUrl(withBase(page, 1, "https://example.com/app"), 201), null);
 });
 
 test("a node that is no A element with an href, or is missing, resolves to nothing", () => {

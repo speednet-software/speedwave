@@ -305,7 +305,7 @@ export function extractPage(
         return;
       }
       const first = !child && index === 0;
-      const text = documentText(doc, snapshot.strings, child ? `f${section + 1}` : "", child ? null : links);
+      const text = documentText(doc, snapshot.strings, first ? "" : `f${section + 1}`, first ? links : null);
       if (text === "") {
         return;
       }

@@ -30,7 +30,7 @@ const PAGE_TEXT = [
   "line2",
   "a b",
   "[Frame 1: https://example.com]",
-  "Srcdoc text [srcdoc link](#e201)",
+  "Srcdoc text [srcdoc link](#f1e201)",
 ].join("\n");
 
 const PAGE_SKIPPED = [
@@ -40,16 +40,16 @@ const PAGE_SKIPPED = [
   { origin: null, reason: "origin_not_allowed" },
 ];
 
-test("the main document gives headings, list items and links with element references, same-origin frames follow", () => {
+test("the main document gives headings, list items and links with element references, same-origin frames follow with frame references", () => {
   assert.deepEqual(extractPage([tab(page)], ADS), {
     origin: "https://example.com",
     text: PAGE_TEXT,
     skippedFrames: PAGE_SKIPPED,
-    links: [101, 103, 201],
+    links: [101, 103],
   });
 });
 
-test("frames of origins the sites policy allows are read too, and only links of the tab's own snapshot are recorded", () => {
+test("frames of origins the sites policy allows are read too, and only links of the tab's main document are recorded", () => {
   const captures: FrameCapture[] = [tab(page), { snapshot: child, url: null }, { snapshot: foreign, url: null }];
   const allowed = new Set(["https://sub.example.com", "https://other.example"]);
   const extract = extractPage(captures, ADS, (origin) => allowed.has(origin));
@@ -60,7 +60,7 @@ test("frames of origins the sites policy allows are read too, and only links of 
     extract.skippedFrames.map((f) => f.origin),
     ["https://example.com", null, "https://evil.example"],
   );
-  assert.deepEqual(extract.links, [101, 103, 201]);
+  assert.deepEqual(extract.links, [101, 103]);
 });
 
 test("about:srcdoc and about:blank take the origin of the document holding their frame element", () => {
@@ -92,7 +92,7 @@ test("child sessions are read by their own document origin, with references that
       { origin: "https://down.example", reason: "unavailable" },
       { origin: null, reason: "unavailable" },
     ],
-    links: [101, 103, 201],
+    links: [101, 103],
   });
 });
 

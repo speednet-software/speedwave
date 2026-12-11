@@ -881,7 +881,7 @@ test("read_page reads frame sessions of the tab's origin, skips ads and foreign 
         "line2",
         "a b",
         "[Frame 1: https://example.com]",
-        "Srcdoc text [srcdoc link](#e201)",
+        "Srcdoc text [srcdoc link](#f1e201)",
         "[Frame 2: https://example.com]",
         "## Child heading",
         "[child link](#f2e7)",
@@ -1416,7 +1416,7 @@ test("read_page records the link ids of the tab's snapshot and a new document cl
   const desktop = await sessionWithTabs();
   fake.snapshots.set(7, fixture("snapshot-page"));
   await result(desktop, desktop.call("s1", "read_page", "t1"));
-  assert.deepEqual(session()?.tabs[0]?.links, [101, 103, 201]);
+  assert.deepEqual(session()?.tabs[0]?.links, [101, 103]);
   fake.onUpdated.fire(7, { status: "loading" });
   await waitFor(() => session()?.tabs[0]?.links.length === 0);
 });
@@ -2278,7 +2278,7 @@ async function linkedSession(policy: SessionPolicy = BROWSE, confirmed = ["https
   const desktop = await browseSession(policy);
   fake.snapshots.set(7, fixture("snapshot-page"));
   await result(desktop, desktop.call("s1", "read_page", "t1"));
-  assert.deepEqual(session()?.tabs[0]?.links, [101, 103, 201]);
+  assert.deepEqual(session()?.tabs[0]?.links, [101, 103]);
   fake.cdpCalls.length = 0;
   return desktop;
 }
@@ -2390,6 +2390,7 @@ test("a link that is not among the links of the last read, or no longer an A ele
   const desktop = await linkedSession();
   assert.deepEqual(await follow(desktop, "e999"), { result: null, error: "STALE_REF" });
   assert.deepEqual(await follow(desktop, "e1019"), { result: null, error: "STALE_REF" });
+  assert.deepEqual(await follow(desktop, "e201"), { result: null, error: "STALE_REF" });
   const changed = fixture("snapshot-page") as { strings: string[] };
   changed.strings[11] = "SPAN";
   fake.snapshots.set(7, changed);
