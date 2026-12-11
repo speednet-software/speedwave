@@ -239,6 +239,16 @@ pub fn resolve_pii_ner(user: Option<&crate::config::PiiPolicyUserConfig>) -> boo
     user.and_then(|u| u.pii_ner_enabled).unwrap_or(false)
 }
 
+/// Whether the hub filters this project's tool results for PII.
+pub fn pii_protection_active(
+    user: Option<&crate::config::PiiPolicyUserConfig>,
+    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
+) -> bool {
+    resolve_pii_ner(user)
+        || resolve_pii_policy(user, managed)
+            .map_or(true, |p| !p.rules.is_empty() || !p.keywords.is_empty())
+}
+
 /// Resolved detector switch for one project, read from the user config.
 pub fn pii_ner_enabled_for_project(project: &str) -> bool {
     let user_config = crate::config::load_user_config().unwrap_or_default();
@@ -1232,6 +1242,35 @@ keywords: []
             .collect();
         let err = validate_template(&template, &library_ids).unwrap_err();
         assert!(err.contains("BOGUS_RULE"));
+    }
+
+    #[test]
+    fn pii_protection_is_active_with_the_detector_a_rule_or_an_unresolvable_policy() {
+        assert!(!pii_protection_active(None, None));
+        assert!(!pii_protection_active(
+            Some(&PiiPolicyUserConfig::default()),
+            Some(&ManagedPiiPolicyConfig::default())
+        ));
+        let detector = PiiPolicyUserConfig {
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        };
+        assert!(pii_protection_active(Some(&detector), None));
+        let chosen = PiiPolicyUserConfig {
+            policies: vec!["gdpr-art32".to_string()],
+            ..Default::default()
+        };
+        assert!(pii_protection_active(Some(&chosen), None));
+        let forced = ManagedPiiPolicyConfig {
+            forced_policies: vec!["gdpr-art32".to_string()],
+        };
+        assert!(pii_protection_active(None, Some(&forced)));
+        let unknown = PiiPolicyUserConfig {
+            policies: vec!["no-such-policy".to_string()],
+            ..Default::default()
+        };
+        assert!(resolve_pii_policy(Some(&unknown), None).is_err());
+        assert!(pii_protection_active(Some(&unknown), None));
     }
 
     #[test]
