@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use speedwave_browser_protocol::{Origin, SessionId, TabRef};
+use speedwave_browser_protocol::{Level, Origin, SessionId, TabRef};
 
 /// An added tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +17,17 @@ pub struct Session {
     id: SessionId,
     project: String,
     tabs: BTreeMap<TabRef, SessionTab>,
+}
+
+/// What a navigation did to a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Navigation {
+    /// The tab stays.
+    Kept,
+    /// The tab left the session.
+    Dropped,
+    /// The tab is not in the session.
+    Unknown,
 }
 
 impl Session {
@@ -55,14 +66,17 @@ impl Session {
         self.tabs.remove(tab).is_some()
     }
 
-    /// Records a navigation of `tab`.
-    pub fn navigate(&mut self, tab: &TabRef, origin: Origin) -> bool {
-        match self.tabs.get_mut(tab) {
-            Some(entry) => {
-                entry.origin = origin;
-                true
+    /// Applies a navigation of `tab` to `origin` at `level`.
+    pub fn navigate(&mut self, tab: &TabRef, origin: Origin, level: Level) -> Navigation {
+        let Some(held) = self.tabs.get(tab) else {
+            return Navigation::Unknown;
+        };
+        match level {
+            Level::View if held.origin == origin => Navigation::Kept,
+            Level::View => {
+                self.tabs.remove(tab);
+                Navigation::Dropped
             }
-            None => false,
         }
     }
 
@@ -105,18 +119,48 @@ mod tests {
     }
 
     #[test]
-    fn tabs_are_added_navigated_and_removed() {
+    fn tabs_are_added_and_removed() {
         let mut s = session();
         s.add_tab(tab("t1"), origin("https://a.example"), "A");
-        assert!(s.navigate(&tab("t1"), origin("https://b.example")));
-        assert_eq!(
-            s.tab(&tab("t1")).map(|t| t.origin.as_str()),
-            Some("https://b.example")
-        );
-        assert!(!s.navigate(&tab("t2"), origin("https://b.example")));
         assert!(s.remove_tab(&tab("t1")));
         assert!(!s.remove_tab(&tab("t1")));
         assert!(s.tab(&tab("t1")).is_none());
+    }
+
+    #[test]
+    fn a_navigation_within_the_origin_keeps_the_tab_at_view_level() {
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example"), "A");
+        assert_eq!(
+            s.navigate(&tab("t1"), origin("https://a.example"), Level::View),
+            Navigation::Kept
+        );
+        assert_eq!(
+            s.tab(&tab("t1")).map(|t| t.origin.as_str()),
+            Some("https://a.example")
+        );
+    }
+
+    #[test]
+    fn a_navigation_to_another_origin_drops_the_tab_at_view_level() {
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example"), "A");
+        assert_eq!(
+            s.navigate(&tab("t1"), origin("https://b.example"), Level::View),
+            Navigation::Dropped
+        );
+        assert!(s.tab(&tab("t1")).is_none());
+    }
+
+    #[test]
+    fn a_navigation_of_a_tab_outside_the_session_changes_nothing() {
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example"), "A");
+        assert_eq!(
+            s.navigate(&tab("t2"), origin("https://b.example"), Level::View),
+            Navigation::Unknown
+        );
+        assert_eq!(s.tabs().count(), 1);
     }
 
     #[test]

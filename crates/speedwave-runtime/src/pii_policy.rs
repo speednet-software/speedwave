@@ -251,12 +251,18 @@ pub fn pii_protection_active(
 
 /// Resolved detector switch for one project, read from the user config.
 pub fn pii_ner_enabled_for_project(project: &str) -> bool {
-    let user_config = crate::config::load_user_config().unwrap_or_default();
-    resolve_pii_ner(
+    let config_path = crate::consts::data_dir().join("config.json");
+    pii_ner_enabled_for_project_in(&config_path, project).unwrap_or(false)
+}
+
+/// Detector switch of one project, or the config read error.
+pub fn pii_ner_enabled_for_project_in(config_path: &Path, project: &str) -> anyhow::Result<bool> {
+    let user_config = crate::config::load_user_config_from(config_path)?;
+    Ok(resolve_pii_ner(
         user_config
             .find_project(project)
             .and_then(|p| p.policy.as_ref()),
-    )
+    ))
 }
 
 fn validate_value_pattern(pattern: &str) -> Result<(), String> {
@@ -1388,6 +1394,22 @@ keywords: []
         assert!(!resolve_pii_ner(Some(&user_off)));
         assert!(!resolve_pii_ner(Some(&unset)), "an absent switch is off");
         assert!(!resolve_pii_ner(None));
+    }
+
+    #[test]
+    fn the_checked_detector_switch_reports_an_unreadable_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        assert!(!pii_ner_enabled_for_project_in(&path, "proj").unwrap());
+        std::fs::write(
+            &path,
+            r#"{"projects":[{"name":"proj","dir":"/tmp/proj","policy":{"pii_ner_enabled":true}}]}"#,
+        )
+        .unwrap();
+        assert!(pii_ner_enabled_for_project_in(&path, "proj").unwrap());
+        assert!(!pii_ner_enabled_for_project_in(&path, "other").unwrap());
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(pii_ner_enabled_for_project_in(&path, "proj").is_err());
     }
 
     #[test]

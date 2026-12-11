@@ -3057,6 +3057,7 @@ mod tests {
         for sub in TOGGLEABLE_OS_SERVICES {
             allowed.insert(sub.config_key);
         }
+        allowed.insert("browser");
 
         for resource_type in ["skills", "commands", "agents", "hooks"] {
             let integrations_dir = resources_root.join(resource_type).join("integrations");

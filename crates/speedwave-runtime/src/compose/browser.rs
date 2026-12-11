@@ -90,8 +90,8 @@ pub fn browser_endpoint_bearer(store: &SecretStore, project: &str) -> anyhow::Re
 
 pub(super) fn unserved_warning(project: &str) -> String {
     format!(
-        "the browser integration is enabled for '{project}' but Speedwave Desktop is not \
-         serving it; it stays unavailable until Desktop runs it"
+        "the browser integration of '{project}' needs Speedwave Desktop open, and Desktop is \
+         not running it; the browser stays unavailable to the agent until Desktop runs it"
     )
 }
 
@@ -259,7 +259,9 @@ mod tests {
     }
 
     #[test]
-    fn the_unserved_warning_names_the_project() {
-        assert!(unserved_warning("acme").contains("'acme'"));
+    fn the_unserved_warning_names_the_project_and_asks_for_desktop() {
+        let warning = unserved_warning("acme");
+        assert!(warning.contains("'acme'"));
+        assert!(warning.contains("needs Speedwave Desktop open"));
     }
 }

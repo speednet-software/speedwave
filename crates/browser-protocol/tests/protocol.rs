@@ -326,7 +326,9 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
         FrameId::new("a").unwrap(),
         None,
         None,
-        &Body::SessionRequest(speedwave_browser_protocol::EmptyBody {}),
+        &Body::SessionRequest(speedwave_browser_protocol::SessionRequestBody {
+            project_label: "demo".into(),
+        }),
     );
     assert_eq!(wrong_way.err().map(|e| e.code()), Some(ErrorCode::BadFrame));
     let inconsistent = desktop_out.send(
@@ -365,6 +367,7 @@ fn a_title_counts_characters_and_stops_at_512() {
             tab: Some(TabRef::new("t1").unwrap()),
             origin: Some(Origin::new("https://example.com").unwrap()),
             title: Some(title),
+            blocker: None,
         })
     };
     let mut out = FrameSender::new(Direction::ExtensionToDesktop);

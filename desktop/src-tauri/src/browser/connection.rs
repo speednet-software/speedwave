@@ -8,7 +8,7 @@ use speedwave_browser_protocol::{
     auth_transcript_hash, desktop_auth_proof, extension_auth_proof, negotiate, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
     AuthHelloBody, Body, ByeBody, ByeReason, DesktopHelloBody, Direction, EmptyBody, ErrorBody,
-    ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Level, Limits, Nonce,
+    ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Limits, Nonce,
     OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId, ProofBody,
     SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, VersionRange,
     MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
@@ -347,7 +347,10 @@ where
         pending: &mut PendingOps,
     ) -> Result<(), End> {
         match frame.body {
-            Body::SessionRequest(_) => match self.channel.request_session(pairing) {
+            Body::SessionRequest(request) => match self
+                .channel
+                .request_session(pairing, &request.project_label)
+            {
                 Ok(grant) => {
                     if let Some(replaced) = grant.replaced {
                         self.send(
@@ -362,7 +365,7 @@ where
                     self.send(
                         Body::SessionOpen(SessionOpenBody {
                             project_label: grant.project,
-                            level: Level::View,
+                            level: grant.level,
                         }),
                         Some(frame.id),
                         Some(grant.id),
@@ -380,6 +383,10 @@ where
                 }
             }
             Body::Event(event) => self.channel.event(pairing, frame.session.as_ref(), event),
+            Body::SessionClose(close) => {
+                self.channel
+                    .extension_closed(pairing, frame.session.as_ref(), close.reason);
+            }
             Body::PairRevoke(revoke) if revoke.pairing_id == *pairing => {
                 let _ = self.channel.revoke(pairing, RevokedBy::Extension);
                 return Err(End::Closed);
@@ -534,7 +541,7 @@ mod tests {
     use speedwave_browser_protocol::{
         commitment, BrowserBrand, BrowserInfo, Channel as ReleaseChannel, Digest, EcdhKeyPair,
         EventBody, EventKind, ExtPolicy, HostHelloBody, InstallId, OpOutput, Origin,
-        PairRevealBody, PairRevokeBody, ReadPageOutput, TabRef,
+        PairRevealBody, PairRevokeBody, ReadPageOutput, SessionRequestBody, TabRef,
     };
     use tokio_tungstenite::tungstenite::protocol::Role;
     use tokio_tungstenite::WebSocketStream;
@@ -729,7 +736,23 @@ mod tests {
             let ok = self.recv().await;
             assert_eq!(ok.frame_type().as_str(), "auth.ok");
             assert_eq!(ok.seq, Some(0));
+            assert_eq!(self.project().await, Some("demo".to_string()));
         }
+
+        async fn project(&mut self) -> Option<String> {
+            let frame = self.recv().await;
+            let Body::ProjectActive(active) = frame.body else {
+                panic!("expected project.active, got {:?}", frame.frame_type());
+            };
+            assert_eq!(frame.session, None);
+            active.project_label
+        }
+    }
+
+    fn request(project: &str) -> Body {
+        Body::SessionRequest(SessionRequestBody {
+            project_label: project.into(),
+        })
     }
 
     async fn next_frame(ws: &mut Client, rx: &mut FrameReceiver) -> Frame {
@@ -788,9 +811,9 @@ mod tests {
         assert!(!channel.status().pairing.pending);
 
         ext.authenticate(pairing_id, &key).await;
-        assert!(channel.status().connected);
+        assert_eq!(channel.status().connected, vec![pairing_id]);
 
-        ext.send(Body::SessionRequest(EmptyBody {})).await;
+        ext.send(request("demo")).await;
         let open = ext.recv().await;
         let session = open.session.clone().unwrap();
         let Body::SessionOpen(open) = open.body else {
@@ -805,13 +828,14 @@ mod tests {
                 tab: Some(tab.clone()),
                 origin: Some(Origin::new("https://example.com").unwrap()),
                 title: Some("Example".into()),
+                blocker: None,
             }),
             None,
             Some(session.clone()),
         )
         .await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while channel.status().session.map_or(0, |s| s.tabs) == 0 {
+        while channel.status().sessions.first().map_or(0, |s| s.tabs) == 0 {
             assert!(tokio::time::Instant::now() < deadline, "tab never added");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -851,16 +875,106 @@ mod tests {
         let result = call.await.unwrap();
         assert_eq!(result["structuredContent"]["text"], "Hello");
 
-        channel.set_project(Some("other".into()), SessionCloseReason::ProjectChanged);
+        assert!(channel.end_session(&pairing_id));
         let close = ext.recv().await;
         assert_eq!(close.frame_type().as_str(), "session.close");
-        assert!(channel.status().session.is_none());
+        assert!(channel.status().sessions.is_empty());
 
         ext.send(Body::PairRevoke(PairRevokeBody { pairing_id }))
             .await;
         assert!(closed(&mut ext).await);
         assert!(channel.store().get(&pairing_id).is_none());
-        assert!(!channel.status().connected);
+        assert!(channel.status().connected.is_empty());
+    }
+
+    async fn linked(channel: &Arc<Channel>) -> (Ext, PairingId) {
+        channel.start_pairing().unwrap();
+        let mut ext = Ext::hello(channel, None, 1).await;
+        let (pairing_id, key, _) = ext.pair(channel, 0).await;
+        ext.recv().await;
+        ext.authenticate(pairing_id, &key).await;
+        (ext, pairing_id)
+    }
+
+    async fn sessions_settle(channel: &Arc<Channel>, count: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while channel.status().sessions.len() != count {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "sessions never reached {count}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_desktop_opens_reaches_the_extension_unasked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let (mut ext, pairing_id) = linked(&channel).await;
+        channel.open_session(&pairing_id).unwrap();
+        let open = ext.recv().await;
+        assert_eq!(open.re, None);
+        let Body::SessionOpen(body) = &open.body else {
+            panic!("expected session.open, got {:?}", open.frame_type());
+        };
+        assert_eq!(body.project_label, "demo");
+        assert!(open.session.is_some());
+        assert_eq!(channel.status().sessions.len(), 1);
+        assert!(channel.end_session(&pairing_id));
+        let close = ext.recv().await;
+        let Body::SessionClose(close_body) = &close.body else {
+            panic!("expected session.close, got {:?}", close.frame_type());
+        };
+        assert_eq!(close_body.reason, SessionCloseReason::Ended);
+        assert_eq!(close.session, open.session);
+    }
+
+    #[tokio::test]
+    async fn the_extension_hears_the_active_project_and_asks_for_the_one_it_showed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let (mut ext, _) = linked(&channel).await;
+        let both: std::collections::BTreeSet<String> =
+            ["demo".to_string(), "other".to_string()].into();
+        channel.set_projects(Some("other".into()), both.clone());
+        assert_eq!(ext.project().await, Some("other".to_string()));
+        ext.send(request("demo")).await;
+        assert_eq!(error_code(&ext.recv().await), ErrorCode::NoProject);
+        channel.set_projects(None, both.clone());
+        assert_eq!(ext.project().await, None);
+        channel.set_projects(Some("demo".into()), both);
+        assert_eq!(ext.project().await, Some("demo".to_string()));
+        ext.send(request("demo")).await;
+        let open = ext.recv().await;
+        let Body::SessionOpen(body) = open.body else {
+            panic!("expected session.open, got {:?}", open.frame_type());
+        };
+        assert_eq!(body.project_label, "demo");
+    }
+
+    #[tokio::test]
+    async fn the_extension_ends_its_session_and_keeps_the_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let (mut ext, pairing_id) = linked(&channel).await;
+        ext.send(request("demo")).await;
+        let session = ext.recv().await.session.unwrap();
+        ext.send_in(
+            Body::SessionClose(SessionCloseBody {
+                reason: SessionCloseReason::TabsClosed,
+            }),
+            None,
+            Some(session),
+        )
+        .await;
+        sessions_settle(&channel, 0).await;
+        assert_eq!(channel.status().connected, vec![pairing_id]);
+        ext.send(request("demo")).await;
+        assert_eq!(ext.recv().await.frame_type().as_str(), "session.open");
+        let journal =
+            crate::browser::journal::test_support::audit_text(&tmp.path().join("browser"), "demo");
+        assert!(journal.contains("\"reason\":\"tabs_closed\""), "{journal}");
     }
 
     #[tokio::test]
@@ -976,7 +1090,7 @@ mod tests {
         let mut second = Ext::hello(&channel, Some(pairing_id), 1).await;
         second.authenticate(pairing_id, &key).await;
         assert!(closed(&mut first).await);
-        assert!(channel.status().connected);
+        assert_eq!(channel.status().connected, vec![pairing_id]);
     }
 
     #[tokio::test]
@@ -988,23 +1102,21 @@ mod tests {
         let (pairing_id, key, _) = first.pair(&channel, 0).await;
         first.recv().await;
         first.authenticate(pairing_id, &key).await;
-        first.send(Body::SessionRequest(EmptyBody {})).await;
+        first.send(request("demo")).await;
         let stale = first.recv().await.session.unwrap();
 
         let mut second = Ext::hello(&channel, Some(pairing_id), 1).await;
         second.authenticate(pairing_id, &key).await;
-        second.send(Body::SessionRequest(EmptyBody {})).await;
+        second.send(request("demo")).await;
         let close = second.recv().await;
         assert_eq!(close.frame_type().as_str(), "session.close");
         assert_eq!(close.session.as_ref(), Some(&stale));
         let open = second.recv().await;
         assert_eq!(open.frame_type().as_str(), "session.open");
         assert_ne!(open.session.as_ref(), Some(&stale));
-        assert_eq!(channel.status().session.unwrap().project, "demo");
-        let journal = std::fs::read_dir(tmp.path().join("browser/audit/demo"))
-            .unwrap()
-            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
-            .collect::<String>();
+        assert_eq!(channel.status().sessions[0].project, "demo");
+        let journal =
+            crate::browser::journal::test_support::audit_text(&tmp.path().join("browser"), "demo");
         assert_eq!(journal.matches("\"kind\":\"session.closed\"").count(), 1);
         assert_eq!(journal.matches("\"kind\":\"session.opened\"").count(), 2);
     }
@@ -1037,10 +1149,11 @@ mod tests {
                 tab: Some(TabRef::new("t1").unwrap()),
                 origin: None,
                 title: None,
+                blocker: None,
             }))
             .await;
         }
-        ext.send(Body::SessionRequest(EmptyBody {})).await;
+        ext.send(request("demo")).await;
         assert_eq!(ext.recv().await.frame_type().as_str(), "session.open");
     }
 
@@ -1090,12 +1203,7 @@ mod tests {
         let channel = channel(tmp.path());
         let mut ws = connect(&channel).await;
         let text = FrameSender::new(Direction::ExtensionToDesktop)
-            .send(
-                FrameId::new("x1").unwrap(),
-                None,
-                None,
-                &Body::SessionRequest(EmptyBody {}),
-            )
+            .send(FrameId::new("x1").unwrap(), None, None, &request("demo"))
             .unwrap();
         ws.send(Message::text(text)).await.unwrap();
         let mut rx = FrameReceiver::new(Direction::DesktopToExtension);

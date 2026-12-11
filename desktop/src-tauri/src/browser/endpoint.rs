@@ -312,21 +312,10 @@ mod tests {
     }
 
     fn journal_lines(tmp: &Path) -> Vec<String> {
-        let dir = tmp.join("browser/audit/demo");
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .flat_map(|e| {
-                        std::fs::read_to_string(e.path())
-                            .unwrap()
-                            .lines()
-                            .map(str::to_string)
-                            .collect::<Vec<_>>()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        crate::browser::journal::test_support::audit_text(&tmp.join("browser"), "demo")
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     #[tokio::test]
@@ -511,7 +500,7 @@ mod tests {
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
         let pairing = PairingId::new([1; 16]);
-        let session = channel.request_session(&pairing).unwrap().id;
+        let session = channel.request_session(&pairing, "demo").unwrap().id;
         let tab = TabRef::new("t1").unwrap();
         let origin = Origin::new("https://example.com").unwrap();
         channel.event(
@@ -522,6 +511,7 @@ mod tests {
                 tab: Some(tab.clone()),
                 origin: Some(origin.clone()),
                 title: Some("SENTINEL-997-title".into()),
+                blocker: None,
             },
         );
         let answering = tokio::spawn(async move {
@@ -577,7 +567,7 @@ mod tests {
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
         let pairing = PairingId::new([1; 16]);
-        let session = channel.request_session(&pairing).unwrap().id;
+        let session = channel.request_session(&pairing, "demo").unwrap().id;
         channel.event(
             &pairing,
             Some(&session),
@@ -586,6 +576,7 @@ mod tests {
                 tab: Some(TabRef::new("t1").unwrap()),
                 origin: Some(Origin::new("https://example.com").unwrap()),
                 title: Some("Example".into()),
+                blocker: None,
             },
         );
         let image = format!("_9j_{}", "U0VOVElORUwtOTk3".repeat(4));
@@ -635,7 +626,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let _link = fake_link(&channel);
-        channel.request_session(&PairingId::new([1; 16])).unwrap();
+        channel
+            .request_session(&PairingId::new([1; 16]), "demo")
+            .unwrap();
         let (_, body) = post(
             router(channel),
             Some(TOKEN),
@@ -658,7 +651,7 @@ mod tests {
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
         let pairing = PairingId::new([1; 16]);
-        channel.request_session(&pairing).unwrap();
+        channel.request_session(&pairing, "demo").unwrap();
         tokio::spawn(async move {
             while let Some(command) = link.recv().await {
                 if let LinkCommand::OpCall { reply, .. } = command {
@@ -676,11 +669,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_blocked_audit_refuses_the_call_over_http_without_an_op() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let mut link = fake_link(&channel);
+        channel
+            .request_session(&PairingId::new([1; 16]), "demo")
+            .unwrap();
+        crate::browser::journal::test_support::block_audit(&tmp.path().join("browser"), "demo");
+        let (status, body) = post(router(channel), Some(TOKEN), call("listTabs", json!({}))).await;
+        assert_eq!(status, StatusCode::OK);
+        let errors: Value = serde_json::from_str(include_str!(
+            "../../../../mcp-servers/hub/src/contracts/browser-error-results.json"
+        ))
+        .unwrap();
+        assert_eq!(body["result"], errors["auditUnavailable"]);
+        while let Ok(command) = link.try_recv() {
+            assert!(
+                !matches!(command, LinkCommand::OpCall { .. }),
+                "no op.call may go out"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_link_that_goes_away_mid_call_is_not_connected() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
         let mut link = fake_link(&channel);
-        channel.request_session(&PairingId::new([1; 16])).unwrap();
+        channel
+            .request_session(&PairingId::new([1; 16]), "demo")
+            .unwrap();
         tokio::spawn(async move {
             while let Some(command) = link.recv().await {
                 if let LinkCommand::OpCall { reply, .. } = command {
