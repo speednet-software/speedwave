@@ -790,6 +790,32 @@ pub(super) mod tests {
         assert!(valid.contains("Chrome is not connected"), "{valid}");
     }
 
+    #[tokio::test]
+    async fn another_project_than_the_session_owner_gets_the_no_session_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let mut rx = link(&channel, 1);
+        let pairing = PairingId::new([1; 16]);
+        let session = channel.request_session(&pairing).unwrap().id;
+        channel.event(
+            &pairing,
+            Some(&session),
+            event(EventKind::TabAdded, "t1", Some("https://a.example")),
+        );
+        let text = |result: Value| result["content"][0]["text"].as_str().unwrap().to_string();
+        let expected = text(error_result(&failure(ErrorCode::NoSession)));
+        for (tool, args) in [
+            ("listTabs", json!({})),
+            ("readPage", json!({"tabRef": "t1"})),
+        ] {
+            let result = channel.call("other", tool, &args).await;
+            assert_eq!(result["isError"], json!(true), "{tool}");
+            assert_eq!(text(result), expected, "{tool}");
+        }
+        assert!(drain(&mut rx).is_empty(), "no op.call reaches the browser");
+        assert_eq!(channel.status().session.unwrap().project, "demo");
+    }
+
     #[test]
     fn shutdown_closes_the_session_and_every_link() {
         let tmp = tempfile::tempdir().unwrap();

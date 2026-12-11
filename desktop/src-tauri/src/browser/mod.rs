@@ -250,25 +250,27 @@ fn install_secret(data_dir: &Path) -> InstallSecret {
 
 fn authorize(data_dir: &Path) -> Authorize {
     let data_dir = data_dir.to_path_buf();
-    Arc::new(move |presented: &str| {
-        let cfg = config::load_user_config().ok()?;
-        let store = SecretStore::open(&data_dir).ok()?;
-        let mut matched = None;
-        for entry in &cfg.projects {
-            if !browser_enabled(&cfg, &entry.name) {
-                continue;
-            }
-            let Ok(expected) =
-                speedwave_runtime::api::compose::browser_endpoint_bearer(&store, &entry.name)
-            else {
-                continue;
-            };
-            if constant_time_eq(presented, &expected) && matched.is_none() {
-                matched = Some(entry.name.clone());
-            }
+    Arc::new(move |presented: &str| bearer_project(&data_dir, presented))
+}
+
+fn bearer_project(data_dir: &Path, presented: &str) -> Option<String> {
+    let cfg = config::load_user_config_from(&data_dir.join("config.json")).ok()?;
+    let store = SecretStore::open(data_dir).ok()?;
+    let mut matched = None;
+    for entry in &cfg.projects {
+        if !browser_enabled(&cfg, &entry.name) {
+            continue;
         }
-        matched
-    })
+        let Ok(expected) =
+            speedwave_runtime::api::compose::browser_endpoint_bearer(&store, &entry.name)
+        else {
+            continue;
+        };
+        if constant_time_eq(presented, &expected) && matched.is_none() {
+            matched = Some(entry.name.clone());
+        }
+    }
+    matched
 }
 
 fn browser_dir(data_dir: &Path) -> PathBuf {
@@ -336,6 +338,66 @@ mod tests {
             rust_fields(status.session.as_ref().unwrap()),
             ts_interface_fields(TS, "BrowserSession")
         );
+    }
+
+    fn write_config(data_dir: &Path, projects: &[(&str, bool)], feature: bool) {
+        let mut cfg = SpeedwaveUserConfig::default();
+        for (name, browser) in projects {
+            let dir = data_dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let entry: config::ProjectUserEntry = serde_json::from_value(serde_json::json!({
+                "name": name,
+                "dir": dir.to_string_lossy(),
+                "integrations": { "browser": { "enabled": browser } },
+            }))
+            .unwrap();
+            cfg.projects.push(entry);
+        }
+        cfg.set_feature_enabled(
+            speedwave_runtime::api::feature_flags::Feature::Browser,
+            feature,
+        );
+        config::save_user_config_to(&cfg, &data_dir.join("config.json")).unwrap();
+    }
+
+    fn bearer(data_dir: &Path, project: &str) -> String {
+        let store = SecretStore::open(data_dir).unwrap();
+        speedwave_runtime::api::compose::browser_endpoint_bearer(&store, project).unwrap()
+    }
+
+    #[test]
+    fn a_bearer_resolves_only_to_its_own_project_with_the_browser_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_config(tmp.path(), &[("alpha", true), ("beta", false)], true);
+        let check = authorize(tmp.path());
+        let alpha = bearer(tmp.path(), "alpha");
+        let beta = bearer(tmp.path(), "beta");
+        assert_ne!(alpha, beta);
+        assert_eq!(check(alpha.as_str()).as_deref(), Some("alpha"));
+        assert_eq!(
+            check(beta.as_str()),
+            None,
+            "the integration is off for beta"
+        );
+        assert_eq!(check(""), None);
+        assert_eq!(check(format!("{alpha}x").as_str()), None);
+        write_config(tmp.path(), &[("alpha", true), ("beta", true)], true);
+        assert_eq!(check(beta.as_str()).as_deref(), Some("beta"));
+        assert_eq!(check(alpha.as_str()).as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn no_bearer_resolves_while_the_browser_feature_is_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_config(tmp.path(), &[("alpha", true), ("beta", true)], false);
+        let check = authorize(tmp.path());
+        for project in ["alpha", "beta"] {
+            assert_eq!(
+                check(bearer(tmp.path(), project).as_str()),
+                None,
+                "{project}"
+            );
+        }
     }
 
     #[test]
