@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { CDP_METHODS } from "../src/sw/debugger.ts";
-import { FORBIDDEN, sourceFiles } from "./support/source.ts";
+import { FORBIDDEN, ROOT, sourceFiles } from "./support/source.ts";
 
 const files = sourceFiles();
 
@@ -57,5 +59,24 @@ test("the panel builds DOM with createElement and textContent only", () => {
   for (const { path, text } of panel) {
     assert.doesNotMatch(text, /\.setAttribute\s*\(\s*["'`](on|style|src|href)/, path);
     assert.doesNotMatch(text, /\bcreateContextualFragment\b|\bDOMParser\b|\bsrcdoc\b/, path);
+  }
+});
+
+test("the panel shows the session controls and never claims the agent is safe", () => {
+  const panel = files.filter((f) => f.path.startsWith("src/panel/")).map((f) => f.text).join("\n");
+  for (const text of [
+    "Add this tab",
+    '"Stop"',
+    '"Resume"',
+    '"End"',
+    '"Add"',
+    "Paused by another extension",
+    "Add tabs to the Speedwave: ",
+    "Check again",
+  ]) {
+    assert.ok(panel.includes(text), text);
+  }
+  for (const text of [panel, readFileSync(join(ROOT, "public", "panel.html"), "utf8")]) {
+    assert.doesNotMatch(text, /\bsafe|\bsecure|\bprotects?\b/i);
   }
 });
