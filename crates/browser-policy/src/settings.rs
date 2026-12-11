@@ -3,6 +3,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::decide::{screenshot_access, ScreenshotAccess};
+
 const MAX_ALLOWLIST_RULES: usize = 100;
 const MAX_HOST_BYTES: usize = 253;
 const MAX_LABEL_BYTES: usize = 63;
@@ -106,9 +108,7 @@ impl BrowserSettings {
 
     /// These settings under the project's PII policy.
     pub fn under_pii_policy(mut self, active: bool) -> Self {
-        if active {
-            self.screenshot = false;
-        }
+        self.screenshot = screenshot_access(self.screenshot, active) == ScreenshotAccess::Enabled;
         self
     }
 }

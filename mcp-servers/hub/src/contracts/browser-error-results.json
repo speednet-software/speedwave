@@ -17,6 +17,15 @@
     ],
     "isError": true
   },
+  "invalidCursor": {
+    "content": [
+      {
+        "text": "Error: Invalid cursor (received: -1). Get a valid value from readPage. Call readPage without cursor for the first part, then with the cursor the previous result returned.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "missingTabRef": {
     "content": [
       {
@@ -53,6 +62,24 @@
     ],
     "isError": true
   },
+  "screenshotBlockedByPii": {
+    "content": [
+      {
+        "text": "Error: Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "screenshotDisabled": {
+    "content": [
+      {
+        "text": "Error: Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "sessionBusy": {
     "content": [
       {
@@ -66,6 +93,15 @@
     "content": [
       {
         "text": "Error: The user stopped the agent in Chrome. Ask the user to resume it in the Speedwave panel in Chrome before you call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "tabNotVisible": {
+    "content": [
+      {
+        "text": "Error: The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.",
         "type": "text"
       }
     ],

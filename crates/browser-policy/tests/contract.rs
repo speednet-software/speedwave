@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use speedwave_browser_policy::{
-    decide, error_result, failure, tools_list, Decision, Reach, Session,
+    decide, error_result, failure, tools_list, Decision, Reach, ScreenshotAccess, Session,
 };
 use speedwave_browser_protocol::{ErrorCode, Origin, SessionId, TabRef};
 
@@ -19,9 +19,15 @@ fn the_hub_contract_file_is_current() {
 
 #[test]
 fn the_hub_error_samples_are_current() {
-    let denied = |tool: &str, args: Value, reach: Reach<'_>| match decide(tool, &args, reach) {
-        Decision::Deny(denial) => error_result(&denial),
-        Decision::Allow { .. } => panic!("{tool} is denied"),
+    let denied_with =
+        |tool: &str, args: Value, reach: Reach<'_>, access: ScreenshotAccess| match decide(
+            tool, &args, reach, access,
+        ) {
+            Decision::Deny(denial) => error_result(&denial),
+            Decision::Allow { .. } => panic!("{tool} is denied"),
+        };
+    let denied = |tool: &str, args: Value, reach: Reach<'_>| {
+        denied_with(tool, args, reach, ScreenshotAccess::Disabled)
     };
     let mut session = Session::new(
         SessionId::new("s1").unwrap_or_else(|e| panic!("{e}")),
@@ -42,6 +48,15 @@ fn the_hub_error_samples_are_current() {
         "stoppedByUser": error_result(&failure(ErrorCode::StoppedByUser)),
         "auditUnavailable": error_result(&failure(ErrorCode::AuditUnavailable)),
         "projectNotActive": error_result(&failure(ErrorCode::ProjectNotActive)),
+        "screenshotDisabled": denied("screenshot", json!({"tabRef": "t1"}), Reach::Session(&session)),
+        "screenshotBlockedByPii": denied_with(
+            "screenshot",
+            json!({"tabRef": "t1"}),
+            Reach::Session(&session),
+            ScreenshotAccess::BlockedByPiiPolicy,
+        ),
+        "tabNotVisible": error_result(&failure(ErrorCode::TabNotVisible)),
+        "invalidCursor": denied("readPage", json!({"tabRef": "t1", "cursor": -1}), Reach::Session(&session)),
     });
     check_contract(ERRORS_CONTRACT, &samples);
 }

@@ -8,8 +8,8 @@ use serde::Serialize;
 use serde_json::Value;
 use speedwave_browser_journal::{Event, Outcome, RevokedBy};
 use speedwave_browser_policy::{
-    decide, error_result, failure, list_tabs_output, read_page_output, success_result, Decision,
-    Denial, Navigation, Reach, Session, Tool,
+    decide, error_result, failure, list_tabs_output, read_page_output, screenshot_result,
+    success_result, Decision, Denial, Navigation, Reach, ScreenshotAccess, Session, Tool,
 };
 use speedwave_browser_protocol::{
     instance_id, Body, EcdhKeyPair, ErrorCode, EventBody, EventKind, InstanceId, Level, Op,
@@ -41,6 +41,12 @@ pub(super) enum LinkCommand {
         reply: oneshot::Sender<OpResultBody>,
     },
     Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Caller {
+    pub(super) project: String,
+    pub(super) screenshot: ScreenshotAccess,
 }
 
 struct Link {
@@ -103,7 +109,7 @@ pub(super) struct SessionGrant {
 }
 
 struct CallDone {
-    output: Value,
+    result: Value,
     tab: Option<TabRef>,
     origin: Option<Origin>,
 }
@@ -508,17 +514,13 @@ impl Channel {
         }
     }
 
-    pub(super) async fn call(&self, project: &str, tool: &str, args: &Value) -> Value {
+    pub(super) async fn call(&self, caller: &Caller, tool: &str, args: &Value) -> Value {
+        let project = caller.project.as_str();
         if self.journal.ready(project).is_err() {
             return error_result(&failure(ErrorCode::AuditUnavailable));
         }
-        let (outcome, tab, origin, result) = match self.call_inner(project, tool, args).await {
-            Ok(done) => (
-                Outcome::Ok,
-                done.tab,
-                done.origin,
-                success_result(done.output),
-            ),
+        let (outcome, tab, origin, result) = match self.call_inner(caller, tool, args).await {
+            Ok(done) => (Outcome::Ok, done.tab, done.origin, done.result),
             Err((denial, tab, origin)) => (
                 Outcome::Error(denial.code),
                 tab,
@@ -543,15 +545,16 @@ impl Channel {
 
     async fn call_inner(
         &self,
-        project: &str,
+        caller: &Caller,
         tool: &str,
         args: &Value,
     ) -> Result<CallDone, CallFailed> {
+        let project = caller.project.as_str();
         let active = self.lock().active.as_deref() == Some(project);
         if !active && (self.ner_gate)(project) {
             return Err((failure(ErrorCode::ProjectNotActive), None, None));
         }
-        let (tx, session_id, op, tab, origin) = {
+        let (tx, session_id, op, tab, cursor, origin) = {
             let state = self.lock();
             let held = state
                 .sessions
@@ -572,9 +575,9 @@ impl Channel {
                 }
                 None => Reach::NoSession,
             };
-            match decide(tool, args, reach) {
+            match decide(tool, args, reach, caller.screenshot) {
                 Decision::Deny(denial) => return Err((denial, None, None)),
-                Decision::Allow { op, tab } => {
+                Decision::Allow { op, tab, cursor } => {
                     let Some((link, open)) = held
                         .and_then(|(pairing, open)| state.links.get(pairing).map(|l| (l, open)))
                     else {
@@ -587,7 +590,14 @@ impl Channel {
                     if open.stopped {
                         return Err((failure(ErrorCode::StoppedByUser), tab, origin));
                     }
-                    (link.tx.clone(), open.session.id().clone(), op, tab, origin)
+                    (
+                        link.tx.clone(),
+                        open.session.id().clone(),
+                        op,
+                        tab,
+                        cursor,
+                        origin,
+                    )
                 }
             }
         };
@@ -596,6 +606,7 @@ impl Channel {
             body: OpCallBody {
                 op,
                 tab: tab.clone(),
+                cursor,
             },
             session: session_id,
             reply,
@@ -609,7 +620,7 @@ impl Channel {
             Ok(Err(_)) => return Err(failed(ErrorCode::BrowserNotConnected)),
             Ok(Ok(body)) => body,
         };
-        let output = match (body.error, body.result) {
+        let result = match (body.error, body.result) {
             (Some(code), _) => return Err(failed(code)),
             (None, Some(OpOutput::ListTabs(list))) if op == Op::ListTabs => {
                 let state = self.lock();
@@ -620,7 +631,7 @@ impl Channel {
                 else {
                     return Err(failed(ErrorCode::NoSession));
                 };
-                list_tabs_output(&list.tabs, &open.session)
+                success_result(list_tabs_output(&list.tabs, &open.session))
             }
             (None, Some(OpOutput::ReadPage(page)))
                 if op == Op::ReadPage && Some(&page.tab) == tab.as_ref() =>
@@ -629,12 +640,21 @@ impl Channel {
                     self.drop_tab(project, &page.tab);
                     return Err(failed(ErrorCode::TabNotInSession));
                 }
-                read_page_output(&page)
+                success_result(read_page_output(&page))
+            }
+            (None, Some(OpOutput::Screenshot(shot)))
+                if op == Op::Screenshot && Some(&shot.tab) == tab.as_ref() =>
+            {
+                if Some(&shot.origin) != origin.as_ref() {
+                    self.drop_tab(project, &shot.tab);
+                    return Err(failed(ErrorCode::TabNotInSession));
+                }
+                screenshot_result(&shot).map_err(failed)?
             }
             _ => return Err(failed(ErrorCode::Internal)),
         };
         Ok(CallDone {
-            output,
+            result,
             tab,
             origin,
         })
@@ -786,7 +806,9 @@ pub(super) mod tests {
     use crate::browser::journal::test_support::{audit_text, block_audit};
     use crate::browser::pairing::tests::record;
     use serde_json::json;
-    use speedwave_browser_protocol::ExtensionId;
+    use speedwave_browser_protocol::{
+        ExtensionId, JpegImage, ReadPageOutput, ScreenshotOutput, SkipReason, SkippedFrame,
+    };
 
     pub(in crate::browser) fn channel(tmp: &std::path::Path) -> Arc<Channel> {
         channel_with_ner(tmp, |_| false)
@@ -811,6 +833,17 @@ pub(super) mod tests {
 
     fn pairing(id: u8) -> PairingId {
         PairingId::new([id; 16])
+    }
+
+    pub(in crate::browser) fn caller(project: &str, screenshot: ScreenshotAccess) -> Caller {
+        Caller {
+            project: project.into(),
+            screenshot,
+        }
+    }
+
+    fn demo() -> Caller {
+        caller("demo", ScreenshotAccess::Disabled)
     }
 
     fn link(channel: &Channel, id: u8) -> mpsc::UnboundedReceiver<LinkCommand> {
@@ -1290,11 +1323,27 @@ pub(super) mod tests {
     async fn an_argument_error_is_reported_before_a_missing_browser() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());
-        let unknown = text(&channel.call("demo", "clickElement", &json!({})).await);
-        assert!(unknown.contains("listTabs and readPage"), "{unknown}");
-        let missing = text(&channel.call("demo", "readPage", &json!({})).await);
+        let text = |result: Value| result["content"][0]["text"].as_str().unwrap().to_string();
+        let unknown = text(channel.call(&demo(), "clickElement", &json!({})).await);
+        assert!(
+            unknown.contains("listTabs, readPage and screenshot"),
+            "{unknown}"
+        );
+        let missing = text(channel.call(&demo(), "readPage", &json!({})).await);
         assert!(missing.starts_with("Error: Invalid tabRef."), "{missing}");
-        let valid = text(&channel.call("demo", "listTabs", &json!({})).await);
+        let cursor = text(
+            channel
+                .call(&demo(), "readPage", &json!({"tabRef": "t1", "cursor": -1}))
+                .await,
+        );
+        assert!(cursor.starts_with("Error: Invalid cursor"), "{cursor}");
+        let off = text(
+            channel
+                .call(&demo(), "screenshot", &json!({"tabRef": "t1"}))
+                .await,
+        );
+        assert!(off.contains("Screenshots are turned off"), "{off}");
+        let valid = text(channel.call(&demo(), "listTabs", &json!({})).await);
         assert!(valid.contains("Chrome is not connected"), "{valid}");
     }
 
@@ -1309,16 +1358,24 @@ pub(super) mod tests {
             Some(&session),
             event(EventKind::TabAdded, "t1", Some("https://a.example")),
         );
+        let other = caller("other", ScreenshotAccess::Enabled);
         for (tool, args) in [
             ("listTabs", json!({})),
             ("readPage", json!({"tabRef": "t1"})),
+            ("screenshot", json!({"tabRef": "t1"})),
         ] {
-            let result = channel.call("other", tool, &args).await;
+            let result = channel.call(&other, tool, &args).await;
             assert_eq!(result["isError"], json!(true), "{tool}");
             assert_eq!(text(&result), refusal(ErrorCode::SessionBusy), "{tool}");
         }
         let _two = link(&channel, 2);
-        let result = channel.call("other", "listTabs", &json!({})).await;
+        let result = channel
+            .call(
+                &caller("other", ScreenshotAccess::Disabled),
+                "listTabs",
+                &json!({}),
+            )
+            .await;
         assert_eq!(
             text(&result),
             refusal(ErrorCode::NoSession),
@@ -1334,7 +1391,7 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         let _other = link(&channel, 2);
         channel.request_session(&pairing(1), "demo").unwrap();
-        let result = channel.call("demo", "listTabs", &json!({})).await;
+        let result = channel.call(&demo(), "listTabs", &json!({})).await;
         assert_eq!(text(&result), refusal(ErrorCode::BrowserNotConnected));
     }
 
@@ -1347,7 +1404,7 @@ pub(super) mod tests {
         channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
         assert_eq!(drain(&mut rx), ["project.active"]);
         let caller = Arc::clone(&channel);
-        let call = tokio::spawn(async move { caller.call("demo", "listTabs", &json!({})).await });
+        let call = tokio::spawn(async move { caller.call(&demo(), "listTabs", &json!({})).await });
         let Some(LinkCommand::OpCall { reply, .. }) = rx.recv().await else {
             panic!("expected op.call");
         };
@@ -1370,7 +1427,7 @@ pub(super) mod tests {
         let mut rx = link(&channel, 1);
         channel.request_session(&pairing(1), "demo").unwrap();
         channel.set_projects(Some("other".into()), projects(&["demo", "other"]));
-        let result = channel.call("demo", "listTabs", &json!({})).await;
+        let result = channel.call(&demo(), "listTabs", &json!({})).await;
         assert_eq!(text(&result), refusal(ErrorCode::ProjectNotActive));
         assert_eq!(drain(&mut rx), ["project.active"], "no op.call");
         assert!(audit(tmp.path(), "demo").contains("\"outcome\":\"PROJECT_NOT_ACTIVE\""));
@@ -1378,7 +1435,7 @@ pub(super) mod tests {
         channel.set_projects(Some("demo".into()), projects(&["demo", "other"]));
         assert_eq!(drain(&mut rx), ["project.active"]);
         let caller = Arc::clone(&channel);
-        let call = tokio::spawn(async move { caller.call("demo", "listTabs", &json!({})).await });
+        let call = tokio::spawn(async move { caller.call(&demo(), "listTabs", &json!({})).await });
         assert!(
             matches!(rx.recv().await, Some(LinkCommand::OpCall { .. })),
             "the active project passes the gate"
@@ -1400,7 +1457,7 @@ pub(super) mod tests {
         let caller = Arc::clone(&channel);
         let call = tokio::spawn(async move {
             caller
-                .call("demo", "readPage", &json!({"tabRef": "t1"}))
+                .call(&demo(), "readPage", &json!({"tabRef": "t1"}))
                 .await
         });
         let Some(LinkCommand::OpCall { reply, .. }) = rx.recv().await else {
@@ -1413,6 +1470,8 @@ pub(super) mod tests {
                         tab: TabRef::new("t1").unwrap(),
                         origin: Origin::new("https://b.example").unwrap(),
                         text: "SENTINEL-moved".into(),
+                        cursor: None,
+                        skipped_frames: Vec::new(),
                     },
                 )),
                 error: None,
@@ -1441,7 +1500,7 @@ pub(super) mod tests {
             ("listTabs", json!({})),
             ("readPage", json!({"tabRef": "t1"})),
         ] {
-            let result = channel.call("demo", tool, &args).await;
+            let result = channel.call(&demo(), tool, &args).await;
             assert_eq!(text(&result), refusal(ErrorCode::StoppedByUser), "{tool}");
         }
         assert!(drain(&mut rx).is_empty(), "no op.call goes out");
@@ -1466,7 +1525,7 @@ pub(super) mod tests {
             ("readPage", json!({})),
             ("clickElement", json!({})),
         ] {
-            let result = channel.call("demo", tool, &args).await;
+            let result = channel.call(&demo(), tool, &args).await;
             assert_eq!(result["isError"], json!(true), "{tool}");
             assert_eq!(
                 text(&result),
@@ -1485,7 +1544,7 @@ pub(super) mod tests {
         channel.request_session(&pairing(1), "demo").unwrap();
         let browser = tmp.path().join("browser");
         let caller = Arc::clone(&channel);
-        let call = tokio::spawn(async move { caller.call("demo", "listTabs", &json!({})).await });
+        let call = tokio::spawn(async move { caller.call(&demo(), "listTabs", &json!({})).await });
         let Some(LinkCommand::OpCall { reply, .. }) = rx.recv().await else {
             panic!("expected op.call");
         };
@@ -1501,6 +1560,185 @@ pub(super) mod tests {
         let result = call.await.unwrap();
         assert_eq!(text(&result), refusal(ErrorCode::AuditUnavailable));
         assert!(result.get("structuredContent").is_none());
+    }
+
+    fn session_with_tab(channel: &Channel) -> mpsc::UnboundedReceiver<LinkCommand> {
+        let rx = link(channel, 1);
+        let pairing = PairingId::new([1; 16]);
+        let session = channel.request_session(&pairing, "demo").unwrap().id;
+        channel.event(
+            &pairing,
+            Some(&session),
+            event(EventKind::TabAdded, "t1", Some("https://a.example")),
+        );
+        rx
+    }
+
+    fn answer(
+        mut rx: mpsc::UnboundedReceiver<LinkCommand>,
+        outputs: Vec<OpOutput>,
+    ) -> tokio::task::JoinHandle<Vec<OpCallBody>> {
+        tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut outputs = outputs.into_iter();
+            while let Some(command) = rx.recv().await {
+                if let LinkCommand::OpCall { body, reply, .. } = command {
+                    seen.push(body);
+                    let _ = reply.send(OpResultBody {
+                        result: outputs.next(),
+                        error: None,
+                    });
+                    if outputs.as_slice().is_empty() {
+                        break;
+                    }
+                }
+            }
+            seen
+        })
+    }
+
+    fn shot(tab: &str) -> OpOutput {
+        OpOutput::Screenshot(ScreenshotOutput {
+            tab: TabRef::new(tab).unwrap(),
+            origin: Origin::new("https://a.example").unwrap(),
+            image: JpegImage::new("_9j_2w").unwrap(),
+            width: 4,
+            height: 2,
+            masked: 1,
+        })
+    }
+
+    #[tokio::test]
+    async fn read_page_sends_the_cursor_and_returns_the_next_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let rx = session_with_tab(&channel);
+        let answering = answer(
+            rx,
+            vec![OpOutput::ReadPage(ReadPageOutput {
+                tab: TabRef::new("t1").unwrap(),
+                origin: Origin::new("https://a.example").unwrap(),
+                text: "part two".into(),
+                cursor: Some(96_000),
+                skipped_frames: vec![SkippedFrame {
+                    origin: None,
+                    reason: SkipReason::Unavailable,
+                }],
+            })],
+        );
+        let result = channel
+            .call(
+                &demo(),
+                "readPage",
+                &json!({"tabRef": "t1", "cursor": 48_000}),
+            )
+            .await;
+        let sent = answering.await.unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].op, Op::ReadPage);
+        assert_eq!(sent[0].cursor, Some(48_000));
+        assert_eq!(result["structuredContent"]["text"], "part two");
+        assert_eq!(result["structuredContent"]["cursor"], 96_000);
+        assert_eq!(
+            result["structuredContent"]["skippedFrames"],
+            json!([{"origin": null, "reason": "unavailable"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_comes_back_as_image_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let rx = session_with_tab(&channel);
+        let answering = answer(rx, vec![shot("t1")]);
+        let result = channel
+            .call(
+                &caller("demo", ScreenshotAccess::Enabled),
+                "screenshot",
+                &json!({"tabRef": "t1", "cursor": 5}),
+            )
+            .await;
+        let sent = answering.await.unwrap();
+        assert_eq!(sent[0].op, Op::Screenshot);
+        assert_eq!(sent[0].cursor, None);
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(result["structuredContent"]["maskedAreas"], 1);
+        assert_eq!(result["content"][1]["type"], "image");
+        assert_eq!(result["content"][1]["data"], "/9j/2w==");
+    }
+
+    #[tokio::test]
+    async fn an_output_that_does_not_fit_the_call_is_internal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let rx = session_with_tab(&channel);
+        let answering = answer(rx, vec![shot("t1"), shot("t2")]);
+        let expected = error_result(&failure(ErrorCode::Internal));
+        let read = channel
+            .call(&demo(), "readPage", &json!({"tabRef": "t1"}))
+            .await;
+        assert_eq!(read, expected);
+        let other_tab = channel
+            .call(
+                &caller("demo", ScreenshotAccess::Enabled),
+                "screenshot",
+                &json!({"tabRef": "t1"}),
+            )
+            .await;
+        assert_eq!(other_tab, expected);
+        answering.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_from_another_origin_drops_the_tab_and_returns_no_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let rx = session_with_tab(&channel);
+        let moved = OpOutput::Screenshot(ScreenshotOutput {
+            tab: TabRef::new("t1").unwrap(),
+            origin: Origin::new("https://b.example").unwrap(),
+            image: JpegImage::new("_9j_2w").unwrap(),
+            width: 4,
+            height: 2,
+            masked: 0,
+        });
+        let answering = answer(rx, vec![moved]);
+        let result = channel
+            .call(
+                &caller("demo", ScreenshotAccess::Enabled),
+                "screenshot",
+                &json!({"tabRef": "t1"}),
+            )
+            .await;
+        answering.await.unwrap();
+        assert_eq!(text(&result), refusal(ErrorCode::TabNotInSession));
+        assert_eq!(result["content"].as_array().unwrap().len(), 1);
+        assert_eq!(sessions(&channel)[0].2, 0, "the tab left the session");
+        assert!(!audit(tmp.path(), "demo").contains("b.example"));
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_that_is_off_never_reaches_the_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let mut rx = session_with_tab(&channel);
+        for (access, code) in [
+            (ScreenshotAccess::Disabled, ErrorCode::ScreenshotDisabled),
+            (
+                ScreenshotAccess::BlockedByPiiPolicy,
+                ErrorCode::ScreenshotBlockedByPiiPolicy,
+            ),
+        ] {
+            let result = channel
+                .call(
+                    &caller("demo", access),
+                    "screenshot",
+                    &json!({"tabRef": "t1"}),
+                )
+                .await;
+            assert_eq!(result, error_result(&failure(code)));
+        }
+        assert!(drain(&mut rx).is_empty(), "no op.call reaches the browser");
     }
 
     #[test]

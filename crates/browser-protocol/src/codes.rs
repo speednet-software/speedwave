@@ -132,6 +132,9 @@ wire_enum!(
         PairingNotStarted => "PAIRING_NOT_STARTED",
         BadMac => "BAD_MAC",
         NoProject => "NO_PROJECT",
+        ScreenshotDisabled => "SCREENSHOT_DISABLED",
+        ScreenshotBlockedByPiiPolicy => "SCREENSHOT_BLOCKED_BY_PII_POLICY",
+        InvalidArgument => "INVALID_ARGUMENT",
         BlockedByOtherExtension => "BLOCKED_BY_OTHER_EXTENSION",
         AuditUnavailable => "AUDIT_UNAVAILABLE",
         ProjectNotActive => "PROJECT_NOT_ACTIVE",
@@ -198,6 +201,16 @@ wire_enum!(
     Op {
         ListTabs => "list_tabs",
         ReadPage => "read_page",
+        Screenshot => "screenshot",
+    }
+);
+
+wire_enum!(
+    /// Why `read_page` left a frame out.
+    SkipReason {
+        OriginNotAllowed => "origin_not_allowed",
+        Ad => "ad",
+        Unavailable => "unavailable",
     }
 );
 
@@ -226,6 +239,12 @@ mod tests {
             "BAD_MAC",
             "NO_SESSION",
             "NO_PROJECT",
+            "SCREENSHOT_DISABLED",
+            "SCREENSHOT_BLOCKED_BY_PII_POLICY",
+            "INVALID_ARGUMENT",
+            "TAB_NOT_VISIBLE",
+            "CAPTURE_FAILED",
+            "REDACTION_FAILED",
             "BLOCKED_BY_OTHER_EXTENSION",
             "AUDIT_UNAVAILABLE",
             "PROJECT_NOT_ACTIVE",

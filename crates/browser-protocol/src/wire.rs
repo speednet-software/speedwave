@@ -112,6 +112,7 @@ macro_rules! wire_enum {
 pub(crate) use wire_enum;
 
 const MAX_ORIGIN_BYTES: usize = 300;
+const JPEG_MAGIC: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
 macro_rules! checked_string {
     ($(#[$meta:meta])* $name:ident, $kind:literal, $pattern:literal, max $max:ident, $check:path) => {
@@ -206,6 +207,10 @@ fn is_brand(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+}
+
+fn is_jpeg(value: &str) -> bool {
+    b64_decode(value).is_some_and(|bytes| bytes.starts_with(&JPEG_MAGIC))
 }
 
 fn is_origin(value: &str) -> bool {
@@ -324,6 +329,14 @@ checked_string!(
     is_origin
 );
 
+checked_string!(
+    /// JPEG image as base64url.
+    JpegImage,
+    "jpeg image",
+    "^_9j_[A-Za-z0-9_-]*$",
+    is_jpeg
+);
+
 /// Fixed-length binary value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Bytes<const N: usize>([u8; N]);
@@ -440,6 +453,18 @@ mod tests {
         assert!(ExtensionId::new("q".repeat(32)).is_err());
         assert!(ExtensionId::new("A".repeat(32)).is_err());
         assert!(ExtensionId::new("").is_err());
+    }
+
+    #[test]
+    fn a_jpeg_image_is_base64url_of_bytes_that_start_like_a_jpeg() {
+        assert!(JpegImage::new("_9j_").is_ok());
+        assert!(JpegImage::new("_9j_4AAQ").is_ok());
+        assert!(JpegImage::new("").is_err());
+        assert!(JpegImage::new("_9j_4AAQ==").is_err());
+        assert!(JpegImage::new("/9j/4AAQ").is_err());
+        assert!(JpegImage::new("iVBORw0KGgo").is_err());
+        assert!(JpegImage::new("_9j").is_err());
+        assert!(JpegImage::new("_9j_4A.Q").is_err());
     }
 
     #[test]

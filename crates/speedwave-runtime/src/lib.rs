@@ -299,7 +299,7 @@ pub mod api {
     pub mod pii_policy {
         pub use crate::pii_policy::{
             builtin_templates, check_pii_policy_at_boot, pii_ner_enabled_for_project,
-            pii_ner_enabled_for_project_in, pii_policy_active, policy_config_path_in,
+            pii_ner_enabled_for_project_in, pii_protection_active, policy_config_path_in,
             resolve_pii_ner, resolve_pii_policy, rule_library, validate_user_policy_config,
             KeywordV3, OwnRuleV3, ResolvedPiiPolicy, RuleFlags, RuleOutput,
         };

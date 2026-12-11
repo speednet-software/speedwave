@@ -14,7 +14,7 @@ use speedwave_runtime::api::consts;
 use speedwave_runtime::api::host_mcp_process::lock::{self, LockFile, LockService};
 use tokio::sync::broadcast;
 
-use super::channel::Channel;
+use super::channel::{Caller, Channel};
 use crate::bridges::host_bridge::bind_with_retry;
 use crate::mirror_relay::RelayedPort;
 
@@ -24,7 +24,7 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "202
 const LATEST_PROTOCOL_VERSION: &str = SUPPORTED_PROTOCOL_VERSIONS[2];
 const SERVER_NAME: &str = "speedwave-browser";
 
-pub(super) type Authorize = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub(super) type Authorize = Arc<dyn Fn(&str) -> Option<Caller> + Send + Sync>;
 
 struct EndpointState {
     authorize: Authorize,
@@ -199,7 +199,7 @@ async fn rpc(
         .unwrap_or("")
         .to_string();
     let authorize = Arc::clone(&state.authorize);
-    let project = if presented.is_empty() {
+    let caller = if presented.is_empty() {
         None
     } else {
         tokio::task::spawn_blocking(move || authorize(&presented))
@@ -207,7 +207,7 @@ async fn rpc(
             .ok()
             .flatten()
     };
-    let Some(project) = project else {
+    let Some(caller) = caller else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
 
@@ -231,7 +231,7 @@ async fn rpc(
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
             match name {
                 Some(name) if arguments.is_object() => {
-                    state.channel.call(&project, name, &arguments).await
+                    state.channel.call(&caller, name, &arguments).await
                 }
                 _ => return Json(rpc_error(id, -32602, "Invalid params")).into_response(),
             }
@@ -262,21 +262,27 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
-    use crate::browser::channel::tests::channel;
+    use crate::browser::channel::tests::{caller, channel};
     use crate::browser::channel::LinkCommand;
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
+    use speedwave_browser_policy::ScreenshotAccess;
     use speedwave_browser_protocol::{
-        EventBody, EventKind, OpOutput, OpResultBody, Origin, PairingId, ReadPageOutput, TabRef,
+        EventBody, EventKind, JpegImage, Op, OpOutput, OpResultBody, Origin, PairingId,
+        ReadPageOutput, ScreenshotOutput, TabRef,
     };
     use tower::ServiceExt;
 
     const TOKEN: &str = "bearer-of-demo";
 
     fn router(channel: Arc<Channel>) -> Router {
+        router_with(channel, ScreenshotAccess::Disabled)
+    }
+
+    fn router_with(channel: Arc<Channel>, screenshot: ScreenshotAccess) -> Router {
         build_router(Arc::new(EndpointState {
-            authorize: Arc::new(|t: &str| (t == TOKEN).then(|| "demo".to_string())),
+            authorize: Arc::new(move |t: &str| (t == TOKEN).then(|| caller("demo", screenshot))),
             channel,
         }))
     }
@@ -517,6 +523,8 @@ mod tests {
                                 tab: body.tab.unwrap(),
                                 origin: Origin::new("https://example.com").unwrap(),
                                 text: "SENTINEL-997-page text".into(),
+                                cursor: Some(4_242),
+                                skipped_frames: vec![],
                             })),
                             error: None,
                         });
@@ -530,7 +538,7 @@ mod tests {
         let (_, body) = post(
             router(Arc::clone(&channel)),
             Some(TOKEN),
-            call("readPage", json!({"tabRef": "t1"})),
+            call("readPage", json!({"tabRef": "t1", "cursor": 1_717})),
         )
         .await;
         answering.await.unwrap();
@@ -541,13 +549,100 @@ mod tests {
             "SENTINEL-997-page text"
         );
         assert_eq!(result["structuredContent"]["tabRef"], "t1");
-        assert_eq!(result["structuredContent"]["cursor"], Value::Null);
+        assert_eq!(result["structuredContent"]["cursor"], 4_242);
 
         let journal = journal_lines(tmp.path()).join("\n");
         assert!(journal.contains("\"kind\":\"tool.call\""));
         assert!(journal.contains("\"outcome\":\"ok\""));
         assert!(journal.contains("\"kind\":\"tab.added\""));
+        assert!(journal.contains("\"tool\":\"read_page\""));
         assert!(!journal.contains("SENTINEL-997"));
+        assert!(!journal.contains("1717"));
+        assert!(!journal.contains("4242"));
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_returns_the_image_and_journals_no_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let mut link = fake_link(&channel);
+        let pairing = PairingId::new([1; 16]);
+        let session = channel.request_session(&pairing, "demo").unwrap().id;
+        channel.event(
+            &pairing,
+            Some(&session),
+            EventBody {
+                kind: EventKind::TabAdded,
+                tab: Some(TabRef::new("t1").unwrap()),
+                origin: Some(Origin::new("https://example.com").unwrap()),
+                title: Some("Example".into()),
+                blocker: None,
+            },
+        );
+        let image = format!("_9j_{}", "U0VOVElORUwtOTk3".repeat(4));
+        let sent_image = image.clone();
+        let answering = tokio::spawn(async move {
+            while let Some(command) = link.recv().await {
+                if let LinkCommand::OpCall { body, reply, .. } = command {
+                    assert_eq!(body.op, Op::Screenshot);
+                    let _ = reply.send(OpResultBody {
+                        result: Some(OpOutput::Screenshot(ScreenshotOutput {
+                            tab: body.tab.unwrap(),
+                            origin: Origin::new("https://example.com").unwrap(),
+                            image: JpegImage::new(sent_image).unwrap(),
+                            width: 640,
+                            height: 480,
+                            masked: 2,
+                        })),
+                        error: None,
+                    });
+                    break;
+                }
+            }
+        });
+        let (_, body) = post(
+            router_with(Arc::clone(&channel), ScreenshotAccess::Enabled),
+            Some(TOKEN),
+            call("screenshot", json!({"tabRef": "t1"})),
+        )
+        .await;
+        answering.await.unwrap();
+        let result = &body["result"];
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(result["structuredContent"]["maskedAreas"], 2);
+        assert_eq!(result["content"][1]["mimeType"], "image/jpeg");
+
+        let journal = journal_lines(tmp.path()).join("\n");
+        assert!(journal.contains("\"tool\":\"screenshot\""), "{journal}");
+        assert!(journal.contains("\"outcome\":\"ok\""));
+        assert!(!journal.contains("U0VOVElORUwtOTk3"));
+        assert!(!journal.contains("SENTINEL-997"));
+        assert!(!journal.contains("/9j/"));
+        assert!(!journal.contains("_9j_"));
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_while_the_switch_is_off_is_refused_and_journaled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let _link = fake_link(&channel);
+        channel
+            .request_session(&PairingId::new([1; 16]), "demo")
+            .unwrap();
+        let (_, body) = post(
+            router(channel),
+            Some(TOKEN),
+            call("screenshot", json!({"tabRef": "t1"})),
+        )
+        .await;
+        let errors: Value = serde_json::from_str(include_str!(
+            "../../../../mcp-servers/hub/src/contracts/browser-error-results.json"
+        ))
+        .unwrap();
+        assert_eq!(body["result"], errors["screenshotDisabled"]);
+        let journal = journal_lines(tmp.path()).join("\n");
+        assert!(journal.contains("\"tool\":\"screenshot\""), "{journal}");
+        assert!(journal.contains("\"outcome\":\"SCREENSHOT_DISABLED\""));
     }
 
     #[tokio::test]
@@ -562,7 +657,7 @@ mod tests {
                 if let LinkCommand::OpCall { reply, .. } = command {
                     let _ = reply.send(OpResultBody {
                         result: None,
-                        error: Some(speedwave_browser_protocol::ErrorCode::CaptureFailed),
+                        error: Some(speedwave_browser_protocol::ErrorCode::DialogOpen),
                     });
                 }
             }

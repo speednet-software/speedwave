@@ -12,9 +12,10 @@ use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
     Body, Bytes, Direction, DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, EventBody, EventKind,
-    FrameId, FrameReceiver, FrameSender, FrameType, InstallId, ListTabsOutput, Nonce, Op,
-    OpCallBody, OpOutput, OpResultBody, Origin, PairTranscript, PairingId, PublicKey, SessionId,
-    TabInfo, TabRef,
+    FrameId, FrameReceiver, FrameSender, FrameType, InstallId, JpegImage, ListTabsOutput, Nonce,
+    Op, OpCallBody, OpOutput, OpResultBody, Origin, PairTranscript, PairingId, PublicKey,
+    ReadPageOutput, ScreenshotOutput, SessionId, SkipReason, SkippedFrame, TabInfo, TabRef,
+    MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES,
 };
 
 fn fixture(name: &str) -> Value {
@@ -281,6 +282,7 @@ fn a_full_handshake_authenticates_both_directions() {
             _ => Body::OpCall(OpCallBody {
                 op: Op::ReadPage,
                 tab: Some(TabRef::new("t9").unwrap()),
+                cursor: None,
             }),
         };
         let text = desktop_out
@@ -336,6 +338,7 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
         &Body::OpCall(OpCallBody {
             op: Op::ListTabs,
             tab: Some(TabRef::new("t").unwrap()),
+            cursor: None,
         }),
     );
     assert_eq!(
@@ -439,4 +442,150 @@ fn after_authentication_the_counter_not_the_id_rules_out_a_replay() {
         inbound.receive(second.as_bytes()).err().map(|e| e.code()),
         Some(ErrorCode::BadMac)
     );
+}
+
+fn tab() -> TabRef {
+    TabRef::new("t1").unwrap()
+}
+
+fn origin() -> Origin {
+    Origin::new("https://example.com").unwrap()
+}
+
+fn accepted(body: &Body, direction: Direction) -> bool {
+    FrameSender::new(direction)
+        .send(FrameId::new("a").unwrap(), None, None, body)
+        .is_ok()
+}
+
+#[test]
+fn a_cursor_travels_only_with_read_page() {
+    let call = |op, tab: Option<TabRef>, cursor| Body::OpCall(OpCallBody { op, tab, cursor });
+    let to_ext = Direction::DesktopToExtension;
+    assert!(accepted(
+        &call(Op::ReadPage, Some(tab()), Some(48_000)),
+        to_ext
+    ));
+    assert!(accepted(&call(Op::ReadPage, Some(tab()), None), to_ext));
+    assert!(accepted(&call(Op::Screenshot, Some(tab()), None), to_ext));
+    assert!(!accepted(
+        &call(Op::Screenshot, Some(tab()), Some(0)),
+        to_ext
+    ));
+    assert!(!accepted(&call(Op::Screenshot, None, None), to_ext));
+    assert!(!accepted(&call(Op::ListTabs, None, Some(0)), to_ext));
+    assert!(!accepted(&call(Op::ReadPage, None, Some(0)), to_ext));
+}
+
+fn page(text: String, skipped: usize) -> Body {
+    Body::OpResult(OpResultBody {
+        result: Some(OpOutput::ReadPage(ReadPageOutput {
+            tab: tab(),
+            origin: origin(),
+            text,
+            cursor: Some(1),
+            skipped_frames: vec![
+                SkippedFrame {
+                    origin: None,
+                    reason: SkipReason::Unavailable,
+                };
+                skipped
+            ],
+        })),
+        error: None,
+    })
+}
+
+#[test]
+fn page_text_counts_characters_and_stops_at_the_limit() {
+    let to_desktop = Direction::ExtensionToDesktop;
+    assert_eq!(MAX_PAGE_TEXT_CHARS, 48_000);
+    assert!(accepted(
+        &page("ż".repeat(MAX_PAGE_TEXT_CHARS), 0),
+        to_desktop
+    ));
+    assert!(accepted(
+        &page("😀".repeat(MAX_PAGE_TEXT_CHARS), 0),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &page("a".repeat(MAX_PAGE_TEXT_CHARS + 1), 0),
+        to_desktop
+    ));
+}
+
+#[test]
+fn skipped_frames_stop_at_the_limit() {
+    let to_desktop = Direction::ExtensionToDesktop;
+    assert_eq!(MAX_SKIPPED_FRAMES, 64);
+    assert!(accepted(
+        &page(String::new(), MAX_SKIPPED_FRAMES),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &page(String::new(), MAX_SKIPPED_FRAMES + 1),
+        to_desktop
+    ));
+}
+
+#[test]
+fn each_output_sample_reads_as_its_own_variant_only() {
+    let image = JpegImage::new("_9j_2w").unwrap();
+    let samples = [
+        serde_json::to_value(ListTabsOutput {
+            tabs: vec![TabInfo {
+                tab: tab(),
+                title: "Example".into(),
+                origin: origin(),
+            }],
+        })
+        .unwrap(),
+        serde_json::to_value(ReadPageOutput {
+            tab: tab(),
+            origin: origin(),
+            text: "Example".into(),
+            cursor: None,
+            skipped_frames: vec![SkippedFrame {
+                origin: Some(origin()),
+                reason: SkipReason::Ad,
+            }],
+        })
+        .unwrap(),
+        serde_json::to_value(ScreenshotOutput {
+            tab: tab(),
+            origin: origin(),
+            image,
+            width: 8,
+            height: 8,
+            masked: 0,
+        })
+        .unwrap(),
+    ];
+    for (i, sample) in samples.iter().enumerate() {
+        let fits = [
+            serde_json::from_value::<ListTabsOutput>(sample.clone()).is_ok(),
+            serde_json::from_value::<ReadPageOutput>(sample.clone()).is_ok(),
+            serde_json::from_value::<ScreenshotOutput>(sample.clone()).is_ok(),
+        ];
+        let expected: Vec<bool> = (0..3).map(|j| j == i).collect();
+        assert_eq!(fits.to_vec(), expected, "{sample}");
+        let variant = match serde_json::from_value::<OpOutput>(sample.clone()).unwrap() {
+            OpOutput::ListTabs(_) => 0,
+            OpOutput::ReadPage(_) => 1,
+            OpOutput::Screenshot(_) => 2,
+        };
+        assert_eq!(variant, i, "{sample}");
+    }
+}
+
+#[test]
+fn skip_reasons_are_closed() {
+    for (reason, wire) in [
+        (SkipReason::OriginNotAllowed, "\"origin_not_allowed\""),
+        (SkipReason::Ad, "\"ad\""),
+        (SkipReason::Unavailable, "\"unavailable\""),
+    ] {
+        assert_eq!(serde_json::to_string(&reason).unwrap(), wire);
+    }
+    assert!(serde_json::from_str::<SkipReason>("\"hidden\"").is_err());
 }
