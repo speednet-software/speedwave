@@ -4,7 +4,8 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use speedwave_browser_protocol::{
-    BrowserInfo, ErrorCode, Op, Origin, PairingId, SessionCloseReason, SessionId, TabRef,
+    BrowserInfo, ErrorCode, ExtensionId, Op, Origin, PairingId, SessionCloseReason, SessionId,
+    TabRef,
 };
 
 /// An invalid journal value.
@@ -143,6 +144,34 @@ pub enum Event {
     TabRemoved {
         /// Tab reference.
         tab: TabRef,
+    },
+    /// Another extension took the debugger of a tab.
+    #[serde(rename = "tab.paused")]
+    TabPaused {
+        /// Tab reference.
+        tab: TabRef,
+        /// Error code calls on the tab get.
+        reason: ErrorCode,
+        /// Extension that took the debugger.
+        blocker: Option<ExtensionId>,
+    },
+    /// A paused tab is attached again.
+    #[serde(rename = "tab.resumed")]
+    TabResumed {
+        /// Tab reference.
+        tab: TabRef,
+    },
+    /// The person stopped the session.
+    #[serde(rename = "session.stopped")]
+    SessionStopped {
+        /// Session id.
+        session: SessionId,
+    },
+    /// The person resumed the session.
+    #[serde(rename = "session.resumed")]
+    SessionResumed {
+        /// Session id.
+        session: SessionId,
     },
     /// The model called a tool.
     #[serde(rename = "tool.call")]
@@ -341,6 +370,35 @@ mod tests {
             (project.clone(), Event::TabRemoved { tab: tab.clone() }),
             (
                 project.clone(),
+                Event::TabPaused {
+                    tab: tab.clone(),
+                    reason: ErrorCode::BlockedByOtherExtension,
+                    blocker: Some(ok(ExtensionId::new("idfhaokoogcmdgjaippibfcflfaoafda"))),
+                },
+            ),
+            (
+                project.clone(),
+                Event::TabPaused {
+                    tab: tab.clone(),
+                    reason: ErrorCode::BlockedByOtherExtension,
+                    blocker: None,
+                },
+            ),
+            (project.clone(), Event::TabResumed { tab: tab.clone() }),
+            (
+                project.clone(),
+                Event::SessionStopped {
+                    session: ok(SessionId::new("s1")),
+                },
+            ),
+            (
+                project.clone(),
+                Event::SessionResumed {
+                    session: ok(SessionId::new("s1")),
+                },
+            ),
+            (
+                project.clone(),
                 Event::ToolCall {
                     tool: Some(Op::ReadPage),
                     tab: Some(tab),
@@ -379,12 +437,23 @@ mod tests {
 
     #[test]
     fn the_wire_shape_is_tagged_by_kind() {
-        let line = encode(&samples()[8]);
+        let line = encode(&samples()[13]);
         assert_eq!(
             line,
             "{\"ts\":\"2026-12-10T08:15:30.123Z\",\"project\":\"demo\",\"event\":{\"kind\":\"tool.call\",\"tool\":\"read_page\",\"tab\":\"t1\",\"origin\":\"https://example.com\",\"outcome\":\"ok\"}}"
         );
-        assert!(encode(&samples()[9]).contains("\"outcome\":\"UNKNOWN_OP\""));
+        assert!(encode(&samples()[14]).contains("\"outcome\":\"UNKNOWN_OP\""));
+    }
+
+    #[test]
+    fn a_pause_record_names_the_blocker_and_no_page() {
+        let line = encode(&samples()[8]);
+        assert_eq!(
+            line,
+            "{\"ts\":\"2026-12-10T08:15:30.123Z\",\"project\":\"demo\",\"event\":{\"kind\":\"tab.paused\",\"tab\":\"t1\",\"reason\":\"BLOCKED_BY_OTHER_EXTENSION\",\"blocker\":\"idfhaokoogcmdgjaippibfcflfaoafda\"}}"
+        );
+        assert!(encode(&samples()[9]).contains("\"blocker\":null"));
+        assert!(decode("{\"ts\":\"2026-12-10T08:15:30Z\",\"project\":\"demo\",\"event\":{\"kind\":\"tab.paused\",\"tab\":\"t1\",\"reason\":\"BLOCKED_BY_OTHER_EXTENSION\",\"blocker\":null,\"origin\":\"https://example.com\"}}").is_err());
     }
 
     #[test]
