@@ -55,6 +55,7 @@ beforeEach(() => {
   fake.onUpdated.addListener((tabId, change) => void controller.tabUpdated(tabId, change));
   fake.onCreated.addListener((tab) => void controller.tabCreated(tab.id, tab.openerTabId));
   fake.onGroupRemoved.addListener((group) => void controller.groupRemoved(group.id));
+  fake.onDeterminingFilename.addListener((item, suggest) => controller.determiningFilename(item, suggest));
   fake.onDetach.addListener((source, reason) => {
     if (source.tabId !== undefined) {
       void controller.debuggerDetached(source.tabId, reason);
@@ -2514,4 +2515,75 @@ test("a view session answers BROWSE_DISABLED to every P2 op without touching Chr
   }
   assert.deepEqual(fake.cdpCalls, []);
   assert.deepEqual(fake.createdTabs, []);
+});
+
+function scrollTriggers(run: () => Promise<void>): void {
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  fake.cdp.set("Input.dispatchMouseEvent", async () => {
+    await run();
+    return {};
+  });
+}
+
+function announce(url: string): void {
+  fake.onEvent.fire({ tabId: 7 }, "Page.downloadWillBegin", { url, guid: "g", frameId: "main" });
+}
+
+test("a download announced by a session tab during a P2 op is cancelled, also a blob: one and every one with its URL", async () => {
+  const desktop = await linkedSession();
+  const outcomes: string[] = [];
+  scrollTriggers(async () => {
+    announce("blob:https://example.com/5f0c");
+    announce("https://example.com/report.pdf");
+    outcomes.push(await fake.download({ id: 1, url: "blob:https://example.com/5f0c", referrer: "" }));
+    outcomes.push(await fake.download({ id: 2, url: "https://example.com/report.pdf", referrer: "https://example.com/" }));
+    outcomes.push(await fake.download({ id: 3, url: "https://example.com/report.pdf", referrer: "https://other.example/" }));
+    outcomes.push(await fake.download({ id: 4, url: "https://cdn.other.example/human.zip", referrer: "https://other.example/" }));
+    outcomes.push(await fake.download({ id: 5, url: "https://cdn.example.net/x.zip", referrer: "https://example.com/page" }));
+  });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" })), {
+    result: { tab: "t1", origin: "https://example.com" },
+    error: null,
+  });
+  assert.deepEqual(outcomes, ["cancelled", "cancelled", "cancelled", "suggested", "cancelled"]);
+  assert.deepEqual(fake.cancelled, [1, 2, 3, 5]);
+  await waitFor(() => desktop.events.filter((e) => e["kind"] === "download.blocked").length === 4);
+  assert.deepEqual(
+    desktop.events.filter((e) => e["kind"] === "download.blocked").map((e) => e["tab"]),
+    ["t1", "t1", "t1", null],
+  );
+  assert.equal(session()?.downloadBlocked, true);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /report\.pdf|5f0c|x\.zip/);
+});
+
+test("a download outside the window of a P2 op only gets its filename suggested, also with an announced URL", async () => {
+  let now = 1_000_000;
+  controller = testController({ now: () => now });
+  const desktop = await linkedSession();
+  announce("https://example.com/before.zip");
+  assert.equal(await fake.download({ id: 1, url: "https://example.com/before.zip", referrer: "https://example.com/" }), "suggested");
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" }));
+  now += 1_999;
+  announce("https://example.com/late.zip");
+  assert.equal(await fake.download({ id: 2, url: "https://example.com/late.zip", referrer: "" }), "cancelled");
+  now += 2;
+  assert.equal(await fake.download({ id: 3, url: "https://example.com/late.zip", referrer: "https://example.com/" }), "suggested");
+  assert.equal(await fake.download({ id: 4, url: "https://example.com/human.zip", referrer: "https://example.com/" }), "suggested");
+  assert.deepEqual(fake.cancelled, [2]);
+  const stored = fake.session.data.get("download_window") as { records: { url: string }[] };
+  assert.deepEqual(stored.records.map((r) => r.url), ["https://example.com/late.zip"]);
+});
+
+test("a cold worker decides a download from the stored window: it answers asynchronously and cancels inside it", async () => {
+  await linkedSession();
+  fake.session.data.set("download_window", {
+    until: Date.now() + 1_000,
+    records: [{ url: "https://example.com/f.zip", tab: "t1", at: Date.now() }],
+  });
+  let returned: unknown = null;
+  const suggest = (): void => undefined;
+  returned = controller.determiningFilename({ id: 9, url: "https://example.com/f.zip", referrer: "" }, suggest);
+  assert.equal(returned, true);
+  await waitFor(() => fake.cancelled.includes(9));
 });

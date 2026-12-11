@@ -161,6 +161,12 @@ async function render(): Promise<void> {
     );
     children.push(controls);
 
+    if (session.downloadBlocked) {
+      children.push(
+        el("p", "A download started while the agent was working was cancelled. If you started it, start it again.", "error"),
+      );
+    }
+
     if (session.consents.length > 0) {
       children.push(el("h2", "Sites waiting for your approval"));
       const consents = el("ul");

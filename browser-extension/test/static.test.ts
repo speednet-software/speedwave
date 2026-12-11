@@ -162,6 +162,7 @@ test("the panel shows the session controls and never claims the agent is safe", 
     '"Allow"',
     '"Deny"',
     "Project: ${projectLabel}",
+    "A download started while the agent was working was cancelled. If you started it, start it again.",
   ]) {
     assert.ok(panel.includes(text), text);
   }

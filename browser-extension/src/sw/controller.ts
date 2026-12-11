@@ -2,6 +2,7 @@ import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { decideConsent } from "./consent.ts";
 import { onCdpEvent } from "./debugger.ts";
+import { determineFilename, downloadAnnounced, type DownloadCandidate } from "./downloads.ts";
 import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
@@ -58,6 +59,7 @@ export interface Controller {
   tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo): Promise<void>;
   groupRemoved(groupId: number): Promise<void>;
   debuggerDetached(tabId: number, reason: string): Promise<void>;
+  determiningFilename(item: DownloadCandidate, suggest: () => void): boolean;
 }
 
 export const RECONNECT_ALARM = "speedwave-reconnect";
@@ -81,6 +83,8 @@ export function createController(deps: ControllerDeps): Controller {
       void requestPaused(tabId, event, navigation);
     } else if (event.kind === "main_frame_navigated") {
       mainFrameNavigated(tabId);
+    } else if (event.kind === "download") {
+      downloadAnnounced(tabId, event.url, navigation.now());
     } else {
       frames.handle(tabId, event);
     }
@@ -227,6 +231,7 @@ export function createController(deps: ControllerDeps): Controller {
       frames.forget(tabId);
       await debuggerDetached(tabId, reason, env);
     },
+    determiningFilename: (item, suggest) => determineFilename(item, suggest, env, navigation.now),
   };
 }
 

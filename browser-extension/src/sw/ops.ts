@@ -1,6 +1,7 @@
 import { closeTab, navigate, openTab, scroll, type BrowseContext } from "./browse.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
+import { closeDownloadWindow, openDownloadWindow } from "./downloads.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import { failure, type Bodies, type ErrorCode, type Op, type OpResult, type TabInfo } from "./protocol.ts";
@@ -84,12 +85,18 @@ async function listTabs(session: SessionState, timeoutMs: number | undefined): P
 }
 
 async function runBrowseOp(call: TabCall, run: BrowseHandler): Promise<OpResult> {
-  const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);
-  const refused = await confirmLive(call, deadline.left());
-  if (refused !== null) {
-    return failure(refused);
+  const { navigation } = call.context;
+  await openDownloadWindow(navigation.now());
+  try {
+    const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);
+    const refused = await confirmLive(call, deadline.left());
+    if (refused !== null) {
+      return failure(refused);
+    }
+    return await run(call, { env: call.env, navigation, deadline });
+  } finally {
+    await closeDownloadWindow(navigation.now());
   }
-  return run(call, { env: call.env, navigation: call.context.navigation, deadline });
 }
 
 async function readTab(call: TabCall): Promise<OpResult> {
