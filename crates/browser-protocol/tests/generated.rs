@@ -562,7 +562,29 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
         resend(
             ToDesktop,
             &d.keys,
+            "op.result",
             &body.replacen("\"error\":null", "\"error\":\"INTERNAL\"", 1),
+        )
+    };
+    let long_title = format!("\"title\":\"{}\"", "a".repeat(513));
+    let listed_title_too_long = {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, "op.result list_tabs")).unwrap();
+        let body = parsed["body"].as_str().unwrap();
+        resend(
+            ToDesktop,
+            &d.keys,
+            "op.result",
+            &body.replacen("\"title\":\"Example\"", &long_title, 1),
+        )
+    };
+    let event_title_too_long = {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, "event")).unwrap();
+        let body = parsed["body"].as_str().unwrap();
+        resend(
+            ToDesktop,
+            &d.keys,
+            "event",
+            &body.replacen("\"title\":\"Example\"", &long_title, 1),
         )
     };
     let mut cases = vec![
@@ -688,6 +710,20 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             ErrorCode::BadFrame,
         ),
         invalid(
+            "listed tab title over 512 characters",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![listed_title_too_long],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "event title over 512 characters",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![event_title_too_long],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
             "mac before authentication",
             ToExt,
             None,
@@ -751,19 +787,19 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
     cases
 }
 
-fn resend(direction: Direction, keys: &SessionKeys, body_text: &str) -> String {
+fn resend(direction: Direction, keys: &SessionKeys, frame_type: &str, body_text: &str) -> String {
     let key = match direction {
         Direction::DesktopToExtension => &keys.desktop_to_extension,
         Direction::ExtensionToDesktop => &keys.extension_to_desktop,
     };
     let mut input = b"speedwave-browser-frame-v1".to_vec();
-    for part in ["1", "op.result", "f1", "", "0", "s1", body_text] {
+    for part in ["1", frame_type, "f1", "", "0", "s1", body_text] {
         input.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
         input.extend_from_slice(part.as_bytes());
     }
     let mac = hmac_sha256(key.as_bytes(), &input);
     serde_json::to_string(&json!({
-        "v": 1, "type": "op.result", "id": "f1", "re": null, "seq": 0, "session": "s1",
+        "v": 1, "type": frame_type, "id": "f1", "re": null, "seq": 0, "session": "s1",
         "body": body_text, "mac": base64url(&mac),
     }))
     .unwrap()

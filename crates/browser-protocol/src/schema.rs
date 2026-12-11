@@ -71,5 +71,7 @@ mod tests {
             defs["PairRevealBody"]["properties"]["label"]["maxLength"],
             64
         );
+        assert_eq!(defs["TabInfo"]["properties"]["title"]["maxLength"], 512);
+        assert_eq!(defs["EventBody"]["properties"]["title"]["maxLength"], 512);
     }
 }

@@ -11,9 +11,10 @@ use serde_json::Value;
 use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
-    Body, Bytes, Direction, DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, FrameId,
-    FrameReceiver, FrameSender, FrameType, InstallId, Nonce, Op, OpCallBody, PairTranscript,
-    PairingId, PublicKey, SessionId, TabRef,
+    Body, Bytes, Direction, DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, EventBody, EventKind,
+    FrameId, FrameReceiver, FrameSender, FrameType, InstallId, ListTabsOutput, Nonce, Op,
+    OpCallBody, OpOutput, OpResultBody, Origin, PairTranscript, PairingId, PublicKey, SessionId,
+    TabInfo, TabRef,
 };
 
 fn fixture(name: &str) -> Value {
@@ -339,6 +340,48 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
         inconsistent.err().map(|e| e.code()),
         Some(ErrorCode::BadFrame)
     );
+}
+
+#[test]
+fn a_title_counts_characters_and_stops_at_512() {
+    let listed = |title: String| {
+        Body::OpResult(OpResultBody {
+            result: Some(OpOutput::ListTabs(ListTabsOutput {
+                tabs: vec![TabInfo {
+                    tab: TabRef::new("t1").unwrap(),
+                    title,
+                    origin: Origin::new("https://example.com").unwrap(),
+                }],
+            })),
+            error: None,
+        })
+    };
+    let added = |title: String| {
+        Body::Event(EventBody {
+            kind: EventKind::TabAdded,
+            tab: Some(TabRef::new("t1").unwrap()),
+            origin: Some(Origin::new("https://example.com").unwrap()),
+            title: Some(title),
+        })
+    };
+    let mut out = FrameSender::new(Direction::ExtensionToDesktop);
+    let mut desktop_in = FrameReceiver::new(Direction::ExtensionToDesktop);
+    for (i, body) in [listed("ł".repeat(512)), added("😀".repeat(512))]
+        .into_iter()
+        .enumerate()
+    {
+        let text = out
+            .send(FrameId::new(format!("a{i}")).unwrap(), None, None, &body)
+            .unwrap();
+        assert_eq!(desktop_in.receive(text.as_bytes()).unwrap().body, body);
+    }
+    for (i, body) in [listed("ł".repeat(513)), added("a".repeat(513))]
+        .into_iter()
+        .enumerate()
+    {
+        let refused = out.send(FrameId::new(format!("b{i}")).unwrap(), None, None, &body);
+        assert_eq!(refused.err().map(|e| e.code()), Some(ErrorCode::BadFrame));
+    }
 }
 
 #[test]

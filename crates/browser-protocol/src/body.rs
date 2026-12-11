@@ -19,6 +19,7 @@ pub type Digest = Bytes<32>;
 
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
+const MAX_TITLE_CHARS: usize = 512;
 
 /// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -210,6 +211,7 @@ pub struct TabInfo {
     /// Tab reference.
     pub tab: TabRef,
     /// Page title.
+    #[schemars(length(max = MAX_TITLE_CHARS))]
     pub title: String,
     /// Page origin.
     pub origin: Origin,
@@ -271,6 +273,7 @@ pub struct EventBody {
     pub origin: Option<Origin>,
     /// Page title.
     #[serde(deserialize_with = "nullable")]
+    #[schemars(length(max = MAX_TITLE_CHARS))]
     pub title: Option<String>,
 }
 
@@ -367,9 +370,24 @@ impl Body {
                 Op::ListTabs => b.tab.is_none(),
                 Op::ReadPage => b.tab.is_some(),
             },
-            Self::OpResult(b) => b.result.is_some() != b.error.is_some(),
-            Self::Event(b) => b.title.is_none() || b.kind == EventKind::TabAdded,
+            Self::OpResult(b) => {
+                b.result.is_some() != b.error.is_some()
+                    && match &b.result {
+                        Some(OpOutput::ListTabs(list)) => {
+                            list.tabs.iter().all(|t| title_fits(&t.title))
+                        }
+                        _ => true,
+                    }
+            }
+            Self::Event(b) => match &b.title {
+                None => true,
+                Some(title) => b.kind == EventKind::TabAdded && title_fits(title),
+            },
             _ => true,
         }
     }
+}
+
+fn title_fits(title: &str) -> bool {
+    title.chars().count() <= MAX_TITLE_CHARS
 }
