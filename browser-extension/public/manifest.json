@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extName__",
+  "short_name": "Speedwave",
+  "description": "__MSG_extDescription__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "minimum_chrome_version": "142",
+  "action": { "default_title": "Speedwave" },
+  "background": { "service_worker": "sw.js", "type": "module" },
+  "side_panel": { "default_path": "panel.html" },
+  "permissions": ["debugger", "nativeMessaging", "storage", "tabGroups", "sidePanel", "alarms", "downloads"],
+  "incognito": "not_allowed",
+  "externally_connectable": { "ids": [] },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+  }
+}

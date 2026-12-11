@@ -1,0 +1,896 @@
+{
+  "$defs": {
+    "AuthHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `auth.hello`.",
+      "properties": {
+        "ext_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Extension nonce."
+        },
+        "pairing_id": {
+          "$ref": "#/$defs/Base64Url16",
+          "description": "Pairing id."
+        }
+      },
+      "required": [
+        "ext_nonce",
+        "pairing_id"
+      ],
+      "type": "object"
+    },
+    "Base64Url16": {
+      "pattern": "^[A-Za-z0-9_-]{22}$",
+      "type": "string"
+    },
+    "Base64Url32": {
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "type": "string"
+    },
+    "Base64Url65": {
+      "pattern": "^[A-Za-z0-9_-]{87}$",
+      "type": "string"
+    },
+    "BrowserBrand": {
+      "pattern": "^[A-Za-z0-9 ._-]{1,64}$",
+      "type": "string"
+    },
+    "BrowserInfo": {
+      "additionalProperties": false,
+      "description": "Browser.",
+      "properties": {
+        "brand": {
+          "$ref": "#/$defs/BrowserBrand",
+          "description": "Brand."
+        },
+        "major": {
+          "description": "Major version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "brand",
+        "major"
+      ],
+      "type": "object"
+    },
+    "ByeBody": {
+      "additionalProperties": false,
+      "description": "Body of `bye`.",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/ByeReason",
+          "description": "Reason."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ByeReason": {
+      "enum": [
+        "update",
+        "policy",
+        "auth_failed",
+        "shutdown",
+        "revoked"
+      ],
+      "type": "string"
+    },
+    "Channel": {
+      "enum": [
+        "dev",
+        "beta",
+        "store"
+      ],
+      "type": "string"
+    },
+    "DesktopHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `desktop.hello`.",
+      "properties": {
+        "capabilities": {
+          "description": "Capabilities.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "desktop_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Desktop nonce."
+        },
+        "desktop_version": {
+          "description": "Desktop version.",
+          "type": "string"
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Instance id."
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits",
+          "description": "Frame limits."
+        },
+        "protocol_max": {
+          "description": "Highest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_min": {
+          "description": "Lowest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "capabilities",
+        "desktop_nonce",
+        "desktop_version",
+        "instance",
+        "limits",
+        "protocol_max",
+        "protocol_min"
+      ],
+      "type": "object"
+    },
+    "EmptyBody": {
+      "additionalProperties": false,
+      "description": "Body of `auth.ok` and `session.request`.",
+      "type": "object"
+    },
+    "ErrorBody": {
+      "additionalProperties": false,
+      "description": "Body of `error`.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode",
+          "description": "Error code."
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "enum": [
+        "BAD_FRAME",
+        "UNKNOWN_TYPE",
+        "UNKNOWN_OP",
+        "UNSUPPORTED_VERSION",
+        "FRAME_TOO_LARGE",
+        "CHUNK_ERROR",
+        "DUPLICATE_ID",
+        "NOT_PAIRED",
+        "AUTH_FAILED",
+        "HALTED",
+        "NO_SESSION",
+        "SESSION_BUSY",
+        "DISABLED_BY_POLICY",
+        "INSTANCE_NOT_ALLOWED",
+        "UPDATE_DESKTOP",
+        "UPDATE_EXTENSION",
+        "TAB_NOT_IN_SESSION",
+        "OUT_OF_SCOPE",
+        "FRAME_OUT_OF_SCOPE",
+        "NAV_BLOCKED",
+        "ACTION_BLOCKED_BY_POLICY",
+        "USER_STEP",
+        "NOT_PREPARED",
+        "PREPARE_EXPIRED",
+        "TARGET_CHANGED",
+        "STALE_REF",
+        "NOT_ACTIONABLE",
+        "USER_DENIED",
+        "CANCELLED",
+        "TIMEOUT",
+        "TAB_UNAVAILABLE",
+        "TAB_NOT_VISIBLE",
+        "DIALOG_OPEN",
+        "CAPTURE_FAILED",
+        "REDACTION_FAILED",
+        "INTERNAL",
+        "BROWSER_NOT_PAIRED",
+        "BROWSER_NOT_CONNECTED",
+        "PAIRING_REVOKED",
+        "ORIGIN_FORBIDDEN",
+        "INTEGRATION_DISABLED",
+        "DISABLED_BY_ORGANIZATION",
+        "READ_ONLY",
+        "ORIGIN_DENIED_FIXED",
+        "ORIGIN_NOT_ALLOWED",
+        "CONSENT_PENDING",
+        "CONSENT_DENIED",
+        "CONSENT_EXPIRED",
+        "HUMAN_TAKEOVER_REQUIRED",
+        "STOPPED_BY_USER",
+        "DEBUGGER_DETACHED",
+        "TARGET_NOT_FOUND",
+        "NAVIGATION_FAILED",
+        "PAIRING_NOT_STARTED",
+        "BAD_MAC",
+        "NO_PROJECT"
+      ],
+      "type": "string"
+    },
+    "EventBody": {
+      "additionalProperties": false,
+      "description": "Body of `event`.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/EventKind",
+          "description": "Event kind."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Origin."
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tab."
+        },
+        "title": {
+          "description": "Page title.",
+          "maxLength": 512,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "origin",
+        "tab",
+        "title"
+      ],
+      "type": "object"
+    },
+    "EventKind": {
+      "enum": [
+        "tab.offered",
+        "tab.added",
+        "tab.removed",
+        "nav.navigated",
+        "nav.blocked",
+        "scope.request",
+        "download.blocked",
+        "dialog.opened",
+        "stop",
+        "debugger.detached",
+        "rule.denied",
+        "human.takeover",
+        "policy.changed",
+        "update.pending"
+      ],
+      "type": "string"
+    },
+    "ExtHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `ext.hello`.",
+      "properties": {
+        "browser": {
+          "$ref": "#/$defs/BrowserInfo",
+          "description": "Browser."
+        },
+        "capabilities": {
+          "description": "Capabilities.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "channel": {
+          "$ref": "#/$defs/Channel",
+          "description": "Release channel."
+        },
+        "ext_install_id": {
+          "$ref": "#/$defs/InstallId",
+          "description": "Install id."
+        },
+        "ext_version": {
+          "description": "Extension version.",
+          "type": "string"
+        },
+        "halted": {
+          "description": "Halted.",
+          "type": "boolean"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits",
+          "description": "Frame limits."
+        },
+        "lost_sessions": {
+          "description": "Lost sessions.",
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": "array"
+        },
+        "pairing_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Base64Url16"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pairing id."
+        },
+        "policy": {
+          "$ref": "#/$defs/ExtPolicy",
+          "description": "Enterprise policy state."
+        },
+        "protocol_max": {
+          "description": "Highest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_min": {
+          "description": "Lowest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "browser",
+        "capabilities",
+        "channel",
+        "ext_install_id",
+        "ext_version",
+        "halted",
+        "limits",
+        "lost_sessions",
+        "pairing_id",
+        "policy",
+        "protocol_max",
+        "protocol_min"
+      ],
+      "type": "object"
+    },
+    "ExtPolicy": {
+      "additionalProperties": false,
+      "description": "Enterprise policy state.",
+      "properties": {
+        "managed": {
+          "description": "Managed by an administrator.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "managed"
+      ],
+      "type": "object"
+    },
+    "FrameId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "FrameType": {
+      "enum": [
+        "host.hello",
+        "desktop.hello",
+        "ext.hello",
+        "pair.request",
+        "pair.offer",
+        "pair.reveal",
+        "pair.done",
+        "pair.revoke",
+        "auth.hello",
+        "auth.challenge",
+        "auth.response",
+        "auth.ok",
+        "session.request",
+        "session.open",
+        "session.close",
+        "op.call",
+        "op.result",
+        "event",
+        "error",
+        "bye"
+      ],
+      "type": "string"
+    },
+    "HostHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `host.hello`.",
+      "properties": {
+        "host_version": {
+          "description": "Host version.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Caller origin.",
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "required": [
+        "host_version",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "InstallId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "InstanceId": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
+    },
+    "Level": {
+      "enum": [
+        "view"
+      ],
+      "type": "string"
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "description": "Frame limits.",
+      "properties": {
+        "max_frame_to_desktop": {
+          "description": "To Desktop, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_frame_to_extension": {
+          "description": "To the extension, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_frame_to_desktop",
+        "max_frame_to_extension"
+      ],
+      "type": "object"
+    },
+    "ListTabsOutput": {
+      "additionalProperties": false,
+      "description": "Result of `list_tabs`.",
+      "properties": {
+        "tabs": {
+          "description": "Tabs.",
+          "items": {
+            "$ref": "#/$defs/TabInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "type": "object"
+    },
+    "Op": {
+      "enum": [
+        "list_tabs",
+        "read_page"
+      ],
+      "type": "string"
+    },
+    "OpCallBody": {
+      "additionalProperties": false,
+      "description": "Body of `op.call`.",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/Op",
+          "description": "Operation."
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Target tab."
+        }
+      },
+      "required": [
+        "op",
+        "tab"
+      ],
+      "type": "object"
+    },
+    "OpOutput": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ListTabsOutput",
+          "description": "Result of `list_tabs`."
+        },
+        {
+          "$ref": "#/$defs/ReadPageOutput",
+          "description": "Result of `read_page`."
+        }
+      ],
+      "description": "Operation output."
+    },
+    "OpResultBody": {
+      "additionalProperties": false,
+      "description": "Body of `op.result`.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Error code."
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpOutput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Output."
+        }
+      },
+      "required": [
+        "error",
+        "result"
+      ],
+      "type": "object"
+    },
+    "Origin": {
+      "maxLength": 300,
+      "pattern": "^[a-z][a-z0-9+.-]*://([a-z0-9._-]+|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?$",
+      "type": "string"
+    },
+    "PairOfferBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.offer`.",
+      "properties": {
+        "desktop_pub": {
+          "$ref": "#/$defs/Base64Url65",
+          "description": "Desktop public key."
+        },
+        "pair_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Pairing nonce."
+        },
+        "pairing_id": {
+          "$ref": "#/$defs/Base64Url16",
+          "description": "Pairing id."
+        }
+      },
+      "required": [
+        "desktop_pub",
+        "pair_nonce",
+        "pairing_id"
+      ],
+      "type": "object"
+    },
+    "PairRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.request`.",
+      "properties": {
+        "commitment": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Commitment."
+        }
+      },
+      "required": [
+        "commitment"
+      ],
+      "type": "object"
+    },
+    "PairRevealBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.reveal`.",
+      "properties": {
+        "ext_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Extension pairing nonce."
+        },
+        "ext_pub": {
+          "$ref": "#/$defs/Base64Url65",
+          "description": "Extension public key."
+        },
+        "label": {
+          "description": "Profile label.",
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "required": [
+        "ext_nonce",
+        "ext_pub",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PairRevokeBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.revoke`.",
+      "properties": {
+        "pairing_id": {
+          "$ref": "#/$defs/Base64Url16",
+          "description": "Pairing id."
+        }
+      },
+      "required": [
+        "pairing_id"
+      ],
+      "type": "object"
+    },
+    "ProofBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.done`, `auth.challenge` and `auth.response`.",
+      "properties": {
+        "proof": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Proof."
+        }
+      },
+      "required": [
+        "proof"
+      ],
+      "type": "object"
+    },
+    "ReadPageOutput": {
+      "additionalProperties": false,
+      "description": "Result of `read_page`.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab read."
+        },
+        "text": {
+          "description": "Page text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "tab",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SessionCloseBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.close`.",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/SessionCloseReason",
+          "description": "Reason."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "SessionCloseReason": {
+      "enum": [
+        "closed",
+        "project_changed",
+        "integration_disabled",
+        "shutdown"
+      ],
+      "type": "string"
+    },
+    "SessionId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "SessionOpenBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.open`.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "Access level."
+        },
+        "project_label": {
+          "description": "Project label.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "project_label"
+      ],
+      "type": "object"
+    },
+    "TabInfo": {
+      "additionalProperties": false,
+      "description": "A listed tab.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab reference."
+        },
+        "title": {
+          "description": "Page title.",
+          "maxLength": 512,
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "tab",
+        "title"
+      ],
+      "type": "object"
+    },
+    "TabRef": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "id": {
+      "$ref": "#/$defs/FrameId"
+    },
+    "mac": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Base64Url32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "re": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FrameId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "seq": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "session": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "type": {
+      "$ref": "#/$defs/FrameType"
+    },
+    "v": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "body",
+    "id",
+    "mac",
+    "re",
+    "seq",
+    "session",
+    "type",
+    "v"
+  ],
+  "title": "Speedwave browser protocol v1 frame",
+  "type": "object",
+  "x-frame-bodies": {
+    "auth.challenge": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "auth.hello": {
+      "$ref": "#/$defs/AuthHelloBody"
+    },
+    "auth.ok": {
+      "$ref": "#/$defs/EmptyBody"
+    },
+    "auth.response": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "bye": {
+      "$ref": "#/$defs/ByeBody"
+    },
+    "desktop.hello": {
+      "$ref": "#/$defs/DesktopHelloBody"
+    },
+    "error": {
+      "$ref": "#/$defs/ErrorBody"
+    },
+    "event": {
+      "$ref": "#/$defs/EventBody"
+    },
+    "ext.hello": {
+      "$ref": "#/$defs/ExtHelloBody"
+    },
+    "host.hello": {
+      "$ref": "#/$defs/HostHelloBody"
+    },
+    "op.call": {
+      "$ref": "#/$defs/OpCallBody"
+    },
+    "op.result": {
+      "$ref": "#/$defs/OpResultBody"
+    },
+    "pair.done": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "pair.offer": {
+      "$ref": "#/$defs/PairOfferBody"
+    },
+    "pair.request": {
+      "$ref": "#/$defs/PairRequestBody"
+    },
+    "pair.reveal": {
+      "$ref": "#/$defs/PairRevealBody"
+    },
+    "pair.revoke": {
+      "$ref": "#/$defs/PairRevokeBody"
+    },
+    "session.close": {
+      "$ref": "#/$defs/SessionCloseBody"
+    },
+    "session.open": {
+      "$ref": "#/$defs/SessionOpenBody"
+    },
+    "session.request": {
+      "$ref": "#/$defs/EmptyBody"
+    }
+  }
+}

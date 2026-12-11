@@ -1,0 +1,66 @@
+# Speedwave browser extension
+
+Chrome extension (Manifest V3) that lets the Speedwave agent read browser tabs the person adds to a session. It talks only to Speedwave Desktop, through the native messaging host `dev.speedwave.browser`. Stage 1 is read-only: the agent can list the session's tabs and read the visible text of one of them.
+
+How it works:
+
+- The person pairs the extension with Speedwave Desktop once: "Pair with Speedwave Desktop" in the side panel shows a six-digit code, the person types it into Desktop. The pairing key is a non-extractable WebCrypto key in IndexedDB.
+- "Add this tab" in the side panel asks Desktop to open a session for the active project, puts the tab into the tab group "Speedwave: <project>" and attaches the debugger to it. Only tabs in that group are readable.
+- `read_page` takes a `DOMSnapshot` of the tab and returns the rendered text nodes, without form field values, scripts, styles or attributes.
+
+The protocol is defined in the speedwave repo (`crates/browser-protocol`); `protocol/` holds a pinned copy of its schema and test fixtures.
+
+## Permissions
+
+| Permission | Why |
+|---|---|
+| `debugger` | Reads the tabs in the session group through the DevTools Protocol (`Target.getTargetInfo`, `DOMSnapshot.captureSnapshot`, the allowlist in `src/sw/debugger.ts`). |
+| `nativeMessaging` | The only channel to Speedwave Desktop, through the native host `dev.speedwave.browser`. |
+| `storage` | `chrome.storage.local` keeps the pairing id and the install id; `chrome.storage.session` keeps the connection status and the session's tabs. |
+| `tabGroups` | Names the session's tab group "Speedwave: <project>". |
+| `sidePanel` | The extension's interface: connection status, pairing, "Add this tab", session tabs. |
+| `alarms` | Retries the connection to Desktop once a minute. |
+| `downloads` | Not used by stage 1 code. Requested from 0.1.0 because a later update that adds a permission with an install warning disables the extension until the person accepts it; the download blocking of a later stage needs it. |
+
+The manifest has no `tabs` permission, no host permissions, no content scripts and no web accessible resources; incognito is `not_allowed` and `externally_connectable` accepts no extension. `test/manifest.test.ts` pins all of this.
+
+## Build and test
+
+Node 24 is required. Dependencies are dev-only and installed without install scripts:
+
+```sh
+npm ci --ignore-scripts
+npm run typecheck   # tsc on src/
+npm test            # node --test on test/**/*.test.ts, with Node's type stripping
+npm run build       # dist/store and dist/dev
+npm run check       # all of the above, what CI runs
+```
+
+`build.mjs` bundles `src/sw/main.ts` and `src/panel/main.ts` with esbuild, without minification or source maps, and copies `public/`. Two variants come from the same code:
+
+- `dist/store`: `public/manifest.json` copied verbatim, `channel` "store" in `ext.hello`.
+- `dist/dev`: the same manifest plus the `key` field from `keys/dev-key.pub.b64`, `channel` "dev".
+
+The static checks in `test/static.test.ts` and `test/build.test.ts` fail the build on network APIs, remote code, HTML sinks, `chrome.tabs.update`/`create`, `chrome.windows.create`, `chrome.scripting`, `chrome.debugger` outside `src/sw/debugger.ts` and any CDP method outside the allowlist.
+
+## Loading the dev build in Chrome
+
+1. Run `npm run build`, or download the `dist/dev` artifact of a merge request pipeline.
+2. Open `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and select `dist/dev`.
+3. The extension id is `idfhaokoogcmdgjaippibfcflfaoafda`. It comes from the public key in `keys/dev-key.pub.b64` (the first 32 hex characters of the SHA-256 of the key, mapped 0-f to a-p; `test/build.test.ts` checks it). Speedwave Desktop allows this id in the native host manifest it registers. The private half of the dev key does not exist; an unpacked load needs only the public key.
+
+Desktop must have the browser integration turned on so that the native host is registered; until then the side panel reports that Speedwave Desktop is not installed for this browser.
+
+## Updating the protocol pin
+
+The extension never edits `protocol/`. To move the pin to a newer protocol commit, in a checkout of the speedwave repo next to this one:
+
+```sh
+SHA=$(git -C ../speedwave log -1 --format=%H -- crates/browser-protocol/schema crates/browser-protocol/fixtures)
+for f in schema/browser-protocol-v1.schema.json fixtures/crypto-v1.json fixtures/frames-valid.json fixtures/frames-invalid.json; do
+  git -C ../speedwave show "$SHA:crates/browser-protocol/$f" > "protocol/$f"
+done
+sha256sum protocol/schema/*.json protocol/fixtures/*.json
+```
+
+Then write `$SHA` into `commit` in `protocol/PIN.json`, replace the `sha256` values with the printed hashes, and run `npm run check`. `test/protocol-pin.test.ts` verifies the hashes and runs every fixture through the codec and the crypto code; a failure there means the extension has to follow the protocol change.
