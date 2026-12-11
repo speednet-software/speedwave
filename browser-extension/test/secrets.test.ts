@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { redactSecrets, SECRET_MARKER } from "../src/sw/secrets.ts";
+
+const M = SECRET_MARKER;
+
+test("the marker is the Polish text the tool description names", () => {
+  assert.equal(M, "[ukryto sekret]");
+});
+
+const CASES: [string, string, string][] = [
+  ["GitHub token", "ghp_" + "A1b2C3d4E5f6G7h8I9j0", "ghp_" + "A1b2C3d4E5f6G7h8I9j"],
+  ["GitLab token", "glpat-" + "abc_DEF-123_ghi-456jk", "glpat-" + "abc_DEF-123_ghi-456"],
+  ["Slack token", "xoxb-" + "1234567890-abc", "xoxb-" + "123456789"],
+  ["AWS key id", "AKIA" + "ABCDEFGHIJ012345", "AKIA" + "ABCDEFGHIJ01234"],
+  ["OpenAI style key", "sk-" + "proj_ABCDEFGHIJ-1234567", "sk-" + "proj_ABCDEFGHIJ-123"],
+  [
+    "JWT",
+    "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0In0" + "." + "dBjftJeZ4CVPmB92K27uhbUJU1p1r",
+    "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIi" + "." + "short",
+  ],
+];
+
+for (const [name, positive, nearMiss] of CASES) {
+  test(`${name}: a match is replaced, a near miss stays`, () => {
+    assert.equal(redactSecrets(`token ${positive} end`), `token ${M} end`);
+    assert.equal(redactSecrets(positive), M);
+    assert.equal(redactSecrets(`token ${nearMiss} end`), `token ${nearMiss} end`);
+  });
+}
+
+test("a prefix inside a longer word is not a match", () => {
+  const word = "task-" + "abcdefghijklmnopqrstuvwxyz";
+  assert.equal(redactSecrets(word), word);
+  for (const glued of ["xghp_" + "A1b2C3d4E5f6G7h8I9j0", "_AKIA" + "ABCDEFGHIJ012345", "a-sk-" + "A".repeat(24)]) {
+    assert.equal(redactSecrets(glued), glued);
+  }
+  assert.equal(redactSecrets("(sk-" + "A".repeat(24) + ")"), `(${M})`);
+});
+
+test("a PEM private key is replaced up to its end marker, or to the end of the text without one", () => {
+  const key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nIBAAK\n-----END RSA PRIVATE KEY-----";
+  assert.equal(redactSecrets(`before\n${key}\nafter`), `before\n${M}\nafter`);
+  assert.equal(redactSecrets("x -----BEGIN PRIVATE KEY-----\nMIIE rest of the page"), `x ${M}`);
+  const pub = "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----";
+  assert.equal(redactSecrets(pub), pub);
+});
+
+test("several secrets in one text are each replaced", () => {
+  const text = `a ${"ghp_" + "x".repeat(30)} b ${"AKIA" + "Z".repeat(16)} c`;
+  assert.equal(redactSecrets(text), `a ${M} b ${M} c`);
+});
