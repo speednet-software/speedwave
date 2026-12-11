@@ -166,7 +166,7 @@ export function createController(deps: ControllerDeps): Controller {
         break;
       }
       await previous.whenClosed();
-      if (link === previous) {
+      if (link === previous && opening === null) {
         break;
       }
     }

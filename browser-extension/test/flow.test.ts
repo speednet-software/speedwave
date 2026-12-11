@@ -306,6 +306,21 @@ test("connect waits for the previous connection to finish closing before it open
   assert.deepEqual(fake.session.data.get("lost_sessions"), ["s1"]);
 });
 
+test("an alarm and a panel waiting on the same closing connection open one port", async () => {
+  const { desktop, release } = await openingOnHungAttach();
+  const old = controller.link;
+  desktop.port.disconnect();
+  await waitFor(() => old?.isClosed === true);
+  const before = fake.nativeConnections.length;
+  const alarm = controller.connect("alarm");
+  const panel = controller.handlePanelRequest({ cmd: "open" });
+  release();
+  await panel;
+  assert.equal(await alarm, controller.link);
+  await settle();
+  assert.equal(fake.nativeConnections.length, before + 1);
+});
+
 test("pairing shows the code Desktop computes and stores a non-extractable key", async () => {
   const desktop = await pairedAndReady();
   assert.ok(keyStore.key !== null);
