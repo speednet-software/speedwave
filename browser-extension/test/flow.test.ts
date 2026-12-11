@@ -1366,7 +1366,7 @@ test("in a browse session a tab that moves to an allowed origin stays and report
   fake.onUpdated.fire(7, { status: "complete" });
   await waitFor(() => desktop.events.length === 3);
   assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
-  assert.equal(session(), null);
+  await waitFor(() => session() === null);
 });
 
 test("in a browse session a tab that moves to a denied host under an allowed wildcard is offered", async () => {
