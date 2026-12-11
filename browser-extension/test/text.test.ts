@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { redactSecrets, SECRET_MARKER } from "../src/sw/secrets.ts";
 import { extractPage, mainDocumentOrigin, type FrameCapture } from "../src/sw/text.ts";
+import { ADVERSARIAL_BUDGET_MS, ADVERSARIAL_TEXTS, elapsedMs } from "./support/adversarial.ts";
 
 function fixture(name: string): unknown {
   return JSON.parse(readFileSync(new URL(`./data/${name}.json`, import.meta.url), "utf8"));
@@ -111,6 +112,17 @@ function textSnapshot(text: string): unknown {
 test("replaces a lone surrogate in the page text with U+FFFD", () => {
   assert.equal(extractPage([tab(textSnapshot("a\ud800b \udc00c \u{1F600}"))], new Set()).text, "a�b �c \u{1F600}");
 });
+
+for (const [name, text] of ADVERSARIAL_TEXTS) {
+  test(`a page of 512 KB crafted "${name}" text is extracted within the time budget`, () => {
+    let result = "";
+    const ms = elapsedMs(() => {
+      result = extractPage([tab(textSnapshot(text))], new Set()).text;
+    });
+    assert.equal(result, text);
+    assert.ok(ms < ADVERSARIAL_BUDGET_MS, `${ms.toFixed(0)} ms`);
+  });
+}
 
 test("a main snapshot of an unexpected shape throws; a child one counts as unavailable", () => {
   assert.throws(() => extractPage([tab({ documents: "x" })], new Set()));

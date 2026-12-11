@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ELEMENT_BOUNDARY, redactSecrets, SECRET_MARKER } from "../src/sw/secrets.ts";
+import { ADVERSARIAL_BUDGET_MS, ADVERSARIAL_TEXTS, elapsedMs } from "./support/adversarial.ts";
 
 const M = SECRET_MARKER;
 
@@ -69,4 +70,24 @@ test("an element boundary satisfies the left boundary of a prefix and is removed
 test("a rejected candidate does not hide a match that starts inside it", () => {
   assert.equal(redactSecrets("xsk-sk-" + "A".repeat(24)), `xsk-${M}`);
   assert.equal(redactSecrets("xghp_" + "A".repeat(24) + " ghp_" + "B".repeat(24)), `xghp_${"A".repeat(24)} ${M}`);
+});
+
+for (const [name, text] of ADVERSARIAL_TEXTS) {
+  test(`512 KB of crafted "${name}" text is scanned within the time budget`, () => {
+    let result = "";
+    const ms = elapsedMs(() => {
+      result = redactSecrets(text);
+    });
+    assert.equal(result, text);
+    assert.ok(ms < ADVERSARIAL_BUDGET_MS, `${ms.toFixed(0)} ms`);
+  });
+}
+
+test("a long token run with a failed JWT candidate still redacts a later secret in the same run", () => {
+  assert.equal(redactSecrets("-eyJabc-sk-" + "A".repeat(24)), `-eyJabc-${M}`);
+  assert.equal(redactSecrets("-eyJabcdefghij-eyJ" + "a".repeat(8) + ".eyJ" + "b".repeat(8) + "." + "c".repeat(8)), `-${M}`);
+});
+
+test("a PEM start overlapping the end of a failed candidate is still found", () => {
+  assert.equal(redactSecrets("sk-----BEGIN RSA PRIVATE KEY-----\nMIIE"), `sk${M}`);
 });
