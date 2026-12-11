@@ -12,5 +12,6 @@ pub use decide::{decide, failure, list_tabs_output, read_page_output, Decision, 
 pub use result::{error_result, success_result};
 pub use session::{Session, SessionTab};
 pub use settings::{
-    effective_level, BrowserLevel, BrowserSettings, InvalidSettings, SiteRule, SitesMode,
+    effective_level, read_only_cause, BrowserLevel, BrowserSettings, InvalidSettings,
+    ReadOnlyCause, SiteRule, SitesMode,
 };

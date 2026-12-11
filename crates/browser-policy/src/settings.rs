@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,8 @@ pub enum InvalidSettings {
     TooManyRules(usize),
     /// A rule whose site has no valid shape.
     InvalidSite(String),
+    /// A site listed twice.
+    DuplicateSite(String),
 }
 
 impl fmt::Display for InvalidSettings {
@@ -74,6 +77,7 @@ impl fmt::Display for InvalidSettings {
                 "\"{site}\" is not a site. Use an origin such as https://example.com or a \
                  wildcard such as *.example.com."
             ),
+            Self::DuplicateSite(site) => write!(f, "\"{site}\" is on the allowlist twice."),
         }
     }
 }
@@ -86,10 +90,55 @@ impl BrowserSettings {
         if self.allowlist.len() > MAX_ALLOWLIST_RULES {
             return Err(InvalidSettings::TooManyRules(self.allowlist.len()));
         }
-        match self.allowlist.iter().find(|rule| !is_site(&rule.site)) {
-            Some(rule) => Err(InvalidSettings::InvalidSite(rule.site.clone())),
+        if let Some(rule) = self.allowlist.iter().find(|rule| !is_site(&rule.site)) {
+            return Err(InvalidSettings::InvalidSite(rule.site.clone()));
+        }
+        let mut seen = HashSet::new();
+        match self
+            .allowlist
+            .iter()
+            .find(|rule| !seen.insert(rule.site.as_str()))
+        {
+            Some(rule) => Err(InvalidSettings::DuplicateSite(rule.site.clone())),
             None => Ok(()),
         }
+    }
+
+    /// These settings under the project's PII policy.
+    pub fn under_pii_policy(mut self, active: bool) -> Self {
+        if active {
+            self.screenshot = false;
+        }
+        self
+    }
+}
+
+/// Why the integration is read-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadOnlyCause {
+    /// Managed config.
+    Organization,
+    /// Project read-only mode.
+    Project,
+    /// Integration access.
+    Integration,
+}
+
+/// The cause that applies.
+pub fn read_only_cause(
+    organization: bool,
+    project: bool,
+    integration: bool,
+) -> Option<ReadOnlyCause> {
+    if organization {
+        Some(ReadOnlyCause::Organization)
+    } else if project {
+        Some(ReadOnlyCause::Project)
+    } else if integration {
+        Some(ReadOnlyCause::Integration)
+    } else {
+        None
     }
 }
 
@@ -298,6 +347,57 @@ mod tests {
         let err = invalid(&with_sites(&refs));
         assert_eq!(err, InvalidSettings::TooManyRules(101));
         assert!(err.to_string().contains("at most 100"));
+    }
+
+    #[test]
+    fn a_site_listed_twice_is_refused() {
+        let err = invalid(&with_sites(&[
+            "https://a.example",
+            "*.b.example",
+            "https://a.example",
+        ]));
+        assert_eq!(
+            err,
+            InvalidSettings::DuplicateSite("https://a.example".into())
+        );
+        assert!(err.to_string().contains("\"https://a.example\""));
+        assert_eq!(
+            with_sites(&["https://a.example", "http://a.example"]).validate(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn an_active_pii_policy_turns_screenshots_off() {
+        let shots = BrowserSettings {
+            screenshot: true,
+            ..with_sites(&["https://a.example"])
+        };
+        let guarded = shots.clone().under_pii_policy(true);
+        assert!(!guarded.screenshot);
+        assert_eq!(guarded.allowlist, shots.allowlist);
+        assert_eq!(shots.clone().under_pii_policy(false), shots);
+    }
+
+    #[test]
+    fn the_organization_wins_over_the_project_over_the_integration() {
+        assert_eq!(read_only_cause(false, false, false), None);
+        assert_eq!(
+            read_only_cause(true, true, true),
+            Some(ReadOnlyCause::Organization)
+        );
+        assert_eq!(
+            read_only_cause(false, true, true),
+            Some(ReadOnlyCause::Project)
+        );
+        assert_eq!(
+            read_only_cause(false, false, true),
+            Some(ReadOnlyCause::Integration)
+        );
+        assert_eq!(
+            serde_json::to_string(&ReadOnlyCause::Organization).unwrap_or_default(),
+            r#""organization""#
+        );
     }
 
     #[test]

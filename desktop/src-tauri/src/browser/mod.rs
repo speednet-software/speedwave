@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::Serialize;
 use speedwave_access_policy::AccessMode;
 use speedwave_browser_journal::{Event, RevokedBy};
-use speedwave_browser_policy::{effective_level, BrowserLevel, BrowserSettings};
+use speedwave_browser_policy::{
+    effective_level, read_only_cause, BrowserLevel, BrowserSettings, ReadOnlyCause,
+};
 use speedwave_browser_protocol::{ErrorCode, PairingId};
 use speedwave_runtime::api::access_policy::read_only_state;
 use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
@@ -35,7 +37,6 @@ use pairing::PairingStore;
 
 const CODE_DIGITS: usize = 6;
 const NOT_RUNNING: &str = "The browser integration is not running.";
-const SCREENSHOT_UNDER_PII: &str = "Screenshots are off while this project's PII policy is on.";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct BrowserStatus {
@@ -47,14 +48,6 @@ pub(crate) struct BrowserStatus {
     pairings: Vec<PairingView>,
     connected: bool,
     sessions: Vec<SessionView>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ReadOnlyCause {
-    Organization,
-    Project,
-    Integration,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -322,22 +315,21 @@ fn settings_view(
         .require_project(project)
         .map_err(|e| e.to_string())?;
     let integrations = entry.integrations.clone().unwrap_or_default();
-    let settings = integrations.browser_settings();
+    let pii_policy_active = project_pii_policy_active(user_config, project, managed);
+    let settings = integrations
+        .browser_settings()
+        .under_pii_policy(pii_policy_active);
     let global = read_only_state(user_config, project, managed);
-    let read_only = if global.locked {
-        Some(ReadOnlyCause::Organization)
-    } else if global.enabled {
-        Some(ReadOnlyCause::Project)
-    } else if integrations.access_of("browser") == AccessMode::ReadOnly {
-        Some(ReadOnlyCause::Integration)
-    } else {
-        None
-    };
+    let read_only = read_only_cause(
+        global.locked,
+        global.enabled,
+        integrations.access_of("browser") == AccessMode::ReadOnly,
+    );
     Ok(BrowserSettingsView {
         effective_level: effective_level(settings.level, read_only.is_some()),
         settings,
         read_only,
-        pii_policy_active: pii_policy_active(user_config, project, managed),
+        pii_policy_active,
     })
 }
 
@@ -348,9 +340,8 @@ fn store_settings(
     managed: Option<&ManagedConfig>,
 ) -> Result<(), String> {
     settings.validate().map_err(|e| e.to_string())?;
-    if settings.screenshot && pii_policy_active(user_config, project, managed) {
-        return Err(SCREENSHOT_UNDER_PII.into());
-    }
+    let settings =
+        settings.under_pii_policy(project_pii_policy_active(user_config, project, managed));
     let entry = user_config
         .find_project_mut(project)
         .ok_or_else(|| format!("project '{project}' not found in config"))?;
@@ -361,18 +352,17 @@ fn store_settings(
     Ok(())
 }
 
-fn pii_policy_active(
+fn project_pii_policy_active(
     user_config: &SpeedwaveUserConfig,
     project: &str,
     managed: Option<&ManagedConfig>,
 ) -> bool {
-    let user = user_config
-        .find_project(project)
-        .and_then(|entry| entry.policy.as_ref());
-    pii_policy::resolve_pii_policy(user, managed.and_then(|m| m.pii_policy.as_ref()))
-        .map_or(true, |policy| {
-            !policy.rules.is_empty() || !policy.keywords.is_empty()
-        })
+    pii_policy::pii_policy_active(
+        user_config
+            .find_project(project)
+            .and_then(|entry| entry.policy.as_ref()),
+        managed.and_then(|m| m.pii_policy.as_ref()),
+    )
 }
 
 fn bind_mode_name(mode: BindMode) -> &'static str {
@@ -606,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_settings_are_validated_and_screenshots_wait_for_the_pii_policy() {
+    fn stored_settings_are_validated_and_a_pii_policy_turns_screenshots_off() {
         let mut cfg = settings_config(false, &[]);
         let bad = BrowserSettings {
             allowlist: vec![speedwave_browser_policy::SiteRule {
@@ -627,14 +617,18 @@ mod tests {
         assert_eq!(view.settings.level, BrowserLevel::View);
 
         let mut guarded = settings_config(false, &["strict"]);
+        store_settings(&mut guarded, "proj", shots, None).unwrap();
+        let view = settings_view(&guarded, "proj", None).unwrap();
+        assert!(view.pii_policy_active);
+        assert!(!view.settings.screenshot, "stored off under the PII policy");
+        let stored = guarded.find_project("proj").unwrap();
         assert!(
-            settings_view(&guarded, "proj", None)
+            !stored
+                .integrations
+                .as_ref()
                 .unwrap()
-                .pii_policy_active
-        );
-        assert_eq!(
-            store_settings(&mut guarded, "proj", shots, None).unwrap_err(),
-            SCREENSHOT_UNDER_PII
+                .browser_settings()
+                .screenshot
         );
         let mdm = ManagedConfig {
             pii_policy: Some(config::ManagedPiiPolicyConfig {
@@ -642,11 +636,13 @@ mod tests {
             }),
             ..Default::default()
         };
+        let forced = settings_view(&cfg, "proj", Some(&mdm)).unwrap();
+        assert!(forced.pii_policy_active);
         assert!(
-            settings_view(&cfg, "proj", Some(&mdm))
-                .unwrap()
-                .pii_policy_active
+            !forced.settings.screenshot,
+            "a stored screenshot switch shows off once a policy applies"
         );
+        store_settings(&mut cfg, "proj", forced.settings, Some(&mdm)).unwrap();
         assert!(store_settings(&mut cfg, "other", BrowserSettings::default(), None).is_err());
     }
 
