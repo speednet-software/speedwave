@@ -20,8 +20,8 @@ use speedwave_browser_protocol::{
     ReadPageOutput, ScreenshotOutput, ScrollDirection, SessionCloseBody, SessionCloseReason,
     SessionId, SessionKeys, SessionOpenBody, SessionPolicyBody, SessionRequestBody, Site,
     SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef,
-    ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS,
-    MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
+    ALLOWED_EXTENSION_IDS, FIXED_DENYLIST, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
+    MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -717,6 +717,63 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
     out
 }
 
+fn sites_vector() -> Value {
+    let cases: &[(&[&str], &str, bool)] = &[
+        (&["https://example.com"], "https://example.com", true),
+        (&["https://example.com"], "http://example.com", false),
+        (&["https://example.com"], "https://example.com:8443", false),
+        (&["https://example.com"], "https://www.example.com", false),
+        (
+            &["https://example.com:8443"],
+            "https://example.com:8443",
+            true,
+        ),
+        (&["http://localhost:3000"], "http://localhost:3000", true),
+        (&["http://localhost:3000"], "http://localhost:3001", false),
+        (&["*.example.com"], "https://example.com", true),
+        (&["*.example.com"], "https://docs.example.com", true),
+        (&["*.example.com"], "https://a.b.example.com", true),
+        (&["*.example.com"], "http://docs.example.com", false),
+        (&["*.example.com"], "https://docs.example.com:8443", false),
+        (&["*.example.com"], "https://badexample.com", false),
+        (&["*.example.com"], "https://example.com.evil.test", false),
+        (&["*.google.com"], "https://docs.google.com", true),
+        (&["*.google.com"], "https://accounts.google.com", false),
+        (
+            &["https://accounts.google.com"],
+            "https://accounts.google.com",
+            false,
+        ),
+        (&["*.1password.com"], "https://my.1password.com", false),
+        (&["*.lastpass.com"], "https://lastpass.com", false),
+        (
+            &["http://chromewebstore.google.com:8080"],
+            "http://chromewebstore.google.com:8080",
+            false,
+        ),
+        (&[], "https://example.com", false),
+        (
+            &["https://example.com", "*.example.org"],
+            "https://wiki.example.org",
+            true,
+        ),
+        (
+            &["*.example.com"],
+            "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda",
+            false,
+        ),
+    ];
+    let cases: Vec<Value> = cases
+        .iter()
+        .map(|(rules, origin, expected)| {
+            let allowed = sites(SitesMode::List, rules).allows(&Origin::new(*origin).unwrap());
+            assert_eq!(allowed, *expected, "{rules:?} {origin}");
+            json!({ "rules": rules, "origin": origin, "allowed": allowed })
+        })
+        .collect();
+    json!({ "denylist": FIXED_DENYLIST, "cases": cases })
+}
+
 fn direction_name(direction: Direction) -> &'static str {
     match direction {
         Direction::DesktopToExtension => "desktop_to_extension",
@@ -1294,6 +1351,7 @@ fn the_fixture_files_are_current() {
         "fixtures/frames-invalid.json",
         &pretty(&Value::Array(invalid)),
     );
+    check_generated("fixtures/sites-v1.json", &pretty(&sites_vector()));
 }
 
 #[test]

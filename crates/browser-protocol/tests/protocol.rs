@@ -9,15 +9,15 @@ use std::path::Path;
 
 use serde_json::Value;
 use speedwave_browser_protocol::{
-    auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, pair_done_proof,
-    pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
-    Body, Bytes, ClosedTabOutput, Direction, DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode,
-    EventBody, EventKind, FrameId, FrameReceiver, FrameSender, FrameType, InstallId, JpegImage,
-    Level, LinkRef, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PageUrl,
-    PairTranscript, PairingId, PublicKey, ReadPageOutput, ScreenshotOutput, ScrollDirection,
-    SessionId, SessionOpenBody, SessionPolicyBody, Site, SitesMode, SitesPolicy, SkipReason,
-    SkippedFrame, TabInfo, TabOutput, TabRef, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES,
-    MAX_SKIPPED_FRAMES,
+    auth_transcript_hash, commitment, denied, desktop_auth_proof, extension_auth_proof,
+    pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys,
+    verify_commitment, Body, Bytes, ClosedTabOutput, Direction, DirectionKey, EcdhKeyPair,
+    ErrorBody, ErrorCode, EventBody, EventKind, FrameId, FrameReceiver, FrameSender, FrameType,
+    InstallId, JpegImage, Level, LinkRef, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput,
+    OpResultBody, Origin, PageUrl, PairTranscript, PairingId, PublicKey, ReadPageOutput,
+    ScreenshotOutput, ScrollDirection, SessionId, SessionOpenBody, SessionPolicyBody, Site,
+    SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef, FIXED_DENYLIST,
+    MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
 };
 
 fn fixture(name: &str) -> Value {
@@ -727,4 +727,34 @@ fn a_session_policy_travels_to_the_extension_with_at_most_the_rule_limit() {
     assert!(!accepted(&policy(MAX_SITE_RULES + 1), to_ext));
     assert!(!accepted(&open(MAX_SITE_RULES + 1), to_ext));
     assert!(!accepted(&policy(0), Direction::ExtensionToDesktop));
+}
+
+#[test]
+fn the_sites_fixture_is_what_the_policy_decides() {
+    let sites = fixture("sites-v1.json");
+    let denylist: Vec<&str> = sites["denylist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect();
+    assert_eq!(denylist, FIXED_DENYLIST);
+    let cases = sites["cases"].as_array().unwrap();
+    assert!(cases.iter().any(|c| c["allowed"] == true));
+    assert!(cases.iter().any(|c| c["allowed"] == false));
+    for case in cases {
+        let policy = SitesPolicy {
+            mode: SitesMode::List,
+            rules: serde_json::from_value(case["rules"].clone()).unwrap(),
+        };
+        let origin = Origin::new(text(case, "origin")).unwrap();
+        assert_eq!(
+            Some(policy.allows(&origin)),
+            case["allowed"].as_bool(),
+            "{case}"
+        );
+        if denied(&origin) {
+            assert_eq!(case["allowed"], false, "{case}");
+        }
+    }
 }
