@@ -1,25 +1,19 @@
 use serde_json::Value;
 
-/// Next step of a tab denial.
-pub const ADD_TAB_HINT: &str = "Ask the user to add the tab in the Speedwave panel in Chrome.";
+pub(crate) const ADD_TAB_HINT: &str =
+    "Ask the user to add the tab in the Speedwave panel in Chrome.";
 
 const MAX_RECEIVED_LENGTH: usize = 200;
 
-/// Parts of a teaching message.
 #[derive(Debug, Clone, Copy)]
-pub struct TeachingMessage<'a> {
-    /// Invalid parameter.
-    pub param_name: Option<&'a str>,
-    /// Received value.
-    pub received: Option<&'a Value>,
-    /// Tool with a valid value.
-    pub correct_value_tool: Option<&'a str>,
-    /// Next step.
-    pub next_step: &'a str,
+pub(crate) struct TeachingMessage<'a> {
+    pub(crate) param_name: Option<&'a str>,
+    pub(crate) received: Option<&'a Value>,
+    pub(crate) correct_value_tool: Option<&'a str>,
+    pub(crate) next_step: &'a str,
 }
 
-/// Builds the teaching text.
-pub fn build_teaching_message(message: &TeachingMessage<'_>) -> String {
+pub(crate) fn build_teaching_message(message: &TeachingMessage<'_>) -> String {
     let mut parts = Vec::new();
     if let Some(param) = message.param_name {
         parts.push(match message.received {

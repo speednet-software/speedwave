@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use speedwave_browser_protocol::{Level, Origin, SessionId, TabRef};
+use speedwave_browser_protocol::{Origin, SessionId, TabRef};
 
 /// An added tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,7 +16,6 @@ pub struct SessionTab {
 pub struct Session {
     id: SessionId,
     project: String,
-    level: Level,
     tabs: BTreeMap<TabRef, SessionTab>,
 }
 
@@ -26,7 +25,6 @@ impl Session {
         Self {
             id,
             project: project.into(),
-            level: Level::View,
             tabs: BTreeMap::new(),
         }
     }
@@ -39,11 +37,6 @@ impl Session {
     /// Project.
     pub fn project(&self) -> &str {
         &self.project
-    }
-
-    /// Access level.
-    pub fn level(&self) -> Level {
-        self.level
     }
 
     /// Adds or replaces `tab`.
@@ -104,10 +97,9 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_is_empty_and_view_only() {
+    fn a_new_session_is_empty() {
         let s = session();
         assert_eq!(s.tabs().count(), 0);
-        assert_eq!(s.level(), Level::View);
         assert_eq!(s.project(), "demo");
         assert_eq!(s.id().as_str(), "s1");
     }

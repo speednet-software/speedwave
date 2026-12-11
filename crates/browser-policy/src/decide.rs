@@ -5,8 +5,7 @@ use crate::catalogue::Tool;
 use crate::session::Session;
 use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
 
-/// Page text limit of `readPage`, in characters.
-pub const READ_PAGE_MAX_CHARS: usize = 48_000;
+pub(crate) const READ_PAGE_MAX_CHARS: usize = 48_000;
 
 const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
 const TIMEOUT_HINT: &str = "The browser did not answer in time. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
@@ -17,8 +16,6 @@ const RETRY_HINT: &str = "The browser could not complete the call. Call the tool
 pub enum Decision {
     /// Send `op` to the extension.
     Allow {
-        /// Tool called.
-        tool: Tool,
         /// Operation to send.
         op: Op,
         /// Target tab of the operation.
@@ -74,7 +71,6 @@ pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Sessio
     match tool {
         Tool::ListTabs => match session {
             Some(_) => Decision::Allow {
-                tool,
                 op: tool.op(),
                 tab: None,
             },
@@ -86,7 +82,6 @@ pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Sessio
                 .filter(|tab| session.is_some_and(|s| s.tab(tab).is_some()));
             match held {
                 Some(tab) => Decision::Allow {
-                    tool,
                     op: tool.op(),
                     tab: Some(tab),
                 },
@@ -203,7 +198,6 @@ mod tests {
         assert_eq!(
             decide("listTabs", &json!({}), true, Some(&session_with(&[]))),
             Decision::Allow {
-                tool: Tool::ListTabs,
                 op: Op::ListTabs,
                 tab: None
             }
@@ -216,7 +210,6 @@ mod tests {
         assert_eq!(
             decide("readPage", &json!({"tabRef": "t1"}), true, Some(&session)),
             Decision::Allow {
-                tool: Tool::ReadPage,
                 op: Op::ReadPage,
                 tab: Some(tab("t1"))
             }
