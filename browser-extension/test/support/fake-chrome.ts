@@ -111,6 +111,22 @@ export interface FakeFrameTarget {
 
 export type DebuggerSource = { tabId?: number; sessionId?: string };
 
+export interface PausedRequest {
+  tabId: number;
+  requestId: string;
+  url: string;
+  stage: "request" | "response";
+  decision: "continue" | "fail" | "pending";
+  errorReason?: string;
+}
+
+export interface FakeDownload {
+  id: number;
+  url: string;
+  finalUrl?: string;
+  referrer?: string;
+}
+
 export interface FakeChrome {
   chrome: Record<string, unknown>;
   session: FakeStorageArea;
@@ -149,6 +165,16 @@ export interface FakeChrome {
   setGroup(id: number, groupId: number): void;
   detachFromOutside(tabId: number, reason: string): void;
   failPendingCommands(): void;
+  redirects: Map<string, string>;
+  attachments: Set<string>;
+  fetchEnabled: Set<number>;
+  pageEnabled: Set<number>;
+  paused: PausedRequest[];
+  createdTabs: { id: number; windowId?: number; active?: boolean; url?: string; openerTabId?: number }[];
+  load(tabId: number, url: string): Promise<{ frameId: string; loaderId: string; errorText?: string }>;
+  onDeterminingFilename: FakeEvent<[FakeDownload, () => void]>;
+  cancelled: number[];
+  download(item: FakeDownload): Promise<"suggested" | "cancelled">;
 }
 
 export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafda"): FakeChrome {
@@ -183,6 +209,71 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
   const onGroupRemoved = new FakeEvent<[{ id: number }]>();
   const onAlarm = new FakeEvent<[{ name: string }]>();
   let nextGroup = 100;
+  let nextTab = 1000;
+  let nextRequest = 0;
+  const redirects = new Map<string, string>();
+  const attachments = new Set<string>();
+  const fetchEnabled = new Set<number>();
+  const pageEnabled = new Set<number>();
+  const paused: PausedRequest[] = [];
+  const decisions = new Map<string, (decision: "continue" | "fail") => void>();
+  const createdTabs: FakeChrome["createdTabs"] = [];
+  const onDeterminingFilename = new FakeEvent<[FakeDownload, () => void]>();
+  const cancelled: number[] = [];
+
+  const pause = (tabId: number, url: string, stage: "request" | "response"): Promise<"continue" | "fail"> => {
+    const requestId = `R${++nextRequest}`;
+    const record: PausedRequest = { tabId, requestId, url, stage, decision: "pending" };
+    paused.push(record);
+    const decided = new Promise<"continue" | "fail">((resolve) => decisions.set(requestId, resolve));
+    const params: Record<string, unknown> = { requestId, request: { url, method: "GET" }, frameId: "main", resourceType: "Document" };
+    if (stage === "response") {
+      params["responseStatusCode"] = redirects.has(url) ? 302 : 200;
+      params["responseHeaders"] = attachments.has(url) ? [{ name: "Content-Disposition", value: "attachment; filename=f.zip" }] : [];
+    }
+    setImmediate(() => onEvent.fire({ tabId }, "Fetch.requestPaused", params));
+    return decided;
+  };
+
+  const decide = (params: Record<string, unknown>, decision: "continue" | "fail"): void => {
+    const requestId = String(params["requestId"]);
+    const record = paused.find((p) => p.requestId === requestId);
+    if (record !== undefined) {
+      record.decision = decision;
+      if (typeof params["errorReason"] === "string") {
+        record.errorReason = params["errorReason"];
+      }
+    }
+    decisions.get(requestId)?.(decision);
+    decisions.delete(requestId);
+  };
+
+  const load = async (tabId: number, url: string): Promise<{ frameId: string; loaderId: string; errorText?: string }> => {
+    let current = url;
+    for (;;) {
+      if (fetchEnabled.has(tabId)) {
+        for (const stage of ["request", "response"] as const) {
+          if ((await pause(tabId, current, stage)) === "fail") {
+            return { frameId: "main", loaderId: "L", errorText: "net::ERR_BLOCKED_BY_CLIENT" };
+          }
+        }
+      }
+      const next = redirects.get(current);
+      if (next === undefined) {
+        break;
+      }
+      current = next;
+    }
+    const tab = tabs.get(tabId);
+    if (tab !== undefined) {
+      tab.url = current;
+      onUpdated.fire(tabId, { status: "loading" });
+    }
+    if (pageEnabled.has(tabId)) {
+      setImmediate(() => onEvent.fire({ tabId }, "Page.frameNavigated", { frame: { id: "main", url: current, loaderId: "L" } }));
+    }
+    return { frameId: "main", loaderId: "L" };
+  };
 
   const setGroup = (id: number, groupId: number): void => {
     const tab = tabs.get(id);
@@ -250,6 +341,18 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
         }
         return groupId;
       },
+      async create(props: { windowId?: number; active?: boolean; url?: string; openerTabId?: number }) {
+        createdTabs.push(structuredClone(props));
+        const tab = fake.addTab({ id: nextTab++, windowId: props.windowId ?? 1, active: props.active ?? true, url: props.url ?? "about:blank", title: "" });
+        onCreated.fire(props.openerTabId === undefined ? { id: tab.id, groupId: -1 } : { id: tab.id, openerTabId: props.openerTabId, groupId: -1 });
+        return { id: tab.id, windowId: tab.windowId, active: tab.active };
+      },
+      async remove(id: number) {
+        if (!tabs.has(id)) {
+          throw new Error(`No tab with id: ${id}.`);
+        }
+        fake.closeTab(id);
+      },
       async ungroup(ids: number | number[]) {
         for (const id of Array.isArray(ids) ? ids : [ids]) {
           setGroup(id, -1);
@@ -259,6 +362,12 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
     windows: {
       async get(id: number) {
         return structuredClone(windows.get(id) ?? { id, state: "normal" });
+      },
+    },
+    downloads: {
+      onDeterminingFilename,
+      async cancel(id: number) {
+        cancelled.push(id);
       },
     },
     tabGroups: {
@@ -344,7 +453,29 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
             return structuredClone(snapshot);
           }
         }
-        if (["Page.enable", "Fetch.enable", "Fetch.disable", "Fetch.continueRequest", "Fetch.failRequest", "Input.dispatchMouseEvent"].includes(method)) {
+        if (method === "Page.enable") {
+          pageEnabled.add(tabId);
+          return {};
+        }
+        if (method === "Fetch.enable") {
+          fetchEnabled.add(tabId);
+          return {};
+        }
+        if (method === "Fetch.disable") {
+          fetchEnabled.delete(tabId);
+          for (const record of paused.filter((p) => p.tabId === tabId && p.decision === "pending")) {
+            decide({ requestId: record.requestId }, "continue");
+          }
+          return {};
+        }
+        if (method === "Fetch.continueRequest" || method === "Fetch.failRequest") {
+          decide(params, method === "Fetch.continueRequest" ? "continue" : "fail");
+          return {};
+        }
+        if (method === "Page.navigate") {
+          return load(tabId, String(params["url"]));
+        }
+        if (method === "Input.dispatchMouseEvent") {
           return {};
         }
         if (method === "Page.getFrameTree") {
@@ -384,6 +515,27 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
     failingMethods,
     attachGates,
     nativeConnections,
+    redirects,
+    attachments,
+    fetchEnabled,
+    pageEnabled,
+    paused,
+    createdTabs,
+    load,
+    onDeterminingFilename,
+    cancelled,
+    async download(item) {
+      let suggested = false;
+      const suggest = (): void => {
+        suggested = true;
+      };
+      const results = onDeterminingFilename.listeners.map((listener) => (listener as (...a: unknown[]) => unknown)(item, suggest));
+      if (!results.includes(true)) {
+        suggested = true;
+      }
+      await waitFor(() => suggested || cancelled.includes(item.id));
+      return cancelled.includes(item.id) ? "cancelled" : "suggested";
+    },
     onRemoved,
     onUpdated,
     onCreated,

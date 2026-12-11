@@ -37,6 +37,16 @@ test("chrome.action is used only in src/sw/badge.ts and only to set the badge te
   assert.deepEqual([...new Set(calls)], ["setBadgeText"]);
 });
 
+test("chrome.tabs.create is used only by openTab in src/sw/browse.ts, for an inactive blank tab without an opener", () => {
+  const users = files.filter(({ text }) => /\btabs\s*\.\s*create\b/.test(text));
+  assert.deepEqual(
+    users.map((f) => f.path),
+    ["src/sw/browse.ts"],
+  );
+  const calls = [...(users[0]?.text ?? "").matchAll(/\btabs\s*\.\s*create\s*\(([^)]*)\)/g)].map((m) => m[1]);
+  assert.deepEqual(calls, ['{ windowId: source.windowId, active: false, url: "about:blank" }']);
+});
+
 test("connectNative is used only in src/sw/native.ts", () => {
   const users = files.filter(({ text }) => /connectNative/.test(text)).map((f) => f.path);
   assert.deepEqual(users, ["src/sw/native.ts"]);

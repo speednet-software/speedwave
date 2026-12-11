@@ -39,7 +39,6 @@ export const FORBIDDEN: [string, RegExp][] = [
   ["insertAdjacentHTML", /\binsertAdjacentHTML\b/],
   ["document.write", /\bdocument\s*\.\s*write(ln)?\b/],
   ["chrome.tabs.update", /\btabs\s*\.\s*update\b/],
-  ["chrome.tabs.create", /\btabs\s*\.\s*create\b/],
   ["chrome.windows.create", /\bwindows\s*\.\s*create\b/],
   ["chrome.scripting", /\bscripting\b/],
   ["DOM.getDocument", /DOM\.getDocument/],

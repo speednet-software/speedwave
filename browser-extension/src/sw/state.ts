@@ -75,6 +75,20 @@ export async function clearLostSessions(ids: string[]): Promise<void> {
   await chrome.storage.session.set({ [SESSION_KEYS.lostSessions]: lost.filter((id) => !ids.includes(id)) });
 }
 
+export async function getAgentNavigations(): Promise<Record<string, number>> {
+  return readSession<Record<string, number>>(SESSION_KEYS.agentNavigations, {});
+}
+
+export async function setAgentNavigation(tabId: number, until: number | null): Promise<void> {
+  const marks = await getAgentNavigations();
+  if (until === null) {
+    delete marks[String(tabId)];
+  } else {
+    marks[String(tabId)] = until;
+  }
+  await chrome.storage.session.set({ [SESSION_KEYS.agentNavigations]: marks });
+}
+
 export async function getConfirmedOrigins(): Promise<string[]> {
   return readLocal<string[]>(LOCAL_KEYS.confirmedOrigins, []);
 }

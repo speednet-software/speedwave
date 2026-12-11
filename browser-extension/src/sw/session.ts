@@ -348,6 +348,61 @@ export function confirmRead(
   });
 }
 
+export function settleNavigation(sessionId: string, ref: string, origin: string): Promise<ErrorCode | null> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== sessionId) {
+      return "NO_SESSION";
+    }
+    const refused = refusal(session, ref);
+    const tab = session.tabs.find((t) => t.ref === ref);
+    if (refused !== null || tab === undefined) {
+      return refused ?? "TAB_NOT_IN_SESSION";
+    }
+    tab.origin = origin;
+    tab.links = [];
+    tab.originUnconfirmed = false;
+    await setSession(session);
+    return null;
+  });
+}
+
+export function groupAgentTab(sessionId: string, tabId: number): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== sessionId) {
+      throw new Error("The session ended");
+    }
+    session.groupId = await groupTab(session, tabId);
+    await setSession(session);
+  });
+}
+
+export function adoptAgentTab(sessionId: string, tabId: number, origin: string, title: string, env: SessionEnv): Promise<string | null> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== sessionId || session.halted) {
+      return null;
+    }
+    const tab: SessionTab = {
+      ref: `t${session.nextRef}`,
+      tabId,
+      origin,
+      title,
+      paused: false,
+      blocker: null,
+      originUnconfirmed: false,
+      openedByAgent: true,
+      links: [],
+    };
+    session.nextRef += 1;
+    session.tabs.push(tab);
+    await setSession(session);
+    await notify(env, session.id, event("tab.added", tab.ref, { origin, title }));
+    return tab.ref;
+  });
+}
+
 export function recordLinks(sessionId: string, ref: string, links: number[]): Promise<void> {
   return serialized(async () => {
     const session = await getSession();

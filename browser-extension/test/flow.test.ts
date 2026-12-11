@@ -2269,3 +2269,249 @@ test("a failed attach on session.open keeps the connection and shows TAB_UNAVAIL
   assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), { result: { tabs: [] }, error: null });
   assert.deepEqual(desktop.closes, []);
 });
+
+const LINK_TARGET = "https://example.com/doc?key=HREF-SECRET-2";
+
+async function linkedSession(policy: SessionPolicy = BROWSE, confirmed = ["https://example.com"]): Promise<FakeDesktop> {
+  fake.local.data.set("confirmed_origins", confirmed);
+  const desktop = await browseSession(policy);
+  fake.snapshots.set(7, fixture("snapshot-page"));
+  await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.deepEqual(session()?.tabs[0]?.links, [101, 103, 201]);
+  fake.cdpCalls.length = 0;
+  return desktop;
+}
+
+function follow(desktop: FakeDesktop, link: string, op = "navigate", tab = "t1"): Promise<Record<string, unknown>> {
+  return result(desktop, desktop.call("s1", op, tab, null, { link }));
+}
+
+function open(desktop: FakeDesktop, url: string): Promise<Record<string, unknown>> {
+  return result(desktop, desktop.call("s1", "navigate", "t1", null, { url }));
+}
+
+function pausedSteps(): [string, string, string][] {
+  return fake.paused.map((p) => [p.stage, p.url, p.decision === "fail" ? `fail ${p.errorReason ?? ""}` : p.decision]);
+}
+
+test("navigate follows a link of the last read with Fetch on only around Page.navigate and answers the tab and origin", async () => {
+  const desktop = await linkedSession();
+  assert.deepEqual(await follow(desktop, "e103"), { result: { tab: "t1", origin: "https://example.com" }, error: null });
+  const methods = fake.cdpCalls.map((c) => c.method);
+  assert.deepEqual(methods.slice(0, 4), ["DOMSnapshot.captureSnapshot", "Page.enable", "Fetch.enable", "Page.navigate"]);
+  assert.ok(methods.indexOf("Fetch.disable") > methods.indexOf("Page.navigate"));
+  assert.deepEqual(fake.cdpCalls.find((c) => c.method === "Fetch.enable")?.params, {
+    patterns: [
+      { resourceType: "Document", requestStage: "Request" },
+      { resourceType: "Document", requestStage: "Response" },
+    ],
+  });
+  assert.deepEqual(pausedSteps(), [
+    ["request", LINK_TARGET, "continue"],
+    ["response", LINK_TARGET, "continue"],
+  ]);
+  assert.equal(fake.tabs.get(7)?.url, LINK_TARGET);
+  assert.ok(!fake.fetchEnabled.has(7));
+  assert.deepEqual(session()?.tabs[0]?.links, []);
+  assert.deepEqual(fake.session.data.get("agent_navigations"), {});
+  assert.doesNotMatch(JSON.stringify(desktop.received), /HREF-SECRET/);
+});
+
+test("a redirect to an origin outside the sites policy fails at the Request stage, and a later human navigation is not paused", async () => {
+  const desktop = await linkedSession();
+  fake.redirects.set(LINK_TARGET, "https://evil.example/landing?leak=1");
+  assert.deepEqual(await follow(desktop, "e103"), { result: null, error: "ORIGIN_NOT_ALLOWED" });
+  assert.deepEqual(pausedSteps(), [
+    ["request", LINK_TARGET, "continue"],
+    ["response", LINK_TARGET, "continue"],
+    ["request", "https://evil.example/landing?leak=1", "fail BlockedByClient"],
+  ]);
+  assert.equal(fake.tabs.get(7)?.url, "https://example.com/page");
+  assert.ok(!fake.fetchEnabled.has(7));
+  assert.ok(fake.attached.has(7));
+
+  fake.paused.length = 0;
+  await fake.load(7, "https://evil.example/");
+  assert.deepEqual(fake.paused, []);
+  await waitFor(() => session() === null);
+  assert.equal(desktop.events.at(-1)?.["kind"], "tab.removed");
+  assert.doesNotMatch(JSON.stringify(desktop.received), /leak=1/);
+});
+
+test("a link that is not among the links of the last read, or no longer an A element, is STALE_REF without a navigation", async () => {
+  const desktop = await linkedSession();
+  assert.deepEqual(await follow(desktop, "e999"), { result: null, error: "STALE_REF" });
+  assert.deepEqual(await follow(desktop, "e1019"), { result: null, error: "STALE_REF" });
+  const changed = fixture("snapshot-page") as { strings: string[] };
+  changed.strings[11] = "SPAN";
+  fake.snapshots.set(7, changed);
+  assert.deepEqual(await follow(desktop, "e103"), { result: null, error: "STALE_REF" });
+  fake.snapshots.set(7, fixture("snapshot-page"));
+  fake.onUpdated.fire(7, { status: "loading" });
+  await waitFor(() => session()?.tabs[0]?.links.length === 0);
+  assert.deepEqual(await follow(desktop, "e103"), { result: null, error: "STALE_REF" });
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Page.navigate"));
+});
+
+test("an allowed origin not yet confirmed in this profile waits for the panel, also as a redirect target", async () => {
+  const desktop = await linkedSession();
+  assert.deepEqual(await open(desktop, "https://docs.example.org/start"), { result: null, error: "CONSENT_PENDING" });
+  assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
+  assert.equal(fake.badge, "?");
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Page.navigate"));
+  await controller.handlePanelRequest({ cmd: "consent", origin: "https://docs.example.org", allow: true });
+  assert.deepEqual(await open(desktop, "https://docs.example.org/start"), {
+    result: { tab: "t1", origin: "https://docs.example.org" },
+    error: null,
+  });
+  assert.equal(session()?.tabs[0]?.origin, "https://docs.example.org");
+
+  fake.redirects.set("https://docs.example.org/away", "https://wiki.example.org/");
+  assert.deepEqual(await open(desktop, "https://docs.example.org/away"), { result: null, error: "CONSENT_PENDING" });
+  assert.deepEqual(session()?.consents, [{ origin: "https://wiki.example.org", mode: "first_use" }]);
+  assert.equal(fake.tabs.get(7)?.url, "https://docs.example.org/start");
+});
+
+test("ask mode: a new site waits for approval, an approval sends site.approved and the retry goes through, a decline is CONSENT_DENIED", async () => {
+  const desktop = await linkedSession({ level: "browse", sites: { mode: "ask", rules: [] } });
+  assert.deepEqual(await open(desktop, "https://new.example/start"), { result: null, error: "CONSENT_PENDING" });
+  assert.deepEqual(session()?.consents, [{ origin: "https://new.example", mode: "ask" }]);
+  assert.equal(fake.badge, "?");
+  await controller.handlePanelRequest({ cmd: "consent", origin: "https://new.example", allow: true });
+  await waitFor(() => desktop.events.some((e) => e["kind"] === "site.approved"));
+  assert.deepEqual(
+    desktop.events.find((e) => e["kind"] === "site.approved"),
+    { kind: "site.approved", tab: null, origin: "https://new.example", title: null, blocker: null },
+  );
+  assert.equal(fake.badge, "");
+  assert.deepEqual(await open(desktop, "https://new.example/start"), { result: { tab: "t1", origin: "https://new.example" }, error: null });
+
+  assert.deepEqual(await open(desktop, "https://other.example/"), { result: null, error: "CONSENT_PENDING" });
+  await controller.handlePanelRequest({ cmd: "consent", origin: "https://other.example", allow: false });
+  assert.deepEqual(await open(desktop, "https://other.example/"), { result: null, error: "CONSENT_DENIED" });
+  assert.deepEqual(session()?.consents, []);
+  assert.equal(fake.tabs.get(7)?.url, "https://new.example/start");
+});
+
+test("a navigation target on the fixed denylist or outside the web is ORIGIN_DENIED_FIXED before any request", async () => {
+  const desktop = await linkedSession({ level: "browse", sites: { mode: "ask", rules: ["*.google.com"] } });
+  assert.deepEqual(await open(desktop, "https://accounts.google.com/"), { result: null, error: "ORIGIN_DENIED_FIXED" });
+  const changed = fixture("snapshot-page") as { strings: string[] };
+  changed.strings[19] = "javascript:alert(1)";
+  fake.snapshots.set(7, changed);
+  assert.deepEqual(await follow(desktop, "e103"), { result: null, error: "ORIGIN_DENIED_FIXED" });
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Page.navigate"));
+  assert.deepEqual(session()?.consents, []);
+});
+
+test("a response with content-disposition attachment fails the navigation with NAV_BLOCKED", async () => {
+  const desktop = await linkedSession();
+  fake.attachments.add(LINK_TARGET);
+  assert.deepEqual(await follow(desktop, "e103"), { result: null, error: "NAV_BLOCKED" });
+  assert.deepEqual(pausedSteps(), [
+    ["request", LINK_TARGET, "continue"],
+    ["response", LINK_TARGET, "fail BlockedByClient"],
+  ]);
+  assert.ok(!fake.fetchEnabled.has(7));
+});
+
+test("a paused request outside an agent navigation continues and turns Fetch off; a live mark from a restarted worker still decides", async () => {
+  await linkedSession();
+  fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "H1", request: { url: "https://evil.example/" } });
+  await waitFor(() => fake.cdpCalls.some((c) => c.method === "Fetch.disable"));
+  assert.deepEqual(
+    fake.cdpCalls.map((c) => [c.method, c.params["requestId"] ?? null]),
+    [
+      ["Fetch.continueRequest", "H1"],
+      ["Fetch.disable", null],
+    ],
+  );
+  fake.cdpCalls.length = 0;
+  fake.session.data.set("agent_navigations", { "7": Date.now() + 10_000 });
+  fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "A1", request: { url: "https://evil.example/" } });
+  fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "A2", request: { url: "https://example.com/next" } });
+  await waitFor(() => fake.cdpCalls.length === 2);
+  assert.deepEqual(
+    fake.cdpCalls.map((c) => [c.method, c.params["requestId"]]).sort(),
+    [
+      ["Fetch.continueRequest", "A2"],
+      ["Fetch.failRequest", "A1"],
+    ],
+  );
+  fake.cdpCalls.length = 0;
+  fake.session.data.set("agent_navigations", { "7": Date.now() - 1 });
+  fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "S1", request: { url: "https://evil.example/" } });
+  await waitFor(() => fake.cdpCalls.some((c) => c.method === "Fetch.disable"));
+  assert.equal(fake.cdpCalls[0]?.method, "Fetch.continueRequest");
+});
+
+test("openTab opens the link in an inactive tab without an opener, in the group, marked as the agent's; closeTab closes only such tabs", async () => {
+  const desktop = await linkedSession();
+  const groupId = fake.tabs.get(7)?.groupId;
+  assert.deepEqual(await follow(desktop, "e103", "open_tab"), { result: { tab: "t2", origin: "https://example.com" }, error: null });
+  assert.deepEqual(fake.createdTabs, [{ windowId: 1, active: false, url: "about:blank" }]);
+  const opened = session()?.tabs.find((t) => t.ref === "t2");
+  assert.ok(opened !== undefined);
+  assert.equal(opened.openedByAgent, true);
+  assert.equal(fake.tabs.get(opened.tabId)?.groupId, groupId);
+  assert.equal(fake.tabs.get(opened.tabId)?.url, LINK_TARGET);
+  assert.ok(fake.attached.has(opened.tabId));
+  assert.deepEqual(session()?.offered, []);
+  assert.equal(fake.tabs.get(7)?.url, "https://example.com/page");
+  await waitFor(() => desktop.events.some((e) => e["kind"] === "tab.added" && e["tab"] === "t2"));
+  assert.deepEqual(desktop.events.at(-1), { kind: "tab.added", tab: "t2", origin: "https://example.com", title: "", blocker: null });
+
+  assert.deepEqual(await result(desktop, desktop.call("s1", "close_tab", "t1")), { result: null, error: "TAB_NOT_OPENED_BY_AGENT" });
+  assert.ok(fake.tabs.has(7));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "close_tab", "t2")), { result: { tab: "t2" }, error: null });
+  await waitFor(() => desktop.events.some((e) => e["kind"] === "tab.removed" && e["tab"] === "t2"));
+  assert.ok(!fake.tabs.has(opened.tabId));
+  assert.deepEqual(session()?.tabs.map((t) => t.ref), ["t1"]);
+});
+
+test("openTab whose navigation is refused closes the tab it created", async () => {
+  const desktop = await linkedSession();
+  fake.redirects.set(LINK_TARGET, "https://evil.example/");
+  const before = fake.tabs.size;
+  assert.deepEqual(await follow(desktop, "e103", "open_tab"), { result: null, error: "ORIGIN_NOT_ALLOWED" });
+  assert.equal(fake.createdTabs.length, 1);
+  await waitFor(() => fake.tabs.size === before);
+  assert.deepEqual(session()?.tabs.map((t) => t.ref), ["t1"]);
+  assert.ok(!desktop.events.some((e) => e["kind"] === "tab.added" && e["tab"] !== "t1"));
+});
+
+test("scroll sends one mouse wheel of 80 % of the viewport at its centre and answers the tab and origin", async () => {
+  const desktop = await linkedSession();
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  for (const [direction, deltaY] of [
+    ["down", 40],
+    ["up", -40],
+  ] as const) {
+    fake.cdpCalls.length = 0;
+    assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction })), {
+      result: { tab: "t1", origin: "https://example.com" },
+      error: null,
+    });
+    const wheel = fake.cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent");
+    assert.deepEqual(
+      wheel.map((c) => c.params),
+      [{ type: "mouseWheel", x: 50, y: 25, deltaX: 0, deltaY }],
+    );
+  }
+});
+
+test("a view session answers BROWSE_DISABLED to every P2 op without touching Chrome", async () => {
+  const desktop = await sessionWithTabs();
+  fake.cdpCalls.length = 0;
+  for (const [op, args] of [
+    ["navigate", { link: "e1" }],
+    ["navigate", { url: "https://example.com/" }],
+    ["open_tab", { link: "e1" }],
+    ["close_tab", {}],
+    ["scroll", { direction: "down" }],
+  ] as const) {
+    assert.deepEqual(await result(desktop, desktop.call("s1", op, "t1", null, args)), { result: null, error: "BROWSE_DISABLED" }, op);
+  }
+  assert.deepEqual(fake.cdpCalls, []);
+  assert.deepEqual(fake.createdTabs, []);
+});

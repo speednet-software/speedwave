@@ -6,6 +6,7 @@ import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
+import { mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
 import { runOp } from "./ops.ts";
 import { isOrigin, type Channel } from "./protocol.ts";
 import {
@@ -44,6 +45,7 @@ export interface ControllerDeps {
   canvas: CanvasPort;
   cdpTimeoutMs?: number;
   clock?: Clock;
+  now?: () => number;
 }
 
 export interface Controller {
@@ -73,8 +75,17 @@ export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
   const clock = deps.clock ?? timerClock;
   const frames = new FrameSessions(deps.cdpTimeoutMs);
-  onCdpEvent((tabId, event) => frames.handle(tabId, event));
-  const context = { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs };
+  const navigation: NavigationEnv = { clock, now: deps.now ?? Date.now };
+  onCdpEvent((tabId, event) => {
+    if (event.kind === "paused") {
+      void requestPaused(tabId, event, navigation);
+    } else if (event.kind === "main_frame_navigated") {
+      mainFrameNavigated(tabId);
+    } else {
+      frames.handle(tabId, event);
+    }
+  });
+  const context = { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs, navigation };
   const env: SessionEnv = {
     get link() {
       return link;
