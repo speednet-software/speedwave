@@ -63,6 +63,7 @@ struct State {
 pub(crate) struct PairingWindowView {
     pub(crate) pending: bool,
     pub(crate) expires_in_s: u64,
+    pub(crate) unpacked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -492,6 +493,10 @@ impl Channel {
             pairing: PairingWindowView {
                 pending: remaining.is_some(),
                 expires_in_s: remaining.map_or(0, |r| r.as_secs()),
+                unpacked: state
+                    .pairing
+                    .offered_origin()
+                    .is_some_and(super::native_host::is_unpacked_origin),
             },
             connected: !state.links.is_empty(),
             session: state.session.as_ref().map(|o| SessionView {
@@ -775,6 +780,27 @@ pub(super) mod tests {
         channel.confirm_pairing("123456").unwrap();
         assert_eq!(decided.try_recv(), Ok(true));
         assert_eq!(channel.store().list(), vec![record(1)]);
+    }
+
+    #[test]
+    fn the_status_marks_an_offer_from_the_unpacked_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unpacked = channel(tmp.path());
+        unpacked.start_pairing().unwrap();
+        assert!(!unpacked.status().pairing.unpacked);
+        let exchange = unpacked.begin_exchange().unwrap();
+        let _offer = unpacked
+            .offer_code(exchange, "123456".into(), record(1))
+            .unwrap();
+        assert!(unpacked.status().pairing.unpacked);
+
+        let other = channel(&tmp.path().join("other"));
+        other.start_pairing().unwrap();
+        let exchange = other.begin_exchange().unwrap();
+        let mut packed = record(2);
+        packed.origin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".into();
+        let _offer = other.offer_code(exchange, "123456".into(), packed).unwrap();
+        assert!(!other.status().pairing.unpacked);
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@ export type BrowserBridgeMode = 'ipv6' | 'ipv4_fallback';
 export interface BrowserPairingWindow {
   pending: boolean;
   expires_in_s: number;
+  unpacked: boolean;
 }
 
 /** A paired browser. */

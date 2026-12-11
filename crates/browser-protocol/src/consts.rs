@@ -1,8 +1,11 @@
 /// Native messaging host name.
 pub const NATIVE_HOST_NAME: &str = "dev.speedwave.browser";
 
+/// Extension id of the team's unpacked build.
+pub const UNPACKED_EXTENSION_ID: &str = "idfhaokoogcmdgjaippibfcflfaoafda";
+
 /// Allowed extension ids.
-pub const ALLOWED_EXTENSION_IDS: &[&str] = &["idfhaokoogcmdgjaippibfcflfaoafda"];
+pub const ALLOWED_EXTENSION_IDS: &[&str] = &[UNPACKED_EXTENSION_ID];
 
 /// Header of the bridge token.
 pub const BRIDGE_AUTH_HEADER: &str = "x-speedwave-browser-authorization";

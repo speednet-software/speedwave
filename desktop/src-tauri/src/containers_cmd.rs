@@ -813,6 +813,7 @@ pub async fn factory_reset(
 
     crate::pii_ner_service::stop_service();
     crate::browser::stop_service();
+    crate::browser::unregister_native_host();
 
     let wipe = tokio::task::spawn_blocking(|| {
         let (tx, rx) = std::sync::mpsc::channel();

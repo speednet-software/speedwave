@@ -63,6 +63,10 @@ pub(crate) fn sync_with_active_project() {
         .zip(active.as_deref())
         .filter(|(c, project)| browser_enabled(c, project))
         .map(|(_, project)| project.to_string());
+    let unregister = wanted.is_none()
+        && cfg
+            .as_ref()
+            .is_some_and(|c| !c.projects.iter().any(|p| browser_enabled(c, &p.name)));
     let mut guard = service();
     match (wanted, guard.as_ref()) {
         (Some(project), None) => match BrowserService::start(consts::data_dir(), project) {
@@ -84,6 +88,9 @@ pub(crate) fn sync_with_active_project() {
         }
         (None, None) => {}
     }
+    if unregister {
+        native_host::unregister(&browser_dir(consts::data_dir()));
+    }
 }
 
 pub(crate) fn endpoint_port() -> Option<u16> {
@@ -94,6 +101,10 @@ pub(crate) fn stop_service() {
     if service().take().is_some() {
         log::info!("browser integration stopped");
     }
+}
+
+pub(crate) fn unregister_native_host() {
+    native_host::unregister(&browser_dir(consts::data_dir()));
 }
 
 impl BrowserService {
@@ -216,6 +227,7 @@ fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
             pairing: PairingWindowView {
                 pending: false,
                 expires_in_s: 0,
+                unpacked: false,
             },
             pairings,
             connected: false,
@@ -303,6 +315,7 @@ mod tests {
             pairing: PairingWindowView {
                 pending: true,
                 expires_in_s: 90,
+                unpacked: true,
             },
             pairings: vec![PairingView {
                 pairing_id: "AAAAAAAAAAAAAAAAAAAAAA".into(),

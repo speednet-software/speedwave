@@ -185,6 +185,12 @@ impl PairingWindows {
             .map(|w| w.expires.saturating_duration_since(now))
     }
 
+    pub(super) fn offered_origin(&self) -> Option<&str> {
+        let window = self.open.as_ref()?;
+        let offer = window.exchange.as_ref()?.offer.as_ref()?;
+        Some(&offer.record.origin)
+    }
+
     pub(super) fn begin_exchange(&mut self, now: Instant) -> Option<u64> {
         self.expire(now);
         let window = self.open.as_mut()?;
@@ -440,6 +446,25 @@ pub(super) mod tests {
         );
         assert_eq!(windows.remaining(t0 + WINDOW), None);
         assert!(windows.start(t0 + WINDOW).is_ok());
+    }
+
+    #[test]
+    fn the_origin_of_the_offer_is_known_only_while_the_code_waits() {
+        let mut windows = PairingWindows::default();
+        let t0 = Instant::now();
+        windows.start(t0).unwrap();
+        assert_eq!(windows.offered_origin(), None);
+        let exchange = windows.begin_exchange(t0).unwrap();
+        assert_eq!(windows.offered_origin(), None, "no offer yet");
+        windows
+            .offer(t0, exchange, "012345".into(), record(1))
+            .unwrap();
+        assert_eq!(
+            windows.offered_origin(),
+            Some("chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/")
+        );
+        windows.confirm(t0, "012345").unwrap();
+        assert_eq!(windows.offered_origin(), None);
     }
 
     #[test]
