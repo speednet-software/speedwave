@@ -1,3 +1,4 @@
+import type { CanvasPort } from "./canvas.ts";
 import { onFrameEvent } from "./debugger.ts";
 import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
@@ -24,6 +25,7 @@ export interface ControllerDeps {
   keyStore: KeyStore;
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
+  canvas: CanvasPort;
   cdpTimeoutMs?: number;
   clock?: Clock;
 }
@@ -99,7 +101,7 @@ export function createController(deps: ControllerDeps): Controller {
           await closeSession(id);
           frames.clear();
         },
-        onOpCall: (session, body) => runOp(session, body, { frames, timeoutMs: deps.cdpTimeoutMs }),
+        onOpCall: (session, body) => runOp(session, body, { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs }),
         onDesktopError: () => clearPendingTabs(),
         onClosed: async () => {
           await abandonSession();

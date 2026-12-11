@@ -1,6 +1,8 @@
+import type { CanvasPort } from "./canvas.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { Bodies, TabInfo } from "./protocol.ts";
 import { readPage } from "./read-page.ts";
+import { screenshot } from "./screenshot.ts";
 import { describeTab, serialized } from "./session.ts";
 import { getSession } from "./state.ts";
 import type { SessionState } from "../shared/types.ts";
@@ -9,6 +11,7 @@ type OpResult = Bodies["op.result"];
 
 export interface OpContext {
   frames: FrameSessions;
+  canvas: CanvasPort;
   timeoutMs: number | undefined;
 }
 
@@ -45,6 +48,6 @@ export async function runOp(sessionId: string | null, body: Bodies["op.call"], c
     case "read_page":
       return readPage(tab, body.cursor, context.frames, context.timeoutMs);
     case "screenshot":
-      return failure("CAPTURE_FAILED");
+      return screenshot(tab, context.canvas, context.timeoutMs);
   }
 }

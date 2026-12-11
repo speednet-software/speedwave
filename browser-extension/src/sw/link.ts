@@ -528,7 +528,8 @@ export class Link {
       if (!(error instanceof ProtocolError)) {
         throw error;
       }
-      await this.send("op.result", { result: null, error: "INTERNAL" }, address);
+      const tooLargeImage = error.code === "FRAME_TOO_LARGE" && body.op === "screenshot";
+      await this.send("op.result", { result: null, error: tooLargeImage ? "CAPTURE_FAILED" : "INTERNAL" }, address);
     }
   }
 
