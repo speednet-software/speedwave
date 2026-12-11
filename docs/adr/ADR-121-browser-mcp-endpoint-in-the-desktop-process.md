@@ -29,7 +29,7 @@
 
 ## Consequences
 
-- The integration works only while Desktop runs and the project is the active project in Desktop (the endpoint starts and stops with the active project, the pattern of `pii_ner_service.rs::sync_with_active_project`). A render with the integration on and no live endpoint, from the CLI included, leaves the wiring out and logs a warning (`compose/browser.rs::unserved_warning`); the agent then has no browser tools. This is accepted debt (RM-86955 tickets 00 and 01).
+- The integration works only while Desktop runs. The endpoint runs while `Feature::Browser` is on and at least one project has the integration enabled (`browser/mod.rs::sync_with_active_project`), so the CLI of a project that is not active in Desktop reaches it too (RM-87103). The exception is a project with the PII NER switch on: its detector runs only for the active project, so the endpoint refuses its calls with `PROJECT_NOT_ACTIVE` while another project is active. A render with the integration on and no live endpoint, from the CLI included, leaves the wiring out and logs a warning (`compose/browser.rs::unserved_warning`); the agent then has no browser tools. This is accepted debt (RM-86955 tickets 00 and 01).
 - A second implementation language for MCP tools. The contract test and the shared hub path keep it to the tool shape; the endpoint does not use `@speedwave/mcp-shared`, so the teaching-error and result shapes are reproduced in `crates/browser-policy/src/teaching.rs` and `result.rs`.
 - No container per project for this integration, and no second contract between a container worker and Desktop.
 
