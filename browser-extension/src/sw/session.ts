@@ -3,7 +3,16 @@ import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
 import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
 import { allows } from "./sites.ts";
-import { addLostSession, getActiveProject, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
+import {
+  addConfirmedOrigin,
+  addLostSession,
+  getActiveProject,
+  getPendingTabs,
+  getSession,
+  removeConfirmedOrigin,
+  setPendingTabs,
+  setSession,
+} from "./state.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
 const GROUP_TITLE_PREFIX = "Speedwave: ";
@@ -108,6 +117,8 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       denied: [],
       consents: [],
       downloadBlocked: false,
+      unsettledSites: [],
+      sitesNotAdded: [],
     };
     await setSession(session);
     const pending = (await getPendingTabs()) ?? [];
@@ -132,9 +143,23 @@ export function updatePolicy(id: string, body: Bodies["session.policy"]): Promis
     if (session?.id === id) {
       session.level = body.level;
       session.sites = body.sites;
+      await settleSites(session);
       await setSession(session);
     }
   });
+}
+
+async function settleSites(session: SessionState): Promise<void> {
+  const added = (origin: string): boolean => allows(session.sites, origin);
+  const refused = session.unsettledSites.filter((o) => !added(o));
+  for (const origin of refused) {
+    await removeConfirmedOrigin(origin);
+  }
+  for (const origin of session.sitesNotAdded.filter(added)) {
+    await addConfirmedOrigin(origin);
+  }
+  session.sitesNotAdded = [...new Set([...session.sitesNotAdded, ...refused])].filter((o) => !added(o));
+  session.unsettledSites = [];
 }
 
 export function closeSession(id: string | null): Promise<void> {

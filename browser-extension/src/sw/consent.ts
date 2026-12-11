@@ -49,9 +49,13 @@ export function decideConsent(origin: string, allow: boolean, env: SessionEnv): 
       await setSession(session);
       return;
     }
+    const known = (await getConfirmedOrigins()).includes(origin);
     await addConfirmedOrigin(origin);
-    if (pending.mode === "ask" && !session.sites.rules.includes(origin) && session.sites.rules.length < MAX_SITE_RULES) {
-      session.sites = { ...session.sites, rules: [...session.sites.rules, origin] };
+    if (pending.mode === "ask") {
+      if (!session.sites.rules.includes(origin) && session.sites.rules.length < MAX_SITE_RULES) {
+        session.sites = { ...session.sites, rules: [...session.sites.rules, origin] };
+      }
+      session.unsettledSites = [...session.unsettledSites.filter((o) => o !== origin), ...(known ? [] : [origin])];
     }
     await setSession(session);
     await notify(env, session.id, event("site.approved", null, { origin }));

@@ -33,6 +33,8 @@ function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionStat
     denied: [],
     consents: [],
     downloadBlocked: false,
+    unsettledSites: [],
+    sitesNotAdded: [],
     ...extra,
   };
   fake.session.data.set("session", session);

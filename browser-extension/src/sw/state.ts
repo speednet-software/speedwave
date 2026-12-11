@@ -98,6 +98,11 @@ export async function addConfirmedOrigin(origin: string): Promise<void> {
   await chrome.storage.local.set({ [LOCAL_KEYS.confirmedOrigins]: [...confirmed, origin].slice(-MAX_CONFIRMED_ORIGINS) });
 }
 
+export async function removeConfirmedOrigin(origin: string): Promise<void> {
+  const confirmed = (await getConfirmedOrigins()).filter((o) => o !== origin);
+  await chrome.storage.local.set({ [LOCAL_KEYS.confirmedOrigins]: confirmed });
+}
+
 export async function getPairingId(): Promise<string | null> {
   return readLocal<string | null>(LOCAL_KEYS.pairingId, null);
 }

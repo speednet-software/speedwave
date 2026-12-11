@@ -167,6 +167,16 @@ async function render(): Promise<void> {
       );
     }
 
+    for (const origin of session.sitesNotAdded) {
+      children.push(
+        el(
+          "p",
+          `Speedwave Desktop did not add ${new URL(origin).host} to the project's sites. The list may be full; remove a site in Speedwave Desktop.`,
+          "error",
+        ),
+      );
+    }
+
     if (session.consents.length > 0) {
       children.push(el("h2", "Sites waiting for your approval"));
       const consents = el("ul");

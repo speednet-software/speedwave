@@ -58,6 +58,8 @@ export interface SessionState {
   denied: string[];
   consents: PendingConsent[];
   downloadBlocked: boolean;
+  unsettledSites: string[];
+  sitesNotAdded: string[];
 }
 
 export type PanelRequest =

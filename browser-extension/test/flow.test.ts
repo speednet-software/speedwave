@@ -1412,6 +1412,25 @@ test("Allow in the panel confirms the site, sends site.approved and clears the ?
   await waitFor(() => session()?.sites.rules.length === 0);
 });
 
+test("ask mode: a session.policy without an approved site takes back the profile's confirmation and the panel says so", async () => {
+  fake.local.data.set("confirmed_origins", ["https://known.example"]);
+  const desktop = await browseSession({ level: "browse", sites: { mode: "ask", rules: [] } });
+  for (const origin of ["https://new.example", "https://kept.example", "https://known.example"]) {
+    assert.equal(await checkTarget(`${origin}/a`), "CONSENT_PENDING");
+    await controller.handlePanelRequest({ cmd: "consent", origin, allow: true });
+  }
+  await waitFor(() => desktop.events.filter((e) => e["kind"] === "site.approved").length === 3);
+  desktop.policy("s1", { level: "browse", sites: { mode: "ask", rules: ["https://kept.example"] } });
+  await waitFor(() => session()?.sites.rules.length === 1);
+  assert.deepEqual(fake.local.data.get("confirmed_origins"), ["https://kept.example", "https://known.example"]);
+  assert.deepEqual(session()?.sitesNotAdded, ["https://new.example"]);
+  assert.equal(await checkTarget("https://new.example/b"), "CONSENT_PENDING");
+  desktop.policy("s1", { level: "browse", sites: { mode: "ask", rules: ["https://kept.example", "https://new.example"] } });
+  await waitFor(() => session()?.sites.rules.length === 2);
+  assert.deepEqual(session()?.sitesNotAdded, []);
+  assert.ok((fake.local.data.get("confirmed_origins") as string[]).includes("https://new.example"));
+});
+
 test("read_page records the link ids of the tab's snapshot and a new document clears them", async () => {
   const desktop = await sessionWithTabs();
   fake.snapshots.set(7, fixture("snapshot-page"));
@@ -1833,6 +1852,8 @@ test("ext.hello reports a stopped session as halted", async () => {
     denied: [],
     consents: [],
     downloadBlocked: false,
+    unsettledSites: [],
+    sitesNotAdded: [],
   });
   await controller.connect();
   const next = latestDesktop({}, desktop.pairings);
