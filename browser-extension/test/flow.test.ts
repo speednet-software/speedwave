@@ -10,6 +10,7 @@ import {
 import { DESKTOP_HELLO_TIMEOUT_MS } from "../src/sw/link.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
 import { CDP_COMMAND_TIMEOUT_MS, CDP_METHODS } from "../src/sw/debugger.ts";
+import { checkTarget } from "../src/sw/consent.ts";
 import { serialized } from "../src/sw/session.ts";
 import type { LinkStatus, SessionState } from "../src/shared/types.ts";
 import { installFakeChrome, MemoryKeyStore, waitFor, type FakeChrome } from "./support/fake-chrome.ts";
@@ -1382,6 +1383,32 @@ test("in a browse session a tab that moves to a denied host under an allowed wil
   await waitFor(() => desktop.events.length === 3);
   assert.equal(desktop.events[2]?.["kind"], "tab.removed");
   assert.deepEqual(session()?.offered, [{ tabId: 8, origin: "https://accounts.google.com" }]);
+});
+
+test("Allow in the panel confirms the site, sends site.approved and clears the ? badge; Deny keeps it from the session", async () => {
+  const desktop = await browseSession({ level: "browse", sites: { mode: "ask", rules: [] } });
+  assert.equal(await checkTarget("https://new.example/a"), "CONSENT_PENDING");
+  assert.equal(await checkTarget("https://other.example/b"), "CONSENT_PENDING");
+  assert.equal(fake.badge, "?");
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "consent", origin: "https://new.example", allow: true }), {
+    ok: true,
+    detail: "allowed",
+  });
+  await waitFor(() => desktop.events.length === 2);
+  assert.deepEqual(desktop.events[1], { kind: "site.approved", tab: null, origin: "https://new.example", title: null, blocker: null });
+  assert.deepEqual(session()?.sites.rules, ["https://new.example"]);
+  assert.deepEqual(fake.local.data.get("confirmed_origins"), ["https://new.example"]);
+  assert.equal(fake.badge, "?");
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "consent", origin: "https://other.example", allow: false }), {
+    ok: true,
+    detail: "denied",
+  });
+  assert.deepEqual(session()?.denied, ["https://other.example"]);
+  assert.deepEqual(session()?.consents, []);
+  assert.equal(fake.badge, "");
+  assert.equal(desktop.events.length, 2);
+  desktop.policy("s1", { level: "browse", sites: { mode: "ask", rules: [] } });
+  await waitFor(() => session()?.sites.rules.length === 0);
 });
 
 function snapshotOf(url: string): unknown {

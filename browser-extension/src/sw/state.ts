@@ -1,6 +1,8 @@
 import { showSession } from "./badge.ts";
 import { LOCAL_KEYS, SESSION_KEYS, type LinkStatus, type SessionState } from "../shared/types.ts";
 
+const MAX_CONFIRMED_ORIGINS = 1000;
+
 async function readSession<T>(key: string, fallback: T): Promise<T> {
   const items = await chrome.storage.session.get(key);
   return (items[key] as T | undefined) ?? fallback;
@@ -71,6 +73,15 @@ export async function addLostSession(id: string): Promise<void> {
 export async function clearLostSessions(ids: string[]): Promise<void> {
   const lost = await getLostSessions();
   await chrome.storage.session.set({ [SESSION_KEYS.lostSessions]: lost.filter((id) => !ids.includes(id)) });
+}
+
+export async function getConfirmedOrigins(): Promise<string[]> {
+  return readLocal<string[]>(LOCAL_KEYS.confirmedOrigins, []);
+}
+
+export async function addConfirmedOrigin(origin: string): Promise<void> {
+  const confirmed = (await getConfirmedOrigins()).filter((o) => o !== origin);
+  await chrome.storage.local.set({ [LOCAL_KEYS.confirmedOrigins]: [...confirmed, origin].slice(-MAX_CONFIRMED_ORIGINS) });
 }
 
 export async function getPairingId(): Promise<string | null> {

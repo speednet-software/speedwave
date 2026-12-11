@@ -1,12 +1,13 @@
 import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
+import { decideConsent } from "./consent.ts";
 import { onCdpEvent } from "./debugger.ts";
 import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
 import { runOp } from "./ops.ts";
-import type { Channel } from "./protocol.ts";
+import { isOrigin, type Channel } from "./protocol.ts";
 import {
   abandonSession,
   addTab,
@@ -199,6 +200,9 @@ export function createController(deps: ControllerDeps): Controller {
           await endSession(env);
           frames.clear();
           return { ok: true, detail: "ended" };
+        case "consent":
+          await decideConsent(request.origin, request.allow, env);
+          return { ok: true, detail: request.allow ? "allowed" : "denied" };
       }
     },
     tabRemoved: async (tabId) => {
@@ -223,6 +227,10 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   if (cmd === "add_tab") {
     const { tabId, projectLabel } = value as { tabId?: unknown; projectLabel?: unknown };
     return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");
+  }
+  if (cmd === "consent") {
+    const { origin, allow } = value as { origin?: unknown; allow?: unknown };
+    return typeof origin === "string" && isOrigin(origin) && typeof allow === "boolean";
   }
   return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
 }

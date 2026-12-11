@@ -620,14 +620,14 @@ async function ungroup(tabId: number): Promise<void> {
   }
 }
 
-async function notify(env: SessionEnv, session: string, body: Bodies["event"]): Promise<void> {
+export async function notify(env: SessionEnv, session: string, body: Bodies["event"]): Promise<void> {
   const link = env.link;
   if (link?.isReady === true) {
     await link.sendEvent(session, body).catch(() => undefined);
   }
 }
 
-function event(
+export function event(
   kind: EventKind,
   tab: string | null,
   extra: { origin?: string; title?: string; blocker?: string | null } = {},

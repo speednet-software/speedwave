@@ -67,7 +67,8 @@ export type PanelRequest =
   | { cmd: "add_tab"; tabId: number; projectLabel?: string }
   | { cmd: "stop" }
   | { cmd: "resume" }
-  | { cmd: "end" };
+  | { cmd: "end" }
+  | { cmd: "consent"; origin: string; allow: boolean };
 
 export type PanelResponse = { ok: true; detail: string } | { ok: false; error: string };
 

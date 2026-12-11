@@ -147,6 +147,11 @@ test("the panel shows the session controls and never claims the agent is safe", 
     "Paused by another extension",
     "Add tabs to the Speedwave: ",
     "Check again",
+    "Sites waiting for your approval",
+    "Read the site name before you approve.",
+    '"Allow"',
+    '"Deny"',
+    "Project: ${projectLabel}",
   ]) {
     assert.ok(panel.includes(text), text);
   }
