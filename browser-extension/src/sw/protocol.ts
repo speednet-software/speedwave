@@ -21,6 +21,7 @@ export const FRAME_TYPES = [
   "auth.challenge",
   "auth.response",
   "auth.ok",
+  "project.active",
   "session.request",
   "session.open",
   "session.close",
@@ -47,6 +48,9 @@ export const EVENT_KINDS = [
   "human.takeover",
   "policy.changed",
   "update.pending",
+  "tab.paused",
+  "tab.resumed",
+  "resume",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -110,6 +114,9 @@ export const ERROR_CODES = [
   "SCREENSHOT_DISABLED",
   "SCREENSHOT_BLOCKED_BY_PII_POLICY",
   "INVALID_ARGUMENT",
+  "BLOCKED_BY_OTHER_EXTENSION",
+  "AUDIT_UNAVAILABLE",
+  "PROJECT_NOT_ACTIVE",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -120,7 +127,14 @@ export type ByeReason = (typeof BYE_REASONS)[number];
 export const OPS = ["list_tabs", "read_page", "screenshot"] as const;
 export type Op = (typeof OPS)[number];
 export const LEVELS = ["view"] as const;
-export const SESSION_CLOSE_REASONS = ["closed", "project_changed", "integration_disabled", "shutdown"] as const;
+export const SESSION_CLOSE_REASONS = [
+  "closed",
+  "project_changed",
+  "integration_disabled",
+  "shutdown",
+  "ended",
+  "tabs_closed",
+] as const;
 export type SessionCloseReason = (typeof SESSION_CLOSE_REASONS)[number];
 export const SKIP_REASONS = ["origin_not_allowed", "ad", "unavailable"] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
@@ -210,12 +224,13 @@ export interface Bodies {
   "auth.challenge": { proof: string };
   "auth.response": { proof: string };
   "auth.ok": Record<string, never>;
-  "session.request": Record<string, never>;
+  "project.active": { project_label: string | null };
+  "session.request": { project_label: string };
   "session.open": { project_label: string; level: "view" };
   "session.close": { reason: SessionCloseReason };
   "op.call": { op: Op; tab: string | null; cursor: number | null };
   "op.result": { result: ListTabsResult | ReadPageResult | ScreenshotResult | null; error: ErrorCode | null };
-  event: { kind: EventKind; tab: string | null; origin: string | null; title: string | null };
+  event: { kind: EventKind; tab: string | null; origin: string | null; title: string | null; blocker: string | null };
   error: { code: ErrorCode };
   bye: { reason: ByeReason };
 }
@@ -258,6 +273,7 @@ export const HOST_ORIGIN_MAX_LENGTH = 256;
 export const LABEL_MAX_LENGTH = 64;
 export const TITLE_MAX_LENGTH = 512;
 export const BROWSER_BRAND_PATTERN = /^[A-Za-z0-9 ._-]{1,64}$/;
+export const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
 
 export function truncateTitle(title: string): string {
   return Array.from(title.toWellFormed()).slice(0, TITLE_MAX_LENGTH).join("");
@@ -428,10 +444,13 @@ const opCall: Check = (value, path) => {
 };
 
 const eventBody: Check = (value, path) => {
-  obj({ kind: oneOf(EVENT_KINDS), tab: nullable(idString), origin: nullable(origin), title: nullable(title) })(
-    value,
-    path,
-  );
+  obj({
+    kind: oneOf(EVENT_KINDS),
+    tab: nullable(idString),
+    origin: nullable(origin),
+    title: nullable(title),
+    blocker: nullable(pattern(EXTENSION_ID_PATTERN, "an extension id")),
+  })(value, path);
   const body = value as JsonObject;
   if (body["title"] !== null && body["kind"] !== "tab.added") {
     badFrame(`${path}.title is only allowed with tab.added`);
@@ -472,7 +491,8 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "auth.challenge": obj({ proof }),
   "auth.response": obj({ proof }),
   "auth.ok": obj({}),
-  "session.request": obj({}),
+  "project.active": obj({ project_label: nullable(str) }),
+  "session.request": obj({ project_label: str }),
   "session.open": obj({ project_label: str, level: oneOf(LEVELS) }),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": opCall,

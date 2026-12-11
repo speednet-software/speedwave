@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { CDP_EVENTS, CDP_METHODS } from "../src/sw/debugger.ts";
-import { FORBIDDEN, sourceFiles } from "./support/source.ts";
+import { FORBIDDEN, ROOT, sourceFiles } from "./support/source.ts";
 
 const files = sourceFiles();
 
@@ -23,6 +25,16 @@ test("chrome.debugger is used only in src/sw/debugger.ts", () => {
       assert.doesNotMatch(text, /^\s*debugger\s*;?\s*$/m, path);
     }
   }
+});
+
+test("chrome.action is used only in src/sw/badge.ts and only to set the badge text", () => {
+  const users = files.filter(({ text }) => /\baction\s*\.\s*\w+/.test(text) && /chrome\s*\.\s*action\b/.test(text));
+  assert.deepEqual(
+    users.map((f) => f.path),
+    ["src/sw/badge.ts"],
+  );
+  const calls = [...(users[0]?.text ?? "").matchAll(/chrome\s*\.\s*action\s*\.\s*(\w+)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(calls)], ["setBadgeText"]);
 });
 
 test("connectNative is used only in src/sw/native.ts", () => {
@@ -84,5 +96,27 @@ test("the panel builds DOM with createElement and textContent only", () => {
   for (const { path, text } of panel) {
     assert.doesNotMatch(text, /\.setAttribute\s*\(\s*["'`](on|style|src|href)/, path);
     assert.doesNotMatch(text, /\bcreateContextualFragment\b|\bDOMParser\b|\bsrcdoc\b/, path);
+  }
+});
+
+test("the panel shows the session controls and never claims the agent is safe", () => {
+  const panel = files.filter((f) => f.path.startsWith("src/panel/")).map((f) => f.text).join("\n");
+  for (const text of [
+    "Add this tab",
+    "Add this tab to ${",
+    "No project in Speedwave Desktop has the browser integration on.",
+    "The project in Speedwave Desktop changed.",
+    '"Stop"',
+    '"Resume"',
+    '"End"',
+    '"Add"',
+    "Paused by another extension",
+    "Add tabs to the Speedwave: ",
+    "Check again",
+  ]) {
+    assert.ok(panel.includes(text), text);
+  }
+  for (const text of [panel, readFileSync(join(ROOT, "public", "panel.html"), "utf8")]) {
+    assert.doesNotMatch(text, /\bsafe|\bsecure|\bprotects?\b/i);
   }
 });

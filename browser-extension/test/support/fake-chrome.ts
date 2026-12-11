@@ -80,6 +80,20 @@ export interface FakeTab {
   title: string;
 }
 
+export interface FakeTarget {
+  id: string;
+  type: string;
+  url: string;
+  attached: boolean;
+  tabId?: number;
+}
+
+export interface FakeAlarm {
+  name: string;
+  periodInMinutes?: number;
+  delayInMinutes?: number;
+}
+
 export interface CdpCall {
   tabId: number;
   sessionId?: string;
@@ -103,7 +117,13 @@ export interface FakeChrome {
   local: FakeStorageArea;
   tabs: Map<number, FakeTab>;
   groupTitles: Map<number, string>;
+  groupColors: Map<number, string>;
   attached: Set<number>;
+  attachFailures: Map<number, string>;
+  attachCalls: number[];
+  targets: FakeTarget[];
+  badge: string;
+  alarms: Map<string, FakeAlarm>;
   cdpCalls: CdpCall[];
   snapshots: Map<number, unknown>;
   sessionSnapshots: Map<string, unknown>;
@@ -113,15 +133,22 @@ export interface FakeChrome {
   cdp: Map<string, (call: CdpCall) => unknown>;
   windows: Map<number, { id: number; state: string }>;
   hung: Set<number>;
+  failingMethods: Set<string>;
   attachGates: Map<number, Promise<void>>;
   nativeConnections: { name: string; extensionEnd: FakePortEnd; hostEnd: FakePortEnd }[];
   onRemoved: FakeEvent<[number]>;
   onUpdated: FakeEvent<[number, Record<string, unknown>]>;
+  onCreated: FakeEvent<[{ id: number; openerTabId?: number; groupId: number }]>;
+  onGroupRemoved: FakeEvent<[{ id: number }]>;
   onDetach: FakeEvent<[{ tabId?: number }, string]>;
+  onAlarm: FakeEvent<[{ name: string }]>;
   onEvent: FakeEvent<[DebuggerSource, string, Record<string, unknown> | undefined]>;
   addTab(tab: Partial<FakeTab> & { id: number }): FakeTab;
+  openFrom(openerTabId: number, tab: Partial<FakeTab> & { id: number }): FakeTab;
   closeTab(id: number): void;
   setGroup(id: number, groupId: number): void;
+  detachFromOutside(tabId: number, reason: string): void;
+  failPendingCommands(): void;
 }
 
 export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafda"): FakeChrome {
@@ -130,6 +157,12 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
   const tabs = new Map<number, FakeTab>();
   const groupTitles = new Map<number, string>();
   const attached = new Set<number>();
+  const attachFailures = new Map<number, string>();
+  const attachCalls: number[] = [];
+  const targets: FakeTarget[] = [];
+  const groupColors = new Map<number, string>();
+  const alarms = new Map<string, FakeAlarm>();
+  const pendingCommands = new Map<number, ((error: Error) => void)[]>();
   const cdpCalls: CdpCall[] = [];
   const snapshots = new Map<number, unknown>();
   const sessionSnapshots = new Map<string, unknown>();
@@ -140,11 +173,15 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
   const windows = new Map<number, { id: number; state: string }>();
   const onEvent = new FakeEvent<[DebuggerSource, string, Record<string, unknown> | undefined]>();
   const hung = new Set<number>();
+  const failingMethods = new Set<string>();
   const attachGates = new Map<number, Promise<void>>();
   const nativeConnections: FakeChrome["nativeConnections"] = [];
   const onRemoved = new FakeEvent<[number]>();
   const onUpdated = new FakeEvent<[number, Record<string, unknown>]>();
   const onDetach = new FakeEvent<[{ tabId?: number }, string]>();
+  const onCreated = new FakeEvent<[{ id: number; openerTabId?: number; groupId: number }]>();
+  const onGroupRemoved = new FakeEvent<[{ id: number }]>();
+  const onAlarm = new FakeEvent<[{ name: string }]>();
   let nextGroup = 100;
 
   const setGroup = (id: number, groupId: number): void => {
@@ -171,9 +208,27 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
       },
     },
     storage: { session, local },
+    action: {
+      async setBadgeText(details: { text: string }) {
+        fake.badge = details.text;
+      },
+    },
+    alarms: {
+      onAlarm,
+      async create(name: string, info: Omit<FakeAlarm, "name">) {
+        alarms.set(name, { name, ...info });
+      },
+      async clear(name: string) {
+        return alarms.delete(name);
+      },
+      async get(name: string) {
+        return alarms.get(name);
+      },
+    },
     tabs: {
       onRemoved,
       onUpdated,
+      onCreated,
       async get(id: number) {
         const tab = tabs.get(id);
         if (tab === undefined) {
@@ -207,9 +262,13 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
       },
     },
     tabGroups: {
-      async update(groupId: number, props: { title?: string }) {
+      onRemoved: onGroupRemoved,
+      async update(groupId: number, props: { title?: string; color?: string }) {
         if (props.title !== undefined) {
           groupTitles.set(groupId, props.title);
+        }
+        if (props.color !== undefined) {
+          groupColors.set(groupId, props.color);
         }
       },
     },
@@ -220,7 +279,12 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
         if (version !== "1.3") {
           throw new Error("unexpected protocol version");
         }
+        attachCalls.push(target.tabId);
         await attachGates.get(target.tabId);
+        const failure = attachFailures.get(target.tabId);
+        if (failure !== undefined) {
+          throw new Error(failure);
+        }
         if (attached.has(target.tabId)) {
           throw new Error("Another debugger is already attached to the tab with id: " + target.tabId);
         }
@@ -240,7 +304,12 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
           throw new Error("Debugger is not attached to the tab with id: " + tabId);
         }
         if (hung.has(tabId)) {
-          return new Promise(() => undefined);
+          return new Promise((_, reject) => {
+            pendingCommands.set(tabId, [...(pendingCommands.get(tabId) ?? []), reject]);
+          });
+        }
+        if (failingMethods.has(method)) {
+          throw new Error(`${method} failed`);
         }
         const error = cdpErrors.get(`${target.sessionId ?? tabId}:${method}`) ?? cdpErrors.get(target.sessionId ?? "");
         if (error !== undefined) {
@@ -280,17 +349,26 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
         }
         throw new Error(`unexpected CDP call ${method}`);
       },
+      async getTargets() {
+        return structuredClone(targets);
+      },
     },
   };
   (globalThis as { chrome?: unknown }).chrome = chrome;
 
-  return {
+  const fake: FakeChrome = {
     chrome,
     session,
     local,
     tabs,
     groupTitles,
+    groupColors,
     attached,
+    attachFailures,
+    attachCalls,
+    targets,
+    badge: "",
+    alarms,
     cdpCalls,
     snapshots,
     sessionSnapshots,
@@ -300,11 +378,15 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
     cdp,
     windows,
     hung,
+    failingMethods,
     attachGates,
     nativeConnections,
     onRemoved,
     onUpdated,
+    onCreated,
+    onGroupRemoved,
     onDetach,
+    onAlarm,
     onEvent,
     setGroup,
     addTab(partial) {
@@ -320,6 +402,27 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
       tabs.set(tab.id, tab);
       return tab;
     },
+    openFrom(openerTabId, partial) {
+      const tab = fake.addTab({ groupId: tabs.get(openerTabId)?.groupId ?? -1, ...partial });
+      onCreated.fire({ id: tab.id, openerTabId, groupId: tab.groupId });
+      return tab;
+    },
+    detachFromOutside(tabId, reason) {
+      attached.delete(tabId);
+      for (const reject of pendingCommands.get(tabId) ?? []) {
+        reject(new Error("Detached while handling command."));
+      }
+      pendingCommands.delete(tabId);
+      onDetach.fire({ tabId }, reason);
+    },
+    failPendingCommands() {
+      for (const rejects of pendingCommands.values()) {
+        for (const reject of rejects) {
+          reject(new Error("Detached while handling command."));
+        }
+      }
+      pendingCommands.clear();
+    },
     closeTab(id) {
       tabs.delete(id);
       if (attached.delete(id)) {
@@ -328,6 +431,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
       onRemoved.fire(id);
     },
   };
+  return fake;
 }
 
 export async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 3000): Promise<void> {

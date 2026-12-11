@@ -1,3 +1,4 @@
+import { showSession } from "./badge.ts";
 import { LOCAL_KEYS, SESSION_KEYS, type LinkStatus, type SessionState } from "../shared/types.ts";
 
 async function readSession<T>(key: string, fallback: T): Promise<T> {
@@ -28,6 +29,20 @@ export async function setSession(session: SessionState | null): Promise<void> {
   } else {
     await chrome.storage.session.set({ [SESSION_KEYS.session]: session });
   }
+  await showSession(session);
+}
+
+export async function getActiveProject(): Promise<string | null | undefined> {
+  const items = await chrome.storage.session.get(SESSION_KEYS.activeProject);
+  return items[SESSION_KEYS.activeProject] as string | null | undefined;
+}
+
+export async function setActiveProject(label: string | null): Promise<void> {
+  await chrome.storage.session.set({ [SESSION_KEYS.activeProject]: label });
+}
+
+export async function forgetActiveProject(): Promise<void> {
+  await chrome.storage.session.remove(SESSION_KEYS.activeProject);
 }
 
 export async function getPendingTabs(): Promise<number[] | null> {
@@ -78,4 +93,12 @@ export async function getOrCreateInstallId(): Promise<string> {
   const id = globalThis.crypto.randomUUID();
   await chrome.storage.local.set({ [LOCAL_KEYS.installId]: id });
   return id;
+}
+
+export async function getReconnectFailures(): Promise<number> {
+  return readSession<number>(SESSION_KEYS.reconnectFailures, 0);
+}
+
+export async function setReconnectFailures(count: number): Promise<void> {
+  await chrome.storage.session.set({ [SESSION_KEYS.reconnectFailures]: count });
 }

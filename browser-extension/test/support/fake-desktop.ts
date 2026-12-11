@@ -100,6 +100,7 @@ export interface FakeDesktopOptions {
   ignore?: string[];
   badProof?: "pair.done" | "auth.challenge";
   holdAuthOk?: boolean;
+  activeProject?: string | null;
 }
 
 interface PairingRecord {
@@ -115,10 +116,12 @@ export class FakeDesktop {
   readonly results = new Map<string, Record<string, unknown>>();
   readonly pairings = new Map<string, PairingRecord>();
   readonly errors: string[] = [];
+  readonly closes: { session: string | null; reason: string }[] = [];
   readonly sent: WireEnvelope[] = [];
   code: string | null = null;
   authenticated = false;
   sessionRequests = 0;
+  readonly requestedProjects: unknown[] = [];
   private nextId = 0;
   private seqOut = 0;
   private seqIn = 0;
@@ -304,9 +307,13 @@ export class FakeDesktop {
         return;
       case "session.request":
         this.sessionRequests++;
+        this.requestedProjects.push(body["project_label"]);
         return;
       case "event":
         this.events.push(body);
+        return;
+      case "session.close":
+        this.closes.push({ session: env.session, reason: String(body["reason"]) });
         return;
       case "op.result":
         this.results.set(env.re ?? "", body);
@@ -392,6 +399,11 @@ export class FakeDesktop {
     this.keyE2D = keyE2D;
     this.send("auth.ok", {});
     this.authenticated = true;
+    this.announce(this.options.activeProject === undefined ? "speedwave" : this.options.activeProject);
+  }
+
+  announce(projectLabel: string | null): void {
+    this.send("project.active", { project_label: projectLabel });
   }
 
   private proofToSend(type: "pair.done" | "auth.challenge", proof: Buffer): string {
