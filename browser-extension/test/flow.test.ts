@@ -55,6 +55,8 @@ afterEach(async () => {
   while (controller.link !== null && !controller.link.isClosed) {
     await controller.link.close();
   }
+  fake.failPendingCommands();
+  await new Promise((resolve) => setTimeout(resolve, 5));
   await serialized(async () => undefined);
 });
 
@@ -1217,6 +1219,28 @@ test("an op in flight when the debugger detaches answers with the code of the ne
     2,
     "no retry after the detach",
   );
+});
+
+test("the action badge shows a stopped session, a paused tab and a running operation", async () => {
+  controller = testController({ cdpTimeoutMs: 2_000 });
+  fake.badge = "!";
+  const desktop = await sessionWithTabs();
+  assert.equal(fake.badge, "");
+  fake.hung.add(7);
+  const id = desktop.call("s1", "read_page", "t1");
+  await waitFor(() => fake.badge === "...");
+  fake.attachFailures.set(7, "Cannot access a chrome-extension:// URL of different extension");
+  fake.detachFromOutside(7, "target_closed");
+  await result(desktop, id);
+  await waitFor(() => fake.badge === "II");
+  await controller.handlePanelRequest({ cmd: "stop" });
+  await waitFor(() => fake.badge === "!");
+  fake.attachFailures.delete(7);
+  fake.hung.delete(7);
+  await controller.handlePanelRequest({ cmd: "resume" });
+  await waitFor(() => fake.badge === "");
+  await controller.handlePanelRequest({ cmd: "end" });
+  assert.equal(fake.badge, "");
 });
 
 test("session.close for the old session followed by session.open replaces the session", async () => {

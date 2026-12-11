@@ -1,3 +1,4 @@
+import { showSession } from "./badge.ts";
 import { LOCAL_KEYS, SESSION_KEYS, type LinkStatus, type SessionState } from "../shared/types.ts";
 
 async function readSession<T>(key: string, fallback: T): Promise<T> {
@@ -28,6 +29,7 @@ export async function setSession(session: SessionState | null): Promise<void> {
   } else {
     await chrome.storage.session.set({ [SESSION_KEYS.session]: session });
   }
+  await showSession(session);
 }
 
 export async function getPendingTabs(): Promise<number[] | null> {

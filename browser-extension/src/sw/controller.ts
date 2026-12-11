@@ -1,3 +1,4 @@
+import { showSession, trackOp } from "./badge.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
@@ -107,7 +108,7 @@ export function createController(deps: ControllerDeps): Controller {
           }
         },
         onSessionClose: (id) => closeSession(id),
-        onOpCall: (session, body) => runOp(session, body, deps.cdpTimeoutMs),
+        onOpCall: (session, body) => trackOp(() => runOp(session, body, deps.cdpTimeoutMs)),
         onDesktopError: () => clearPendingTabs(),
         onClosed: () => abandonSession(),
       },
@@ -123,6 +124,7 @@ export function createController(deps: ControllerDeps): Controller {
     },
     async start() {
       await abandonSession();
+      await showSession(null);
       await setLinkStatus({ state: "disconnected", code: null, error: null });
       connect();
     },

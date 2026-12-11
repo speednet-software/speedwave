@@ -25,6 +25,16 @@ test("chrome.debugger is used only in src/sw/debugger.ts", () => {
   }
 });
 
+test("chrome.action is used only in src/sw/badge.ts and only to set the badge text", () => {
+  const users = files.filter(({ text }) => /\baction\s*\.\s*\w+/.test(text) && /chrome\s*\.\s*action\b/.test(text));
+  assert.deepEqual(
+    users.map((f) => f.path),
+    ["src/sw/badge.ts"],
+  );
+  const calls = [...(users[0]?.text ?? "").matchAll(/chrome\s*\.\s*action\s*\.\s*(\w+)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(calls)], ["setBadgeText"]);
+});
+
 test("connectNative is used only in src/sw/native.ts", () => {
   const users = files.filter(({ text }) => /connectNative/.test(text)).map((f) => f.path);
   assert.deepEqual(users, ["src/sw/native.ts"]);

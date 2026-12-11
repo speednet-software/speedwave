@@ -123,6 +123,7 @@ export interface FakeChrome {
   closeTab(id: number): void;
   setGroup(id: number, groupId: number): void;
   detachFromOutside(tabId: number, reason: string): void;
+  failPendingCommands(): void;
 }
 
 export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafda"): FakeChrome {
@@ -331,6 +332,14 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
       }
       pendingCommands.delete(tabId);
       onDetach.fire({ tabId }, reason);
+    },
+    failPendingCommands() {
+      for (const rejects of pendingCommands.values()) {
+        for (const reject of rejects) {
+          reject(new Error("Detached while handling command."));
+        }
+      }
+      pendingCommands.clear();
     },
     closeTab(id) {
       tabs.delete(id);
