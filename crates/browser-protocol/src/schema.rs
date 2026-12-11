@@ -73,5 +73,9 @@ mod tests {
         );
         assert_eq!(defs["TabInfo"]["properties"]["title"]["maxLength"], 512);
         assert_eq!(defs["EventBody"]["properties"]["title"]["maxLength"], 512);
+        let page = &defs["ReadPageOutput"]["properties"];
+        assert_eq!(page["text"]["maxLength"], 48_000);
+        assert_eq!(page["skipped_frames"]["maxItems"], 64);
+        assert_eq!(defs["JpegImage"]["pattern"], "^_9j_[A-Za-z0-9_-]*$");
     }
 }
