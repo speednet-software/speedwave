@@ -9,7 +9,6 @@ import {
 import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
 import { failure, MAX_SKIPPED_FRAMES, type OpResult } from "./protocol.ts";
-import { redactSecrets } from "./secrets.ts";
 import { extractPage, type FrameCapture, type PageExtract } from "./text.ts";
 import type { SessionTab } from "../shared/types.ts";
 
@@ -69,7 +68,7 @@ export async function readPage(
   if (page.origin === null) {
     return failure("TAB_UNAVAILABLE");
   }
-  const part = pageOf(redactSecrets(page.text), cursor);
+  const part = pageOf(page.text, cursor);
   return {
     result: {
       tab: tab.ref,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { redactSecrets, SECRET_MARKER } from "../src/sw/secrets.ts";
+import { ELEMENT_BOUNDARY, redactSecrets, SECRET_MARKER } from "../src/sw/secrets.ts";
 
 const M = SECRET_MARKER;
 
@@ -56,4 +56,17 @@ test("a PEM private key is replaced up to its end marker, or to the end of the t
 test("several secrets in one text are each replaced", () => {
   const text = `a ${"ghp_" + "x".repeat(30)} b ${"AKIA" + "Z".repeat(16)} c`;
   assert.equal(redactSecrets(text), `a ${M} b ${M} c`);
+});
+
+test("an element boundary satisfies the left boundary of a prefix and is removed from the result", () => {
+  const B = ELEMENT_BOUNDARY;
+  assert.equal(redactSecrets(`API key${B}sk-${"A".repeat(24)}`), `API key${M}`);
+  assert.equal(redactSecrets(`ghp_${B}A1b2C3d4E5${B}f6G7h8I9j0`), M);
+  assert.equal(redactSecrets(`foo${B}bar${B}`), "foobar");
+  assert.equal(redactSecrets(`a${B}bghp_${"A".repeat(24)}`), `abghp_${"A".repeat(24)}`);
+});
+
+test("a rejected candidate does not hide a match that starts inside it", () => {
+  assert.equal(redactSecrets("xsk-sk-" + "A".repeat(24)), `xsk-${M}`);
+  assert.equal(redactSecrets("xghp_" + "A".repeat(24) + " ghp_" + "B".repeat(24)), `xghp_${"A".repeat(24)} ${M}`);
 });

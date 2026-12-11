@@ -1,5 +1,6 @@
 import { webOrigin } from "./origin.ts";
 import type { SkippedFrame } from "./protocol.ts";
+import { ELEMENT_BOUNDARY, redactSecrets } from "./secrets.ts";
 
 const SKIPPED_ELEMENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "INPUT", "TEXTAREA", "SELECT"]);
 const BLOCK_ELEMENTS = new Set([
@@ -38,6 +39,8 @@ const HEADING = /^H([1-6])$/;
 const WEB_URL = /^https?:\/\//i;
 const INHERITING_URL = /^about:(blank|srcdoc)([?#]|$)/;
 const TEXT_NODE = 3;
+const BOUNDARY_RUN = new RegExp(`[\\s${ELEMENT_BOUNDARY}]*${ELEMENT_BOUNDARY}[\\s${ELEMENT_BOUNDARY}]*`, "g");
+const EDGE_BOUNDARIES = new RegExp(`^${ELEMENT_BOUNDARY}+|${ELEMENT_BOUNDARY}+$`, "g");
 
 export interface FrameCapture {
   snapshot: unknown;
@@ -83,6 +86,14 @@ function asSnapshot(value: unknown): Snapshot {
   return { strings, documents };
 }
 
+function dropBoundariesAtSpaces(text: string): string {
+  return text.replace(BOUNDARY_RUN, (run) => (/\s/.test(run) ? run.replaceAll(ELEMENT_BOUNDARY, "") : ELEMENT_BOUNDARY));
+}
+
+function trimLine(line: string): string {
+  return line.trim().replace(EDGE_BOUNDARIES, "");
+}
+
 class TextWriter {
   private readonly buffers: string[][] = [[]];
 
@@ -94,6 +105,10 @@ class TextWriter {
     this.top.push(value);
   }
 
+  boundary(): void {
+    this.top.push(ELEMENT_BOUNDARY);
+  }
+
   lineBreak(): void {
     this.top.push("\n");
   }
@@ -103,8 +118,8 @@ class TextWriter {
   }
 
   closeLink(ref: string): void {
-    const inner = (this.buffers.pop() ?? []).join("").replace(/\s+/g, " ");
-    const label = inner.trim();
+    const inner = dropBoundariesAtSpaces((this.buffers.pop() ?? []).join("")).replace(/\s+/g, " ");
+    const label = trimLine(inner);
     if (label !== "") {
       this.top.push(inner.startsWith(" ") ? " " : "", `[${label}](${ref})`, inner.endsWith(" ") ? " " : "");
     }
@@ -115,11 +130,10 @@ class TextWriter {
       const inner = this.buffers.pop() ?? [];
       this.top.push(...inner);
     }
-    return this.top
-      .join("")
+    return dropBoundariesAtSpaces(this.top.join(""))
       .replace(/[^\S\n]+/g, " ")
       .split("\n")
-      .map((line) => line.trim())
+      .map(trimLine)
       .filter((line) => line !== "" && !/^(#{1,6}|-)$/.test(line))
       .join("\n");
   }
@@ -173,6 +187,7 @@ function documentText(doc: unknown, strings: string[], refPrefix: string): strin
       open.push({ index: i, close: () => undefined });
       continue;
     }
+    writer.boundary();
     const closers: (() => void)[] = [];
     const heading = HEADING.exec(name);
     if (BLOCK_ELEMENTS.has(name)) {
@@ -192,6 +207,7 @@ function documentText(doc: unknown, strings: string[], refPrefix: string): strin
       writer.openLink();
       closers.unshift(() => writer.closeLink(`#${refPrefix}e${id}`));
     }
+    closers.push(() => writer.boundary());
     open.push({ index: i, close: () => closers.forEach((close) => close()) });
   }
   while (open.length > 0) {
@@ -287,5 +303,5 @@ export function extractPage(captures: readonly FrameCapture[], adFrames: Readonl
       readSnapshot(snapshot, true);
     }
   }
-  return { origin: pageOrigin, text: sections.join("\n").toWellFormed(), skippedFrames };
+  return { origin: pageOrigin, text: redactSecrets(sections.join("\n").toWellFormed()), skippedFrames };
 }

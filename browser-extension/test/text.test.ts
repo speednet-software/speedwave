@@ -133,6 +133,7 @@ function treeSnapshot(body: Tree): unknown {
   const nodeType = [9];
   const nodeName = [1];
   const nodeValue = [-1];
+  const attributes: number[][] = [[]];
   const add = (node: Tree, parent: number): void => {
     const index = nodeType.length;
     parentIndex.push(parent);
@@ -141,6 +142,7 @@ function treeSnapshot(body: Tree): unknown {
       nodeType.push(3);
       nodeName.push(2);
       nodeValue.push(strings.length - 1);
+      attributes.push([]);
       return;
     }
     const [name, ...children] = node;
@@ -148,6 +150,8 @@ function treeSnapshot(body: Tree): unknown {
     nodeType.push(1);
     nodeName.push(strings.length - 1);
     nodeValue.push(-1);
+    strings.push("href", "/x");
+    attributes.push(name === "A" ? [strings.length - 2, strings.length - 1] : []);
     children.forEach((child) => add(child, index));
   };
   add(body, 0);
@@ -156,7 +160,7 @@ function treeSnapshot(body: Tree): unknown {
     documents: [
       {
         documentURL: 0,
-        nodes: { parentIndex, nodeType, nodeName, nodeValue },
+        nodes: { parentIndex, nodeType, nodeName, nodeValue, attributes, backendNodeId: nodeType.map((_, i) => i) },
         layout: { nodeIndex: nodeType.map((_, i) => i) },
       },
     ],
@@ -183,4 +187,23 @@ test("a token split across two or three inline elements is redacted", () => {
 test("table cells in a row stay separated by one space, rows by a line", () => {
   const table: Tree = ["TABLE", ["TBODY", ["TR", ["TH", "a"], ["TH", "b"]], ["TR", ["TD", "1"], ["TD", ["SPAN", "2"]]]]];
   assert.equal(textOf(["BODY", table]), "a b\n1 2");
+});
+
+test("a secret right after another inline element ending in a letter is redacted", () => {
+  const label = textOf(["BODY", ["DIV", ["SPAN", "API key"], ["CODE", "sk-proj_ABCDEFGHIJKLMNOPQRSTUV"]]]);
+  assert.equal(label, `API key${SECRET_MARKER}`);
+  const button = textOf(["BODY", ["P", ["BUTTON", "Copy"], ["CODE", "ghp_A1b2C3d4E5f6G7h8I9j0"]]]);
+  assert.equal(button, `Copy${SECRET_MARKER}`);
+  const digit = textOf(["BODY", ["P", ["SPAN", "v2"], ["SPAN", "AKIAABCDEFGHIJ012345"], " end"]]);
+  assert.equal(digit, `v2${SECRET_MARKER} end`);
+});
+
+test("a prefix glued to a word inside one text node stays, element boundaries leave no trace in the text", () => {
+  assert.equal(textOf(["BODY", ["P", ["SPAN", "x"], "yghp_A1b2C3d4E5f6G7h8I9j0"]]), "xyghp_A1b2C3d4E5f6G7h8I9j0");
+  assert.equal(textOf(["BODY", ["P", ["SPAN", ["B", "foo"]], ["I", "bar"], " ", ["SPAN"], "baz"]]), "foobar baz");
+});
+
+test("a link label is redacted on its own; a token split by a link boundary keeps its prefix outside", () => {
+  assert.equal(textOf(["BODY", ["P", "Copy", ["A", "ghp_A1b2C3d4E5f6G7h8I9j0"]]]), `Copy[${SECRET_MARKER}](#e4)`);
+  assert.equal(textOf(["BODY", ["P", "ghp_", ["A", "A1b2C3d4E5f6G7h8I9j0"]]]), "ghp_[A1b2C3d4E5f6G7h8I9j0](#e4)");
 });
