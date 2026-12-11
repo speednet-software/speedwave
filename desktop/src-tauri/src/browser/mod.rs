@@ -114,8 +114,11 @@ impl BrowserService {
     ) -> anyhow::Result<Self> {
         let browser_dir = browser_dir(data_dir);
         speedwave_fs::ensure_owner_only_dir(&browser_dir)?;
-        let ner_gate: NerGate = Arc::new(pii_policy::pii_ner_enabled_for_project);
-        let channel = Channel::new(browser_dir.clone(), install_secret(data_dir), ner_gate);
+        let channel = Channel::new(
+            browser_dir.clone(),
+            install_secret(data_dir),
+            ner_gate(data_dir),
+        );
         channel.set_projects(active, enabled);
         native_host::register(&browser_dir);
         let endpoint = Endpoint::start(data_dir, Arc::clone(&channel), authorize(data_dir))?;
@@ -385,6 +388,13 @@ fn browser_enabled(cfg: &SpeedwaveUserConfig, project: &str) -> bool {
         config::resolve_project_config(Path::new(&entry.dir), cfg, project)
             .1
             .browser
+    })
+}
+
+fn ner_gate(data_dir: &Path) -> NerGate {
+    let config_path = data_dir.join("config.json");
+    Arc::new(move |project: &str| {
+        pii_policy::pii_ner_enabled_for_project_in(&config_path, project).unwrap_or(true)
     })
 }
 
@@ -722,6 +732,17 @@ mod tests {
                 "{project}"
             );
         }
+    }
+
+    #[test]
+    fn the_ner_gate_counts_an_unreadable_config_as_detector_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gate = ner_gate(tmp.path());
+        assert!(!gate("alpha"), "no config, no detector");
+        write_config(tmp.path(), &[("alpha", true)], true);
+        assert!(!gate("alpha"));
+        std::fs::write(tmp.path().join("config.json"), "{not json").unwrap();
+        assert!(gate("alpha"));
     }
 
     #[test]
