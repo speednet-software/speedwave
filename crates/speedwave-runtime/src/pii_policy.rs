@@ -1274,6 +1274,44 @@ keywords: []
     }
 
     #[test]
+    fn pii_protection_is_active_with_only_keywords_or_only_logging_rules() {
+        let only = |def: crate::config::PiiPolicyDefinition| PiiPolicyUserConfig {
+            policies: vec![def.id.clone()],
+            custom_policies: vec![def],
+            pii_ner_enabled: None,
+        };
+        let keywords = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            Vec::new(),
+            vec![keyword("Acme Corp", "Client", true)],
+        ));
+        assert!(pii_protection_active(Some(&keywords), None));
+        let logging_rule = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            vec![own_rule("EMPLOYEE_ID", r"\d{3}", false, true)],
+            Vec::new(),
+        ));
+        assert!(pii_protection_active(Some(&logging_rule), None));
+        let library_id = rule_library().unwrap()[0].id.clone();
+        let logging_category = only(custom_policy(
+            "acme",
+            HashMap::from([(library_id, flags(false, true))]),
+            Vec::new(),
+            Vec::new(),
+        ));
+        assert!(pii_protection_active(Some(&logging_category), None));
+        let all_off = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            vec![own_rule("EMPLOYEE_ID", r"\d{3}", false, false)],
+            Vec::new(),
+        ));
+        assert!(!pii_protection_active(Some(&all_off), None));
+    }
+
+    #[test]
     fn resolve_with_no_user_and_no_managed_is_the_empty_policy() {
         let resolved = resolve_pii_policy(None, None).unwrap();
         assert_eq!(resolved.version, 3);
