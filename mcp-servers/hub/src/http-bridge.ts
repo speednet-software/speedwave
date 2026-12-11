@@ -531,11 +531,17 @@ const CONNECTION_FAILURE_CODES: ReadonlySet<string> = new Set([
   'UND_ERR_SOCKET',
 ]);
 
-function isConnectionFailure(error: unknown): boolean {
+function connectionFailureCode(error: unknown): string | undefined {
   const codes = [error, (error as { cause?: unknown } | null)?.cause].map(
     (e) => (e as { code?: unknown } | null | undefined)?.code
   );
-  return codes.some((code) => typeof code === 'string' && CONNECTION_FAILURE_CODES.has(code));
+  return codes.find(
+    (code): code is string => typeof code === 'string' && CONNECTION_FAILURE_CODES.has(code)
+  );
+}
+
+function errorClass(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z]\w{0,63}$/.test(error.name) ? error.name : 'Unknown';
 }
 
 function workerError(message: string, code: string): Error {
@@ -680,9 +686,10 @@ export async function callWorker<T = unknown>(
       throw workerError(`Worker ${service} timeout after ${timeout}ms`, 'TIMEOUT');
     }
     const unreachableHint = UNREACHABLE_HINTS[service];
-    if (unreachableHint && isConnectionFailure(error)) {
+    const connectionCode = connectionFailureCode(error);
+    if (unreachableHint && connectionCode) {
       console.warn(
-        `${ts()} [http-bridge] callWorker(${service}, ${toolName}) unreachable: ${describeError(error)}`
+        `${ts()} [http-bridge] callWorker(${service}, ${toolName}) unreachable: code=${connectionCode} name=${errorClass(error)}`
       );
       throw workerError(unreachableHint, 'SERVICE_UNREACHABLE');
     }

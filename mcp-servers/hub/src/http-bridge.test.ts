@@ -840,6 +840,19 @@ describe('http-bridge', () => {
       }
     );
 
+    it('logs the connection code and the error class, never the message', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      fetchMock.mockRejectedValue(
+        Object.assign(new TypeError('fetch failed SENTINEL-997-outer'), {
+          cause: Object.assign(new Error('connect SENTINEL-997-cause'), { code: 'ECONNREFUSED' }),
+        })
+      );
+      await expect(callWorker('browser', 'listTabs', {})).rejects.toThrow(DESKTOP_HINT);
+      const logged = warn.mock.calls.map((args) => args.join(' ')).join('\n');
+      expect(logged).toContain('unreachable: code=ECONNREFUSED name=TypeError');
+      expect(logged).not.toContain('SENTINEL-997');
+    });
+
     it('reads the code on the error itself too', async () => {
       fetchMock.mockRejectedValue(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
       await expect(callWorker('browser', 'listTabs', {})).rejects.toThrow(DESKTOP_HINT);
