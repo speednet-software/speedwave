@@ -141,7 +141,7 @@
     },
     "EmptyBody": {
       "additionalProperties": false,
-      "description": "Body of `auth.ok` and `session.request`.",
+      "description": "Body of `auth.ok`.",
       "type": "object"
     },
     "ErrorBody": {
@@ -218,7 +218,10 @@
         "NO_PROJECT",
         "SCREENSHOT_DISABLED",
         "SCREENSHOT_BLOCKED_BY_PII_POLICY",
-        "INVALID_ARGUMENT"
+        "INVALID_ARGUMENT",
+        "BLOCKED_BY_OTHER_EXTENSION",
+        "AUDIT_UNAVAILABLE",
+        "PROJECT_NOT_ACTIVE"
       ],
       "type": "string"
     },
@@ -226,6 +229,17 @@
       "additionalProperties": false,
       "description": "Body of `event`.",
       "properties": {
+        "blocker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtensionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Extension that took the debugger."
+        },
         "kind": {
           "$ref": "#/$defs/EventKind",
           "description": "Event kind."
@@ -262,6 +276,7 @@
         }
       },
       "required": [
+        "blocker",
         "kind",
         "origin",
         "tab",
@@ -284,7 +299,10 @@
         "rule.denied",
         "human.takeover",
         "policy.changed",
-        "update.pending"
+        "update.pending",
+        "tab.paused",
+        "tab.resumed",
+        "resume"
       ],
       "type": "string"
     },
@@ -388,6 +406,10 @@
       ],
       "type": "object"
     },
+    "ExtensionId": {
+      "pattern": "^[a-p]{32}$",
+      "type": "string"
+    },
     "FrameId": {
       "pattern": "^[A-Za-z0-9_-]{1,64}$",
       "type": "string"
@@ -406,6 +428,7 @@
         "auth.challenge",
         "auth.response",
         "auth.ok",
+        "project.active",
         "session.request",
         "session.open",
         "session.close",
@@ -671,6 +694,23 @@
       ],
       "type": "object"
     },
+    "ProjectActiveBody": {
+      "additionalProperties": false,
+      "description": "Body of `project.active`.",
+      "properties": {
+        "project_label": {
+          "description": "Project label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project_label"
+      ],
+      "type": "object"
+    },
     "ProofBody": {
       "additionalProperties": false,
       "description": "Body of `pair.done`, `auth.challenge` and `auth.response`.",
@@ -793,7 +833,9 @@
         "closed",
         "project_changed",
         "integration_disabled",
-        "shutdown"
+        "shutdown",
+        "ended",
+        "tabs_closed"
       ],
       "type": "string"
     },
@@ -816,6 +858,20 @@
       },
       "required": [
         "level",
+        "project_label"
+      ],
+      "type": "object"
+    },
+    "SessionRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.request`.",
+      "properties": {
+        "project_label": {
+          "description": "Project label.",
+          "type": "string"
+        }
+      },
+      "required": [
         "project_label"
       ],
       "type": "object"
@@ -1004,6 +1060,9 @@
     "pair.revoke": {
       "$ref": "#/$defs/PairRevokeBody"
     },
+    "project.active": {
+      "$ref": "#/$defs/ProjectActiveBody"
+    },
     "session.close": {
       "$ref": "#/$defs/SessionCloseBody"
     },
@@ -1011,7 +1070,7 @@
       "$ref": "#/$defs/SessionOpenBody"
     },
     "session.request": {
-      "$ref": "#/$defs/EmptyBody"
+      "$ref": "#/$defs/SessionRequestBody"
     }
   }
 }

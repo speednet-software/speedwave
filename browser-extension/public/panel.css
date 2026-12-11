@@ -87,3 +87,13 @@ li {
 .tab-title {
   overflow-wrap: anywhere;
 }
+
+.controls {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+li button {
+  margin-top: 4px;
+}

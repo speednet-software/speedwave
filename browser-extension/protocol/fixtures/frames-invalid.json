@@ -154,6 +154,16 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"body\":\"{}\",\"id\":\"f1\",\"mac\":\"CdvGvmioN_kqyDhDHfvog3fA1jFQasuzkVOOcLn9-Jo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.request\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "session.request without a project label",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"body\":\"{\\\"result\\\":{\\\"tabs\\\":[{\\\"tab\\\":\\\"t1\\\",\\\"title\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"origin\\\":\\\"https://example.com\\\"}]},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"Kzm2HNDayRUKQsJ1FWkYN9jjooE1am2iwjx6mrCWCXI\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
     ],
     "key": "k_e2d",
@@ -164,10 +174,40 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"kind\\\":\\\"tab.added\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\",\"id\":\"f1\",\"mac\":\"aNm1gYHsRTLQQjKKKxpRgCPUm6fy2AHiK7LsGXpQrkk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+      "{\"body\":\"{\\\"kind\\\":\\\"tab.added\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"blocker\\\":null}\",\"id\":\"f1\",\"mac\":\"Clr9ZAxcKK6Yg-PWBsFKCMFwg87i_2NpKCRSa8sAyNg\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "event title over 512 characters",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"tab.paused\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":\\\"nngceckbapebfimnlniiiahkandclblq\\\"}\",\"id\":\"f1\",\"mac\":\"6CNs7gA7j0grzahkM6MJTyzhopKmoAEUIvbzKRWQWbU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "event blocker that is not an extension id",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"tab.paused\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null}\",\"id\":\"f1\",\"mac\":\"ARDx5rsPoHB5kl8jMS3bxaShaFQr3jWr4X2sFbiyGP0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "event without the blocker key",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"reason\\\":\\\"tab_closed\\\"}\",\"id\":\"f1\",\"mac\":\"rzpPw8YWd5vZ1pGJ7r-jSQbmGZrCygF4zIzrHREC2uw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.close\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown session.close reason",
     "pad_to_bytes": null
   },
   {

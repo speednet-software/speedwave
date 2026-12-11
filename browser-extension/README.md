@@ -5,9 +5,15 @@ Chrome extension (Manifest V3) that lets the Speedwave agent read browser tabs t
 How it works:
 
 - The person pairs the extension with Speedwave Desktop once: "Pair with Speedwave Desktop" in the side panel shows a six-digit code, the person types it into Desktop. The pairing key is a non-extractable WebCrypto key in IndexedDB.
-- "Add this tab" in the side panel asks Desktop to open a session for the active project, puts the tab into the tab group "Speedwave: <project>" and attaches the debugger to it. Only tabs in that group are readable.
+- "Add this tab to <project>" in the side panel asks Desktop to open a session for the project Desktop last named in `project.active`; Desktop answers `NO_PROJECT` when its active project changed in the meantime. It puts the tab into the tab group "Speedwave: <project>" and attaches the debugger to it. Only tabs in that group are readable.
 - `read_page` takes a `DOMSnapshot` of the tab and of each embedded frame's session (`Target.setAutoAttach`, iframes only, armed again at every read) and returns the rendered text nodes, without form field values, scripts, styles, attributes or nodes injected by other extensions. Headings start with `#`, list items with `- `, a link is `[text](#e<id>)` (`#f<k>e<id>` inside frame `k`); the link's address is not written. Only documents of the tab's own origin are read; frames of other origins, ad frames (`Page.getFrameTree`) and frames that could not be read are listed in `skipped_frames`. Secret-shaped strings (GitHub, GitLab, Slack and AWS tokens, `sk-` keys, JWTs, PEM private keys) are replaced with `[ukryto sekret]`. The text comes in parts of at most 48 000 characters; `cursor` is the offset of the next part.
 - `screenshot` works only for the active tab of a window that is not minimised. It captures the visual viewport as PNG between two `DOMSnapshot`s, paints every `INPUT`, `TEXTAREA`, `SELECT`, `IFRAME`, `FRAME`, `OBJECT` and `EMBED` from both snapshots black on an `OffscreenCanvas` and sends a JPEG. When painting fails, nothing is sent (`REDACTION_FAILED`). Desktop decides whether a project may take screenshots.
+- Speedwave Desktop can also open a session itself ("Start session"); the panel then asks the person to add tabs to it.
+- A tab leaves the session when it is closed, when it stays out of the session group for 500 ms (a group moved to another window keeps its tabs), or when it moves to another site. A tab opened from a session tab, such as a popup, is taken out of the group at once. Both kinds are listed in the panel as offered tabs; the agent cannot read them until the person adds them.
+- "End" in the panel ends the session; it also ends when its last tab leaves.
+- "Stop" in the panel, or Cancel on Chrome's debugging bar, stops the session: the debugger is detached from every tab, the tabs stay in the group, and the agent's calls fail until the person presses "Resume", which attaches the debugger again. A tab another extension blocks is paused; a tab that cannot be attached for another reason, or whose origin cannot be read, leaves the session.
+- When another extension takes a tab from the debugger while the tab stays open (a password manager's menu in a login form does this), the tab is paused: the panel marks it "Paused by another extension", the agent's calls on it fail, and the extension tries to attach again after 1, 2, 4, 8, 16 and 30 s, then every 30 s, until it succeeds.
+- The toolbar badge shows `!` for a stopped session, `II` for a paused tab and `...` while the agent reads; it is empty otherwise.
 
 The protocol is defined in the speedwave repo (`crates/browser-protocol`); `protocol/` holds a pinned copy of its schema and test fixtures.
 
@@ -18,9 +24,9 @@ The protocol is defined in the speedwave repo (`crates/browser-protocol`); `prot
 | `debugger` | Reads the tabs in the session group through the DevTools Protocol. `src/sw/debugger.ts` allows six methods (`Target.getTargetInfo`, `Target.setAutoAttach`, `DOMSnapshot.captureSnapshot`, `Page.getFrameTree`, `Page.getLayoutMetrics`, `Page.captureScreenshot`) and handles two events (`Target.attachedToTarget`, `Target.detachedFromTarget`); every other event is dropped before its parameters are read. Nothing from the `DOM`, `Accessibility` or `Runtime` domains. |
 | `nativeMessaging` | The only channel to Speedwave Desktop, through the native host `dev.speedwave.browser`. |
 | `storage` | `chrome.storage.local` keeps the pairing id and the install id; `chrome.storage.session` keeps the connection status and the session's tabs. |
-| `tabGroups` | Names the session's tab group "Speedwave: <project>". |
+| `tabGroups` | Names the session's tab group "Speedwave: <project>" and notices when the group is removed. |
 | `sidePanel` | The extension's interface: connection status, pairing, "Add this tab", session tabs. |
-| `alarms` | Retries the connection to Desktop once a minute. |
+| `alarms` | Retries the connection to Desktop once a minute, every 5 minutes after 10 failed attempts; off while the native host is not installed. |
 | `downloads` | Not used by stage 1 code. Requested from 0.1.0 because a later update that adds a permission with an install warning disables the extension until the person accepts it; the download blocking of a later stage needs it. |
 
 The manifest has no `tabs` permission, no host permissions, no content scripts and no web accessible resources; incognito is `not_allowed` and `externally_connectable` accepts no extension. `test/manifest.test.ts` pins all of this.

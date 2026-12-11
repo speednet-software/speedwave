@@ -27,6 +27,7 @@ import {
   CHANNELS,
   ERROR_CODES,
   EVENT_KINDS,
+  EXTENSION_ID_PATTERN,
   FRAME_TYPES,
   HOST_ORIGIN_MAX_LENGTH,
   LABEL_MAX_LENGTH,
@@ -156,6 +157,7 @@ test("closed lists and patterns match the pinned schema", () => {
   assert.equal(JPEG_IMAGE_PATTERN.source, new RegExp(defs["JpegImage"]?.pattern ?? "").source);
   assert.equal(ORIGIN_PATTERN.source, new RegExp(defs["Origin"]?.pattern ?? "").source);
   assert.equal(BROWSER_BRAND_PATTERN.source, new RegExp(defs["BrowserBrand"]?.pattern ?? "").source);
+  assert.equal(EXTENSION_ID_PATTERN.source, new RegExp(defs["ExtensionId"]?.pattern ?? "").source);
 });
 
 test("length limits match the pinned schema", () => {

@@ -1,3 +1,4 @@
+import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { onFrameEvent } from "./debugger.ts";
 import { FrameSessions } from "./frame-sessions.ts";
@@ -12,11 +13,24 @@ import {
   clearPendingTabs,
   closeSession,
   debuggerDetached,
+  endSession,
+  groupRemoved,
   openSession,
+  resumeSession,
+  stopSession,
   tabClosed,
+  tabCreated,
   tabUpdated,
+  type SessionEnv,
 } from "./session.ts";
-import { getLinkStatus, setLinkStatus } from "./state.ts";
+import {
+  forgetActiveProject,
+  getLinkStatus,
+  getReconnectFailures,
+  setActiveProject,
+  setLinkStatus,
+  setReconnectFailures,
+} from "./state.ts";
 import type { PanelRequest, PanelResponse } from "../shared/types.ts";
 
 export interface ControllerDeps {
@@ -33,11 +47,170 @@ export interface ControllerDeps {
 export interface Controller {
   readonly link: Link | null;
   start(): Promise<void>;
-  connect(): Link;
+  connect(source?: ConnectSource): Promise<Link>;
   handlePanelRequest(request: PanelRequest): Promise<PanelResponse>;
   tabRemoved(tabId: number): Promise<void>;
+  tabCreated(tabId: number, openerTabId: number | undefined): Promise<void>;
   tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo): Promise<void>;
-  debuggerDetached(tabId: number): Promise<void>;
+  groupRemoved(groupId: number): Promise<void>;
+  debuggerDetached(tabId: number, reason: string): Promise<void>;
+}
+
+export const RECONNECT_ALARM = "speedwave-reconnect";
+const RECONNECT_PERIOD_MINUTES = 1;
+const RECONNECT_SLOW_PERIOD_MINUTES = 5;
+const RECONNECT_SLOW_AFTER_FAILURES = 10;
+const timerClock: Clock = {
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+type ConnectSource = "person" | "panel_open" | "alarm" | "worker_start";
+
+export function createController(deps: ControllerDeps): Controller {
+  let link: Link | null = null;
+  const clock = deps.clock ?? timerClock;
+  const frames = new FrameSessions(deps.cdpTimeoutMs);
+  onFrameEvent((tabId, event) => frames.handle(tabId, event));
+  const context = { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs };
+  const env: SessionEnv = {
+    get link() {
+      return link;
+    },
+    clock,
+  };
+
+  let opening: Promise<Link> | null = null;
+
+  const connect = async (source: ConnectSource = "person"): Promise<Link> => {
+    for (;;) {
+      const previous = link;
+      if (previous !== null && !previous.isClosed) {
+        return previous;
+      }
+      if (opening !== null) {
+        return opening;
+      }
+      if (previous === null) {
+        break;
+      }
+      await previous.whenClosed();
+      if (link === previous && opening === null) {
+        break;
+      }
+    }
+    opening = open(source);
+    try {
+      return await opening;
+    } finally {
+      opening = null;
+    }
+  };
+
+  const open = async (source: ConnectSource): Promise<Link> => {
+    const keptError = source === "person" ? null : (await getLinkStatus()).error;
+    const current: Link = new Link(openNativePort(), {
+      channel: deps.channel,
+      extVersion: chrome.runtime.getManifest().version,
+      extensionOrigin: chrome.runtime.getURL(""),
+      browser: deps.browser,
+      keyStore: deps.keyStore,
+      randomBytes: deps.randomBytes,
+      generateKeyPair: deps.generateKeyPair,
+      clock,
+      keptError,
+      handlers: {
+        onProjectActive: (label) => setActiveProject(label),
+        onSessionOpen: async (id, body) => {
+          try {
+            await openSession(id, body, env);
+          } catch {
+            await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
+          }
+        },
+        onSessionClose: async (id) => {
+          await closeSession(id);
+          frames.clear();
+        },
+        onOpCall: (session, body) => trackOp(() => runOp(session, body, env, context)),
+        onDesktopError: () => clearPendingTabs(),
+        onClosed: async () => {
+          await forgetActiveProject();
+          await abandonSession();
+          frames.clear();
+          await scheduleReconnect(current);
+        },
+      },
+    });
+    link = current;
+    void current.start();
+    return current;
+  };
+
+  const scheduleReconnect = async (closed: Link): Promise<void> => {
+    if ((await getLinkStatus()).state === "host_missing") {
+      await chrome.alarms.clear(RECONNECT_ALARM);
+      return;
+    }
+    const failures = closed.reachedReady ? 0 : (await getReconnectFailures()) + 1;
+    await setReconnectFailures(failures);
+    const period =
+      failures >= RECONNECT_SLOW_AFTER_FAILURES ? RECONNECT_SLOW_PERIOD_MINUTES : RECONNECT_PERIOD_MINUTES;
+    if ((await chrome.alarms.get(RECONNECT_ALARM))?.periodInMinutes !== period) {
+      await chrome.alarms.create(RECONNECT_ALARM, { delayInMinutes: period, periodInMinutes: period });
+    }
+  };
+
+  return {
+    get link() {
+      return link;
+    },
+    async start() {
+      await forgetActiveProject();
+      await abandonSession();
+      await showSession(null);
+      await setLinkStatus({ state: "disconnected", code: null, error: (await getLinkStatus()).error });
+      await connect("worker_start");
+    },
+    connect,
+    async handlePanelRequest(request) {
+      switch (request.cmd) {
+        case "open":
+          await connect("panel_open");
+          return { ok: true, detail: "connecting" };
+        case "connect":
+          await connect("person");
+          return { ok: true, detail: "connecting" };
+        case "pair":
+          (await connect("person")).requestPairing();
+          return { ok: true, detail: "pairing" };
+        case "add_tab":
+          return { ok: true, detail: await addTab(request.tabId, request.projectLabel, env) };
+        case "stop":
+          await stopSession(env);
+          frames.clear();
+          return { ok: true, detail: "stopped" };
+        case "resume":
+          await resumeSession(env);
+          return { ok: true, detail: "resumed" };
+        case "end":
+          await endSession(env);
+          frames.clear();
+          return { ok: true, detail: "ended" };
+      }
+    },
+    tabRemoved: async (tabId) => {
+      frames.forget(tabId);
+      await tabClosed(tabId, env);
+    },
+    tabCreated: (tabId, openerTabId) => tabCreated(tabId, openerTabId),
+    tabUpdated: (tabId, change) => tabUpdated(tabId, change, env),
+    groupRemoved: (groupId) => groupRemoved(groupId, env),
+    debuggerDetached: async (tabId, reason) => {
+      frames.forget(tabId);
+      await debuggerDetached(tabId, reason, env);
+    },
+  };
 }
 
 export function isPanelRequest(value: unknown): value is PanelRequest {
@@ -46,9 +219,10 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   }
   const cmd = (value as { cmd?: unknown }).cmd;
   if (cmd === "add_tab") {
-    return Number.isSafeInteger((value as { tabId?: unknown }).tabId);
+    const { tabId, projectLabel } = value as { tabId?: unknown; projectLabel?: unknown };
+    return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");
   }
-  return cmd === "connect" || cmd === "pair";
+  return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
 }
 
 export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
@@ -64,86 +238,4 @@ export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
   url.search = "";
   url.hash = "";
   return url.href === chrome.runtime.getURL("panel.html");
-}
-
-const timerClock: Clock = {
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
-
-export function createController(deps: ControllerDeps): Controller {
-  let link: Link | null = null;
-  const frames = new FrameSessions(deps.cdpTimeoutMs);
-  onFrameEvent((tabId, event) => frames.handle(tabId, event));
-
-  const connect = (): Link => {
-    if (link !== null && !link.isClosed) {
-      return link;
-    }
-    const current: Link = new Link(openNativePort(), {
-      channel: deps.channel,
-      extVersion: chrome.runtime.getManifest().version,
-      extensionOrigin: chrome.runtime.getURL(""),
-      browser: deps.browser,
-      keyStore: deps.keyStore,
-      randomBytes: deps.randomBytes,
-      generateKeyPair: deps.generateKeyPair,
-      clock: deps.clock ?? timerClock,
-      handlers: {
-        onSessionOpen: async (id, body) => {
-          try {
-            await openSession(id, body, current);
-          } catch {
-            await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
-          }
-        },
-        onSessionClose: async (id) => {
-          await closeSession(id);
-          frames.clear();
-        },
-        onOpCall: (session, body) => runOp(session, body, { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs }),
-        onDesktopError: () => clearPendingTabs(),
-        onClosed: async () => {
-          await abandonSession();
-          frames.clear();
-        },
-      },
-    });
-    link = current;
-    void current.start();
-    return current;
-  };
-
-  return {
-    get link() {
-      return link;
-    },
-    async start() {
-      await abandonSession();
-      await setLinkStatus({ state: "disconnected", code: null, error: null });
-      connect();
-    },
-    connect,
-    async handlePanelRequest(request) {
-      switch (request.cmd) {
-        case "connect":
-          connect();
-          return { ok: true, detail: "connecting" };
-        case "pair":
-          connect().requestPairing();
-          return { ok: true, detail: "pairing" };
-        case "add_tab":
-          return { ok: true, detail: await addTab(request.tabId, link) };
-      }
-    },
-    tabRemoved: async (tabId) => {
-      frames.forget(tabId);
-      await tabClosed(tabId, link);
-    },
-    tabUpdated: (tabId, change) => tabUpdated(tabId, change, link),
-    debuggerDetached: async (tabId) => {
-      frames.forget(tabId);
-      await debuggerDetached(tabId, link);
-    },
-  };
 }

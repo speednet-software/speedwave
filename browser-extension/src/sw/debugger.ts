@@ -10,6 +10,11 @@ export const CDP_METHODS = [
   "Page.captureScreenshot",
 ] as const;
 export type CdpMethod = (typeof CDP_METHODS)[number];
+export const CDP_COMMAND_TIMEOUT_MS = 20_000;
+const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
+const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;
+
+export class CdpTimeout extends Error {}
 export const CDP_EVENTS = ["Target.attachedToTarget", "Target.detachedFromTarget"] as const;
 export const CDP_SESSION_NOT_FOUND = -32001;
 export const SNAPSHOT_PARAMS = { computedStyles: [] };
@@ -27,6 +32,10 @@ export async function attachTab(tabId: number): Promise<void> {
   await chrome.debugger.attach({ tabId }, CDP_PROTOCOL_VERSION);
 }
 
+export function blockedByExtension(error: unknown): boolean {
+  return error instanceof Error && BLOCKED_ATTACH.test(error.message);
+}
+
 export async function detachTab(tabId: number): Promise<void> {
   try {
     await chrome.debugger.detach({ tabId });
@@ -34,10 +43,6 @@ export async function detachTab(tabId: number): Promise<void> {
     return;
   }
 }
-
-export const CDP_COMMAND_TIMEOUT_MS = 20_000;
-
-export class CdpTimeout extends Error {}
 
 function debuggee(target: CdpTarget): chrome.debugger.DebuggerSession {
   return target.sessionId === undefined ? { tabId: target.tabId } : { tabId: target.tabId, sessionId: target.sessionId };
@@ -104,4 +109,20 @@ export function onTabDetached(listener: (tabId: number, reason: string) => void)
       listener(source.tabId, reason);
     }
   });
+}
+
+export async function findBlocker(): Promise<string | null> {
+  let targets: chrome.debugger.TargetInfo[];
+  try {
+    targets = await chrome.debugger.getTargets();
+  } catch {
+    return null;
+  }
+  for (const target of targets) {
+    const id = target.type === "other" ? EXTENSION_FRAME_URL.exec(target.url)?.[1] : undefined;
+    if (id !== undefined && id !== chrome.runtime.id) {
+      return id;
+    }
+  }
+  return null;
 }

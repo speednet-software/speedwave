@@ -41,14 +41,19 @@ async function run(req: PanelRequest, success: string): Promise<void> {
   await render();
 }
 
-async function addThisTab(): Promise<void> {
+async function addTab(tabId: number, projectLabel?: string): Promise<void> {
+  const req: PanelRequest = projectLabel === undefined ? { cmd: "add_tab", tabId } : { cmd: "add_tab", tabId, projectLabel };
+  await run(req, "Tab sent to Speedwave.");
+}
+
+async function addThisTab(projectLabel?: string): Promise<void> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) {
     message = { text: "No active tab in this window.", error: true };
     await render();
     return;
   }
-  await run({ cmd: "add_tab", tabId: tab.id }, "Tab sent to Speedwave.");
+  await addTab(tab.id, projectLabel);
 }
 
 function button(label: string, enabled: boolean, onClick: () => Promise<void>): HTMLButtonElement {
@@ -71,10 +76,16 @@ async function render(): Promise<void> {
   if (root === null) {
     return;
   }
-  const items = await chrome.storage.session.get([SESSION_KEYS.link, SESSION_KEYS.session, SESSION_KEYS.pendingTabs]);
+  const items = await chrome.storage.session.get([
+    SESSION_KEYS.link,
+    SESSION_KEYS.session,
+    SESSION_KEYS.pendingTabs,
+    SESSION_KEYS.activeProject,
+  ]);
   const link = (items[SESSION_KEYS.link] as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
   const session = (items[SESSION_KEYS.session] as SessionState | undefined) ?? null;
   const waiting = session === null && items[SESSION_KEYS.pendingTabs] !== undefined;
+  const active = items[SESSION_KEYS.activeProject] as string | null | undefined;
 
   const children: HTMLElement[] = [el("h1", "Speedwave")];
 
@@ -84,13 +95,16 @@ async function render(): Promise<void> {
     children.push(el("p", formatCode(link.code), "code"));
     children.push(el("p", "Check that Speedwave Desktop shows the pairing request, then type the code there.", "muted"));
   }
-  if (link.error !== null) {
+  if (link.error === "NO_PROJECT") {
+    children.push(el("p", "The project in Speedwave Desktop changed. Check the project below and add the tab again.", "error"));
+  } else if (link.error !== null) {
     children.push(el("p", `Error code: ${link.error}`, "error"));
   }
   if (link.state === "unpaired") {
     children.push(button("Pair with Speedwave Desktop", true, () => run({ cmd: "pair" }, "Pairing started.")));
   } else if (link.state !== "ready" && link.state !== "code" && link.state !== "pairing") {
-    children.push(button("Connect again", true, () => run({ cmd: "connect" }, "Connecting.")));
+    const label = link.state === "host_missing" ? "Check again" : "Connect again";
+    children.push(button(label, true, () => run({ cmd: "connect" }, "Connecting.")));
   }
 
   children.push(el("h2", "Session"));
@@ -100,20 +114,61 @@ async function render(): Promise<void> {
     children.push(el("p", "No session. Adding a tab asks Speedwave Desktop to open one for the active project.", "muted"));
   } else {
     children.push(el("p", `Project: ${session.projectLabel}`));
+    if (session.halted) {
+      children.push(el("p", "Stopped. The agent cannot read the tabs until you resume.", "error"));
+    }
   }
-  children.push(button("Add this tab", link.state === "ready" && !waiting, addThisTab));
+  if (session === null) {
+    const refusal = addRefusal(link, active);
+    const label = typeof active === "string" ? `Add this tab to ${active}` : "Add this tab";
+    children.push(button(label, refusal === null && !waiting, () => addThisTab(active ?? undefined)));
+    if (refusal !== null) {
+      children.push(el("p", refusal, "muted"));
+    }
+  } else {
+    children.push(button("Add this tab", link.state === "ready" && !session.halted, () => addThisTab()));
+  }
 
   if (session !== null) {
     const list = el("ul");
     if (session.tabs.length === 0) {
-      list.append(el("li", "No tabs in the session yet.", "muted"));
+      list.append(el("li", `Add tabs to the Speedwave: ${session.projectLabel} session.`, "muted"));
     }
     for (const tab of session.tabs) {
       const item = el("li");
       item.append(el("div", `${tab.ref}: ${tab.title}`, "tab-title"), el("div", tab.origin, "muted"));
+      if (tab.paused) {
+        item.append(el("div", "Paused by another extension", "error"));
+      }
       list.append(item);
     }
     children.push(list);
+
+    const controls = el("div", undefined, "controls");
+    controls.append(
+      session.halted
+        ? button("Resume", true, () => run({ cmd: "resume" }, "Resumed."))
+        : button("Stop", true, () => run({ cmd: "stop" }, "Stopped.")),
+      button("End", true, () => run({ cmd: "end" }, "Session ended.")),
+    );
+    children.push(controls);
+
+    if (session.offered.length > 0) {
+      children.push(el("h2", "Offered tabs"));
+      children.push(
+        el("p", "Tabs opened from the session or moved to another site. The agent cannot read them until you add them.", "muted"),
+      );
+      const offered = el("ul");
+      for (const tab of session.offered) {
+        const item = el("li");
+        item.append(
+          el("div", tab.origin ?? "Opened from a session tab", "tab-title"),
+          button("Add", link.state === "ready" && !session.halted, () => addTab(tab.tabId)),
+        );
+        offered.append(item);
+      }
+      children.push(offered);
+    }
   }
 
   if (message !== null) {
@@ -122,9 +177,19 @@ async function render(): Promise<void> {
   root.replaceChildren(...children);
 }
 
+function addRefusal(link: LinkStatus, active: string | null | undefined): string | null {
+  if (link.state !== "ready") {
+    return "Connect to Speedwave Desktop to add tabs.";
+  }
+  if (active === undefined) {
+    return "Waiting for Speedwave Desktop to name the active project.";
+  }
+  return active === null ? "No project in Speedwave Desktop has the browser integration on." : null;
+}
+
 chrome.storage.session.onChanged.addListener(() => {
   void render();
 });
 
 void render();
-void request({ cmd: "connect" });
+void request({ cmd: "open" });

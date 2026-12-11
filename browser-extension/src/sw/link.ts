@@ -34,12 +34,14 @@ import {
   type ErrorCode,
   type FrameType,
   type OpResult,
+  type SessionCloseReason,
 } from "./protocol.ts";
 import {
   clearLostSessions,
   getLostSessions,
   getOrCreateInstallId,
   getPairingId,
+  getSession,
   setLinkStatus,
   setPairingId,
 } from "./state.ts";
@@ -54,6 +56,7 @@ export interface Clock {
 }
 
 export interface LinkHandlers {
+  onProjectActive(label: string | null): Promise<void>;
   onSessionOpen(session: string, body: Bodies["session.open"]): Promise<void>;
   onSessionClose(session: string | null, body: Bodies["session.close"]): Promise<void>;
   onOpCall(session: string | null, body: Bodies["op.call"]): Promise<OpResult>;
@@ -70,6 +73,7 @@ export interface LinkDeps {
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
   clock: Clock;
+  keptError: string | null;
   handlers: LinkHandlers;
 }
 
@@ -118,10 +122,13 @@ export class Link {
   private pairingRequested = false;
   private reportedLostSessions: string[] = [];
   private helloTimer: unknown = null;
+  private keptError: string | null;
+  private wasReady = false;
 
   constructor(port: NativePort, deps: LinkDeps) {
     this.port = port;
     this.deps = deps;
+    this.keptError = deps.keptError;
     port.onMessage.addListener((message) => {
       this.inbound = this.inbound.then(() => this.receive(message));
     });
@@ -140,6 +147,14 @@ export class Link {
 
   get isReady(): boolean {
     return this.phase === "ready";
+  }
+
+  get reachedReady(): boolean {
+    return this.wasReady;
+  }
+
+  whenClosed(): Promise<void> {
+    return this.closing ?? Promise.resolve();
   }
 
   async start(): Promise<void> {
@@ -179,14 +194,19 @@ export class Link {
     await this.send("pair.request", { commitment: base64urlEncode(await commitment(extPub, extNonce)) });
   }
 
-  async requestSession(): Promise<void> {
+  async requestSession(projectLabel: string): Promise<void> {
     this.requireReady();
-    await this.send("session.request", {});
+    await this.send("session.request", { project_label: projectLabel });
   }
 
   async sendEvent(session: string, body: Bodies["event"]): Promise<void> {
     this.requireReady();
     await this.send("event", body, { session });
+  }
+
+  async sendSessionClose(session: string, reason: SessionCloseReason): Promise<void> {
+    this.requireReady();
+    await this.send("session.close", { reason }, { session });
   }
 
   close(): Promise<void> {
@@ -267,11 +287,16 @@ export class Link {
         if (frame.type === "auth.ok" && this.directionKeys !== null) {
           this.writer.authenticate(this.directionKeys.extensionToDesktop);
           this.enter("ready");
+          this.wasReady = true;
+          this.keptError = null;
           await this.status("ready");
           return clearLostSessions(this.reportedLostSessions);
         }
         break;
       case "ready":
+        if (frame.type === "project.active") {
+          return this.deps.handlers.onProjectActive(frame.body.project_label);
+        }
         if (frame.type === "session.open") {
           if (frame.envelope.session === null) {
             throw new ProtocolError("BAD_FRAME", "session.open without a session id");
@@ -322,7 +347,7 @@ export class Link {
       browser: this.deps.browser,
       limits: { max_frame_to_extension: MAX_FRAME_TO_EXTENSION, max_frame_to_desktop: MAX_FRAME_TO_DESKTOP },
       policy: { managed: false },
-      halted: false,
+      halted: (await getSession())?.halted === true,
       lost_sessions: lostSessions,
     };
     this.extHello = await this.send("ext.hello", extHello, { v: LOCAL_RANGE.max });
@@ -562,7 +587,7 @@ export class Link {
 
   private async status(state: LinkState, code: string | null = null, error: string | null = null): Promise<void> {
     if (this.phase !== "closed") {
-      await setLinkStatus({ state, code, error });
+      await setLinkStatus({ state, code, error: error ?? this.keptError });
     }
   }
 
@@ -577,7 +602,7 @@ export class Link {
     this.attempt = null;
     this.directionKeys = null;
     this.pairingKey = null;
-    await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, error: this.finalError });
+    await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, error: this.finalError ?? this.keptError });
     await this.deps.handlers.onClosed();
   }
 }
