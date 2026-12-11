@@ -2,7 +2,7 @@ import { webOrigin } from "./origin.ts";
 
 export const MAX_TEXT_LENGTH = 48_000;
 
-const SKIPPED_ELEMENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA"]);
+const SKIPPED_ELEMENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "INPUT", "TEXTAREA", "SELECT"]);
 const TEXT_NODE = 3;
 
 export interface PageText {
