@@ -24,6 +24,7 @@ fn required_scopes_for(service: &str) -> Option<Vec<String>> {
     }
 }
 
+const BROWSER_SERVICE: &str = "browser";
 const SLACK_REFRESH_TOKEN_MAX_AGE_DAYS: i64 = 30;
 
 fn slack_refresh_token_expired(oauth_json_raw: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
@@ -478,6 +479,9 @@ pub(crate) fn is_service_configured_in(
     project: &str,
     service: &str,
 ) -> bool {
+    if service == BROWSER_SERVICE {
+        return true;
+    }
     let svc_desc = match speedwave_runtime::api::consts::find_mcp_service(service) {
         Some(d) => d,
         None => return false,
@@ -590,7 +594,11 @@ pub fn set_integration_enabled(
 
         config::save_user_config(&user_config)
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if service == BROWSER_SERVICE {
+        crate::browser::sync_with_active_project();
+    }
+    Ok(())
 }
 
 fn resolve_native_cli_binary_in(
@@ -2925,6 +2933,21 @@ mod tests {
             is_service_configured_with_home(tmp.path(), "proj", "playwright"),
             "credential-less service (playwright) should be always-configured"
         );
+    }
+
+    #[test]
+    fn is_service_configured_returns_true_for_the_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(is_service_configured_with_home(
+            tmp.path(),
+            "proj",
+            "browser"
+        ));
+        assert!(!is_service_configured_with_home(
+            tmp.path(),
+            "proj",
+            "browserx"
+        ));
     }
 
     #[test]

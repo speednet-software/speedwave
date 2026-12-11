@@ -364,6 +364,27 @@ describe('IntegrationsComponent', () => {
     });
   });
 
+  it('shows the browser block only while the browser flag is on', async () => {
+    mockTauri.invokeHandler = async (cmd: string) => {
+      if (cmd === 'list_projects') return { projects: [], active_project: 'test' };
+      if (cmd === 'get_integrations') return { services: [], os: [] };
+      return undefined;
+    };
+    await component.ngOnInit();
+    fixture.detectChanges();
+    const slot = () =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="integrations-browser-slot"]'
+      );
+    expect(slot()).toBeNull();
+    flags.setFlag('browser', true);
+    fixture.detectChanges();
+    expect(slot()?.querySelector('app-browser-integration')).not.toBeNull();
+    flags.setFlag('browser', false);
+    fixture.detectChanges();
+    expect(slot()).toBeNull();
+  });
+
   it('should set error when loadIntegrations fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'list_projects') return { projects: [], active_project: 'test' };

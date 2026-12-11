@@ -2,8 +2,8 @@ use crate::bridges::ide_bridge;
 use crate::bridges::plugin_host_bridge::PluginHostBridge;
 use crate::types::BundleReconcileStatus;
 use speedwave_runtime::api::compose::{
-    live_pii_ner_service_in, ner_url_state, worker_os_url_state, HostBridgeRegistration,
-    HostBridgesInfo, RenderedUrlState,
+    browser_url_state, live_pii_ner_service_in, ner_url_state, worker_os_url_state,
+    HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
 };
 use speedwave_runtime::api::mcp_os_process;
 use speedwave_runtime::api::{build, bundle, config, plugin};
@@ -843,6 +843,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
         }
 
         crate::pii_ner_service::start_if_active_wants();
+        crate::browser::sync_with_active_project();
 
         let data_dir = speedwave_runtime::api::consts::data_dir();
         let lock_path = data_dir.join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
@@ -870,15 +871,22 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             None => RenderedUrlState::Absent,
         };
         let ner_state = ner_url_state(&compose_content, ner_port);
-        if os_state != RenderedUrlState::Stale && ner_state != RenderedUrlState::Stale {
+        let browser_port = crate::browser::endpoint_port();
+        let browser_state = browser_url_state(&compose_content, browser_port);
+        if os_state != RenderedUrlState::Stale
+            && ner_state != RenderedUrlState::Stale
+            && browser_state != RenderedUrlState::Stale
+        {
             log::debug!(
-                "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?})"
+                "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?}, \
+                 browser {browser_state:?})"
             );
             return;
         }
         log::info!(
             "compose host URLs are stale (mcp-os {os_state:?} port {mcp_os_port:?}, \
-             pii-ner {ner_state:?} port {ner_port:?}), regenerating"
+             pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port \
+             {browser_port:?}), regenerating"
         );
 
         if let Err(e) = crate::containers_cmd::ensure_images_ready() {
@@ -1025,6 +1033,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
             }
             Err(e) => log::warn!("pii-ner cleanup skipped, mutex poisoned: {e}"),
         }
+        crate::browser::stop_service();
         match mcp_os.lock() {
             Ok(mut guard) => {
                 if let Some(proc) = guard.take() {
@@ -1345,10 +1354,16 @@ mod tests {
     fn reconcile_compose_port_decides_staleness_through_the_compose_ssot() {
         let source = include_str!("reconcile.rs");
         let fn_body = extract_fn_body_braced(source, "pub(crate) fn reconcile_compose_port(");
-        assert!(
-            fn_body.contains("worker_os_url_state("),
-            "reconcile_compose_port must decide staleness via compose::worker_os_url_state"
-        );
+        for verdict in [
+            "worker_os_url_state(",
+            "ner_url_state(",
+            "browser_url_state(",
+        ] {
+            assert!(
+                fn_body.contains(verdict),
+                "reconcile_compose_port must decide staleness via compose::{verdict}"
+            );
+        }
         assert!(
             !fn_body.contains(".contains("),
             "reconcile_compose_port must not probe the compose text for a port substring"

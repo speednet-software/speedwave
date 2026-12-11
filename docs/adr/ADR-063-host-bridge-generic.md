@@ -39,6 +39,12 @@ For plugins that pair a worker with an external app the user configures once, th
 
 - ADR-062 — Playwright host-gateway access, which uses the same `host.docker.internal` canonical alias the bridges expose to containers (`docs/adr/ADR-062-playwright-host-gateway-access.md`).
 
+## Amendment (2026-12-10): host-only mode and the browser bridge (RM-87100, proposed with ADR-122)
+
+1. **Host-only mode.** `HostBridgeConfigBuilder::host_only(true)` makes a bridge that only host processes reach. It binds `[::1]:0` and falls back to `127.0.0.1:0` only when the IPv6 bind fails, and reports which one it got (`BindMode::Ipv6`, `BindMode::Ipv4Fallback`, `HostBridge::bind_mode`). It never calls `host_bind_address()` and never touches the WSL mirror relay at start, in the watchdog or at stop, and its stale-lock cleanup (`cleanup_stale_host_only_lock_files`) probes the address the lock body names. `build()` rejects `host_only` together with `container_facing_lock`. `LockBodyContext` gains the bound `addr`, so a lock can carry `addr`, `port` and `token`. The two addresses are `compose/addressing.rs::HOST_ONLY_BIND_IPV6` and `HOST_ONLY_BIND_IPV4_FALLBACK`, next to `host_bind_address()`.
+2. **The browser bridge is the second Endpoint-mode client of the skeleton**, next to the IDE Bridge: an instance named `browser` (lock directory `<data_dir>/browser-bridge/`), host-only, header auth `x-speedwave-browser-authorization`, `OriginPolicy::RejectIfPresent`, a new token per start, for the native messaging host of the browser extension ([ADR-122](ADR-122-browser-channel-and-pairing.md)).
+3. **The IDE Bridge and the browser bridge never share a listener or a token.** The IDE Bridge token is mounted into the `claude` container on purpose; the browser bridge token reaches no container (`SecurityRule::NoBrowserBridgeMount`).
+
 [^1]: The WebSocket `constructor(url, protocols)` accepts only a URL and an optional subprotocol list - no mechanism to set arbitrary request headers such as `Origin` or auth headers: https://websockets.spec.whatwg.org/
 
 [^2]: HTTP 409 Conflict - "the request could not be completed due to a conflict with the current state of the target resource": https://www.rfc-editor.org/rfc/rfc9110.html#name-409-conflict

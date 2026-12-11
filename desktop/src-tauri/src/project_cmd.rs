@@ -120,6 +120,7 @@ pub(crate) async fn switch_project(
         spawn_background_teardown(prev);
     }
     crate::pii_ner_service::stop_unless_active_wants();
+    crate::browser::sync_with_active_project();
 
     let _ = app.emit(
         "project_switch_succeeded",
@@ -199,6 +200,7 @@ pub(crate) fn rollback_and_emit_failed(
     })
     .err();
     crate::pii_ner_service::stop_unless_active_wants();
+    crate::browser::sync_with_active_project();
 
     let mut parts = vec![error.to_string()];
     if let Some(ce) = cleanup_error {

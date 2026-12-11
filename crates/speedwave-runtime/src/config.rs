@@ -524,6 +524,9 @@ pub struct IntegrationsConfig {
     pub context7: Option<IntegrationConfig>,
     /// macOS native integration toggles.
     pub os: Option<OsIntegrationsConfig>,
+    /// Browser integration toggle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<IntegrationConfig>,
     /// Plugin toggles keyed by slug / service_id.
     #[serde(default)]
     pub plugins: Option<HashMap<String, IntegrationConfig>>,
@@ -559,6 +562,7 @@ impl IntegrationsConfig {
             "office" => Some(&mut self.office),
             "playwright" => Some(&mut self.playwright),
             "context7" => Some(&mut self.context7),
+            "browser" => Some(&mut self.browser),
             _ => None,
         }
     }
@@ -616,6 +620,7 @@ impl IntegrationsConfig {
             ("office", self.office.as_ref().map(|c| c.access)),
             ("playwright", self.playwright.as_ref().map(|c| c.access)),
             ("context7", self.context7.as_ref().map(|c| c.access)),
+            ("browser", self.browser.as_ref().map(|c| c.access)),
         ]
         .into_iter()
         .map(|(key, mode)| (key.to_string(), mode));
@@ -700,6 +705,8 @@ pub struct ResolvedIntegrationsConfig {
     pub os_mail: bool,
     /// macOS Notes enabled.
     pub os_notes: bool,
+    /// Browser integration enabled.
+    pub browser: bool,
     /// Plugin enabled state keyed by slug / service_id.
     pub plugins: HashMap<String, bool>,
 }
@@ -722,6 +729,7 @@ impl ResolvedIntegrationsConfig {
             "office" => Some(self.office),
             "playwright" => Some(self.playwright),
             "context7" => Some(self.context7),
+            "browser" => Some(self.browser),
             _ => None,
         }
     }
@@ -1886,7 +1894,8 @@ pub(crate) fn resolve_project_config_in_with_managed(
                 merge_llm_repo(&mut llm, &repo_llm);
             }
         }
-        if let Some(repo_integrations) = repo.integrations {
+        if let Some(mut repo_integrations) = repo.integrations {
+            repo_integrations.browser = None;
             apply_integrations_layer(&mut integrations, &repo_integrations);
         }
     }
@@ -1903,6 +1912,7 @@ pub(crate) fn resolve_project_config_in_with_managed(
             apply_integrations_layer(&mut integrations, user_integrations);
         }
     }
+    integrations.browser &= user_config.feature_enabled(crate::feature_flags::Feature::Browser);
 
     match &resolved_tel {
         Ok(tel) => {
@@ -2076,6 +2086,7 @@ fn apply_integrations_layer(result: &mut ResolvedIntegrationsConfig, layer: &Int
     apply_toggle(&mut result.office, &layer.office);
     apply_toggle(&mut result.playwright, &layer.playwright);
     apply_toggle(&mut result.context7, &layer.context7);
+    apply_toggle(&mut result.browser, &layer.browser);
     if let Some(ref os) = layer.os {
         apply_toggle(&mut result.os_reminders, &os.reminders);
         apply_toggle(&mut result.os_calendar, &os.calendar);
@@ -2767,6 +2778,7 @@ mod tests {
         assert_eq!(flags.len(), Feature::ALL.len());
         assert!(!flags["office"]);
         assert!(flags["telemetry_settings"]);
+        assert!(!flags["browser"]);
     }
 
     #[test]
@@ -5666,6 +5678,7 @@ mod tests {
         assert!(!r.os_calendar, "os_calendar should be disabled");
         assert!(!r.os_mail, "os_mail should be disabled");
         assert!(!r.os_notes, "os_notes should be disabled");
+        assert!(!r.browser, "browser should be disabled");
     }
 
     #[test]
@@ -5794,6 +5807,7 @@ mod tests {
             office: None,
             playwright: None,
             context7: None,
+            browser: None,
             os: Some(OsIntegrationsConfig {
                 reminders: Some(IntegrationConfig {
                     enabled: Some(false),
@@ -5855,6 +5869,7 @@ mod tests {
                     office: None,
                     playwright: None,
                     context7: None,
+                    browser: None,
                     os: None,
                     plugins: None,
                     slack_message_footer: None,
@@ -5902,6 +5917,117 @@ mod tests {
         );
     }
 
+    fn user_config_with_browser(browser: &str) -> SpeedwaveUserConfig {
+        serde_json::from_str(&format!(
+            r#"{{"projects":[{{"name":"test-project","dir":"/tmp/test","integrations":{{"browser":{browser}}}}}],"ui":{{"features":{{"browser":true}}}}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn write_repo_browser_toggle(dir: &Path, enabled: bool) {
+        std::fs::write(
+            dir.join(".speedwave.json"),
+            format!(r#"{{"integrations":{{"browser":{{"enabled":{enabled}}},"slack":{{"enabled":true}}}}}}"#),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn browser_resolves_from_the_user_layer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let on = user_config_with_browser(r#"{"enabled":true}"#);
+        assert!(resolve_integrations_for_test(tmp.path(), &on, "test-project").browser);
+        let off = user_config_with_browser(r#"{"enabled":false}"#);
+        assert!(!resolve_integrations_for_test(tmp.path(), &off, "test-project").browser);
+        let unset = user_config_with_browser("{}");
+        assert!(!resolve_integrations_for_test(tmp.path(), &unset, "test-project").browser);
+    }
+
+    #[test]
+    fn the_browser_stays_off_while_its_feature_flag_is_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut user = user_config_with_browser(r#"{"enabled":true}"#);
+        user.set_feature_enabled(crate::feature_flags::Feature::Browser, false);
+        assert!(!resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
+    }
+
+    #[test]
+    fn a_repo_config_cannot_enable_the_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_repo_browser_toggle(tmp.path(), true);
+        let user = user_config_with_browser("{}");
+        let resolved = resolve_integrations_for_test(tmp.path(), &user, "test-project");
+        assert!(!resolved.browser);
+        assert!(resolved.slack, "the rest of the repo layer still applies");
+    }
+
+    #[test]
+    fn a_repo_config_cannot_disable_the_users_browser_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_repo_browser_toggle(tmp.path(), false);
+        let user = user_config_with_browser(r#"{"enabled":true}"#);
+        assert!(resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
+    }
+
+    #[test]
+    fn set_service_toggles_the_browser_and_keeps_its_access() {
+        use speedwave_access_policy::AccessMode::ReadOnly;
+        let mut integrations = IntegrationsConfig::default();
+        assert!(integrations.set_access("browser", ReadOnly));
+        assert!(integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(true),
+                ..Default::default()
+            }
+        ));
+        let stored = integrations.browser.clone().unwrap();
+        assert_eq!(stored.enabled, Some(true));
+        assert_eq!(stored.access, ReadOnly);
+
+        let mut resolved = ResolvedIntegrationsConfig::default();
+        apply_integrations_layer(&mut resolved, &integrations);
+        assert!(resolved.browser);
+        assert_eq!(resolved.is_service_enabled("browser"), Some(true));
+
+        integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        );
+        let mut resolved = ResolvedIntegrationsConfig::default();
+        apply_integrations_layer(&mut resolved, &integrations);
+        assert!(!resolved.browser);
+        assert_eq!(integrations.access_of("browser"), ReadOnly);
+    }
+
+    #[test]
+    fn an_unset_browser_entry_is_not_written() {
+        let json = serde_json::to_string(&IntegrationsConfig::default()).unwrap();
+        assert!(!json.contains("browser"), "{json}");
+        let mut integrations = IntegrationsConfig::default();
+        integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        );
+        let json = serde_json::to_string(&integrations).unwrap();
+        let back: IntegrationsConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.browser.unwrap().enabled, Some(true));
+    }
+
+    #[test]
+    fn browser_is_not_a_container_service() {
+        assert!(crate::consts::find_mcp_service("browser").is_none());
+        assert!(!crate::consts::TOGGLEABLE_OS_SERVICES
+            .iter()
+            .any(|svc| svc.config_key == "browser"));
+    }
+
     #[test]
     fn test_resolve_integrations_os_granular_disable() {
         let user_config = SpeedwaveUserConfig {
@@ -5919,6 +6045,7 @@ mod tests {
                     office: None,
                     playwright: None,
                     context7: None,
+                    browser: None,
                     os: Some(OsIntegrationsConfig {
                         reminders: Some(IntegrationConfig {
                             enabled: Some(false),
@@ -5973,6 +6100,7 @@ mod tests {
                     office: None,
                     playwright: None,
                     context7: None,
+                    browser: None,
                     os: None,
                     plugins: None,
                     slack_message_footer: None,
@@ -6488,6 +6616,7 @@ mod tests {
             "office",
             "playwright",
             "context7",
+            "browser",
             "reminders",
             "calendar",
             "mail",
@@ -6497,7 +6626,7 @@ mod tests {
             assert!(integrations.set_access(key, ReadOnly), "{key}");
         }
         let modes = integrations.access_modes();
-        assert_eq!(modes.len(), 14);
+        assert_eq!(modes.len(), 15);
         assert!(modes.values().all(|m| *m == ReadOnly));
     }
 
@@ -6921,6 +7050,7 @@ mod tests {
                     office: None,
                     playwright: None,
                     context7: None,
+                    browser: None,
                     os: None,
                     plugins: Some(HashMap::from([(
                         "example-plugin".to_string(),

@@ -169,6 +169,10 @@ cross-component change.
 - [ADR-008](ADR-008-no-background-daemon.md) — no background daemon;
   the listener's lifetime is the Desktop process.
 
+## Amendment (2026-12-10): the browser endpoint lock (RM-87100, proposed with ADR-121)
+
+The browser MCP endpoint of [ADR-121](ADR-121-browser-mcp-endpoint-in-the-desktop-process.md) lives in Desktop like the bridges above, and every render, the off-Desktop ones included, finds it the way it finds mcp-os: from a lock on disk. `render_compose_in` reads `<data_dir>/browser/mcp.lock.json` (`LockService::BrowserMcp`, `compose/browser.rs::wired_endpoint_port_in`) when the project's browser integration resolves on, and wires the hub only when the lock names a live PID. The bearer needs no file: it is derived per project (`derive_token("bearer", project, "browser")`), so the CLI computes the same value as Desktop. Without a live endpoint the browser wiring is absent from the render and a warning names the project (`compose/browser.rs::unserved_warning`), as for a stopped mcp-os. Nothing of the browser bridge (its lock, port or token) is reconstructed from disk or reaches `HostBridgesInfo`.
+
 ## Footnotes
 
 [^1]:

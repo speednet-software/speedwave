@@ -1,0 +1,225 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+} from '@angular/core';
+
+import { TauriService } from '../../services/tauri.service';
+import { ProjectStateService } from '../../services/project-state.service';
+import {
+  browserPairingConfirm,
+  browserPairingRevoke,
+  browserPairingStart,
+  browserStatus,
+  setIntegrationEnabled,
+} from '../../services/tauri-commands.generated';
+import { BrowserPairing, BrowserStatus } from '../../models/browser';
+import { errorText } from '../../shared/error-text';
+
+const BROWSER_STATUS_POLL_MS = 2000;
+const FALLBACK_MARKER = 'Channel in fallback mode (IPv6 unavailable)';
+
+/** Browser integration block. */
+@Component({
+  selector: 'app-browser-integration',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block' },
+  template: `
+    <section
+      class="overflow-hidden rounded border border-[var(--line)]"
+      data-testid="browser-integration"
+    >
+      <div class="flex items-center gap-3 px-4 py-2.5">
+        <span class="mono text-[13px] text-[var(--ink)]">Browser (preview)</span>
+        <span class="mono text-[11px] text-[var(--ink-mute)]" data-testid="browser-connection">
+          {{ connectionText() }}
+        </span>
+        <button
+          type="button"
+          class="toggle ml-auto"
+          [class.on]="status()?.enabled ?? false"
+          [attr.aria-pressed]="status()?.enabled ?? false"
+          [attr.aria-label]="(status()?.enabled ? 'Disable' : 'Enable') + ' browser'"
+          [disabled]="busy() || !project()"
+          data-testid="browser-toggle"
+          (click)="onToggle()"
+        ></button>
+      </div>
+      @let current = status();
+      @if (current?.running) {
+        <div class="space-y-3 border-t border-[var(--line)] bg-[var(--bg-1)] px-4 py-3 text-sm">
+          @if (current?.bridge_mode === 'ipv4_fallback') {
+            <p class="text-[12px] text-[var(--amber)]" data-testid="browser-fallback">
+              {{ fallbackMarker }}
+            </p>
+          }
+          @if (current?.pairing?.pending) {
+            <form class="flex items-center gap-2" (submit)="onConnect($event)">
+              <input
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                autocomplete="off"
+                class="mono w-28 rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1"
+                aria-label="Pairing code"
+                placeholder="000000"
+                [value]="code()"
+                (input)="onCodeInput($event)"
+                data-testid="browser-code"
+              />
+              <button
+                type="submit"
+                class="btn"
+                [disabled]="busy() || code().length !== 6"
+                data-testid="browser-connect"
+              >
+                Connect
+              </button>
+              <span class="text-[11px] text-[var(--ink-mute)]">
+                Enter the code the Speedwave panel in Chrome shows ({{
+                  current?.pairing?.expires_in_s
+                }}
+                s left).
+              </span>
+            </form>
+          } @else {
+            <button
+              type="button"
+              class="btn"
+              [disabled]="busy()"
+              data-testid="browser-pair"
+              (click)="onPair()"
+            >
+              Pair a browser
+            </button>
+          }
+          @if (current?.pairings?.length) {
+            <ul class="divide-y divide-[var(--line)]" data-testid="browser-pairings">
+              @for (pairing of current?.pairings ?? []; track pairing.pairing_id) {
+                <li class="flex items-center gap-3 py-1.5" data-testid="browser-pairing">
+                  <span class="text-[var(--ink)]">{{ pairing.label }}</span>
+                  <span class="mono text-[11px] text-[var(--ink-mute)]">{{ pairing.browser }}</span>
+                  <button
+                    type="button"
+                    class="btn ml-auto"
+                    [disabled]="busy()"
+                    data-testid="browser-disconnect"
+                    (click)="onDisconnect(pairing)"
+                  >
+                    Disconnect
+                  </button>
+                </li>
+              }
+            </ul>
+          }
+        </div>
+      }
+      @if (error()) {
+        <p class="px-4 pb-3 text-[12px] text-red-300" role="alert" data-testid="browser-error">
+          {{ error() }}
+        </p>
+      }
+    </section>
+  `,
+})
+export class BrowserIntegrationComponent {
+  readonly project = input<string | null>(null);
+
+  protected readonly status = signal<BrowserStatus | null>(null);
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+  protected readonly code = signal('');
+  protected readonly fallbackMarker = FALLBACK_MARKER;
+
+  private readonly tauri = inject(TauriService);
+  private readonly projectState = inject(ProjectStateService);
+
+  constructor() {
+    effect(() => {
+      this.project();
+      untracked(() => {
+        this.error.set('');
+        this.code.set('');
+        void this.refresh();
+      });
+    });
+    const timer = setInterval(() => void this.refresh(), BROWSER_STATUS_POLL_MS);
+    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+  }
+
+  protected connectionText(): string {
+    const current = this.status();
+    if (!current?.running) return 'Off';
+    if (current.session) return `Connected, ${current.session.tabs} tab(s) shared`;
+    return current.connected ? 'Connected' : 'Waiting for Chrome';
+  }
+
+  protected async onToggle(): Promise<void> {
+    const project = this.project();
+    if (!project) return;
+    const enabled = !(this.status()?.enabled ?? false);
+    await this.run(async () => {
+      await setIntegrationEnabled(this.tauri, { project, service: 'browser', enabled });
+      this.projectState.requestRestart();
+      await this.refresh();
+    });
+  }
+
+  protected async onPair(): Promise<void> {
+    this.code.set('');
+    await this.run(async () => {
+      this.apply(await browserPairingStart<BrowserStatus>(this.tauri));
+    });
+  }
+
+  protected onCodeInput(event: Event): void {
+    this.code.set((event.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 6));
+  }
+
+  protected async onConnect(event: Event): Promise<void> {
+    event.preventDefault();
+    const code = this.code();
+    this.code.set('');
+    await this.run(async () => {
+      this.apply(await browserPairingConfirm<BrowserStatus>(this.tauri, { code }));
+    });
+    if (this.error()) await this.refresh();
+  }
+
+  protected async onDisconnect(pairing: BrowserPairing): Promise<void> {
+    await this.run(async () => {
+      this.apply(
+        await browserPairingRevoke<BrowserStatus>(this.tauri, { pairingId: pairing.pairing_id })
+      );
+    });
+  }
+
+  private async run(action: () => Promise<void>): Promise<void> {
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      await action();
+    } catch (e: unknown) {
+      this.error.set(errorText(e));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  private async refresh(): Promise<void> {
+    try {
+      this.apply(await browserStatus<BrowserStatus>(this.tauri));
+    } catch (e: unknown) {
+      this.error.set(errorText(e));
+    }
+  }
+
+  private apply(next: BrowserStatus | null | undefined): void {
+    if (next) this.status.set(next);
+  }
+}

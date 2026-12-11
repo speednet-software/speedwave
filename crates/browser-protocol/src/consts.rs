@@ -1,0 +1,41 @@
+/// Native messaging host name.
+pub const NATIVE_HOST_NAME: &str = "dev.speedwave.browser";
+
+/// Allowed extension ids.
+pub const ALLOWED_EXTENSION_IDS: &[&str] = &["idfhaokoogcmdgjaippibfcflfaoafda"];
+
+/// Header of the bridge token.
+pub const BRIDGE_AUTH_HEADER: &str = "x-speedwave-browser-authorization";
+
+/// Frame limit to the extension, in bytes.
+pub const MAX_FRAME_TO_EXTENSION: usize = 512 * 1024;
+
+/// Frame limit to Desktop, in bytes.
+pub const MAX_FRAME_TO_DESKTOP: usize = 8 * 1024 * 1024;
+
+/// Current protocol version.
+pub const PROTOCOL_CURRENT: u32 = 1;
+
+/// Previous protocol version.
+pub const PROTOCOL_PREVIOUS: Option<u32> = None;
+
+macro_rules! bridge_name {
+    () => {
+        "browser"
+    };
+}
+
+/// Browser data directory name.
+pub const BROWSER_SUBDIR: &str = "browser";
+
+/// Native host directory name.
+pub const HOST_SUBDIR: &str = "host";
+
+/// Browser bridge name.
+pub const BRIDGE_NAME: &str = bridge_name!();
+
+/// Browser bridge lock directory name.
+pub const BRIDGE_LOCK_SUBDIR: &str = concat!(bridge_name!(), "-bridge");
+
+/// Native host binary name.
+pub const HOST_BINARY: &str = "speedwave-browser-host";

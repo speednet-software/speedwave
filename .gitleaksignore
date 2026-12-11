@@ -51,3 +51,7 @@ desktop/src/src/app/meeting-transcription/recording-controls/recording-controls.
 
 818b64f81e767ded67d0f6f976ebde69b66813c9:desktop/src-tauri/src/bridges/host_bridge.rs:generic-api-key:3422
 818b64f81e767ded67d0f6f976ebde69b66813c9:desktop/src-tauri/src/bridges/host_bridge.rs:generic-api-key:3591
+
+crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:2
+crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:38
+crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:50

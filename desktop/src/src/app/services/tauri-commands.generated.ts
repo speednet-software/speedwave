@@ -136,6 +136,10 @@ export type CommandName =
   | 'export_diagnostics'
   | 'get_integrations'
   | 'set_integration_enabled'
+  | 'browser_status'
+  | 'browser_pairing_start'
+  | 'browser_pairing_confirm'
+  | 'browser_pairing_revoke'
   | 'get_git_repositories'
   | 'add_git_repository'
   | 'remove_git_repository'
@@ -930,6 +934,31 @@ export function setIntegrationEnabled<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('set_integration_enabled', ...rest);
+}
+
+export function browserStatus<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('browser_status', ...rest);
+}
+
+export function browserPairingStart<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('browser_pairing_start', ...rest);
+}
+
+export function browserPairingConfirm<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('browser_pairing_confirm', ...rest);
+}
+
+export function browserPairingRevoke<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('browser_pairing_revoke', ...rest);
 }
 
 export function getGitRepositories<T = unknown>(
