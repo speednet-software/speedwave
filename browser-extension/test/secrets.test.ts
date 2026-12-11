@@ -30,12 +30,19 @@ for (const [name, positive, nearMiss] of CASES) {
 }
 
 test("a prefix inside a longer word is not a match", () => {
-  const word = "task-" + "abcdefghijklmnopqrstuvwxyz";
-  assert.equal(redactSecrets(word), word);
-  for (const glued of ["xghp_" + "A1b2C3d4E5f6G7h8I9j0", "_AKIA" + "ABCDEFGHIJ012345", "a-sk-" + "A".repeat(24)]) {
+  for (const word of ["task-" + "abcdefghijklmnopqrstuvwxyz", "desk-" + "A".repeat(24), "risk-" + "a1".repeat(12)]) {
+    assert.equal(redactSecrets(word), word);
+  }
+  for (const glued of ["xghp_" + "A1b2C3d4E5f6G7h8I9j0", "_AKIA" + "ABCDEFGHIJ012345", "9sk-" + "A".repeat(24)]) {
     assert.equal(redactSecrets(glued), glued);
   }
   assert.equal(redactSecrets("(sk-" + "A".repeat(24) + ")"), `(${M})`);
+});
+
+test("a hyphen before a prefix is a boundary", () => {
+  assert.equal(redactSecrets("x-sk-" + "A".repeat(24)), `x-${M}`);
+  assert.equal(redactSecrets("key-ghp_" + "A1b2C3d4E5f6G7h8I9j0"), `key-${M}`);
+  assert.equal(redactSecrets("id-AKIA" + "ABCDEFGHIJ012345"), `id-${M}`);
 });
 
 test("a PEM private key is replaced up to its end marker, or to the end of the text without one", () => {

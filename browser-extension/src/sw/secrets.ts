@@ -1,6 +1,6 @@
 export const SECRET_MARKER = "[ukryto sekret]";
 
-const LEFT = "(?<![A-Za-z0-9_-])";
+const LEFT = "(?<![A-Za-z0-9_])";
 
 const PATTERNS = [
   `${LEFT}ghp_[A-Za-z0-9]{20,}`,
