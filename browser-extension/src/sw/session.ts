@@ -544,16 +544,23 @@ export function resumeSession(env: SessionEnv): Promise<void> {
     if (!session.halted) {
       return;
     }
-    session.halted = false;
-    await setSession(session);
-    await notify(env, session.id, event("resume", null));
+    const failed: SessionTab[] = [];
     for (const tab of [...session.tabs]) {
       if ((await getSession())?.id !== session.id) {
         return;
       }
       if (!(await reattach(session, tab, env))) {
-        await pause(session, tab, env);
+        failed.push(tab);
       }
+    }
+    if ((await getSession())?.id !== session.id) {
+      return;
+    }
+    session.halted = false;
+    await setSession(session);
+    await notify(env, session.id, event("resume", null));
+    for (const tab of failed) {
+      await pause(session, tab, env);
     }
   });
 }

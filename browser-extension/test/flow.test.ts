@@ -1534,7 +1534,7 @@ for (const [what, interrupt, code] of [
   });
 }
 
-test.skip("Resume sends resume and lets calls in only after every tab is re-attached", async () => {
+test("Resume sends resume and lets calls in only after every tab is re-attached", async () => {
   const desktop = await sessionWithTabs();
   await controller.handlePanelRequest({ cmd: "stop" });
   await waitFor(() => desktop.events.length === 3);
