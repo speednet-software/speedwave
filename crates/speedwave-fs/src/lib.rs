@@ -4,6 +4,8 @@
 mod names;
 mod perms;
 mod tree;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod xattr;
 
 pub use names::{is_valid_slug, validate_project_name, validate_slug};
 #[cfg(any(test, feature = "test-support"))]
@@ -16,3 +18,5 @@ pub use perms::{
     write_shared_file_atomic, OWNER_ONLY_DIR_MODE, OWNER_ONLY_FILE_MODE,
 };
 pub use tree::{check_tree, ensure_tree, TreePolicy, TreeReport, TreeViolation, ViolationKind};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use xattr::remove_extended_attribute;
