@@ -220,6 +220,16 @@ export interface Bodies {
   bye: { reason: ByeReason };
 }
 
+export type OpResult = Bodies["op.result"];
+
+export function failure(error: ErrorCode): OpResult {
+  return { result: null, error };
+}
+
+export function isJpeg(bytes: Uint8Array): boolean {
+  return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
 export type AnyFrame = { [T in FrameType]: { type: T; envelope: Envelope; body: Bodies[T] } }[FrameType];
 
 export class ProtocolError extends Error {
@@ -369,7 +379,7 @@ const tabInfo = obj({ tab: idString, title, origin });
 
 const jpegImage: Check = (value, path) => {
   const bytes = typeof value === "string" && JPEG_IMAGE_PATTERN.test(value) ? base64urlDecode(value) : null;
-  if (bytes === null || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+  if (bytes === null || !isJpeg(bytes)) {
     badFrame(`${path} must be a base64url JPEG`);
   }
 };

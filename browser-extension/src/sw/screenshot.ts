@@ -3,10 +3,8 @@ import type { CanvasPort } from "./canvas.ts";
 import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS } from "./debugger.ts";
 import { maskRects, type Viewport } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
-import type { Bodies, ErrorCode } from "./protocol.ts";
+import { failure, isJpeg, type ErrorCode, type OpResult } from "./protocol.ts";
 import type { SessionTab } from "../shared/types.ts";
-
-type OpResult = Bodies["op.result"];
 
 const JPEG_QUALITY = 0.7;
 
@@ -124,7 +122,7 @@ async function redact(canvas: CanvasPort, png: Uint8Array, snapshots: unknown[],
     const rects = maskRects(snapshots, viewport, image);
     image.paint(rects);
     const jpeg = await image.encodeJpeg(JPEG_QUALITY);
-    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) {
+    if (!isJpeg(jpeg)) {
       return fail("REDACTION_FAILED");
     }
     return { jpeg, width: image.width, height: image.height, masked: rects.length };
@@ -155,6 +153,6 @@ export async function screenshot(tab: SessionTab, canvas: CanvasPort, timeoutMs:
       error: null,
     };
   } catch (error) {
-    return { result: null, error: error instanceof CaptureError ? error.code : "INTERNAL" };
+    return failure(error instanceof CaptureError ? error.code : "INTERNAL");
   }
 }

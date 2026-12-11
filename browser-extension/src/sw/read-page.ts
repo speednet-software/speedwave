@@ -8,12 +8,10 @@ import {
 } from "./debugger.ts";
 import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
-import { MAX_SKIPPED_FRAMES, type Bodies } from "./protocol.ts";
+import { failure, MAX_SKIPPED_FRAMES, type OpResult } from "./protocol.ts";
 import { redactSecrets } from "./secrets.ts";
 import { extractPage, type FrameCapture, type PageExtract } from "./text.ts";
 import type { SessionTab } from "../shared/types.ts";
-
-type OpResult = Bodies["op.result"];
 
 async function childCaptures(
   tabId: number,
@@ -57,7 +55,7 @@ export async function readPage(
     await frames.arm(tab.tabId, timeoutMs);
     snapshot = await sendCommand(tabTarget, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, timeoutMs);
   } catch (error) {
-    return { result: null, error: error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE" };
+    return failure(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");
   }
   const children = await childCaptures(tab.tabId, frames, timeoutMs);
   const targets = [tabTarget, ...children.flatMap((c) => (c.target === null ? [] : [c.target]))];
@@ -66,10 +64,10 @@ export async function readPage(
   try {
     page = extractPage([{ snapshot, url: null }, ...children.map((c) => c.capture)], ads);
   } catch {
-    return { result: null, error: "INTERNAL" };
+    return failure("INTERNAL");
   }
   if (page.origin === null) {
-    return { result: null, error: "TAB_UNAVAILABLE" };
+    return failure("TAB_UNAVAILABLE");
   }
   const part = pageOf(redactSecrets(page.text), cursor);
   return {

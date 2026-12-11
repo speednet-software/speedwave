@@ -1,22 +1,16 @@
 import type { CanvasPort } from "./canvas.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
-import type { Bodies, TabInfo } from "./protocol.ts";
+import { failure, type Bodies, type OpResult, type TabInfo } from "./protocol.ts";
 import { readPage } from "./read-page.ts";
 import { screenshot } from "./screenshot.ts";
 import { describeTab, serialized } from "./session.ts";
 import { getSession } from "./state.ts";
 import type { SessionState } from "../shared/types.ts";
 
-type OpResult = Bodies["op.result"];
-
 export interface OpContext {
   frames: FrameSessions;
   canvas: CanvasPort;
   timeoutMs: number | undefined;
-}
-
-function failure(error: NonNullable<OpResult["error"]>): OpResult {
-  return { result: null, error };
 }
 
 async function listTabs(session: SessionState, timeoutMs: number | undefined): Promise<OpResult> {
