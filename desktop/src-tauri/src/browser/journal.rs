@@ -188,11 +188,10 @@ fn free_reserve(dir: &Path) {
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
-pub(super) mod tests {
-    use super::*;
-    use chrono::TimeZone;
-    use speedwave_browser_journal::{decode, BindMode};
-    use speedwave_browser_protocol::TabRef;
+pub(super) mod test_support {
+    use std::path::Path;
+
+    use super::AUDIT_DIR;
 
     pub(in crate::browser) fn audit_text(browser_dir: &Path, project: &str) -> String {
         std::fs::read_dir(browser_dir.join(AUDIT_DIR).join(project))
@@ -213,6 +212,16 @@ pub(super) mod tests {
         }
         std::fs::write(dir, "a file where the project's audit directory belongs").unwrap();
     }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
+mod tests {
+    use super::test_support::block_audit;
+    use super::*;
+    use chrono::TimeZone;
+    use speedwave_browser_journal::{decode, BindMode};
+    use speedwave_browser_protocol::TabRef;
 
     fn lines(path: &Path) -> Vec<Record> {
         std::fs::read_to_string(path)

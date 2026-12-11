@@ -965,7 +965,7 @@ mod tests {
         ext.send(request("demo")).await;
         assert_eq!(ext.recv().await.frame_type().as_str(), "session.open");
         let journal =
-            crate::browser::journal::tests::audit_text(&tmp.path().join("browser"), "demo");
+            crate::browser::journal::test_support::audit_text(&tmp.path().join("browser"), "demo");
         assert!(journal.contains("\"reason\":\"tabs_closed\""), "{journal}");
     }
 
@@ -1108,7 +1108,7 @@ mod tests {
         assert_ne!(open.session.as_ref(), Some(&stale));
         assert_eq!(channel.status().sessions[0].project, "demo");
         let journal =
-            crate::browser::journal::tests::audit_text(&tmp.path().join("browser"), "demo");
+            crate::browser::journal::test_support::audit_text(&tmp.path().join("browser"), "demo");
         assert_eq!(journal.matches("\"kind\":\"session.closed\"").count(), 1);
         assert_eq!(journal.matches("\"kind\":\"session.opened\"").count(), 2);
     }

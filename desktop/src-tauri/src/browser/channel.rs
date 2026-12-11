@@ -89,7 +89,6 @@ pub(crate) struct SessionView {
 
 pub(super) struct ChannelStatus {
     pub(super) pairing: PairingWindowView,
-    pub(super) active_project: Option<String>,
     pub(super) connected: Vec<PairingId>,
     pub(super) sessions: Vec<SessionView>,
 }
@@ -654,7 +653,6 @@ impl Channel {
                 pending: remaining.is_some(),
                 expires_in_s: remaining.map_or(0, |r| r.as_secs()),
             },
-            active_project: state.active.clone(),
             connected: state.links.keys().copied().collect(),
             sessions,
         }
@@ -796,7 +794,7 @@ pub(super) fn pairing_view(record: &PairingRecord, connected: bool) -> PairingVi
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 pub(super) mod tests {
     use super::*;
-    use crate::browser::journal::tests::{audit_text, block_audit};
+    use crate::browser::journal::test_support::{audit_text, block_audit};
     use crate::browser::pairing::tests::record;
     use serde_json::json;
     use speedwave_browser_protocol::ExtensionId;
@@ -1209,7 +1207,6 @@ pub(super) mod tests {
         channel.set_projects(None, projects(&["demo", "other"]));
         assert_eq!(sessions(&channel).len(), 1);
         assert_eq!(drain(&mut rx), ["project.active", "project.active"]);
-        assert_eq!(channel.status().active_project, None);
     }
 
     #[test]

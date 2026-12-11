@@ -306,7 +306,7 @@ mod tests {
     }
 
     fn journal_lines(tmp: &Path) -> Vec<String> {
-        crate::browser::journal::tests::audit_text(&tmp.join("browser"), "demo")
+        crate::browser::journal::test_support::audit_text(&tmp.join("browser"), "demo")
             .lines()
             .map(str::to_string)
             .collect()
@@ -581,7 +581,7 @@ mod tests {
         channel
             .request_session(&PairingId::new([1; 16]), "demo")
             .unwrap();
-        crate::browser::journal::tests::block_audit(&tmp.path().join("browser"), "demo");
+        crate::browser::journal::test_support::block_audit(&tmp.path().join("browser"), "demo");
         let (status, body) = post(router(channel), Some(TOKEN), call("listTabs", json!({}))).await;
         assert_eq!(status, StatusCode::OK);
         let errors: Value = serde_json::from_str(include_str!(
