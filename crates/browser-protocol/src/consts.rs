@@ -1,8 +1,7 @@
 /// Native messaging host name.
 pub const NATIVE_HOST_NAME: &str = "dev.speedwave.browser";
 
-/// Extension id of the team's unpacked build.
-pub const UNPACKED_EXTENSION_ID: &str = "idfhaokoogcmdgjaippibfcflfaoafda";
+pub(crate) const UNPACKED_EXTENSION_ID: &str = "idfhaokoogcmdgjaippibfcflfaoafda";
 
 /// Allowed extension ids.
 pub const ALLOWED_EXTENSION_IDS: &[&str] = &[UNPACKED_EXTENSION_ID];
