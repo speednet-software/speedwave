@@ -13,15 +13,18 @@ pub use body::{
     AuthHelloBody, Body, BrowserInfo, ByeBody, DesktopHelloBody, Digest, EmptyBody, ErrorBody,
     EventBody, ExtHelloBody, ExtPolicy, HostHelloBody, Limits, ListTabsOutput, Nonce, OpCallBody,
     OpOutput, OpResultBody, PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody,
-    PairingId, ProofBody, PublicKey, ReadPageOutput, SessionCloseBody, SessionOpenBody, TabInfo,
+    PairingId, ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody,
+    SessionOpenBody, SkippedFrame, TabInfo,
 };
 pub use codes::{
     ByeReason, Channel, Direction, ErrorCode, EventKind, FrameType, Level, Op, SessionCloseReason,
+    SkipReason,
 };
 pub use consts::{
     ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, BRIDGE_LOCK_SUBDIR, BRIDGE_NAME, BROWSER_SUBDIR,
-    HOST_BINARY, HOST_SUBDIR, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, NATIVE_HOST_NAME,
-    PROTOCOL_CURRENT, PROTOCOL_PREVIOUS, UNPACKED_EXTENSION_ID,
+    HOST_BINARY, HOST_SUBDIR, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS,
+    MAX_SKIPPED_FRAMES, NATIVE_HOST_NAME, PROTOCOL_CURRENT, PROTOCOL_PREVIOUS,
+    UNPACKED_EXTENSION_ID,
 };
 pub use crypto::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, instance_id,
@@ -33,5 +36,6 @@ pub use frame::{Frame, FrameError, FrameReceiver, FrameSender};
 pub use schema::protocol_schema;
 pub use version::{negotiate, UpdateSide, VersionRange};
 pub use wire::{
-    BrowserBrand, Bytes, FrameId, InstallId, InstanceId, InvalidValue, Origin, SessionId, TabRef,
+    BrowserBrand, Bytes, FrameId, InstallId, InstanceId, InvalidValue, JpegImage, Origin,
+    SessionId, TabRef,
 };

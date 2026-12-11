@@ -13,13 +13,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
 use speedwave_browser_journal::{Event, RevokedBy};
+use speedwave_browser_policy::{screenshot_access, ScreenshotAccess};
 use speedwave_browser_protocol::{PairingId, SessionCloseReason};
-use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
+use speedwave_runtime::api::config::{
+    self, ManagedPiiPolicyConfig, ProjectUserEntry, SpeedwaveUserConfig,
+};
 use speedwave_runtime::api::consts;
+use speedwave_runtime::api::{managed_config, pii_policy};
 use speedwave_secret_store::SecretStore;
 
 use crate::bridges::host_bridge::{constant_time_eq, BindMode, HostBridge};
-use channel::{pairing_view, Channel, InstallSecret, PairingView, PairingWindowView, SessionView};
+use channel::{
+    pairing_view, Caller, Channel, InstallSecret, PairingView, PairingWindowView, SessionView,
+};
 use endpoint::{Authorize, Endpoint};
 use journal::Journal;
 use pairing::PairingStore;
@@ -260,12 +266,22 @@ fn install_secret(data_dir: &Path) -> InstallSecret {
     })
 }
 
+type ManagedPiiPolicy = fn() -> anyhow::Result<Option<ManagedPiiPolicyConfig>>;
+
 fn authorize(data_dir: &Path) -> Authorize {
-    let data_dir = data_dir.to_path_buf();
-    Arc::new(move |presented: &str| bearer_project(&data_dir, presented))
+    authorize_with(data_dir, managed_pii_policy)
 }
 
-fn bearer_project(data_dir: &Path, presented: &str) -> Option<String> {
+fn managed_pii_policy() -> anyhow::Result<Option<ManagedPiiPolicyConfig>> {
+    managed_config::load_managed_config().map(|m| m.and_then(|m| m.pii_policy))
+}
+
+fn authorize_with(data_dir: &Path, managed: ManagedPiiPolicy) -> Authorize {
+    let data_dir = data_dir.to_path_buf();
+    Arc::new(move |presented: &str| bearer_project(&data_dir, presented, managed))
+}
+
+fn bearer_project(data_dir: &Path, presented: &str, managed: ManagedPiiPolicy) -> Option<Caller> {
     let cfg = config::load_user_config_from(&data_dir.join("config.json")).ok()?;
     let store = SecretStore::open(data_dir).ok()?;
     let mut matched = None;
@@ -279,10 +295,33 @@ fn bearer_project(data_dir: &Path, presented: &str) -> Option<String> {
             continue;
         };
         if constant_time_eq(presented, &expected) && matched.is_none() {
-            matched = Some(entry.name.clone());
+            matched = Some(entry);
         }
     }
-    matched
+    let entry = matched?;
+    Some(Caller {
+        project: entry.name.clone(),
+        screenshot: screenshot_access_of(entry, managed()),
+    })
+}
+
+fn screenshot_access_of(
+    entry: &ProjectUserEntry,
+    managed: anyhow::Result<Option<ManagedPiiPolicyConfig>>,
+) -> ScreenshotAccess {
+    let switch_on = entry
+        .integrations
+        .as_ref()
+        .and_then(|i| i.browser_screenshot)
+        .unwrap_or(false);
+    let pii_active = match managed {
+        Ok(managed) => pii_policy::pii_protection_active(entry.policy.as_ref(), managed.as_ref()),
+        Err(_) => {
+            log::warn!("managed config could not be read, screenshots are blocked");
+            true
+        }
+    };
+    screenshot_access(switch_on, pii_active)
 }
 
 fn browser_dir(data_dir: &Path) -> PathBuf {
@@ -382,7 +421,8 @@ mod tests {
     fn a_bearer_resolves_only_to_its_own_project_with_the_browser_on() {
         let tmp = tempfile::tempdir().unwrap();
         write_config(tmp.path(), &[("alpha", true), ("beta", false)], true);
-        let check = authorize(tmp.path());
+        let authorize = authorize(tmp.path());
+        let check = |presented: &str| authorize(presented).map(|caller| caller.project);
         let alpha = bearer(tmp.path(), "alpha");
         let beta = bearer(tmp.path(), "beta");
         assert_ne!(alpha, beta);
@@ -411,6 +451,100 @@ mod tests {
                 "{project}"
             );
         }
+    }
+
+    fn entry(integrations: serde_json::Value) -> ProjectUserEntry {
+        serde_json::from_value(serde_json::json!({
+            "name": "alpha",
+            "dir": "/tmp/alpha",
+            "integrations": integrations,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_screenshot_switch_is_off_by_default_and_a_pii_policy_wins() {
+        let off = entry(serde_json::json!({ "browser": { "enabled": true } }));
+        let on = entry(serde_json::json!({ "browser_screenshot": true }));
+        let switched_off = entry(serde_json::json!({ "browser_screenshot": false }));
+        assert_eq!(
+            screenshot_access_of(&off, Ok(None)),
+            ScreenshotAccess::Disabled
+        );
+        assert_eq!(
+            screenshot_access_of(&switched_off, Ok(None)),
+            ScreenshotAccess::Disabled
+        );
+        assert_eq!(
+            screenshot_access_of(&on, Ok(None)),
+            ScreenshotAccess::Enabled
+        );
+
+        let blocked = ScreenshotAccess::BlockedByPiiPolicy;
+        let mut detector = on.clone();
+        detector.policy = Some(config::PiiPolicyUserConfig {
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(screenshot_access_of(&detector, Ok(None)), blocked);
+        let mut chosen = on.clone();
+        chosen.policy = Some(config::PiiPolicyUserConfig {
+            policies: vec!["gdpr-art32".into()],
+            ..Default::default()
+        });
+        assert_eq!(screenshot_access_of(&chosen, Ok(None)), blocked);
+        let forced = ManagedPiiPolicyConfig {
+            forced_policies: vec!["gdpr-art32".into()],
+        };
+        assert_eq!(screenshot_access_of(&on, Ok(Some(forced))), blocked);
+        assert_eq!(
+            screenshot_access_of(&on, Err(anyhow::anyhow!("unreadable"))),
+            blocked
+        );
+        assert_eq!(
+            screenshot_access_of(&off, Err(anyhow::anyhow!("unreadable"))),
+            blocked
+        );
+    }
+
+    #[test]
+    fn a_repository_config_cannot_turn_screenshots_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_config(tmp.path(), &[("alpha", true)], true);
+        std::fs::write(
+            tmp.path().join("alpha").join(".speedwave.json"),
+            r#"{"integrations": {"browser": {"enabled": true}, "browser_screenshot": true}}"#,
+        )
+        .unwrap();
+        let caller =
+            authorize_with(tmp.path(), || Ok(None))(bearer(tmp.path(), "alpha").as_str()).unwrap();
+        assert_eq!(caller.project, "alpha");
+        assert_eq!(caller.screenshot, ScreenshotAccess::Disabled);
+    }
+
+    #[test]
+    fn the_user_entry_turns_screenshots_on_for_its_own_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_config(tmp.path(), &[("alpha", true), ("beta", true)], true);
+        let path = tmp.path().join("config.json");
+        let mut cfg = config::load_user_config_from(&path).unwrap();
+        cfg.projects[0]
+            .integrations
+            .get_or_insert_with(Default::default)
+            .browser_screenshot = Some(true);
+        config::save_user_config_to(&cfg, &path).unwrap();
+        let check = authorize_with(tmp.path(), || Ok(None));
+        let alpha = check(bearer(tmp.path(), "alpha").as_str()).unwrap();
+        assert_eq!(alpha.screenshot, ScreenshotAccess::Enabled);
+        let beta = check(bearer(tmp.path(), "beta").as_str()).unwrap();
+        assert_eq!(beta.screenshot, ScreenshotAccess::Disabled);
+        let forced = authorize_with(tmp.path(), || {
+            Ok(Some(ManagedPiiPolicyConfig {
+                forced_policies: vec!["gdpr-art32".into()],
+            }))
+        });
+        let alpha = forced(bearer(tmp.path(), "alpha").as_str()).unwrap();
+        assert_eq!(alpha.screenshot, ScreenshotAccess::BlockedByPiiPolicy);
     }
 
     #[test]

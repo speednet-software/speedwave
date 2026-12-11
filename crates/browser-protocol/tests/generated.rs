@@ -13,11 +13,12 @@ use speedwave_browser_protocol::{
     pair_transcript_hash, pairing_code, pairing_key, protocol_schema, session_keys, AuthHelloBody,
     Body, BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel, DesktopHelloBody, Direction,
     EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody, EventKind, ExtHelloBody, ExtPolicy,
-    FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId, Level, Limits,
-    ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PairOfferBody,
+    FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId, JpegImage, Level,
+    Limits, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PairOfferBody,
     PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript, PairingId, ProofBody,
-    ReadPageOutput, SessionCloseBody, SessionCloseReason, SessionId, SessionKeys, SessionOpenBody,
-    TabInfo, TabRef, ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
+    ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionCloseReason, SessionId, SessionKeys,
+    SessionOpenBody, SkipReason, SkippedFrame, TabInfo, TabRef, ALLOWED_EXTENSION_IDS,
+    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES,
     PROTOCOL_CURRENT,
 };
 
@@ -73,6 +74,23 @@ fn tab() -> TabRef {
 
 fn origin() -> Origin {
     Origin::new("https://example.com").unwrap()
+}
+
+fn tiny_jpeg() -> JpegImage {
+    let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00];
+    bytes.extend([1; 64]);
+    bytes.extend([
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00,
+    ]);
+    for class in [0x00, 0x10] {
+        bytes.extend([0xFF, 0xC4, 0x00, 0x14, class, 0x01]);
+        bytes.extend([0; 15]);
+        bytes.push(0x00);
+    }
+    bytes.extend([
+        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x3F, 0xFF, 0xD9,
+    ]);
+    JpegImage::new(base64url(&bytes)).unwrap()
 }
 
 fn limits() -> Limits {
@@ -384,6 +402,7 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Body::OpCall(OpCallBody {
                 op: Op::ListTabs,
                 tab: None,
+                cursor: None,
             }),
         ),
         (
@@ -393,6 +412,27 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Body::OpCall(OpCallBody {
                 op: Op::ReadPage,
                 tab: Some(tab()),
+                cursor: None,
+            }),
+        ),
+        (
+            "op.call read_page with a cursor",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCall(OpCallBody {
+                op: Op::ReadPage,
+                tab: Some(tab()),
+                cursor: Some(u32::try_from(MAX_PAGE_TEXT_CHARS).unwrap()),
+            }),
+        ),
+        (
+            "op.call screenshot",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCall(OpCallBody {
+                op: Op::Screenshot,
+                tab: Some(tab()),
+                cursor: None,
             }),
         ),
         (
@@ -419,6 +459,52 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                     tab: tab(),
                     origin: origin(),
                     text: "Example Domain".into(),
+                    cursor: None,
+                    skipped_frames: vec![],
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result read_page with a cursor and skipped frames",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::ReadPage(ReadPageOutput {
+                    tab: tab(),
+                    origin: origin(),
+                    text: "# Example Domain\n[More information](#e12)".into(),
+                    cursor: Some(42),
+                    skipped_frames: vec![
+                        SkippedFrame {
+                            origin: Some(Origin::new("https://ads.example").unwrap()),
+                            reason: SkipReason::Ad,
+                        },
+                        SkippedFrame {
+                            origin: Some(Origin::new("https://other.example").unwrap()),
+                            reason: SkipReason::OriginNotAllowed,
+                        },
+                        SkippedFrame {
+                            origin: None,
+                            reason: SkipReason::Unavailable,
+                        },
+                    ],
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result screenshot",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::Screenshot(ScreenshotOutput {
+                    tab: tab(),
+                    origin: origin(),
+                    image: tiny_jpeg(),
+                    width: 8,
+                    height: 8,
+                    masked: 1,
                 })),
                 error: None,
             }),
@@ -587,6 +673,95 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             &body.replacen("\"title\":\"Example\"", &long_title, 1),
         )
     };
+    let changed = |name: &str, direction: Direction, from: &str, to: &str| {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, name)).unwrap();
+        let body = parsed["body"].as_str().unwrap();
+        assert!(body.contains(from), "{name} has no {from}");
+        resend(
+            direction,
+            &d.keys,
+            parsed["type"].as_str().unwrap(),
+            &body.replacen(from, to, 1),
+        )
+    };
+    let too_many_skipped = format!(
+        "\"skipped_frames\":[{}]",
+        vec!["{\"origin\":null,\"reason\":\"unavailable\"}"; MAX_SKIPPED_FRAMES + 1].join(",")
+    );
+    let protocol_cases = vec![
+        invalid(
+            "list_tabs with a cursor",
+            ToExt,
+            Some("k_d2e"),
+            vec![changed(
+                "op.call list_tabs",
+                ToExt,
+                "\"cursor\":null",
+                "\"cursor\":0",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "screenshot with a cursor",
+            ToExt,
+            Some("k_d2e"),
+            vec![changed(
+                "op.call screenshot",
+                ToExt,
+                "\"cursor\":null",
+                "\"cursor\":0",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "read_page text over 48000 characters",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![changed(
+                "op.result read_page",
+                ToDesktop,
+                "\"text\":\"Example Domain\"",
+                &format!("\"text\":\"{}\"", "a".repeat(MAX_PAGE_TEXT_CHARS + 1)),
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "more than 64 skipped frames",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![changed(
+                "op.result read_page",
+                ToDesktop,
+                "\"skipped_frames\":[]",
+                &too_many_skipped,
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "screenshot image that is not a JPEG",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![changed(
+                "op.result screenshot",
+                ToDesktop,
+                &format!("\"image\":\"{}\"", tiny_jpeg().as_str()),
+                "\"image\":\"iVBORw0KGgo\"",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "unknown skip reason",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![changed(
+                "op.result read_page with a cursor and skipped frames",
+                ToDesktop,
+                "\"reason\":\"unavailable\"",
+                "\"reason\":\"hidden\"",
+            )],
+            ErrorCode::BadFrame,
+        ),
+    ];
     let mut cases = vec![
         invalid(
             "unknown envelope key",
@@ -784,6 +959,7 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
         case["pad_to_bytes"] = json!(limit + 1);
         cases.push(case);
     }
+    cases.extend(protocol_cases);
     cases
 }
 

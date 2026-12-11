@@ -16,6 +16,12 @@ pub const MAX_FRAME_TO_EXTENSION: usize = 512 * 1024;
 /// Frame limit to Desktop, in bytes.
 pub const MAX_FRAME_TO_DESKTOP: usize = 8 * 1024 * 1024;
 
+/// Page text limit of one `read_page` result, in characters.
+pub const MAX_PAGE_TEXT_CHARS: usize = 48_000;
+
+/// Skipped frame limit of one `read_page` result.
+pub const MAX_SKIPPED_FRAMES: usize = 64;
+
 /// Current protocol version.
 pub const PROTOCOL_CURRENT: u32 = 1;
 

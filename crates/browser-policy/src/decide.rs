@@ -5,11 +5,14 @@ use crate::catalogue::Tool;
 use crate::session::Session;
 use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
 
-pub(crate) const READ_PAGE_MAX_CHARS: usize = 48_000;
-
 const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
 const TIMEOUT_HINT: &str = "The browser did not answer in time. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
 const RETRY_HINT: &str = "The browser could not complete the call. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
+const CURSOR_HINT: &str = "Call readPage without cursor for the first part, then with the cursor the previous result returned.";
+const SCREENSHOT_DISABLED_HINT: &str = "Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.";
+const SCREENSHOT_PII_HINT: &str = "Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.";
+const TAB_NOT_VISIBLE_HINT: &str = "The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.";
+const CAPTURE_HINT: &str = "The screenshot could not be taken with form fields painted over, so none was returned. Read the page with readPage, or call screenshot again.";
 
 /// Outcome of a tool call decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +23,8 @@ pub enum Decision {
         op: Op,
         /// Target tab of the operation.
         tab: Option<TabRef>,
+        /// Text offset of `read_page`.
+        cursor: Option<u32>,
     },
     /// Refuse the call.
     Deny(Denial),
@@ -34,37 +39,105 @@ pub struct Denial {
     pub message: String,
 }
 
+/// Whether a project may take screenshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotAccess {
+    /// Allowed.
+    Enabled,
+    /// The project switch is off.
+    Disabled,
+    /// The project has a PII policy.
+    BlockedByPiiPolicy,
+}
+
+/// The screenshot access of a project.
+pub fn screenshot_access(switch_on: bool, pii_policy_active: bool) -> ScreenshotAccess {
+    match (switch_on, pii_policy_active) {
+        (_, true) => ScreenshotAccess::BlockedByPiiPolicy,
+        (true, false) => ScreenshotAccess::Enabled,
+        (false, false) => ScreenshotAccess::Disabled,
+    }
+}
+
 /// Decides one tool call.
-pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Session>) -> Decision {
+pub fn decide(
+    tool: &str,
+    args: &Value,
+    connected: bool,
+    session: Option<&Session>,
+    screenshot: ScreenshotAccess,
+) -> Decision {
     let Some(tool) = Tool::from_name(tool) else {
+        let names: Vec<&str> = Tool::ALL.iter().map(|t| t.name()).collect();
+        let next_step = match names.split_last() {
+            Some((last, rest)) => format!(
+                "The browser service has the tools {} and {last}.",
+                rest.join(", ")
+            ),
+            None => String::new(),
+        };
         return deny(
             ErrorCode::UnknownOp,
             &TeachingMessage {
                 param_name: None,
                 received: None,
                 correct_value_tool: None,
-                next_step: "The browser service has the tools listTabs and readPage.",
+                next_step: &next_step,
             },
         );
     };
     let tab_text = match tool {
         Tool::ListTabs => None,
-        Tool::ReadPage => {
+        Tool::ReadPage | Tool::Screenshot => {
             let received = args.get("tabRef");
             let Some(text) = received.and_then(Value::as_str) else {
+                let next_step = format!(
+                    "Call {} with the tabRef of a tab listTabs returns.",
+                    tool.name()
+                );
                 return deny(
                     ErrorCode::TabNotInSession,
                     &TeachingMessage {
                         param_name: Some("tabRef"),
                         received,
                         correct_value_tool: Some("listTabs"),
-                        next_step: "Call readPage with the tabRef of a tab listTabs returns.",
+                        next_step: &next_step,
                     },
                 );
             };
             Some(text)
         }
     };
+    let cursor = match (tool, args.get("cursor")) {
+        (Tool::ReadPage, Some(received)) if !received.is_null() => {
+            match received.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return deny(
+                        ErrorCode::InvalidArgument,
+                        &TeachingMessage {
+                            param_name: Some("cursor"),
+                            received: Some(received),
+                            correct_value_tool: Some("readPage"),
+                            next_step: CURSOR_HINT,
+                        },
+                    )
+                }
+            }
+        }
+        _ => None,
+    };
+    if tool == Tool::Screenshot {
+        match screenshot {
+            ScreenshotAccess::Enabled => {}
+            ScreenshotAccess::Disabled => {
+                return Decision::Deny(failure(ErrorCode::ScreenshotDisabled))
+            }
+            ScreenshotAccess::BlockedByPiiPolicy => {
+                return Decision::Deny(failure(ErrorCode::ScreenshotBlockedByPiiPolicy))
+            }
+        }
+    }
     if !connected {
         return Decision::Deny(failure(ErrorCode::BrowserNotConnected));
     }
@@ -73,10 +146,11 @@ pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Sessio
             Some(_) => Decision::Allow {
                 op: tool.op(),
                 tab: None,
+                cursor: None,
             },
             None => add_tab_denial(ErrorCode::NoSession),
         },
-        Tool::ReadPage => {
+        Tool::ReadPage | Tool::Screenshot => {
             let held = tab_text
                 .and_then(|text| TabRef::new(text).ok())
                 .filter(|tab| session.is_some_and(|s| s.tab(tab).is_some()));
@@ -84,6 +158,7 @@ pub fn decide(tool: &str, args: &Value, connected: bool, session: Option<&Sessio
                 Some(tab) => Decision::Allow {
                     op: tool.op(),
                     tab: Some(tab),
+                    cursor,
                 },
                 None => add_tab_denial(ErrorCode::TabNotInSession),
             }
@@ -109,12 +184,22 @@ pub fn list_tabs_output(tabs: &[TabInfo], session: &Session) -> Value {
 
 /// `structuredContent` of `readPage`.
 pub fn read_page_output(page: &ReadPageOutput) -> Value {
-    let text: String = page.text.chars().take(READ_PAGE_MAX_CHARS).collect();
+    let skipped: Vec<Value> = page
+        .skipped_frames
+        .iter()
+        .map(|frame| {
+            json!({
+                "origin": frame.origin.as_ref().map(|o| o.as_str()),
+                "reason": frame.reason.as_str(),
+            })
+        })
+        .collect();
     json!({
         "tabRef": page.tab.as_str(),
         "origin": page.origin.as_str(),
-        "text": text,
-        "cursor": null,
+        "text": page.text,
+        "cursor": page.cursor,
+        "skippedFrames": skipped,
     })
 }
 
@@ -127,6 +212,10 @@ pub fn failure(code: ErrorCode) -> Denial {
         | ErrorCode::TabUnavailable
         | ErrorCode::DebuggerDetached => ADD_TAB_HINT,
         ErrorCode::Timeout => TIMEOUT_HINT,
+        ErrorCode::ScreenshotDisabled => SCREENSHOT_DISABLED_HINT,
+        ErrorCode::ScreenshotBlockedByPiiPolicy => SCREENSHOT_PII_HINT,
+        ErrorCode::TabNotVisible => TAB_NOT_VISIBLE_HINT,
+        ErrorCode::CaptureFailed | ErrorCode::RedactionFailed => CAPTURE_HINT,
         _ => RETRY_HINT,
     };
     Denial {
@@ -162,7 +251,11 @@ fn deny(code: ErrorCode, message: &TeachingMessage<'_>) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use speedwave_browser_protocol::{Origin, SessionId};
+    use speedwave_browser_protocol::{
+        Origin, SessionId, SkipReason, SkippedFrame, MAX_PAGE_TEXT_CHARS,
+    };
+
+    const OFF: ScreenshotAccess = ScreenshotAccess::Disabled;
 
     fn tab(text: &str) -> TabRef {
         TabRef::new(text).unwrap_or_else(|_| panic!("tab"))
@@ -192,14 +285,15 @@ mod tests {
 
     #[test]
     fn list_tabs_needs_a_session() {
-        let d = denial(decide("listTabs", &json!({}), true, None));
+        let d = denial(decide("listTabs", &json!({}), true, None, OFF));
         assert_eq!(d.code, ErrorCode::NoSession);
         assert_eq!(d.message, ADD_TAB_HINT);
         assert_eq!(
-            decide("listTabs", &json!({}), true, Some(&session_with(&[]))),
+            decide("listTabs", &json!({}), true, Some(&session_with(&[])), OFF),
             Decision::Allow {
                 op: Op::ListTabs,
-                tab: None
+                tab: None,
+                cursor: None,
             }
         );
     }
@@ -208,33 +302,102 @@ mod tests {
     fn read_page_allows_only_a_tab_the_session_holds() {
         let session = session_with(&["t1"]);
         assert_eq!(
-            decide("readPage", &json!({"tabRef": "t1"}), true, Some(&session)),
+            decide(
+                "readPage",
+                &json!({"tabRef": "t1"}),
+                true,
+                Some(&session),
+                OFF
+            ),
             Decision::Allow {
                 op: Op::ReadPage,
-                tab: Some(tab("t1"))
+                tab: Some(tab("t1")),
+                cursor: None,
             }
         );
     }
 
     #[test]
+    fn read_page_passes_the_cursor_on() {
+        let session = session_with(&["t1"]);
+        for (cursor, expected) in [
+            (json!(null), None),
+            (json!(0), Some(0)),
+            (json!(48_000), Some(48_000)),
+            (json!(u32::MAX), Some(u32::MAX)),
+        ] {
+            assert_eq!(
+                decide(
+                    "readPage",
+                    &json!({"tabRef": "t1", "cursor": cursor}),
+                    true,
+                    Some(&session),
+                    OFF
+                ),
+                Decision::Allow {
+                    op: Op::ReadPage,
+                    tab: Some(tab("t1")),
+                    cursor: expected,
+                },
+                "{cursor}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cursor_that_is_not_a_u32_is_an_invalid_argument_before_the_browser() {
+        for cursor in [
+            json!(-1),
+            json!(1.5),
+            json!("12"),
+            json!(u64::from(u32::MAX) + 1),
+            json!([1]),
+        ] {
+            let d = denial(decide(
+                "readPage",
+                &json!({"tabRef": "t1", "cursor": cursor}),
+                false,
+                None,
+                OFF,
+            ));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{cursor}");
+            assert_eq!(
+                d.message,
+                format!(
+                    "Invalid cursor (received: {}). Get a valid value from readPage. {CURSOR_HINT}",
+                    match &cursor {
+                        Value::String(text) => format!("\"{text}\""),
+                        other => other.to_string(),
+                    }
+                )
+            );
+        }
+    }
+
+    #[test]
     fn an_unknown_tab_an_outside_tab_and_no_session_look_the_same() {
         let session = session_with(&["t1"]);
-        let outside = denial(decide(
-            "readPage",
-            &json!({"tabRef": "t2"}),
-            true,
-            Some(&session),
-        ));
-        let malformed = denial(decide(
-            "readPage",
-            &json!({"tabRef": "t.2"}),
-            true,
-            Some(&session),
-        ));
-        let no_session = denial(decide("readPage", &json!({"tabRef": "t1"}), true, None));
-        for d in [&outside, &malformed, &no_session] {
-            assert_eq!(d.code, ErrorCode::TabNotInSession);
-            assert_eq!(d.message, ADD_TAB_HINT);
+        for tool in ["readPage", "screenshot"] {
+            let access = ScreenshotAccess::Enabled;
+            let outside = denial(decide(
+                tool,
+                &json!({"tabRef": "t2"}),
+                true,
+                Some(&session),
+                access,
+            ));
+            let malformed = denial(decide(
+                tool,
+                &json!({"tabRef": "t.2"}),
+                true,
+                Some(&session),
+                access,
+            ));
+            let no_session = denial(decide(tool, &json!({"tabRef": "t1"}), true, None, access));
+            for d in [&outside, &malformed, &no_session] {
+                assert_eq!(d.code, ErrorCode::TabNotInSession, "{tool}");
+                assert_eq!(d.message, ADD_TAB_HINT, "{tool}");
+            }
         }
     }
 
@@ -245,16 +408,22 @@ mod tests {
             &json!({}),
             true,
             Some(&session_with(&["t1"])),
+            OFF,
         ));
         assert_eq!(d.code, ErrorCode::TabNotInSession);
         assert_eq!(
             d.message,
             "Invalid tabRef. Get a valid value from listTabs. Call readPage with the tabRef of a tab listTabs returns."
         );
-        let d = denial(decide("readPage", &json!({"tabRef": 7}), false, None));
+        let d = denial(decide("readPage", &json!({"tabRef": 7}), false, None, OFF));
         assert!(d.message.starts_with("Invalid tabRef (received: 7)."));
-        let d = denial(decide("readPage", &Value::Null, false, None));
+        let d = denial(decide("readPage", &Value::Null, false, None, OFF));
         assert!(d.message.starts_with("Invalid tabRef."));
+        let d = denial(decide("screenshot", &json!({}), false, None, OFF));
+        assert_eq!(
+            d.message,
+            "Invalid tabRef. Get a valid value from listTabs. Call screenshot with the tabRef of a tab listTabs returns."
+        );
     }
 
     #[test]
@@ -264,8 +433,13 @@ mod tests {
             &json!({}),
             false,
             Some(&session_with(&["t1"])),
+            OFF,
         ));
         assert_eq!(d.code, ErrorCode::UnknownOp);
+        assert_eq!(
+            d.message,
+            "The browser service has the tools listTabs, readPage and screenshot."
+        );
     }
 
     #[test]
@@ -274,10 +448,96 @@ mod tests {
         for (tool, args) in [
             ("listTabs", json!({})),
             ("readPage", json!({"tabRef": "t1"})),
-            ("readPage", json!({"tabRef": "t9"})),
+            ("readPage", json!({"tabRef": "t9", "cursor": 5})),
+            ("screenshot", json!({"tabRef": "t1"})),
         ] {
-            let d = denial(decide(tool, &args, false, Some(&session)));
+            let d = denial(decide(
+                tool,
+                &args,
+                false,
+                Some(&session),
+                ScreenshotAccess::Enabled,
+            ));
             assert_eq!(d, failure(ErrorCode::BrowserNotConnected), "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn the_pii_policy_wins_over_the_screenshot_switch() {
+        assert_eq!(screenshot_access(false, false), ScreenshotAccess::Disabled);
+        assert_eq!(screenshot_access(true, false), ScreenshotAccess::Enabled);
+        assert_eq!(
+            screenshot_access(false, true),
+            ScreenshotAccess::BlockedByPiiPolicy
+        );
+        assert_eq!(
+            screenshot_access(true, true),
+            ScreenshotAccess::BlockedByPiiPolicy
+        );
+    }
+
+    #[test]
+    fn a_screenshot_needs_the_access_before_the_browser_and_the_session() {
+        let session = session_with(&["t1"]);
+        let args = json!({"tabRef": "t1"});
+        for (access, code, hint) in [
+            (
+                ScreenshotAccess::Disabled,
+                ErrorCode::ScreenshotDisabled,
+                SCREENSHOT_DISABLED_HINT,
+            ),
+            (
+                ScreenshotAccess::BlockedByPiiPolicy,
+                ErrorCode::ScreenshotBlockedByPiiPolicy,
+                SCREENSHOT_PII_HINT,
+            ),
+        ] {
+            for (connected, session) in [(false, None), (true, None), (true, Some(&session))] {
+                let d = denial(decide("screenshot", &args, connected, session, access));
+                assert_eq!(d.code, code);
+                assert_eq!(d.message, hint);
+                assert_eq!(d, failure(code));
+            }
+        }
+        let d = denial(decide("screenshot", &json!({}), true, Some(&session), OFF));
+        assert_eq!(d.code, ErrorCode::TabNotInSession);
+        assert_eq!(
+            decide(
+                "screenshot",
+                &args,
+                true,
+                Some(&session),
+                ScreenshotAccess::Enabled
+            ),
+            Decision::Allow {
+                op: Op::Screenshot,
+                tab: Some(tab("t1")),
+                cursor: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_screenshot_access_does_not_touch_the_other_tools() {
+        let session = session_with(&["t1"]);
+        for access in [
+            ScreenshotAccess::Disabled,
+            ScreenshotAccess::BlockedByPiiPolicy,
+        ] {
+            assert!(matches!(
+                decide("listTabs", &json!({}), true, Some(&session), access),
+                Decision::Allow { .. }
+            ));
+            assert!(matches!(
+                decide(
+                    "readPage",
+                    &json!({"tabRef": "t1"}),
+                    true,
+                    Some(&session),
+                    access
+                ),
+                Decision::Allow { .. }
+            ));
         }
     }
 
@@ -294,7 +554,26 @@ mod tests {
             assert_eq!(failure(code).message, ADD_TAB_HINT, "{code:?}");
         }
         assert_eq!(failure(ErrorCode::Timeout).message, TIMEOUT_HINT);
-        assert_eq!(failure(ErrorCode::CaptureFailed).message, RETRY_HINT);
+        assert_eq!(
+            failure(ErrorCode::TabNotVisible).message,
+            "The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again."
+        );
+        for code in [ErrorCode::CaptureFailed, ErrorCode::RedactionFailed] {
+            assert_eq!(
+                failure(code).message,
+                "The screenshot could not be taken with form fields painted over, so none was returned. Read the page with readPage, or call screenshot again.",
+                "{code:?}"
+            );
+        }
+        assert_eq!(
+            failure(ErrorCode::ScreenshotDisabled).message,
+            "Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave."
+        );
+        assert_eq!(
+            failure(ErrorCode::ScreenshotBlockedByPiiPolicy).message,
+            "Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage."
+        );
+        assert_eq!(failure(ErrorCode::DialogOpen).message, RETRY_HINT);
         assert_eq!(failure(ErrorCode::Internal).code, ErrorCode::Internal);
     }
 
@@ -324,23 +603,45 @@ mod tests {
     }
 
     #[test]
-    fn read_output_cuts_the_text_on_characters() {
+    fn read_output_keeps_the_text_cursor_and_skipped_frames() {
         let page = ReadPageOutput {
             tab: tab("t1"),
             origin: origin(),
-            text: "ż".repeat(READ_PAGE_MAX_CHARS + 10),
+            text: "ż".repeat(MAX_PAGE_TEXT_CHARS),
+            cursor: Some(48_000),
+            skipped_frames: vec![
+                SkippedFrame {
+                    origin: Some(Origin::new("https://ads.example").unwrap_or_else(|_| panic!())),
+                    reason: SkipReason::Ad,
+                },
+                SkippedFrame {
+                    origin: None,
+                    reason: SkipReason::OriginNotAllowed,
+                },
+            ],
         };
-        let out = read_page_output(&page);
         assert_eq!(
-            out["text"].as_str().map(|t| t.chars().count()),
-            Some(READ_PAGE_MAX_CHARS)
+            read_page_output(&page),
+            json!({
+                "tabRef": "t1",
+                "origin": "https://example.com",
+                "text": "ż".repeat(MAX_PAGE_TEXT_CHARS),
+                "cursor": 48_000,
+                "skippedFrames": [
+                    {"origin": "https://ads.example", "reason": "ad"},
+                    {"origin": null, "reason": "origin_not_allowed"},
+                ],
+            })
         );
-        assert_eq!(out["cursor"], Value::Null);
-        assert_eq!(out["tabRef"], "t1");
-        let short = ReadPageOutput {
+        let last = ReadPageOutput {
             text: String::new(),
+            cursor: None,
+            skipped_frames: vec![],
             ..page
         };
-        assert_eq!(read_page_output(&short)["text"], "");
+        assert_eq!(
+            read_page_output(&last),
+            json!({"tabRef": "t1", "origin": "https://example.com", "text": "", "cursor": null, "skippedFrames": []})
+        );
     }
 }

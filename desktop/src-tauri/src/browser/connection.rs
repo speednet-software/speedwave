@@ -528,8 +528,9 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], End> {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
-    use crate::browser::channel::tests::channel;
+    use crate::browser::channel::tests::{caller, channel};
     use serde_json::json;
+    use speedwave_browser_policy::ScreenshotAccess;
     use speedwave_browser_protocol::{
         commitment, BrowserBrand, BrowserInfo, Channel as ReleaseChannel, Digest, EcdhKeyPair,
         EventBody, EventKind, ExtPolicy, HostHelloBody, InstallId, OpOutput, Origin,
@@ -815,10 +816,14 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        let caller = Arc::clone(&channel);
+        let shared = Arc::clone(&channel);
         let call = tokio::spawn(async move {
-            caller
-                .call("demo", "readPage", &json!({"tabRef": "t1"}))
+            shared
+                .call(
+                    &caller("demo", ScreenshotAccess::Disabled),
+                    "readPage",
+                    &json!({"tabRef": "t1", "cursor": 7}),
+                )
                 .await
         });
         let op = ext.recv().await;
@@ -827,12 +832,15 @@ mod tests {
             panic!("expected op.call, got {:?}", op.frame_type());
         };
         assert_eq!(op_body.tab.as_ref(), Some(&tab));
+        assert_eq!(op_body.cursor, Some(7));
         ext.send_in(
             Body::OpResult(OpResultBody {
                 result: Some(OpOutput::ReadPage(ReadPageOutput {
                     tab: tab.clone(),
                     origin: Origin::new("https://example.com").unwrap(),
                     text: "Hello".into(),
+                    cursor: None,
+                    skipped_frames: vec![],
                 })),
                 error: None,
             }),
