@@ -230,6 +230,31 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-site-row-https://example.com')).toBeNull();
   });
 
+  it('lets the agent build addresses only for an exact site', async () => {
+    current = view({
+      settings: settings({
+        allowlist: [
+          { site: '*.example.com', build_urls: false },
+          { site: 'https://jira.example.com', build_urls: false },
+        ],
+      }),
+    });
+    await render();
+    const wildcard = el('browser-site-build-urls-*.example.com') as HTMLInputElement;
+    expect(wildcard.disabled).toBe(true);
+    expect(el('browser-site-row-*.example.com')?.textContent).toContain(
+      'Only for an exact site address.'
+    );
+    expect(el('browser-site-row-*.example.com')?.textContent).not.toContain(
+      'The agent can send any text to this site in the page address.'
+    );
+    const exact = el('browser-site-build-urls-https://jira.example.com') as HTMLInputElement;
+    expect(exact.disabled).toBe(false);
+    expect(el('browser-site-row-https://jira.example.com')?.textContent).not.toContain(
+      'Only for an exact site address.'
+    );
+  });
+
   it('shows the error of an invalid rule and keeps the stored settings', async () => {
     await render();
     saveError = 'Invalid site "example.com": use https://host or *.domain.';
