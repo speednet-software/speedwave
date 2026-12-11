@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
 import {
@@ -6,6 +7,8 @@ import {
   FRAME_TYPES,
   LOCAL_RANGE,
   macInput,
+  MAX_PAGE_TEXT_CHARS,
+  MAX_SKIPPED_FRAMES,
   negotiate,
   ProtocolError,
   TITLE_MAX_LENGTH,
@@ -55,8 +58,11 @@ const BODIES: Record<string, unknown> = {
   "session.request": {},
   "session.open": { project_label: "speedwave", level: "view" },
   "session.close": { reason: "closed" },
-  "op.call": { op: "read_page", tab: "t1" },
-  "op.result": { result: { tab: "t1", origin: "https://example.com", text: "Hello" }, error: null },
+  "op.call": { op: "read_page", tab: "t1", cursor: null },
+  "op.result": {
+    result: { tab: "t1", origin: "https://example.com", text: "Hello", cursor: null, skipped_frames: [] },
+    error: null,
+  },
   event: { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example" },
   error: { code: "BAD_FRAME" },
   bye: { reason: "shutdown" },
@@ -110,8 +116,9 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
   const cases: [string, unknown][] = [
     ["auth.ok", { extra: 1 }],
     ["error", { code: "NOT_A_CODE" }],
-    ["op.call", { op: "click", tab: "t1" }],
-    ["op.call", { op: "read_page" }],
+    ["op.call", { op: "click", tab: "t1", cursor: null }],
+    ["op.call", { op: "read_page", cursor: null }],
+    ["op.call", { op: "read_page", tab: "t1" }],
     ["session.open", { project_label: "x", level: "act" }],
     ["pair.offer", { pairing_id: B16, desktop_pub: B32, pair_nonce: B32 }],
     ["auth.hello", { pairing_id: B16, ext_nonce: B32 + "=" }],
@@ -281,4 +288,79 @@ test("the session error code is SESSION_BUSY; SESSION_LIMIT is gone", async () =
   assert.ok(!(ERROR_CODES as readonly string[]).includes("SESSION_LIMIT"));
   assert.equal((await decodeValue(envelope("error", { code: "SESSION_BUSY" }))).type, "error");
   assert.equal(await code(() => decodeValue(envelope("error", { code: "SESSION_LIMIT" }))), "BAD_FRAME");
+});
+
+const PAGE = { tab: "t1", origin: "https://example.com", text: "x", cursor: null, skipped_frames: [] };
+const SHOT = { tab: "t1", origin: "https://example.com", image: "_9j_4AAQ", width: 8, height: 8, masked: 0 };
+
+async function opResultCode(result: unknown): Promise<string | null> {
+  try {
+    await decodeValue(envelope("op.result", { result, error: null }));
+    return null;
+  } catch (error) {
+    assert.ok(error instanceof ProtocolError, String(error));
+    return error.code;
+  }
+}
+
+test("op.call carries a cursor only on read_page and a tab only on read_page and screenshot", async () => {
+  const ok: unknown[] = [
+    { op: "list_tabs", tab: null, cursor: null },
+    { op: "read_page", tab: "t1", cursor: null },
+    { op: "read_page", tab: "t1", cursor: 0xffffffff },
+    { op: "screenshot", tab: "t1", cursor: null },
+  ];
+  for (const body of ok) {
+    assert.equal((await decodeValue(envelope("op.call", body))).type, "op.call", JSON.stringify(body));
+  }
+  const bad: unknown[] = [
+    { op: "list_tabs", tab: null, cursor: 0 },
+    { op: "list_tabs", tab: "t1", cursor: null },
+    { op: "read_page", tab: null, cursor: null },
+    { op: "read_page", tab: "t1", cursor: -1 },
+    { op: "read_page", tab: "t1", cursor: 0x100000000 },
+    { op: "read_page", tab: "t1", cursor: 1.5 },
+    { op: "screenshot", tab: "t1", cursor: 0 },
+    { op: "screenshot", tab: null, cursor: null },
+  ];
+  for (const body of bad) {
+    assert.equal(await code(() => decodeValue(envelope("op.call", body))), "BAD_FRAME", JSON.stringify(body));
+  }
+});
+
+test("a read_page result has at most 48 000 code points of text and 64 skipped frames", async () => {
+  assert.equal(await opResultCode({ ...PAGE, text: "\u{1f600}".repeat(MAX_PAGE_TEXT_CHARS) }), null);
+  assert.equal(await opResultCode({ ...PAGE, text: "x".repeat(MAX_PAGE_TEXT_CHARS + 1) }), "BAD_FRAME");
+  const frame = { origin: null, reason: "unavailable" };
+  assert.equal(await opResultCode({ ...PAGE, skipped_frames: Array(MAX_SKIPPED_FRAMES).fill(frame) }), null);
+  assert.equal(await opResultCode({ ...PAGE, skipped_frames: Array(MAX_SKIPPED_FRAMES + 1).fill(frame) }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...PAGE, cursor: 48_000 }), null);
+  assert.equal(await opResultCode({ ...PAGE, skipped_frames: [{ origin: "https://a.example", reason: "ad" }] }), null);
+  assert.equal(await opResultCode({ ...PAGE, skipped_frames: [{ origin: null, reason: "hidden" }] }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...PAGE, skipped_frames: [{ origin: "data:", reason: "ad" }] }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...PAGE, skipped_frames: [{ reason: "ad" }] }), "BAD_FRAME");
+  const { cursor: _cursor, ...noCursor } = PAGE;
+  assert.equal(await opResultCode(noCursor), "BAD_FRAME");
+});
+
+test("a screenshot result carries a base64url JPEG and unsigned sizes", async () => {
+  assert.equal(await opResultCode(SHOT), null);
+  assert.equal(await opResultCode({ ...SHOT, image: "_9j_" }), null);
+  for (const image of ["", "_9j", "/9j/4AAQ", "_9j_4AAQ==", "iVBORw0KGgo", "_9j_4A.Q"]) {
+    assert.equal(await opResultCode({ ...SHOT, image }), "BAD_FRAME", image);
+  }
+  assert.equal(await opResultCode({ ...SHOT, width: -1 }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...SHOT, masked: 0x100000000 }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...SHOT, text: "x" }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...PAGE, image: "_9j_" }), "BAD_FRAME");
+});
+
+test("the new error codes follow NO_PROJECT in the schema's order", () => {
+  const schema = JSON.parse(
+    readFileSync(new URL("../protocol/schema/browser-protocol-v1.schema.json", import.meta.url), "utf8"),
+  ) as { $defs: { ErrorCode: { enum: string[] } } };
+  const pinned = schema.$defs.ErrorCode.enum;
+  const tail = pinned.slice(pinned.indexOf("NO_PROJECT"));
+  assert.deepEqual(tail.slice(1).sort(), ["INVALID_ARGUMENT", "SCREENSHOT_BLOCKED_BY_PII_POLICY", "SCREENSHOT_DISABLED"]);
+  assert.deepEqual(ERROR_CODES.slice(ERROR_CODES.indexOf("NO_PROJECT")), tail);
 });

@@ -1,3 +1,6 @@
+import type { CanvasPort } from "./canvas.ts";
+import { onFrameEvent } from "./debugger.ts";
+import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
@@ -22,6 +25,7 @@ export interface ControllerDeps {
   keyStore: KeyStore;
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
+  canvas: CanvasPort;
   cdpTimeoutMs?: number;
   clock?: Clock;
 }
@@ -69,6 +73,8 @@ const timerClock: Clock = {
 
 export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
+  const frames = new FrameSessions(deps.cdpTimeoutMs);
+  onFrameEvent((tabId, event) => frames.handle(tabId, event));
 
   const connect = (): Link => {
     if (link !== null && !link.isClosed) {
@@ -91,10 +97,16 @@ export function createController(deps: ControllerDeps): Controller {
             await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
           }
         },
-        onSessionClose: (id) => closeSession(id),
-        onOpCall: (session, body) => runOp(session, body, deps.cdpTimeoutMs),
+        onSessionClose: async (id) => {
+          await closeSession(id);
+          frames.clear();
+        },
+        onOpCall: (session, body) => runOp(session, body, { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs }),
         onDesktopError: () => clearPendingTabs(),
-        onClosed: () => abandonSession(),
+        onClosed: async () => {
+          await abandonSession();
+          frames.clear();
+        },
       },
     });
     link = current;
@@ -124,8 +136,14 @@ export function createController(deps: ControllerDeps): Controller {
           return { ok: true, detail: await addTab(request.tabId, link) };
       }
     },
-    tabRemoved: (tabId) => tabClosed(tabId, link),
+    tabRemoved: async (tabId) => {
+      frames.forget(tabId);
+      await tabClosed(tabId, link);
+    },
     tabUpdated: (tabId, change) => tabUpdated(tabId, change, link),
-    debuggerDetached: (tabId) => debuggerDetached(tabId, link),
+    debuggerDetached: async (tabId) => {
+      frames.forget(tabId);
+      await debuggerDetached(tabId, link);
+    },
   };
 }

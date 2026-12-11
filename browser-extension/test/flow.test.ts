@@ -14,6 +14,7 @@ import {
   ManualClock,
   type FakeDesktopOptions,
 } from "./support/fake-desktop.ts";
+import { RecordingCanvas, FAKE_JPEG } from "./support/fake-canvas.ts";
 import { sameHmacKey } from "./support/keys.ts";
 
 const EXTENSION_ORIGIN = "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/";
@@ -24,6 +25,7 @@ const snapshotSample: unknown = JSON.parse(
 let fake: FakeChrome;
 let keyStore: MemoryKeyStore;
 let controller: Controller;
+let canvas: RecordingCanvas;
 
 function testController(extra: Partial<ControllerDeps> = {}): Controller {
   return createController({
@@ -32,6 +34,7 @@ function testController(extra: Partial<ControllerDeps> = {}): Controller {
     keyStore,
     randomBytes,
     generateKeyPair: generateEcdhKeyPair,
+    canvas,
     ...extra,
   });
 }
@@ -39,6 +42,7 @@ function testController(extra: Partial<ControllerDeps> = {}): Controller {
 beforeEach(() => {
   fake = installFakeChrome();
   keyStore = new MemoryKeyStore();
+  canvas = new RecordingCanvas();
   controller = testController();
   fake.onRemoved.addListener((tabId) => void controller.tabRemoved(tabId));
   fake.onUpdated.addListener((tabId, change) => void controller.tabUpdated(tabId, change));
@@ -619,7 +623,9 @@ test("a lone surrogate in a tab title or the page text goes out as U+FFFD and th
     result: {
       tab: "t1",
       origin: "https://example.com",
-      text: "Visible � heading Paragraph with spaces Same-origin frame text",
+      text: "# Visible � heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text",
+      cursor: null,
+      skipped_frames: [{ origin: "https://ads.other.example", reason: "origin_not_allowed" }],
     },
     error: null,
   });
@@ -632,7 +638,13 @@ test("read_page returns visible text only, never input values or scripts", async
   fake.snapshots.set(7, snapshotSample);
   const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
   assert.deepEqual(res, {
-    result: { tab: "t1", origin: "https://example.com", text: "Visible heading Paragraph with spaces Same-origin frame text" },
+    result: {
+      tab: "t1",
+      origin: "https://example.com",
+      text: "# Visible heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text",
+      cursor: null,
+      skipped_frames: [{ origin: "https://ads.other.example", reason: "origin_not_allowed" }],
+    },
     error: null,
   });
   assert.doesNotMatch(JSON.stringify(desktop.received), /SECRET/);
@@ -643,14 +655,310 @@ test("read_page returns visible text only, never input values or scripts", async
   }
 });
 
+function fixture(name: string): unknown {
+  return JSON.parse(readFileSync(new URL(`./data/${name}.json`, import.meta.url), "utf8"));
+}
+
+function childFrame(sessionId: string, url: string, parent: string | null = null) {
+  return { sessionId, targetId: `T-${sessionId}`, type: "iframe", url, parent };
+}
+
+test("read_page reads frame sessions of the tab's origin, skips ads and foreign origins, and lists them", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, fixture("snapshot-page"));
+  fake.frameTargets.set(7, [
+    childFrame("S1", "https://example.com/embedded"),
+    childFrame("S2", "https://example.com/attach-url", "S1"),
+    childFrame("S3", "https://down.example/frame"),
+    childFrame("S4", "https://gone.example/frame"),
+  ]);
+  fake.sessionSnapshots.set("S1", fixture("snapshot-child"));
+  fake.sessionSnapshots.set("S2", fixture("snapshot-foreign"));
+  fake.cdpErrors.set("S3:DOMSnapshot.captureSnapshot", { code: -32000, message: "Internal error" });
+  fake.cdpErrors.set("S4:DOMSnapshot.captureSnapshot", { code: -32001, message: "Session with given id not found." });
+  fake.frameTrees.set("7", {
+    frameTree: { frame: { id: "F0" }, childFrames: [{ frame: { id: "AD1", adFrameStatus: { adFrameType: "root" } } }] },
+  });
+  const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.deepEqual(res, {
+    result: {
+      tab: "t1",
+      origin: "https://example.com",
+      text: [
+        "# Title here",
+        "- [Home](#e101)",
+        "- Plain item",
+        "Read [the docs](#e103) now.",
+        "anchor text",
+        "nested",
+        "line1",
+        "line2",
+        "a b",
+        "[Frame 1: https://example.com]",
+        "Srcdoc text [srcdoc link](#e201)",
+        "[Frame 2: https://example.com]",
+        "## Child heading",
+        "[child link](#f2e7)",
+      ].join("\n"),
+      cursor: null,
+      skipped_frames: [
+        { origin: "https://sub.example.com", reason: "origin_not_allowed" },
+        { origin: "https://sub.example.com", reason: "origin_not_allowed" },
+        { origin: "https://example.com", reason: "ad" },
+        { origin: null, reason: "origin_not_allowed" },
+        { origin: "https://other.example", reason: "origin_not_allowed" },
+        { origin: "https://evil.example", reason: "origin_not_allowed" },
+        { origin: "https://down.example", reason: "unavailable" },
+      ],
+    },
+    error: null,
+  });
+  assert.doesNotMatch(JSON.stringify(desktop.received), /SECRET|HREF/);
+  const frameTreeTargets = fake.cdpCalls.filter((c) => c.method === "Page.getFrameTree").map((c) => c.sessionId ?? null);
+  assert.deepEqual(frameTreeTargets, [null, "S1", "S2"]);
+  for (const call of fake.cdpCalls) {
+    assert.ok((CDP_METHODS as readonly string[]).includes(call.method), call.method);
+  }
+});
+
+test("read_page replaces secrets, pages the text with the cursor and keeps at most 64 skipped frames", async () => {
+  const desktop = await sessionWithTabs();
+  const token = "ghp_" + "Z".repeat(30);
+  const long = "w ".repeat(30_000) + token + " end";
+  const snapshot = {
+    strings: ["https://example.com/", "#document", "BODY", "#text", long, "IFRAME"],
+    documents: [
+      {
+        documentURL: 0,
+        nodes: { parentIndex: [-1, 0, 1], nodeType: [9, 1, 3], nodeName: [1, 2, 3], nodeValue: [-1, -1, 4] },
+        layout: { nodeIndex: [0, 1, 2] },
+      },
+    ],
+  };
+  fake.snapshots.set(7, snapshot);
+  fake.frameTargets.set(
+    7,
+    Array.from({ length: 70 }, (_, i) => childFrame(`D${i}`, `https://down${i}.example/`)),
+  );
+  for (let i = 0; i < 70; i++) {
+    fake.cdpErrors.set(`D${i}:DOMSnapshot.captureSnapshot`, { code: -32000, message: "x" });
+  }
+  const first = (await result(desktop, desktop.call("s1", "read_page", "t1")))["result"] as Record<string, unknown>;
+  assert.equal([...(first["text"] as string)].length, 48_000);
+  assert.equal(first["cursor"], 48_000);
+  assert.equal((first["skipped_frames"] as unknown[]).length, 64);
+  assert.deepEqual((first["skipped_frames"] as unknown[])[0], { origin: "https://down0.example", reason: "unavailable" });
+  const second = (await result(desktop, desktop.call("s1", "read_page", "t1", 48_000)))["result"] as Record<string, unknown>;
+  assert.match(second["text"] as string, /\[ukryto sekret\] end$/);
+  assert.equal(second["cursor"], null);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /ghp_/);
+  const past = (await result(desktop, desktop.call("s1", "read_page", "t1", 4_000_000_000)))["result"] as Record<string, unknown>;
+  assert.equal(past["text"], "");
+  assert.equal(past["cursor"], null);
+});
+
+const SHOT_PNG = Buffer.from("PNG-SENTINEL-UNMASKED-PIXELS").toString("base64");
+
+function shotSnapshot(inputY: number, url = "https://example.com/page"): unknown {
+  return {
+    strings: [url, "#document", "BODY", "INPUT", "IFRAME", "DIV"],
+    documents: [
+      {
+        documentURL: 0,
+        nodes: { parentIndex: [-1, 0, 1, 1, 1], nodeType: [9, 1, 1, 1, 1], nodeName: [1, 2, 3, 4, 5] },
+        layout: {
+          nodeIndex: [1, 2, 3, 4],
+          bounds: [
+            [0, 0, 100, 50],
+            [10, inputY, 20, 10],
+            [50, 20, 30, 20],
+            [0, 0, 100, 50],
+          ],
+        },
+      },
+    ],
+  };
+}
+
+function metrics(pageY = 0): unknown {
+  return { cssVisualViewport: { offsetX: 0, offsetY: 0, pageX: 0, pageY, clientWidth: 100, clientHeight: 50, scale: 1, zoom: 1 } };
+}
+
+async function screenshotSetup(): Promise<FakeDesktop> {
+  const desktop = await sessionWithTabs();
+  let snapshotCount = 0;
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => shotSnapshot(++snapshotCount === 1 ? 10 : 15));
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: SHOT_PNG }));
+  return desktop;
+}
+
+function shotCalls(): { method: string; params: unknown; sessionId: string | null }[] {
+  const from = fake.cdpCalls.findIndex((c) => c.method === "Page.getLayoutMetrics");
+  return fake.cdpCalls.slice(from).map((c) => ({ method: c.method, params: c.params, sessionId: c.sessionId ?? null }));
+}
+
+test("screenshot captures the visible viewport between two snapshots and returns it with fields and frames painted", async () => {
+  const desktop = await screenshotSetup();
+  const res = await result(desktop, desktop.call("s1", "screenshot", "t1"));
+  assert.deepEqual(res, {
+    result: {
+      tab: "t1",
+      origin: "https://example.com",
+      image: Buffer.from(FAKE_JPEG).toString("base64url"),
+      width: 100,
+      height: 50,
+      masked: 3,
+    },
+    error: null,
+  });
+  const clip = { x: 0, y: 0, width: 100, height: 50, scale: 1 };
+  assert.deepEqual(shotCalls(), [
+    { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
+    { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
+    {
+      method: "Page.captureScreenshot",
+      params: { format: "png", fromSurface: true, captureBeyondViewport: false, clip },
+      sessionId: null,
+    },
+    { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
+    { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
+  ]);
+  assert.deepEqual(canvas.events, ["decode", "paint", "encode"]);
+  assert.equal(Buffer.from(canvas.decoded[0] ?? []).toString(), "PNG-SENTINEL-UNMASKED-PIXELS");
+  assert.deepEqual(canvas.painted[0], [
+    { x: 6, y: 6, width: 28, height: 18 },
+    { x: 46, y: 16, width: 38, height: 28 },
+    { x: 6, y: 11, width: 28, height: 18 },
+  ]);
+  assert.deepEqual(canvas.qualities, [0.7]);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /PNG-SENTINEL|UE5HLVNFTlRJTkVM/);
+});
+
+test("screenshot of a tab that is not active or sits in a minimised window gives TAB_NOT_VISIBLE, also when it changes during the capture", async () => {
+  const desktop = await screenshotSetup();
+  const before = fake.cdpCalls.length;
+  const tab8 = fake.tabs.get(8);
+  assert.ok(tab8 !== undefined && !tab8.active);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t2")), { result: null, error: "TAB_NOT_VISIBLE" });
+  fake.windows.set(1, { id: 1, state: "minimized" });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "TAB_NOT_VISIBLE" });
+  assert.equal(fake.cdpCalls.length, before);
+  fake.windows.set(1, { id: 1, state: "maximized" });
+  fake.cdp.set("Page.captureScreenshot", () => {
+    const tab7 = fake.tabs.get(7);
+    assert.ok(tab7 !== undefined);
+    tab7.active = false;
+    return { data: SHOT_PNG };
+  });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "TAB_NOT_VISIBLE" });
+  assert.deepEqual(canvas.events, []);
+});
+
+test("a page that scrolls, navigates or fails during the capture gives CAPTURE_FAILED, a hung renderer TIMEOUT", async () => {
+  controller = testController({ cdpTimeoutMs: 50 });
+  const desktop = await screenshotSetup();
+  let metricsCount = 0;
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics(++metricsCount % 2 === 0 ? 40 : 0));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "CAPTURE_FAILED" });
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  let snapshots = 0;
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () =>
+    shotSnapshot(10, ++snapshots === 1 ? "https://example.com/" : "https://other.example/"),
+  );
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "CAPTURE_FAILED" });
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => shotSnapshot(10));
+  fake.cdp.set("Page.captureScreenshot", () => {
+    throw new Error(JSON.stringify({ code: -32000, message: "Unable to capture screenshot" }));
+  });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "CAPTURE_FAILED" });
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: "not base64 !" }));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "CAPTURE_FAILED" });
+  fake.cdp.set("Page.getLayoutMetrics", () => ({ cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 0, clientHeight: 50 } }));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "CAPTURE_FAILED" });
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  fake.cdp.set("Page.captureScreenshot", () => new Promise(() => undefined));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "TIMEOUT" });
+  assert.deepEqual(canvas.events, []);
+  assert.equal(status().state, "ready");
+});
+
+test("a redaction that fails at any step gives REDACTION_FAILED and sends no image", async () => {
+  const desktop = await screenshotSetup();
+  for (const step of ["decode", "paint", "encode"] as const) {
+    canvas.fail = step;
+    canvas.events.length = 0;
+    assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "REDACTION_FAILED" }, step);
+    assert.ok(!canvas.events.includes("encode") || step === "encode", step);
+  }
+  canvas.fail = null;
+  canvas.output = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "REDACTION_FAILED" });
+  assert.doesNotMatch(JSON.stringify(desktop.received), /"image"/);
+});
+
+test("a screenshot over the 8 MiB frame limit gives CAPTURE_FAILED and the connection stays", async () => {
+  const desktop = await screenshotSetup();
+  const big = new Uint8Array(6_400_000);
+  big.set(FAKE_JPEG);
+  canvas.output = big;
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "CAPTURE_FAILED" });
+  assert.equal(status().state, "ready");
+});
+
+test("screenshot of a tab outside the session gives TAB_NOT_IN_SESSION without touching Chrome", async () => {
+  const desktop = await screenshotSetup();
+  const before = fake.cdpCalls.length;
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t9")), { result: null, error: "TAB_NOT_IN_SESSION" });
+  assert.equal(fake.cdpCalls.length, before);
+});
+
+test("DOM events with page content reach no console call, no frame to Desktop and no storage write", async () => {
+  const sentinel = "SENTINEL-SECRET-" + "q".repeat(12);
+  const logged: unknown[][] = [];
+  const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+  const originals = methods.map((m) => console[m]);
+  for (const m of methods) {
+    console[m] = (...args: unknown[]) => void logged.push(args);
+  }
+  const written: unknown[] = [];
+  fake.session.onChanged.addListener((items) => written.push(structuredClone(items)));
+  fake.local.onChanged.addListener((items) => written.push(structuredClone(items)));
+  try {
+    const desktop = await sessionWithTabs();
+    fake.snapshots.set(7, snapshotSample);
+    fake.frameTargets.set(7, [childFrame("S1", `https://down.example/${sentinel}`)]);
+    fake.cdpErrors.set("S1:DOMSnapshot.captureSnapshot", { code: -32000, message: sentinel });
+    const node = { nodeId: 5, backendNodeId: 9, nodeName: "#text", nodeValue: sentinel };
+    const events: [string, Record<string, unknown>][] = [
+      ["DOM.childNodeInserted", { parentNodeId: 1, previousNodeId: 0, node }],
+      ["DOM.setChildNodes", { parentId: 1, nodes: [node] }],
+      ["DOM.characterDataModified", { nodeId: 5, characterData: sentinel }],
+      ["DOM.attributeModified", { nodeId: 5, name: "value", value: sentinel }],
+    ];
+    for (const [method, params] of events) {
+      fake.onEvent.fire({ tabId: 7 }, method, params);
+      fake.onEvent.fire({ tabId: 7, sessionId: "S1" }, method, params);
+    }
+    const page = await result(desktop, desktop.call("s1", "read_page", "t1"));
+    assert.equal(page["error"], null);
+    for (const [method, params] of events) {
+      fake.onEvent.fire({ tabId: 7 }, method, params);
+    }
+    await result(desktop, desktop.call("s1", "list_tabs", null));
+    const everything = JSON.stringify([logged.map((args) => args.map(String)), desktop.received, written, [...fake.session.data], [...fake.local.data]]);
+    assert.doesNotMatch(everything, new RegExp(sentinel));
+  } finally {
+    methods.forEach((m, i) => {
+      console[m] = originals[i] as (typeof console)[typeof m];
+    });
+  }
+});
+
 test("a tab outside the session gives TAB_NOT_IN_SESSION and a wrong session gives NO_SESSION", async () => {
   const desktop = await sessionWithTabs();
   fake.addTab({ id: 9, url: "https://bank.example/", title: "Bank" });
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t9")), {
-    result: null,
-    error: "TAB_NOT_IN_SESSION",
-  });
-  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", null)), {
     result: null,
     error: "TAB_NOT_IN_SESSION",
   });
@@ -666,10 +974,18 @@ test("read_page on a tab whose renderer does not answer gives TIMEOUT once, with
   controller = testController({ cdpTimeoutMs: 50 });
   const desktop = await sessionWithTabs();
   fake.hung.add(7);
+  const before = fake.cdpCalls.length;
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "TIMEOUT" });
-  assert.equal(fake.cdpCalls.filter((c) => c.tabId === 7 && c.method === "DOMSnapshot.captureSnapshot").length, 1);
+  assert.deepEqual(
+    fake.cdpCalls.slice(before).map((c) => c.method),
+    ["Target.setAutoAttach"],
+  );
   assert.equal(status().state, "ready");
   fake.hung.delete(7);
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => new Promise(() => undefined));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "TIMEOUT" });
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "DOMSnapshot.captureSnapshot").length, 1);
+  fake.cdp.delete("DOMSnapshot.captureSnapshot");
   fake.snapshots.set(7, snapshotSample);
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
 });
@@ -679,7 +995,7 @@ test("session.close and pair.revoke are handled while an op waits for a tab", as
   const desktop = await sessionWithTabs();
   fake.hung.add(7);
   const id = desktop.call("s1", "read_page", "t1");
-  await waitFor(() => fake.cdpCalls.some((c) => c.tabId === 7 && c.method === "DOMSnapshot.captureSnapshot"));
+  await waitFor(() => fake.cdpCalls.some((c) => c.tabId === 7 && c.method === "Target.setAutoAttach"));
   desktop.send("session.close", { reason: "closed" }, { session: "s1" });
   await waitFor(() => session() === null && fake.attached.size === 0, 1_000);
   desktop.send("pair.revoke", { pairing_id: [...desktop.pairings.keys()][0] });

@@ -1,3 +1,4 @@
+import { offscreenCanvas } from "./canvas.ts";
 import { createController, isFromPanel, isPanelRequest } from "./controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "./crypto.ts";
 import { onTabDetached } from "./debugger.ts";
@@ -31,6 +32,7 @@ const controller = createController({
   keyStore: indexedDbKeyStore,
   randomBytes,
   generateKeyPair: generateEcdhKeyPair,
+  canvas: offscreenCanvas,
 });
 
 async function startWorker(): Promise<void> {
