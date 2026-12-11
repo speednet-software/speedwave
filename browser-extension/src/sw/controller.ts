@@ -20,7 +20,7 @@ import {
   tabUpdated,
   type SessionEnv,
 } from "./session.ts";
-import { getLinkStatus, setLinkStatus } from "./state.ts";
+import { getLinkStatus, getReconnectFailures, setLinkStatus, setReconnectFailures } from "./state.ts";
 import type { PanelRequest, PanelResponse } from "../shared/types.ts";
 
 export interface ControllerDeps {
@@ -36,7 +36,7 @@ export interface ControllerDeps {
 export interface Controller {
   readonly link: Link | null;
   start(): Promise<void>;
-  connect(): Link;
+  connect(source?: ConnectSource): Promise<Link>;
   handlePanelRequest(request: PanelRequest): Promise<PanelResponse>;
   tabRemoved(tabId: number): Promise<void>;
   tabCreated(tabId: number, openerTabId: number | undefined): Promise<void>;
@@ -44,6 +44,13 @@ export interface Controller {
   groupRemoved(groupId: number): Promise<void>;
   debuggerDetached(tabId: number, reason: string): Promise<void>;
 }
+
+export const RECONNECT_ALARM = "speedwave-reconnect";
+export const RECONNECT_PERIOD_MINUTES = 1;
+export const RECONNECT_SLOW_PERIOD_MINUTES = 5;
+export const RECONNECT_SLOW_AFTER_FAILURES = 10;
+
+export type ConnectSource = "person" | "panel_open" | "alarm" | "worker_start";
 
 export function isPanelRequest(value: unknown): value is PanelRequest {
   if (typeof value !== "object" || value === null) {
@@ -53,7 +60,7 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   if (cmd === "add_tab") {
     return Number.isSafeInteger((value as { tabId?: unknown }).tabId);
   }
-  return cmd === "connect" || cmd === "pair" || cmd === "stop" || cmd === "resume" || cmd === "end";
+  return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
 }
 
 export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {
@@ -86,10 +93,22 @@ export function createController(deps: ControllerDeps): Controller {
     clock,
   };
 
-  const connect = (): Link => {
-    if (link !== null && !link.isClosed) {
-      return link;
+  const scheduleReconnect = async (closed: Link): Promise<void> => {
+    if ((await getLinkStatus()).state === "host_missing") {
+      await chrome.alarms.clear(RECONNECT_ALARM);
+      return;
     }
+    const failures = closed.reachedReady ? 0 : (await getReconnectFailures()) + 1;
+    await setReconnectFailures(failures);
+    const period =
+      failures >= RECONNECT_SLOW_AFTER_FAILURES ? RECONNECT_SLOW_PERIOD_MINUTES : RECONNECT_PERIOD_MINUTES;
+    if ((await chrome.alarms.get(RECONNECT_ALARM))?.periodInMinutes !== period) {
+      await chrome.alarms.create(RECONNECT_ALARM, { delayInMinutes: period, periodInMinutes: period });
+    }
+  };
+
+  const open = async (source: ConnectSource): Promise<Link> => {
+    const keptError = source === "person" ? null : (await getLinkStatus()).error;
     const current: Link = new Link(openNativePort(), {
       channel: deps.channel,
       extVersion: chrome.runtime.getManifest().version,
@@ -99,6 +118,7 @@ export function createController(deps: ControllerDeps): Controller {
       randomBytes: deps.randomBytes,
       generateKeyPair: deps.generateKeyPair,
       clock,
+      keptError,
       handlers: {
         onSessionOpen: async (id, body) => {
           try {
@@ -110,12 +130,42 @@ export function createController(deps: ControllerDeps): Controller {
         onSessionClose: (id) => closeSession(id),
         onOpCall: (session, body) => trackOp(() => runOp(session, body, deps.cdpTimeoutMs)),
         onDesktopError: () => clearPendingTabs(),
-        onClosed: () => abandonSession(),
+        onClosed: async () => {
+          await abandonSession();
+          await scheduleReconnect(current);
+        },
       },
     });
     link = current;
     void current.start();
     return current;
+  };
+
+  let opening: Promise<Link> | null = null;
+
+  const connect = async (source: ConnectSource = "person"): Promise<Link> => {
+    for (;;) {
+      const previous = link;
+      if (previous !== null && !previous.isClosed) {
+        return previous;
+      }
+      if (opening !== null) {
+        return opening;
+      }
+      if (previous === null) {
+        break;
+      }
+      await previous.whenClosed();
+      if (link === previous) {
+        break;
+      }
+    }
+    opening = open(source);
+    try {
+      return await opening;
+    } finally {
+      opening = null;
+    }
   };
 
   return {
@@ -125,17 +175,20 @@ export function createController(deps: ControllerDeps): Controller {
     async start() {
       await abandonSession();
       await showSession(null);
-      await setLinkStatus({ state: "disconnected", code: null, error: null });
-      connect();
+      await setLinkStatus({ state: "disconnected", code: null, error: (await getLinkStatus()).error });
+      await connect("worker_start");
     },
     connect,
     async handlePanelRequest(request) {
       switch (request.cmd) {
+        case "open":
+          await connect("panel_open");
+          return { ok: true, detail: "connecting" };
         case "connect":
-          connect();
+          await connect("person");
           return { ok: true, detail: "connecting" };
         case "pair":
-          connect().requestPairing();
+          (await connect("person")).requestPairing();
           return { ok: true, detail: "pairing" };
         case "add_tab":
           return { ok: true, detail: await addTab(request.tabId, env) };

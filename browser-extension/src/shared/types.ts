@@ -47,6 +47,7 @@ export interface SessionState {
 }
 
 export type PanelRequest =
+  | { cmd: "open" }
   | { cmd: "connect" }
   | { cmd: "pair" }
   | { cmd: "add_tab"; tabId: number }
@@ -61,6 +62,7 @@ export const SESSION_KEYS = {
   session: "session",
   pendingTabs: "pending_tabs",
   lostSessions: "lost_sessions",
+  reconnectFailures: "reconnect_failures",
 } as const;
 
 export const LOCAL_KEYS = {

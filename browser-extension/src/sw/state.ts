@@ -81,3 +81,11 @@ export async function getOrCreateInstallId(): Promise<string> {
   await chrome.storage.local.set({ [LOCAL_KEYS.installId]: id });
   return id;
 }
+
+export async function getReconnectFailures(): Promise<number> {
+  return readSession<number>(SESSION_KEYS.reconnectFailures, 0);
+}
+
+export async function setReconnectFailures(count: number): Promise<void> {
+  await chrome.storage.session.set({ [SESSION_KEYS.reconnectFailures]: count });
+}

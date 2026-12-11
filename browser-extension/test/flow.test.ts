@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, test } from "node:test";
-import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
+import {
+  createController,
+  RECONNECT_ALARM,
+  type Controller,
+  type ControllerDeps,
+} from "../src/sw/controller.ts";
 import { DESKTOP_HELLO_TIMEOUT_MS } from "../src/sw/link.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
 import { CDP_COMMAND_TIMEOUT_MS, CDP_METHODS } from "../src/sw/debugger.ts";
@@ -176,7 +181,7 @@ test("a TIMEOUT from Desktop before authentication shows disconnected, not faile
   const first = await pairedAndReady();
   first.port.disconnect();
   await waitFor(() => status().state === "disconnected");
-  const link = controller.connect();
+  const link = await controller.connect();
   const clock = new ManualClock();
   const second = latestDesktop({ clock, ignore: ["auth.hello"] }, first.pairings);
   await waitFor(() => second.received.some((f) => f.type === "auth.hello"));
@@ -184,6 +189,121 @@ test("a TIMEOUT from Desktop before authentication shows disconnected, not faile
   await waitFor(() => link.isClosed);
   assert.deepEqual(status(), { state: "disconnected", code: null, error: null });
   assert.ok(keyStore.key !== null);
+});
+
+async function pairingNotStarted(): Promise<void> {
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
+  const link = controller.link;
+  latestDesktop({ pairingWindowOpen: false });
+  await waitFor(() => link?.isClosed === true && status().error === "PAIRING_NOT_STARTED");
+}
+
+async function connectionClosedAfter(run: () => Promise<unknown>, options: Partial<FakeDesktopOptions> = {}): Promise<FakeDesktop> {
+  const before = fake.nativeConnections.length;
+  await run();
+  assert.equal(fake.nativeConnections.length, before + 1);
+  const link = controller.link;
+  const desktop = latestDesktop(options);
+  await waitFor(() => link?.isClosed === true);
+  await link?.whenClosed();
+  return desktop;
+}
+
+test("a pairing error survives the alarm's reconnect and the panel opening until the person connects again", async () => {
+  await pairingNotStarted();
+  const states: LinkStatus[] = [];
+  fake.session.onChanged.addListener(() => states.push(status()));
+  await connectionClosedAfter(() => controller.connect("alarm"));
+  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  assert.ok(states.some((s) => s.state === "connecting" && s.error === "PAIRING_NOT_STARTED"));
+  await connectionClosedAfter(() => controller.handlePanelRequest({ cmd: "open" }));
+  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  await connectionClosedAfter(() => controller.handlePanelRequest({ cmd: "connect" }));
+  assert.deepEqual(status(), { state: "unpaired", code: null, error: null });
+});
+
+test("a kept error clears once an alarm's connection reaches ready", async () => {
+  const first = await pairedAndReady();
+  first.port.disconnect();
+  await waitFor(() => status().state === "disconnected");
+  await controller.connect();
+  const failing = latestDesktop({ ignore: ["auth.hello"] }, first.pairings);
+  await waitFor(() => failing.received.some((f) => f.type === "auth.hello"));
+  failing.end("INSTANCE_NOT_ALLOWED");
+  await waitFor(() => status().error === "INSTANCE_NOT_ALLOWED" && controller.link?.isClosed === true);
+  await controller.connect("alarm");
+  const next = latestDesktop({}, first.pairings);
+  await waitFor(() => next.authenticated && status().state === "ready");
+  assert.deepEqual(status(), { state: "ready", code: null, error: null });
+});
+
+test("the reconnect alarm runs every minute, every 5 minutes after 10 failed attempts, and again every minute after ready", async () => {
+  await unpairedAndClosed();
+  await controller.link?.whenClosed();
+  assert.equal(fake.alarms.get(RECONNECT_ALARM)?.periodInMinutes, 1);
+  for (let attempt = 2; attempt <= 9; attempt++) {
+    await connectionClosedAfter(() => controller.connect("alarm"));
+  }
+  assert.equal(fake.local.data.get("pairing_id"), undefined);
+  assert.equal(fake.session.data.get("reconnect_failures"), 9);
+  assert.equal(fake.alarms.get(RECONNECT_ALARM)?.periodInMinutes, 1);
+  await connectionClosedAfter(() => controller.connect("alarm"));
+  assert.equal(fake.alarms.get(RECONNECT_ALARM)?.periodInMinutes, 5);
+
+  await controller.handlePanelRequest({ cmd: "pair" });
+  const desktop = latestDesktop({ pairingWindowOpen: true });
+  await waitFor(() => status().state === "code");
+  assert.ok(desktop.confirm(status().code ?? ""));
+  await waitFor(() => status().state === "ready");
+  desktop.port.disconnect();
+  await waitFor(() => controller.link?.isClosed === true);
+  await controller.link?.whenClosed();
+  assert.equal(fake.session.data.get("reconnect_failures"), 0);
+  assert.equal(fake.alarms.get(RECONNECT_ALARM)?.periodInMinutes, 1);
+});
+
+test("host_missing turns the alarm off and only opening the panel or Check again tries again", async () => {
+  await unpairedAndClosed();
+  await controller.link?.whenClosed();
+  assert.ok(fake.alarms.has(RECONNECT_ALARM));
+  const runtime = fake.chrome["runtime"] as { lastError: { message: string } | undefined };
+  const missing = async (run: () => Promise<unknown>): Promise<void> => {
+    await run();
+    const link = controller.link;
+    const connection = fake.nativeConnections.at(-1);
+    runtime.lastError = { message: "Specified native messaging host not found." };
+    connection?.hostEnd.disconnect();
+    await waitFor(() => link?.isClosed === true);
+    await link?.whenClosed();
+    runtime.lastError = undefined;
+  };
+  await missing(() => controller.connect("alarm"));
+  assert.equal(status().state, "host_missing");
+  assert.equal(fake.alarms.has(RECONNECT_ALARM), false);
+  await missing(() => controller.handlePanelRequest({ cmd: "open" }));
+  assert.equal(fake.alarms.has(RECONNECT_ALARM), false);
+  await connectionClosedAfter(() => controller.handlePanelRequest({ cmd: "connect" }));
+  assert.equal(status().state, "unpaired");
+  assert.equal(fake.alarms.get(RECONNECT_ALARM)?.periodInMinutes, 1);
+});
+
+test("connect waits for the previous connection to finish closing before it opens a port", async () => {
+  const { desktop, release } = await openingOnHungAttach();
+  const old = controller.link;
+  desktop.port.disconnect();
+  await waitFor(() => old?.isClosed === true);
+  const before = fake.nativeConnections.length;
+  const connecting = controller.handlePanelRequest({ cmd: "connect" });
+  const again = controller.connect("alarm");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fake.nativeConnections.length, before);
+  release();
+  await connecting;
+  assert.equal(await again, controller.link);
+  assert.equal(fake.nativeConnections.length, before + 1);
+  assert.equal(session(), null);
+  assert.deepEqual(fake.session.data.get("lost_sessions"), ["s1"]);
 });
 
 test("pairing shows the code Desktop computes and stores a non-extractable key", async () => {
@@ -202,7 +322,7 @@ test("a paired extension authenticates on the next connection", async () => {
   const first = await pairedAndReady();
   first.port.disconnect();
   await waitFor(() => status().state === "disconnected");
-  controller.connect();
+  await controller.connect();
   const second = latestDesktop({}, first.pairings);
   await waitFor(() => second.authenticated && status().state === "ready");
   assert.equal(body(second, "ext.hello")["pairing_id"], fake.local.data.get("pairing_id"));
@@ -246,7 +366,7 @@ test("PAIRING_REVOKED deletes the key and the pairing id and shows unpaired", as
   const first = await pairedAndReady();
   first.port.disconnect();
   await waitFor(() => status().state === "disconnected");
-  const link = controller.connect();
+  const link = await controller.connect();
   latestDesktop();
   await waitFor(() => keyStore.key === null && fake.local.data.get("pairing_id") === undefined);
   await waitFor(() => link.isClosed && status().state === "unpaired");
@@ -271,7 +391,7 @@ test("a port that closes while auth.challenge is handled keeps the link closed w
     return importKey.apply(subtle, args);
   }) as SubtleCrypto["importKey"];
   try {
-    const link = controller.connect();
+    const link = await controller.connect();
     const second = latestDesktop({}, first.pairings);
     await waitFor(() => deriving && second.authenticated);
     second.port.disconnect();
@@ -298,7 +418,7 @@ test("only pair.revoke is refused before authentication: it closes the connectio
   const pairingId = fake.local.data.get("pairing_id");
   first.port.disconnect();
   await waitFor(() => status().state === "disconnected");
-  controller.connect();
+  await controller.connect();
   const impostor = latestDesktop();
   impostor.send("pair.revoke", { pairing_id: pairingId });
   await waitFor(() => status().state === "failed");
@@ -312,7 +432,7 @@ test("a bad proof in auth.challenge fails with AUTH_FAILED, sends no auth.respon
   const pairingId = fake.local.data.get("pairing_id");
   first.port.disconnect();
   await waitFor(() => status().state === "disconnected");
-  const link = controller.connect();
+  const link = await controller.connect();
   const second = latestDesktop({ badProof: "auth.challenge" }, first.pairings);
   await waitFor(() => link.isClosed && !second.port.connected);
   assert.deepEqual(status(), { state: "failed", code: null, error: "AUTH_FAILED" });
@@ -351,7 +471,7 @@ async function refusedBeforeAuthOk(
   const first = await pairedAndReady();
   first.port.disconnect();
   await waitFor(() => status().state === "disconnected");
-  const link = controller.connect();
+  const link = await controller.connect();
   const desktop = latestDesktop(options, first.pairings);
   await waitFor(() => reached(desktop));
   frame(desktop);
@@ -503,7 +623,7 @@ test("losing the connection while a session request is pending clears it", async
   await waitFor(() => desktop.sessionRequests === 1);
   desktop.port.disconnect();
   await waitFor(() => status().state === "disconnected" && fake.session.data.get("pending_tabs") === undefined);
-  controller.connect();
+  await controller.connect();
   const next = latestDesktop({}, desktop.pairings);
   await waitFor(() => next.authenticated && status().state === "ready");
   assert.deepEqual(await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7 }), {
@@ -1085,7 +1205,7 @@ test("ext.hello reports a stopped session as halted", async () => {
     offered: [],
     halted: true,
   });
-  controller.connect();
+  await controller.connect();
   const next = latestDesktop({}, desktop.pairings);
   await waitFor(() => next.received.some((f) => f.type === "ext.hello"));
   assert.equal(body(next, "ext.hello")["halted"], true);
@@ -1278,7 +1398,7 @@ test("losing the connection ends the session and reports it in the next ext.hell
   await waitFor(() => session() === null && status().state === "disconnected");
   assert.equal(fake.attached.size, 0);
   assert.equal(fake.tabs.get(7)?.groupId, -1);
-  controller.connect();
+  await controller.connect();
   const next = latestDesktop({}, desktop.pairings);
   await waitFor(() => next.authenticated);
   assert.deepEqual(body(next, "ext.hello")["lost_sessions"], ["s1"]);
@@ -1290,14 +1410,14 @@ test("lost sessions stay stored until auth.ok, so a connection that ends before 
   desktop.port.disconnect();
   await waitFor(() => session() === null && status().state === "disconnected");
   assert.deepEqual(fake.session.data.get("lost_sessions"), ["s1"]);
-  const stalledLink = controller.connect();
+  const stalledLink = await controller.connect();
   const stalled = latestDesktop({ ignore: ["auth.hello"] }, desktop.pairings);
   await waitFor(() => stalled.received.some((f) => f.type === "auth.hello"));
   assert.deepEqual(body(stalled, "ext.hello")["lost_sessions"], ["s1"]);
   assert.deepEqual(fake.session.data.get("lost_sessions"), ["s1"]);
   stalled.port.disconnect();
   await waitFor(() => stalledLink.isClosed);
-  controller.connect();
+  await controller.connect();
   const next = latestDesktop({}, desktop.pairings);
   await waitFor(() => next.authenticated && status().state === "ready");
   assert.deepEqual(body(next, "ext.hello")["lost_sessions"], ["s1"]);

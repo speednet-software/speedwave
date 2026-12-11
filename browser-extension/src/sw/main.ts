@@ -1,4 +1,4 @@
-import { createController, isFromPanel, isPanelRequest } from "./controller.ts";
+import { createController, isFromPanel, isPanelRequest, RECONNECT_ALARM } from "./controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "./crypto.ts";
 import { onTabDetached } from "./debugger.ts";
 import { indexedDbKeyStore } from "./keystore.ts";
@@ -6,8 +6,6 @@ import { BROWSER_BRAND_PATTERN, type Channel } from "./protocol.ts";
 import type { PanelResponse } from "../shared/types.ts";
 
 declare const __SPEEDWAVE_CHANNEL__: Channel;
-
-const RECONNECT_ALARM = "speedwave-reconnect";
 
 interface UserAgentBrand {
   brand: string;
@@ -37,9 +35,6 @@ async function startWorker(): Promise<void> {
   await chrome.sidePanel
     .setPanelBehavior({ openPanelOnActionClick: true })
     .catch((error: unknown) => console.error("setPanelBehavior failed", error));
-  if ((await chrome.alarms.get(RECONNECT_ALARM)) === undefined) {
-    await chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 1 });
-  }
   await controller.start();
 }
 
@@ -59,7 +54,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse: (r
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) {
-    void started.then(() => controller.connect());
+    void started.then(() => controller.connect("alarm"));
   }
 });
 

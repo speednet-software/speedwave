@@ -70,6 +70,7 @@ export interface LinkDeps {
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
   clock: Clock;
+  keptError: string | null;
   handlers: LinkHandlers;
 }
 
@@ -118,10 +119,13 @@ export class Link {
   private pairingRequested = false;
   private reportedLostSessions: string[] = [];
   private helloTimer: unknown = null;
+  private keptError: string | null;
+  private wasReady = false;
 
   constructor(port: NativePort, deps: LinkDeps) {
     this.port = port;
     this.deps = deps;
+    this.keptError = deps.keptError;
     port.onMessage.addListener((message) => {
       this.inbound = this.inbound.then(() => this.receive(message));
     });
@@ -140,6 +144,14 @@ export class Link {
 
   get isReady(): boolean {
     return this.phase === "ready";
+  }
+
+  get reachedReady(): boolean {
+    return this.wasReady;
+  }
+
+  whenClosed(): Promise<void> {
+    return this.closing ?? Promise.resolve();
   }
 
   async start(): Promise<void> {
@@ -272,6 +284,8 @@ export class Link {
         if (frame.type === "auth.ok" && this.directionKeys !== null) {
           this.writer.authenticate(this.directionKeys.extensionToDesktop);
           this.enter("ready");
+          this.wasReady = true;
+          this.keptError = null;
           await this.status("ready");
           return clearLostSessions(this.reportedLostSessions);
         }
@@ -566,7 +580,7 @@ export class Link {
 
   private async status(state: LinkState, code: string | null = null, error: string | null = null): Promise<void> {
     if (this.phase !== "closed") {
-      await setLinkStatus({ state, code, error });
+      await setLinkStatus({ state, code, error: error ?? this.keptError });
     }
   }
 
@@ -581,7 +595,7 @@ export class Link {
     this.attempt = null;
     this.directionKeys = null;
     this.pairingKey = null;
-    await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, error: this.finalError });
+    await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, error: this.finalError ?? this.keptError });
     await this.deps.handlers.onClosed();
   }
 }
