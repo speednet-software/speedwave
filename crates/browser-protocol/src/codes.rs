@@ -37,6 +37,7 @@ wire_enum!(
         ProjectActive => "project.active",
         SessionRequest => "session.request",
         SessionOpen => "session.open",
+        SessionPolicy => "session.policy",
         SessionClose => "session.close",
         OpCall => "op.call",
         OpResult => "op.result",
@@ -59,6 +60,7 @@ impl FrameType {
             | Self::AuthOk
             | Self::ProjectActive
             | Self::SessionOpen
+            | Self::SessionPolicy
             | Self::OpCall => direction == ToExt,
             Self::HostHello
             | Self::ExtHello
@@ -138,6 +140,9 @@ wire_enum!(
         BlockedByOtherExtension => "BLOCKED_BY_OTHER_EXTENSION",
         AuditUnavailable => "AUDIT_UNAVAILABLE",
         ProjectNotActive => "PROJECT_NOT_ACTIVE",
+        UrlNotFromPage => "URL_NOT_FROM_PAGE",
+        BrowseDisabled => "BROWSE_DISABLED",
+        TabNotOpenedByAgent => "TAB_NOT_OPENED_BY_AGENT",
     }
 );
 
@@ -161,6 +166,7 @@ wire_enum!(
         TabPaused => "tab.paused",
         TabResumed => "tab.resumed",
         Resume => "resume",
+        SiteApproved => "site.approved",
     }
 );
 
@@ -202,6 +208,10 @@ wire_enum!(
         ListTabs => "list_tabs",
         ReadPage => "read_page",
         Screenshot => "screenshot",
+        Navigate => "navigate",
+        OpenTab => "open_tab",
+        CloseTab => "close_tab",
+        Scroll => "scroll",
     }
 );
 
@@ -218,6 +228,23 @@ wire_enum!(
     /// Access level of a session.
     Level {
         View => "view",
+        Browse => "browse",
+    }
+);
+
+wire_enum!(
+    /// How a sites policy treats a site outside its rules.
+    SitesMode {
+        List => "list",
+        Ask => "ask",
+    }
+);
+
+wire_enum!(
+    /// Scroll direction.
+    ScrollDirection {
+        Up => "up",
+        Down => "down",
     }
 );
 
@@ -248,6 +275,9 @@ mod tests {
             "BLOCKED_BY_OTHER_EXTENSION",
             "AUDIT_UNAVAILABLE",
             "PROJECT_NOT_ACTIVE",
+            "URL_NOT_FROM_PAGE",
+            "BROWSE_DISABLED",
+            "TAB_NOT_OPENED_BY_AGENT",
         ] {
             assert!(ErrorCode::from_wire(required).is_some(), "{required}");
         }
@@ -263,7 +293,7 @@ mod tests {
             let json = serde_json::to_string(kind).unwrap_or_default();
             assert_eq!(serde_json::from_str::<EventKind>(&json).ok(), Some(*kind));
         }
-        for kind in ["tab.paused", "tab.resumed", "resume"] {
+        for kind in ["tab.paused", "tab.resumed", "resume", "site.approved"] {
             assert!(EventKind::from_wire(kind).is_some(), "{kind}");
         }
         for reason in ["ended", "tabs_closed"] {
@@ -287,5 +317,29 @@ mod tests {
         assert!(FrameType::Error.travels(Direction::ExtensionToDesktop));
         assert!(FrameType::SessionClose.travels(Direction::DesktopToExtension));
         assert!(FrameType::SessionClose.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SessionPolicy.travels(Direction::DesktopToExtension));
+        assert!(!FrameType::SessionPolicy.travels(Direction::ExtensionToDesktop));
+    }
+
+    #[test]
+    fn browse_ops_modes_and_directions_have_their_wire_names() {
+        for (op, wire) in [
+            (Op::Navigate, "navigate"),
+            (Op::OpenTab, "open_tab"),
+            (Op::CloseTab, "close_tab"),
+            (Op::Scroll, "scroll"),
+        ] {
+            assert_eq!(Op::from_wire(wire), Some(op));
+        }
+        assert_eq!(Level::from_wire("browse"), Some(Level::Browse));
+        assert_eq!(SitesMode::from_wire("list"), Some(SitesMode::List));
+        assert_eq!(SitesMode::from_wire("ask"), Some(SitesMode::Ask));
+        assert_eq!(SitesMode::from_wire("always"), None);
+        assert_eq!(ScrollDirection::from_wire("up"), Some(ScrollDirection::Up));
+        assert_eq!(
+            ScrollDirection::from_wire("down"),
+            Some(ScrollDirection::Down)
+        );
+        assert_eq!(ScrollDirection::from_wire("left"), None);
     }
 }

@@ -8,13 +8,15 @@ use serde::Serialize;
 use serde_json::Value;
 use speedwave_browser_journal::{Event, Outcome, RevokedBy};
 use speedwave_browser_policy::{
-    decide, error_result, failure, list_tabs_output, read_page_output, screenshot_result,
-    success_result, Decision, Denial, Navigation, Reach, ScreenshotAccess, Session, Tool,
+    closed_tab_output, decide, error_result, failure, list_tabs_output, read_page_output,
+    screenshot_result, success_result, tab_output, Access, Arrival, Decision, Denial, Navigation,
+    ProjectPolicy, Reach, ScreenshotAccess, Session, Tool,
 };
 use speedwave_browser_protocol::{
     instance_id, Body, EcdhKeyPair, ErrorCode, EventBody, EventKind, InstanceId, Level, Op,
     OpCallBody, OpOutput, OpResultBody, Origin, PairRevokeBody, PairingId, ProjectActiveBody,
-    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, TabRef, INSTANCE_PURPOSE,
+    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, SessionPolicyBody,
+    SitesPolicy, TabRef, INSTANCE_PURPOSE,
 };
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -29,6 +31,10 @@ pub(super) type InstallSecret =
     Arc<dyn Fn(&str, &[u8]) -> Result<Zeroizing<[u8; 32]>, String> + Send + Sync>;
 
 pub(super) type NerGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+pub(super) type PolicyOf = Arc<dyn Fn(&str) -> ProjectPolicy + Send + Sync>;
+
+pub(super) type ApproveSite = Arc<dyn Fn(&str, &Origin) -> bool + Send + Sync>;
 
 pub(super) enum LinkCommand {
     Send {
@@ -52,10 +58,12 @@ pub(super) struct Caller {
 struct Link {
     conn: u64,
     tx: mpsc::UnboundedSender<LinkCommand>,
+    browse: bool,
 }
 
 struct OpenSession {
     session: Session,
+    policy: ProjectPolicy,
     level: Level,
     stopped: bool,
 }
@@ -106,6 +114,7 @@ pub(super) struct SessionGrant {
     pub(super) id: SessionId,
     pub(super) project: String,
     pub(super) level: Level,
+    pub(super) sites: SitesPolicy,
     pub(super) replaced: Option<SessionId>,
 }
 
@@ -117,9 +126,17 @@ struct CallDone {
 
 type CallFailed = (Denial, Option<TabRef>, Option<Origin>);
 
+pub(super) struct Hooks {
+    pub(super) ner_gate: NerGate,
+    pub(super) policy_of: PolicyOf,
+    pub(super) approve_site: ApproveSite,
+}
+
 pub(super) struct Channel {
     secret: InstallSecret,
     ner_gate: NerGate,
+    policy_of: PolicyOf,
+    approve_site: ApproveSite,
     journal: Journal,
     store: PairingStore,
     state: Mutex<State>,
@@ -128,10 +145,12 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    pub(super) fn new(browser_dir: PathBuf, secret: InstallSecret, ner_gate: NerGate) -> Arc<Self> {
+    pub(super) fn new(browser_dir: PathBuf, secret: InstallSecret, hooks: Hooks) -> Arc<Self> {
         Arc::new(Self {
             secret,
-            ner_gate,
+            ner_gate: hooks.ner_gate,
+            policy_of: hooks.policy_of,
+            approve_site: hooks.approve_site,
             journal: Journal::new(browser_dir.clone()),
             store: PairingStore::new(browser_dir),
             state: Mutex::new(State::default()),
@@ -191,6 +210,44 @@ impl Channel {
                 .collect::<Vec<_>>()
         };
         self.journal_closed(closed);
+        self.refresh_policies();
+    }
+
+    pub(super) fn refresh_policies(&self) {
+        let projects: BTreeSet<String> = self
+            .lock()
+            .sessions
+            .values()
+            .map(|open| open.session.project().to_string())
+            .collect();
+        for project in projects {
+            self.refresh(&project, false);
+        }
+    }
+
+    fn refresh(&self, project: &str, always: bool) -> ProjectPolicy {
+        let policy = (self.policy_of)(project);
+        let mut state = self.lock();
+        let State {
+            sessions, links, ..
+        } = &mut *state;
+        for (pairing, open) in sessions
+            .iter_mut()
+            .filter(|(_, open)| open.session.project() == project)
+        {
+            let link = links.get(pairing);
+            let (level, sites) = policy.wire(link.is_some_and(|l| l.browse));
+            let changed = level != open.level || sites != open.policy.wire(false).1;
+            open.policy = policy.clone();
+            open.level = level;
+            if let Some(link) = link.filter(|_| changed || always) {
+                let _ = link.tx.send(LinkCommand::Send {
+                    body: Body::SessionPolicy(SessionPolicyBody { level, sites }),
+                    session: Some(open.session.id().clone()),
+                });
+            }
+        }
+        policy
     }
 
     pub(super) fn shutdown(&self) {
@@ -318,11 +375,12 @@ impl Channel {
         pairing: PairingId,
         conn: u64,
         tx: mpsc::UnboundedSender<LinkCommand>,
+        browse: bool,
         lost_sessions: &[SessionId],
     ) {
         let closed = {
             let mut state = self.lock();
-            let link = Link { conn, tx };
+            let link = Link { conn, tx, browse };
             announce_project(&state, &link);
             if let Some(older) = state.links.insert(pairing, link) {
                 let _ = older.tx.send(LinkCommand::Close);
@@ -359,8 +417,10 @@ impl Channel {
                 return Err(ErrorCode::NoProject);
             }
             let mut closed = take_over(&mut state, pairing, &project)?;
-            let (id, open) = new_session(&project)?;
+            let browse = state.links.get(pairing).is_some_and(|l| l.browse);
+            let (id, open) = new_session(&project, (self.policy_of)(&project), browse)?;
             let level = open.level;
+            let sites = open.policy.wire(browse).1;
             let replaced = state.sessions.insert(*pairing, open).map(|old| {
                 (
                     old.session.project().to_string(),
@@ -372,6 +432,7 @@ impl Channel {
                 id,
                 project,
                 level,
+                sites,
                 replaced: replaced.as_ref().map(|(_, id, _)| id.clone()),
             };
             closed.extend(replaced);
@@ -397,10 +458,12 @@ impl Channel {
                 };
             }
             let closed = take_over(&mut state, pairing, &project)?;
-            let (id, open) = new_session(&project)?;
+            let browse = state.links.get(pairing).is_some_and(|l| l.browse);
+            let (id, open) = new_session(&project, (self.policy_of)(&project), browse)?;
             let body = Body::SessionOpen(SessionOpenBody {
                 project_label: project.clone(),
                 level: open.level,
+                sites: open.policy.wire(browse).1,
             });
             state.sessions.insert(*pairing, open);
             if let Some(link) = state.links.get(pairing) {
@@ -452,6 +515,10 @@ impl Channel {
     }
 
     pub(super) fn event(&self, pairing: &PairingId, session: Option<&SessionId>, event: EventBody) {
+        if let (EventKind::SiteApproved, Some(origin)) = (event.kind, &event.origin) {
+            self.site_approved(pairing, session, origin);
+            return;
+        }
         let record = {
             let mut state = self.lock();
             let Some(open) = state
@@ -481,9 +548,12 @@ impl Channel {
                     .remove_tab(&tab)
                     .then_some(Event::TabRemoved { tab }),
                 (EventKind::NavNavigated, Some(tab), Some(origin)) => {
-                    let navigation = open.session.navigate(&tab, origin, open.level);
+                    let navigation = open
+                        .session
+                        .navigate(&tab, origin, open.level, &open.policy);
                     (navigation == Navigation::Dropped).then_some(Event::TabRemoved { tab })
                 }
+                (EventKind::DownloadBlocked, tab, _) => Some(Event::DownloadBlocked { tab }),
                 (EventKind::TabPaused, Some(tab), _) if held(open, &tab) => {
                     Some(Event::TabPaused {
                         tab,
@@ -513,6 +583,29 @@ impl Channel {
         if let Some((project, event)) = record {
             self.journal_project(&project, event);
         }
+    }
+
+    fn site_approved(&self, pairing: &PairingId, session: Option<&SessionId>, origin: &Origin) {
+        let project = self
+            .lock()
+            .sessions
+            .get(pairing)
+            .filter(|open| Some(open.session.id()) == session)
+            .map(|open| open.session.project().to_string());
+        let Some(project) = project else {
+            log::debug!("browser site approval outside the open session");
+            return;
+        };
+        if (self.approve_site)(&project, origin) {
+            log::info!("browser site added to the allowlist from an approval");
+        }
+        self.journal_project(
+            &project,
+            Event::SiteApproved {
+                origin: origin.clone(),
+            },
+        );
+        self.refresh(&project, true);
     }
 
     pub(super) async fn call(&self, caller: &Caller, tool: &str, args: &Value) -> Value {
@@ -555,7 +648,8 @@ impl Channel {
         if !active && (self.ner_gate)(project) {
             return Err((failure(ErrorCode::ProjectNotActive), None, None));
         }
-        let (tx, session_id, op, tab, cursor, origin) = {
+        let policy = self.refresh(project, false);
+        let (tx, session_id, body, origin) = {
             let state = self.lock();
             let held = state
                 .sessions
@@ -576,39 +670,35 @@ impl Channel {
                 }
                 None => Reach::NoSession,
             };
-            match decide(tool, args, reach, caller.screenshot) {
+            let access = Access {
+                screenshot: caller.screenshot,
+                policy: &policy,
+            };
+            match decide(tool, args, reach, access) {
                 Decision::Deny(denial) => return Err((denial, None, None)),
-                Decision::Allow { op, tab, cursor } => {
+                Decision::Allow(body) => {
                     let Some((link, open)) = held
                         .and_then(|(pairing, open)| state.links.get(pairing).map(|l| (l, open)))
                     else {
                         return Err((failure(ErrorCode::NoSession), None, None));
                     };
-                    let origin = tab
+                    let origin = body
+                        .tab
                         .as_ref()
                         .and_then(|t| open.session.tab(t))
                         .map(|t| t.origin.clone());
                     if open.stopped {
-                        return Err((failure(ErrorCode::StoppedByUser), tab, origin));
+                        return Err((failure(ErrorCode::StoppedByUser), body.tab, origin));
                     }
-                    (
-                        link.tx.clone(),
-                        open.session.id().clone(),
-                        op,
-                        tab,
-                        cursor,
-                        origin,
-                    )
+                    (link.tx.clone(), open.session.id().clone(), body, origin)
                 }
             }
         };
+        let op = body.op;
+        let tab = body.tab.clone();
         let (reply, answer) = oneshot::channel();
         let sent = tx.send(LinkCommand::OpCall {
-            body: OpCallBody {
-                op,
-                tab: tab.clone(),
-                cursor,
-            },
+            body,
             session: session_id,
             reply,
         });
@@ -637,20 +727,42 @@ impl Channel {
             (None, Some(OpOutput::ReadPage(page)))
                 if op == Op::ReadPage && Some(&page.tab) == tab.as_ref() =>
             {
-                if Some(&page.origin) != origin.as_ref() {
-                    self.drop_tab(project, &page.tab);
-                    return Err(failed(ErrorCode::TabNotInSession));
-                }
-                success_result(read_page_output(&page))
+                self.arrive(project, op, &page.tab, &page.origin)
+                    .map_err(failed)?;
+                return Ok(CallDone {
+                    result: success_result(read_page_output(&page)),
+                    tab: Some(page.tab),
+                    origin: Some(page.origin),
+                });
             }
             (None, Some(OpOutput::Screenshot(shot)))
                 if op == Op::Screenshot && Some(&shot.tab) == tab.as_ref() =>
             {
-                if Some(&shot.origin) != origin.as_ref() {
-                    self.drop_tab(project, &shot.tab);
-                    return Err(failed(ErrorCode::TabNotInSession));
-                }
-                screenshot_result(&shot).map_err(failed)?
+                self.arrive(project, op, &shot.tab, &shot.origin)
+                    .map_err(failed)?;
+                return Ok(CallDone {
+                    result: screenshot_result(&shot).map_err(failed)?,
+                    tab: Some(shot.tab),
+                    origin: Some(shot.origin),
+                });
+            }
+            (None, Some(OpOutput::Tab(reached)))
+                if matches!(op, Op::Navigate | Op::OpenTab | Op::Scroll)
+                    && (op == Op::OpenTab || Some(&reached.tab) == tab.as_ref()) =>
+            {
+                self.arrive(project, op, &reached.tab, &reached.origin)
+                    .map_err(failed)?;
+                return Ok(CallDone {
+                    result: success_result(tab_output(&reached)),
+                    tab: Some(reached.tab),
+                    origin: Some(reached.origin),
+                });
+            }
+            (None, Some(OpOutput::ClosedTab(closed)))
+                if op == Op::CloseTab && Some(&closed.tab) == tab.as_ref() =>
+            {
+                self.drop_tab(project, &closed.tab);
+                success_result(closed_tab_output(&closed.tab))
             }
             _ => return Err(failed(ErrorCode::Internal)),
         };
@@ -659,6 +771,34 @@ impl Channel {
             tab,
             origin,
         })
+    }
+
+    fn arrive(
+        &self,
+        project: &str,
+        op: Op,
+        tab: &TabRef,
+        origin: &Origin,
+    ) -> Result<(), ErrorCode> {
+        let arrival = self
+            .lock()
+            .sessions
+            .values_mut()
+            .find(|o| o.session.project() == project)
+            .map(|open| open.session.arrive(op, tab, origin.clone(), &open.policy))
+            .unwrap_or(Arrival::Refused {
+                code: ErrorCode::NoSession,
+                removed: false,
+            });
+        match arrival {
+            Arrival::Kept => Ok(()),
+            Arrival::Refused { code, removed } => {
+                if removed {
+                    self.journal_project(project, Event::TabRemoved { tab: tab.clone() });
+                }
+                Err(code)
+            }
+        }
     }
 
     fn drop_tab(&self, project: &str, tab: &TabRef) {
@@ -793,12 +933,17 @@ fn take_over(
         .collect())
 }
 
-fn new_session(project: &str) -> Result<(SessionId, OpenSession), ErrorCode> {
+fn new_session(
+    project: &str,
+    policy: ProjectPolicy,
+    browse: bool,
+) -> Result<(SessionId, OpenSession), ErrorCode> {
     let id = SessionId::new(format!("s{}", uuid::Uuid::new_v4().simple()))
         .map_err(|_| ErrorCode::Internal)?;
     let open = OpenSession {
         session: Session::new(id.clone(), project),
-        level: Level::View,
+        level: policy.wire(browse).0,
+        policy,
         stopped: false,
     };
     Ok((id, open))
@@ -811,9 +956,12 @@ pub(super) mod tests {
     use crate::browser::journal::test_support::{audit_text, block_audit};
     use crate::browser::pairing::tests::record;
     use serde_json::json;
+    use speedwave_browser_policy::{BrowserLevel, BrowserSettings, SiteRule};
     use speedwave_browser_protocol::{
-        ExtensionId, JpegImage, ReadPageOutput, ScreenshotOutput, SkipReason, SkippedFrame,
+        ClosedTabOutput, ExtensionId, JpegImage, ReadPageOutput, ScreenshotOutput, SitesMode,
+        SkipReason, SkippedFrame, TabOutput,
     };
+    use std::sync::Mutex as StdMutex;
 
     pub(in crate::browser) fn channel(tmp: &std::path::Path) -> Arc<Channel> {
         channel_with_ner(tmp, |_| false)
@@ -823,10 +971,21 @@ pub(super) mod tests {
         tmp: &std::path::Path,
         ner: fn(&str) -> bool,
     ) -> Arc<Channel> {
+        channel_with(
+            tmp,
+            Hooks {
+                ner_gate: Arc::new(ner),
+                policy_of: Arc::new(|_: &str| ProjectPolicy::default()),
+                approve_site: Arc::new(|_: &str, _: &Origin| false),
+            },
+        )
+    }
+
+    fn channel_with(tmp: &std::path::Path, hooks: Hooks) -> Arc<Channel> {
         let channel = Channel::new(
             tmp.join("browser"),
             crate::browser::install_secret(tmp),
-            Arc::new(ner),
+            hooks,
         );
         channel.set_projects(Some("demo".into()), projects(&["demo", "other"]));
         channel
@@ -853,7 +1012,7 @@ pub(super) mod tests {
 
     fn link(channel: &Channel, id: u8) -> mpsc::UnboundedReceiver<LinkCommand> {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        channel.attach_link(pairing(id), u64::from(id), tx, &[]);
+        channel.attach_link(pairing(id), u64::from(id), tx, true, &[]);
         assert_eq!(drain(&mut rx), ["project.active"]);
         rx
     }
@@ -947,7 +1106,7 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         let attach = |id: u8| {
             let (tx, rx) = mpsc::unbounded_channel();
-            channel.attach_link(pairing(id), u64::from(id), tx, &[]);
+            channel.attach_link(pairing(id), u64::from(id), tx, true, &[]);
             rx
         };
         let mut one = attach(1);
@@ -1259,7 +1418,7 @@ pub(super) mod tests {
         let _first = link(&channel, 1);
         let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         let (tx, _second) = mpsc::unbounded_channel();
-        channel.attach_link(pairing(1), 9, tx, &[session]);
+        channel.attach_link(pairing(1), 9, tx, true, &[session]);
         assert!(sessions(&channel).is_empty());
         channel.detach_link(&pairing(1), 1);
         assert_eq!(
@@ -1351,7 +1510,8 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         let unknown = text(&channel.call(&demo(), "clickElement", &json!({})).await);
         assert!(
-            unknown.contains("listTabs, readPage and screenshot"),
+            unknown
+                .contains("listTabs, readPage, screenshot, navigate, openTab, closeTab and scroll"),
             "{unknown}"
         );
         let missing = text(&channel.call(&demo(), "readPage", &json!({})).await);
@@ -1789,5 +1949,548 @@ pub(super) mod tests {
         );
         assert!(channel.status().connected.is_empty());
         assert!(sessions(&channel).is_empty());
+    }
+
+    type Shared<T> = Arc<StdMutex<T>>;
+
+    fn policy(level: BrowserLevel, sites: SitesMode, rules: &[&str]) -> ProjectPolicy {
+        ProjectPolicy::new(
+            &BrowserSettings {
+                level,
+                sites,
+                allowlist: rules
+                    .iter()
+                    .map(|site| SiteRule {
+                        site: (*site).into(),
+                        build_urls: false,
+                    })
+                    .collect(),
+                ..BrowserSettings::default()
+            },
+            false,
+        )
+    }
+
+    fn browse(rules: &[&str]) -> ProjectPolicy {
+        policy(BrowserLevel::Browse, SitesMode::List, rules)
+    }
+
+    struct Browsing {
+        channel: Arc<Channel>,
+        policy: Shared<ProjectPolicy>,
+        approvals: Shared<Vec<(String, String)>>,
+    }
+
+    fn browsing(tmp: &std::path::Path, start: ProjectPolicy, approve: bool) -> Browsing {
+        let policy = Arc::new(StdMutex::new(start));
+        let approvals = Arc::new(StdMutex::new(Vec::new()));
+        let read = Arc::clone(&policy);
+        let seen = Arc::clone(&approvals);
+        let channel = channel_with(
+            tmp,
+            Hooks {
+                ner_gate: Arc::new(|_: &str| false),
+                policy_of: Arc::new(move |_: &str| read.lock().unwrap().clone()),
+                approve_site: Arc::new(move |project: &str, origin: &Origin| {
+                    seen.lock()
+                        .unwrap()
+                        .push((project.to_string(), origin.as_str().to_string()));
+                    approve
+                }),
+            },
+        );
+        Browsing {
+            channel,
+            policy,
+            approvals,
+        }
+    }
+
+    fn browse_link(
+        channel: &Channel,
+        browse: bool,
+    ) -> (mpsc::UnboundedReceiver<LinkCommand>, SessionId) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        channel.attach_link(pairing(1), 1, tx, browse, &[]);
+        assert_eq!(drain(&mut rx), ["project.active"]);
+        let session = channel.request_session(&pairing(1), "demo").unwrap().id;
+        channel.event(
+            &pairing(1),
+            Some(&session),
+            event(EventKind::TabAdded, "t1", Some("https://a.example.com")),
+        );
+        (rx, session)
+    }
+
+    fn policies(rx: &mut mpsc::UnboundedReceiver<LinkCommand>) -> Vec<SessionPolicyBody> {
+        let mut seen = Vec::new();
+        while let Ok(command) = rx.try_recv() {
+            if let LinkCommand::Send {
+                body: Body::SessionPolicy(policy),
+                ..
+            } = command
+            {
+                seen.push(policy);
+            }
+        }
+        seen
+    }
+
+    fn rules(sites: &SitesPolicy) -> Vec<&str> {
+        sites.rules.iter().map(|r| r.as_str()).collect()
+    }
+
+    #[test]
+    fn a_session_opens_at_browse_only_on_a_link_that_announced_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(pairing(1), 1, tx, true, &[]);
+        let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
+        assert_eq!(grant.level, Level::Browse);
+        assert_eq!(rules(&grant.sites), ["*.example.com"]);
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(pairing(2), 2, tx, false, &[]);
+        b.channel
+            .set_projects(Some("other".into()), projects(&["demo", "other"]));
+        b.channel.open_session(&pairing(2)).unwrap();
+        let open = loop {
+            match rx.try_recv() {
+                Ok(LinkCommand::Send {
+                    body: Body::SessionOpen(open),
+                    ..
+                }) => break open,
+                Ok(_) => {}
+                Err(_) => panic!("expected session.open"),
+            }
+        };
+        assert_eq!(
+            open.level,
+            Level::View,
+            "the extension did not announce level.browse"
+        );
+        assert_eq!(rules(&open.sites), ["*.example.com"]);
+    }
+
+    #[test]
+    fn a_changed_policy_reaches_every_open_session_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (mut rx, _) = browse_link(&b.channel, true);
+        b.channel.refresh_policies();
+        assert!(policies(&mut rx).is_empty(), "nothing changed");
+        *b.policy.lock().unwrap() = browse(&["*.example.com", "https://b.test"]);
+        b.channel.refresh_policies();
+        let sent = policies(&mut rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].level, Level::Browse);
+        assert_eq!(rules(&sent[0].sites), ["*.example.com", "https://b.test"]);
+        *b.policy.lock().unwrap() = policy(BrowserLevel::View, SitesMode::List, &[]);
+        b.channel
+            .set_projects(Some("demo".into()), projects(&["demo", "other"]));
+        let sent = policies(&mut rx);
+        assert_eq!(sent.len(), 1, "set_projects refreshes too");
+        assert_eq!(sent[0].level, Level::View);
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_sends_the_current_policy_before_the_op() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (mut rx, _) = browse_link(&b.channel, true);
+        *b.policy.lock().unwrap() = browse(&["*.example.com", "https://c.test"]);
+        let caller = Arc::clone(&b.channel);
+        let call = tokio::spawn(async move {
+            caller
+                .call(
+                    &demo(),
+                    "scroll",
+                    &json!({"tabRef": "t1", "direction": "down"}),
+                )
+                .await
+        });
+        let Some(LinkCommand::Send {
+            body: Body::SessionPolicy(sent),
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("expected session.policy first");
+        };
+        assert_eq!(rules(&sent.sites), ["*.example.com", "https://c.test"]);
+        let Some(LinkCommand::OpCall { body, reply, .. }) = rx.recv().await else {
+            panic!("expected op.call");
+        };
+        assert_eq!(body.op, Op::Scroll);
+        assert_eq!(
+            body.direction,
+            Some(speedwave_browser_protocol::ScrollDirection::Down)
+        );
+        reply
+            .send(OpResultBody {
+                result: Some(OpOutput::Tab(TabOutput {
+                    tab: TabRef::new("t1").unwrap(),
+                    origin: Origin::new("https://a.example.com").unwrap(),
+                })),
+                error: None,
+            })
+            .unwrap();
+        let result = call.await.unwrap();
+        assert_eq!(
+            result["structuredContent"],
+            json!({"tabRef": "t1", "origin": "https://a.example.com"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_view_project_gets_browse_disabled_without_an_op() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(
+            tmp.path(),
+            policy(BrowserLevel::View, SitesMode::List, &[]),
+            false,
+        );
+        let (mut rx, _) = browse_link(&b.channel, true);
+        let result = b
+            .channel
+            .call(
+                &demo(),
+                "navigate",
+                &json!({"tabRef": "t1", "linkRef": "e3"}),
+            )
+            .await;
+        assert_eq!(text(&result), refusal(ErrorCode::BrowseDisabled));
+        assert!(drain(&mut rx).is_empty(), "no op.call");
+        assert!(audit(tmp.path(), "demo").contains("\"outcome\":\"BROWSE_DISABLED\""));
+    }
+
+    async fn answered(
+        b: &Browsing,
+        rx: mpsc::UnboundedReceiver<LinkCommand>,
+        tool: &str,
+        args: Value,
+        output: OpOutput,
+    ) -> (Value, Vec<OpCallBody>) {
+        let answering = answer(rx, vec![output]);
+        let result = b.channel.call(&demo(), tool, &args).await;
+        (result, answering.await.unwrap())
+    }
+
+    fn reached(tab: &str, origin: &str) -> OpOutput {
+        OpOutput::Tab(TabOutput {
+            tab: TabRef::new(tab).unwrap(),
+            origin: Origin::new(origin).unwrap(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_navigation_moves_the_tab_to_an_allowed_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (rx, _) = browse_link(&b.channel, true);
+        let (result, sent) = answered(
+            &b,
+            rx,
+            "navigate",
+            json!({"tabRef": "t1", "linkRef": "#e12"}),
+            reached("t1", "https://docs.example.com"),
+        )
+        .await;
+        assert_eq!(sent[0].op, Op::Navigate);
+        assert_eq!(sent[0].link.as_ref().map(|l| l.as_str()), Some("e12"));
+        assert_eq!(
+            result["structuredContent"]["origin"],
+            "https://docs.example.com"
+        );
+        assert_eq!(sessions(&b.channel)[0].2, 1);
+        let journal = audit(tmp.path(), "demo");
+        assert!(journal.contains("\"tool\":\"navigate\",\"tab\":\"t1\",\"origin\":\"https://docs.example.com\",\"outcome\":\"ok\""), "{journal}");
+    }
+
+    #[tokio::test]
+    async fn a_navigation_that_ends_outside_the_allowed_sites_drops_the_tab() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (rx, _) = browse_link(&b.channel, true);
+        let (result, _) = answered(
+            &b,
+            rx,
+            "navigate",
+            json!({"tabRef": "t1", "linkRef": "e1"}),
+            reached("t1", "https://evil.test"),
+        )
+        .await;
+        assert_eq!(text(&result), refusal(ErrorCode::OriginNotAllowed));
+        assert_eq!(sessions(&b.channel)[0].2, 0, "the tab left the session");
+        let journal = audit(tmp.path(), "demo");
+        assert_eq!(journal.matches("\"kind\":\"tab.removed\"").count(), 1);
+        assert!(journal.contains("\"outcome\":\"ORIGIN_NOT_ALLOWED\""));
+    }
+
+    #[tokio::test]
+    async fn a_url_the_model_built_never_reaches_the_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["https://a.example.com"]), false);
+        let (mut rx, _) = browse_link(&b.channel, true);
+        let result = b
+            .channel
+            .call(
+                &demo(),
+                "navigate",
+                &json!({"tabRef": "t1", "url": "https://a.example.com/search?q=SENTINEL-997"}),
+            )
+            .await;
+        assert_eq!(text(&result), refusal(ErrorCode::UrlNotFromPage));
+        assert!(drain(&mut rx).is_empty(), "no op.call");
+        assert!(!audit(tmp.path(), "demo").contains("SENTINEL-997"));
+    }
+
+    #[tokio::test]
+    async fn an_opened_tab_is_the_agent_s_and_close_tab_closes_only_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (rx, _) = browse_link(&b.channel, true);
+        let (opened, sent) = answered(
+            &b,
+            rx,
+            "openTab",
+            json!({"tabRef": "t1", "linkRef": "e4"}),
+            reached("t2", "https://docs.example.com"),
+        )
+        .await;
+        assert_eq!(sent[0].tab, Some(TabRef::new("t1").unwrap()));
+        assert_eq!(opened["structuredContent"]["tabRef"], "t2");
+        assert_eq!(sessions(&b.channel)[0].2, 2);
+
+        let mine = b
+            .channel
+            .call(&demo(), "closeTab", &json!({"tabRef": "t1"}))
+            .await;
+        assert_eq!(text(&mine), refusal(ErrorCode::TabNotOpenedByAgent));
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(pairing(1), 3, tx, true, &[]);
+        let (closed, sent) = answered(
+            &b,
+            rx,
+            "closeTab",
+            json!({"tabRef": "t2"}),
+            OpOutput::ClosedTab(ClosedTabOutput {
+                tab: TabRef::new("t2").unwrap(),
+            }),
+        )
+        .await;
+        assert_eq!(sent[0].op, Op::CloseTab);
+        assert_eq!(closed["structuredContent"], json!({"tabRef": "t2"}));
+        assert_eq!(sessions(&b.channel)[0].2, 1);
+    }
+
+    #[tokio::test]
+    async fn an_opened_tab_on_a_site_that_is_not_allowed_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (rx, _) = browse_link(&b.channel, true);
+        let (result, _) = answered(
+            &b,
+            rx,
+            "openTab",
+            json!({"tabRef": "t1", "linkRef": "e4"}),
+            reached("t2", "https://evil.test"),
+        )
+        .await;
+        assert_eq!(text(&result), refusal(ErrorCode::OriginNotAllowed));
+        assert_eq!(sessions(&b.channel)[0].2, 1);
+    }
+
+    #[tokio::test]
+    async fn a_scroll_that_ends_on_another_origin_drops_the_tab() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (rx, _) = browse_link(&b.channel, true);
+        let (result, _) = answered(
+            &b,
+            rx,
+            "scroll",
+            json!({"tabRef": "t1", "direction": "up"}),
+            reached("t1", "https://b.example.com"),
+        )
+        .await;
+        assert_eq!(text(&result), refusal(ErrorCode::TabNotInSession));
+        assert_eq!(sessions(&b.channel)[0].2, 0);
+    }
+
+    async fn moved_during_the_call(
+        tool: &'static str,
+        caller: Caller,
+        output: OpOutput,
+    ) -> (Value, Option<Origin>, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (mut rx, session) = browse_link(&b.channel, true);
+        let calling = Arc::clone(&b.channel);
+        let call =
+            tokio::spawn(
+                async move { calling.call(&caller, tool, &json!({"tabRef": "t1"})).await },
+            );
+        let Some(LinkCommand::OpCall { reply, .. }) = rx.recv().await else {
+            panic!("expected op.call");
+        };
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            event(
+                EventKind::NavNavigated,
+                "t1",
+                Some("https://docs.example.com"),
+            ),
+        );
+        reply
+            .send(OpResultBody {
+                result: Some(output),
+                error: None,
+            })
+            .unwrap();
+        let result = call.await.unwrap();
+        let held = b
+            .channel
+            .lock()
+            .sessions
+            .values()
+            .find_map(|open| open.session.tab(&TabRef::new("t1").unwrap()))
+            .map(|tab| tab.origin.clone());
+        (result, held, audit(tmp.path(), "demo"))
+    }
+
+    #[tokio::test]
+    async fn a_page_read_on_the_origin_the_tab_moved_to_during_the_call_keeps_the_tab() {
+        let (result, held, journal) = moved_during_the_call(
+            "readPage",
+            demo(),
+            OpOutput::ReadPage(ReadPageOutput {
+                tab: TabRef::new("t1").unwrap(),
+                origin: Origin::new("https://docs.example.com").unwrap(),
+                text: "docs".into(),
+                cursor: None,
+                skipped_frames: Vec::new(),
+            }),
+        )
+        .await;
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(held, Some(Origin::new("https://docs.example.com").unwrap()));
+        assert!(journal.contains("\"tool\":\"read_page\",\"tab\":\"t1\",\"origin\":\"https://docs.example.com\",\"outcome\":\"ok\""), "{journal}");
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_on_the_origin_the_tab_moved_to_during_the_call_keeps_the_tab() {
+        let (result, held, journal) = moved_during_the_call(
+            "screenshot",
+            caller("demo", ScreenshotAccess::Enabled),
+            OpOutput::Screenshot(ScreenshotOutput {
+                tab: TabRef::new("t1").unwrap(),
+                origin: Origin::new("https://docs.example.com").unwrap(),
+                image: JpegImage::new("_9j_2w").unwrap(),
+                width: 4,
+                height: 2,
+                masked: 0,
+            }),
+        )
+        .await;
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(held, Some(Origin::new("https://docs.example.com").unwrap()));
+        assert!(journal.contains("\"tool\":\"screenshot\",\"tab\":\"t1\",\"origin\":\"https://docs.example.com\",\"outcome\":\"ok\""), "{journal}");
+    }
+
+    #[test]
+    fn a_browse_session_keeps_a_tab_the_person_moves_to_an_allowed_site() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (_rx, session) = browse_link(&b.channel, true);
+        let on = |body: EventBody| b.channel.event(&pairing(1), Some(&session), body);
+        on(event(
+            EventKind::NavNavigated,
+            "t1",
+            Some("https://docs.example.com"),
+        ));
+        assert_eq!(sessions(&b.channel)[0].2, 1);
+        on(event(
+            EventKind::NavNavigated,
+            "t1",
+            Some("https://evil.test"),
+        ));
+        assert_eq!(sessions(&b.channel)[0].2, 0);
+    }
+
+    #[test]
+    fn a_site_approval_is_journaled_stored_in_ask_mode_and_sent_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(
+            tmp.path(),
+            policy(BrowserLevel::Browse, SitesMode::Ask, &[]),
+            true,
+        );
+        let (mut rx, session) = browse_link(&b.channel, true);
+        *b.policy.lock().unwrap() =
+            policy(BrowserLevel::Browse, SitesMode::Ask, &["https://new.test"]);
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            EventBody {
+                kind: EventKind::SiteApproved,
+                tab: None,
+                origin: Some(Origin::new("https://new.test").unwrap()),
+                title: None,
+                blocker: None,
+            },
+        );
+        assert_eq!(
+            *b.approvals.lock().unwrap(),
+            [("demo".to_string(), "https://new.test".to_string())]
+        );
+        let sent = policies(&mut rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(rules(&sent[0].sites), ["https://new.test"]);
+        assert!(audit(tmp.path(), "demo")
+            .contains("\"kind\":\"site.approved\",\"origin\":\"https://new.test\""));
+    }
+
+    #[test]
+    fn a_refused_approval_still_sends_the_policy_so_the_extension_withdraws_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["https://a.example.com"]), false);
+        let (mut rx, session) = browse_link(&b.channel, true);
+        let approval = |origin: &str| EventBody {
+            kind: EventKind::SiteApproved,
+            tab: None,
+            origin: Some(Origin::new(origin).unwrap()),
+            title: None,
+            blocker: None,
+        };
+        b.channel
+            .event(&pairing(1), Some(&session), approval("https://new.test"));
+        let sent = policies(&mut rx);
+        assert_eq!(sent.len(), 1, "sent although nothing changed");
+        assert_eq!(rules(&sent[0].sites), ["https://a.example.com"]);
+        b.channel
+            .event(&pairing(1), None, approval("https://other.test"));
+        assert_eq!(b.approvals.lock().unwrap().len(), 1, "outside the session");
+        assert_eq!(
+            audit(tmp.path(), "demo")
+                .matches("\"kind\":\"site.approved\"")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_blocked_download_is_journaled_without_its_address() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (_rx, session) = browse_link(&b.channel, true);
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            event(EventKind::DownloadBlocked, "t1", None),
+        );
+        assert!(audit(tmp.path(), "demo").contains("\"kind\":\"download.blocked\",\"tab\":\"t1\""));
     }
 }

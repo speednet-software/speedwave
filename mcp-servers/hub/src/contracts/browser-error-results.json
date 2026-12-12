@@ -17,6 +17,42 @@
     ],
     "isError": true
   },
+  "browseDisabled": {
+    "content": [
+      {
+        "text": "Error: This project lets the agent only read the tabs the user adds. Ask the user to choose Browse in the project's browser settings in Speedwave Desktop.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "consentDenied": {
+    "content": [
+      {
+        "text": "Error: The user declined this site in the Speedwave panel in Chrome. Do not open it or read a tab on it again in this session; close such a tab if you opened it, or move it with navigate and a url.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "consentPending": {
+    "content": [
+      {
+        "text": "Error: The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "frameLinkRef": {
+    "content": [
+      {
+        "text": "Error: Invalid linkRef (received: \"f1e2\"). Links inside embedded frames cannot be followed. Use a link of the page itself, or ask the user to open the frame's page in a tab.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "invalidCursor": {
     "content": [
       {
@@ -30,6 +66,24 @@
     "content": [
       {
         "text": "Error: Invalid tabRef. Get a valid value from listTabs. Call readPage with the tabRef of a tab listTabs returns.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "navBlocked": {
+    "content": [
+      {
+        "text": "Error: The site answered with a file download, which Speedwave blocks. Ask the user to download the file themselves.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "navigationFailed": {
+    "content": [
+      {
+        "text": "Error: The page did not load. Check the link, or ask the user to look at the tab.",
         "type": "text"
       }
     ],
@@ -53,10 +107,37 @@
     ],
     "isError": true
   },
+  "originDeniedFixed": {
+    "content": [
+      {
+        "text": "Error: Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "originNotAllowed": {
+    "content": [
+      {
+        "text": "Error: This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "projectNotActive": {
     "content": [
       {
         "text": "Error: This project detects personal data with a model that runs only for the project open in Speedwave Desktop. Ask the user to open this project in Speedwave Desktop, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "readOnly": {
+    "content": [
+      {
+        "text": "Error: Read-only mode lets the agent only read the tabs the user adds. Ask the user to open the page and add the tab in the Speedwave panel in Chrome.",
         "type": "text"
       }
     ],
@@ -89,10 +170,28 @@
     ],
     "isError": true
   },
+  "staleRef": {
+    "content": [
+      {
+        "text": "Error: The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "stoppedByUser": {
     "content": [
       {
         "text": "Error: The user stopped the agent in Chrome. Ask the user to resume it in the Speedwave panel in Chrome before you call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "tabNotOpenedByAgent": {
+    "content": [
+      {
+        "text": "Error: closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab.",
         "type": "text"
       }
     ],
@@ -111,6 +210,15 @@
     "content": [
       {
         "text": "Error: Ask the user to add the tab in the Speedwave panel in Chrome.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "urlNotFromPage": {
+    "content": [
+      {
+        "text": "Error: Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop.",
         "type": "text"
       }
     ],

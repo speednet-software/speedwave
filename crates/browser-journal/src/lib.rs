@@ -173,6 +173,18 @@ pub enum Event {
         /// Session id.
         session: SessionId,
     },
+    /// The person approved a site.
+    #[serde(rename = "site.approved")]
+    SiteApproved {
+        /// Site origin.
+        origin: Origin,
+    },
+    /// The extension cancelled a download.
+    #[serde(rename = "download.blocked")]
+    DownloadBlocked {
+        /// Tab that started it.
+        tab: Option<TabRef>,
+    },
     /// The model called a tool.
     #[serde(rename = "tool.call")]
     ToolCall {
@@ -407,6 +419,28 @@ mod tests {
                 },
             ),
             (
+                project.clone(),
+                Event::SiteApproved {
+                    origin: ok(Origin::new("https://docs.example.com")),
+                },
+            ),
+            (
+                project.clone(),
+                Event::DownloadBlocked {
+                    tab: Some(ok(TabRef::new("t2"))),
+                },
+            ),
+            (project.clone(), Event::DownloadBlocked { tab: None }),
+            (
+                project.clone(),
+                Event::ToolCall {
+                    tool: Some(Op::Navigate),
+                    tab: Some(ok(TabRef::new("t2"))),
+                    origin: Some(ok(Origin::new("https://docs.example.com"))),
+                    outcome: Outcome::Error(ErrorCode::UrlNotFromPage),
+                },
+            ),
+            (
                 project,
                 Event::ToolCall {
                     tool: None,
@@ -442,7 +476,27 @@ mod tests {
             line,
             "{\"ts\":\"2026-12-10T08:15:30.123Z\",\"project\":\"demo\",\"event\":{\"kind\":\"tool.call\",\"tool\":\"read_page\",\"tab\":\"t1\",\"origin\":\"https://example.com\",\"outcome\":\"ok\"}}"
         );
-        assert!(encode(&samples()[14]).contains("\"outcome\":\"UNKNOWN_OP\""));
+        assert!(encode(&samples()[18]).contains("\"outcome\":\"UNKNOWN_OP\""));
+    }
+
+    #[test]
+    fn an_approval_names_the_origin_and_a_blocked_download_only_the_tab() {
+        assert_eq!(
+            encode(&samples()[14]),
+            "{\"ts\":\"2026-12-10T08:15:30.123Z\",\"project\":\"demo\",\"event\":{\"kind\":\"site.approved\",\"origin\":\"https://docs.example.com\"}}"
+        );
+        assert_eq!(
+            encode(&samples()[15]),
+            "{\"ts\":\"2026-12-10T08:15:30.123Z\",\"project\":\"demo\",\"event\":{\"kind\":\"download.blocked\",\"tab\":\"t2\"}}"
+        );
+        assert!(encode(&samples()[16]).contains("\"tab\":null"));
+        assert!(encode(&samples()[17]).contains("\"tool\":\"navigate\""));
+        for line in [
+            "{\"ts\":\"2026-12-10T08:15:30Z\",\"project\":\"demo\",\"event\":{\"kind\":\"download.blocked\",\"tab\":\"t1\",\"url\":\"https://example.com/a.pdf\"}}",
+            "{\"ts\":\"2026-12-10T08:15:30Z\",\"project\":\"demo\",\"event\":{\"kind\":\"site.approved\",\"origin\":\"https://example.com/a\"}}",
+        ] {
+            assert!(decode(line).is_err(), "{line}");
+        }
     }
 
     #[test]

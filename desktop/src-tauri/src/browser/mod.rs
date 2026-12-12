@@ -17,9 +17,9 @@ use speedwave_access_policy::AccessMode;
 use speedwave_browser_journal::{Event, RevokedBy};
 use speedwave_browser_policy::{
     effective_level, read_only_cause, screenshot_access, BrowserLevel, BrowserSettings,
-    ReadOnlyCause, ScreenshotAccess,
+    ProjectPolicy, ReadOnlyCause, ScreenshotAccess,
 };
-use speedwave_browser_protocol::{ErrorCode, PairingId};
+use speedwave_browser_protocol::{ErrorCode, Origin, PairingId};
 use speedwave_runtime::api::access_policy::read_only_state;
 use speedwave_runtime::api::config::{
     self, ManagedPiiPolicyConfig, ProjectUserEntry, SpeedwaveUserConfig,
@@ -32,8 +32,8 @@ use speedwave_secret_store::SecretStore;
 use crate::bridges::host_bridge::{constant_time_eq, BindMode, HostBridge};
 use crate::types::check_project;
 use channel::{
-    pairing_view, Caller, Channel, InstallSecret, NerGate, PairingView, PairingWindowView,
-    SessionView,
+    pairing_view, ApproveSite, Caller, Channel, Hooks, InstallSecret, NerGate, PairingView,
+    PairingWindowView, PolicyOf, SessionView,
 };
 use endpoint::{Authorize, Endpoint};
 use journal::Journal;
@@ -129,7 +129,11 @@ impl BrowserService {
         let channel = Channel::new(
             browser_dir.clone(),
             install_secret(data_dir),
-            ner_gate(data_dir),
+            Hooks {
+                ner_gate: ner_gate(data_dir),
+                policy_of: policy_of(data_dir, managed_config::load_managed_config),
+                approve_site: approve_site(data_dir),
+            },
         );
         channel.set_projects(active, enabled);
         native_host::register(&browser_dir);
@@ -250,14 +254,18 @@ pub fn set_browser_settings(
     check_project(&project)?;
     log::info!("setting browser settings project={project}");
     let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    config::with_config_lock(|| {
+    let view = config::with_config_lock(|| {
         let mut user_config = config::load_user_config()?;
         store_settings(&mut user_config, &project, settings, managed.as_ref())
             .map_err(anyhow::Error::msg)?;
         config::save_user_config(&user_config)?;
         settings_view(&user_config, &project, managed.as_ref()).map_err(anyhow::Error::msg)
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if let Some(running) = service().as_ref() {
+        running.channel.refresh_policies();
+    }
+    Ok(view)
 }
 
 fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
@@ -401,6 +409,52 @@ fn browser_enabled(cfg: &SpeedwaveUserConfig, project: &str) -> bool {
         config::resolve_project_config(Path::new(&entry.dir), cfg, project)
             .1
             .browser
+    })
+}
+
+type ManagedConfigOf = fn() -> anyhow::Result<Option<ManagedConfig>>;
+
+fn policy_of(data_dir: &Path, managed: ManagedConfigOf) -> PolicyOf {
+    let config_path = data_dir.join("config.json");
+    Arc::new(move |project: &str| {
+        let view = config::load_user_config_from(&config_path)
+            .map_err(|e| e.to_string())
+            .and_then(|cfg| {
+                let managed = managed().map_err(|e| e.to_string())?;
+                settings_view(&cfg, project, managed.as_ref())
+            });
+        match view {
+            Ok(view) => ProjectPolicy::new(&view.settings, view.read_only.is_some()),
+            Err(_) => {
+                log::warn!("browser settings could not be read, the project gets the view level");
+                ProjectPolicy::default()
+            }
+        }
+    })
+}
+
+fn approve_site(data_dir: &Path) -> ApproveSite {
+    let data_dir = data_dir.to_path_buf();
+    Arc::new(move |project: &str, origin: &Origin| {
+        let config_path = data_dir.join("config.json");
+        let added = config::with_config_lock_in(&data_dir, || {
+            let mut cfg = config::load_user_config_from(&config_path)?;
+            let Some(entry) = cfg.find_project_mut(project) else {
+                return Ok(false);
+            };
+            let integrations = entry.integrations.get_or_insert_with(Default::default);
+            let mut settings = integrations.browser_settings();
+            if !settings.approve(origin) {
+                return Ok(false);
+            }
+            integrations.set_browser_settings(settings);
+            config::save_user_config_to(&cfg, &config_path)?;
+            Ok(true)
+        });
+        added.unwrap_or_else(|_| {
+            log::error!("saving an approved browser site failed");
+            false
+        })
     })
 }
 
@@ -914,5 +968,102 @@ mod tests {
                 bind_mode_name(mode)
             );
         }
+    }
+
+    fn write_browser(data_dir: &Path, browser: serde_json::Value, read_only: bool) {
+        let dir = data_dir.join("alpha");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg: SpeedwaveUserConfig = serde_json::from_value(serde_json::json!({
+            "projects": [{
+                "name": "alpha",
+                "dir": dir.to_string_lossy(),
+                "read_only": read_only,
+                "integrations": { "browser": browser },
+            }],
+        }))
+        .unwrap();
+        config::save_user_config_to(&cfg, &data_dir.join("config.json")).unwrap();
+    }
+
+    fn origin(text: &str) -> Origin {
+        Origin::new(text).unwrap()
+    }
+
+    #[test]
+    fn the_policy_comes_from_the_user_entry_and_read_only_makes_it_view() {
+        let tmp = tempfile::tempdir().unwrap();
+        let read = policy_of(tmp.path(), || Ok(None));
+        assert_eq!(read("alpha"), ProjectPolicy::default(), "no config");
+        let browser = serde_json::json!({
+            "enabled": true,
+            "level": "browse",
+            "allowlist": [{ "site": "*.example.com" }, { "site": "*.co.uk" }],
+        });
+        write_browser(tmp.path(), browser.clone(), false);
+        let policy = read("alpha");
+        assert_eq!(policy.level(), BrowserLevel::Browse);
+        assert!(policy.keeps(&origin("https://docs.example.com")));
+        assert_eq!(
+            policy.wire(true).1.rules.len(),
+            1,
+            "an invalid rule is dropped"
+        );
+        assert_eq!(read("beta"), ProjectPolicy::default(), "an unknown project");
+
+        write_browser(tmp.path(), browser.clone(), true);
+        let read_only = read("alpha");
+        assert_eq!(read_only.level(), BrowserLevel::View);
+        assert!(read_only.read_only());
+
+        write_browser(tmp.path(), browser, false);
+        let mdm = policy_of(tmp.path(), || {
+            Ok(Some(ManagedConfig {
+                access: Some(config::ManagedAccessConfig { read_only: true }),
+                ..Default::default()
+            }))
+        });
+        assert_eq!(mdm("alpha").level(), BrowserLevel::View);
+        let unreadable = policy_of(tmp.path(), || Err(anyhow::anyhow!("bad managed config")));
+        assert_eq!(unreadable("alpha"), ProjectPolicy::default());
+        std::fs::write(tmp.path().join("config.json"), "{not json").unwrap();
+        assert_eq!(read("alpha"), ProjectPolicy::default());
+    }
+
+    fn stored_sites(data_dir: &Path) -> Vec<String> {
+        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
+        cfg.find_project("alpha")
+            .and_then(|e| e.integrations.as_ref())
+            .map(|i| i.browser_settings().allowlist)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rule| rule.site)
+            .collect()
+    }
+
+    #[test]
+    fn an_approval_in_ask_mode_is_stored_as_a_rule_and_in_list_mode_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let approve = approve_site(tmp.path());
+        assert!(!approve("alpha", &origin("https://new.test")), "no config");
+        write_browser(
+            tmp.path(),
+            serde_json::json!({ "enabled": true, "level": "browse", "sites": "ask" }),
+            false,
+        );
+        assert!(approve("alpha", &origin("https://new.test")));
+        assert!(!approve("alpha", &origin("https://new.test")));
+        assert!(!approve("alpha", &origin("https://accounts.google.com")));
+        assert!(!approve("beta", &origin("https://other.test")));
+        assert_eq!(stored_sites(tmp.path()), ["https://new.test"]);
+        let policy = policy_of(tmp.path(), || Ok(None))("alpha");
+        assert!(policy.keeps(&origin("https://new.test")));
+
+        write_browser(
+            tmp.path(),
+            serde_json::json!({ "enabled": true, "level": "browse", "sites": "list" }),
+            false,
+        );
+        assert!(!approve("alpha", &origin("https://new.test")));
+        assert!(stored_sites(tmp.path()).is_empty());
     }
 }
