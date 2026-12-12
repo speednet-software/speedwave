@@ -9,17 +9,18 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
-    auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, pair_done_proof,
-    pair_transcript_hash, pairing_code, pairing_key, protocol_schema, session_keys, AuthHelloBody,
-    Body, BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel, DesktopHelloBody, Direction,
-    EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody, EventKind, ExtHelloBody, ExtPolicy,
-    ExtensionId, FrameId, FrameReceiver, FrameSender, HostHelloBody, InstallId, InstanceId,
-    JpegImage, Level, Limits, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody,
-    Origin, PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript,
-    PairingId, ProjectActiveBody, ProofBody, ReadPageOutput, ScreenshotOutput, SessionCloseBody,
-    SessionCloseReason, SessionId, SessionKeys, SessionOpenBody, SessionRequestBody, SkipReason,
-    SkippedFrame, TabInfo, TabRef, ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP,
-    MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
+    auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, extension_origin,
+    pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, protocol_schema,
+    session_keys, AuthHelloBody, Body, BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel,
+    DesktopHelloBody, Direction, EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody,
+    EventKind, ExtHelloBody, ExtPolicy, ExtensionId, FrameId, FrameReceiver, FrameSender,
+    HostHelloBody, InstallId, InstanceId, JpegImage, Level, Limits, ListTabsOutput, Nonce, Op,
+    OpCallBody, OpOutput, OpResultBody, Origin, PairOfferBody, PairRequestBody, PairRevealBody,
+    PairRevokeBody, PairTranscript, PairingId, ProjectActiveBody, ProofBody, ReadPageOutput,
+    ScreenshotOutput, SessionCloseBody, SessionCloseReason, SessionId, SessionKeys,
+    SessionOpenBody, SessionRequestBody, SkipReason, SkippedFrame, TabInfo, TabRef,
+    ALLOWED_EXTENSION_IDS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS,
+    MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -52,7 +53,7 @@ fn vector() -> Vector {
         desktop_scalar,
         pairing_id: PairingId::new([0x5a; 16]),
         ext_install_id: InstallId::new("6f9619ff-8b86-4d01-b42d-00c04fc964ff").unwrap(),
-        origin: format!("chrome-extension://{}/", ALLOWED_EXTENSION_IDS[0]),
+        origin: extension_origin(ALLOWED_EXTENSION_IDS[0]),
         desktop_nonce: Nonce::new(counting(0x41)),
         ext_nonce: Nonce::new(counting(0x61)),
         pair_nonce: Nonce::new(counting(0x81)),

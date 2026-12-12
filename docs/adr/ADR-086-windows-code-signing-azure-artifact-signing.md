@@ -8,7 +8,7 @@
 Sign every Windows PE artifact with Azure Artifact Signing (formerly Trusted Signing), Microsoft's managed code-signing service, using the existing `Speednet` account in Poland Central and its `Speedwave` Public Trust certificate profile. Two hooks in `desktop/src-tauri/tauri.windows.conf.json` route all signing through one script, `scripts/sign-windows-binaries.ps1`:
 
 - `bundle.windows.signCommand` (object form): Tauri calls the script with `%1` for the main executable, the NSIS installer and uninstaller, the NSIS plugin DLLs and the MSI.[^1][^2]
-- `build.beforeBundleCommand` (Windows override, cwd `../..`): runs the script with `-Bundled`, which signs the PE files we build ourselves that Tauri copies in as plain resources (`$SignTargets`, today `cli\speedwave.exe`) before the bundlers run, so the inventory of what must be signed is explicit and test-guarded instead of being left to the bundler. This is the Windows counterpart of ADR-037's `sign-bundled-binaries.sh`.
+- `build.beforeBundleCommand` (Windows override, cwd `../..`): runs the script with `-Bundled`, which signs the PE files we build ourselves that Tauri copies in as plain resources (`$SignTargets`: `cli\speedwave.exe` and, from 2026-12-11, the native messaging host `browser-host\speedwave-browser-host.exe` of [ADR-122](ADR-122-browser-channel-and-pairing.md)) before the bundlers run, so the inventory of what must be signed is explicit and test-guarded instead of being left to the bundler. This is the Windows counterpart of ADR-037's `sign-bundled-binaries.sh`.
 
 The standalone Windows CLI archive ships the same `desktop/src-tauri/cli/speedwave.exe` copy that `-Bundled` already signed before bundling; there is no separate `cli` job (SPEED-767).
 

@@ -15,6 +15,7 @@
       "mcp-os/": "mcp-os/",
       "pii-ner/": "pii-ner/",
       "cli/speedwave.exe": "cli/speedwave.exe",
+      "browser-host/speedwave-browser-host.exe": "browser-host/speedwave-browser-host.exe",
       "vulkan-1.dll": "vulkan-1.dll",
       "THIRD-PARTY-LICENSES/": "THIRD-PARTY-LICENSES/",
       "windows/sweep.ps1": "windows/sweep.ps1",
@@ -39,7 +40,8 @@
       "wix": {
         "fragmentPaths": [
           "windows/sweep.wxs",
-          "windows/firewall.wxs"
+          "windows/firewall.wxs",
+          "windows/browser-host.wxs"
         ]
       }
     }

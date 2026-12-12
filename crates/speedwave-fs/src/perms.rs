@@ -23,6 +23,9 @@ pub const OWNER_ONLY_FILE_MODE: u32 = 0o600;
 /// Mode of an owner-only directory.
 pub const OWNER_ONLY_DIR_MODE: u32 = 0o700;
 
+/// Mode of an owner-only executable.
+pub const OWNER_EXECUTABLE_FILE_MODE: u32 = 0o700;
+
 /// Restrict file permissions to owner-only access: Unix `chmod 0o600`; Windows DACL with a single
 /// `GENERIC_ALL` ACE for the current user.
 pub fn set_owner_only(path: &Path) -> Result<(), String> {

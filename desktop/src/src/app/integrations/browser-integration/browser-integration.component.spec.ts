@@ -38,7 +38,7 @@ function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {
     running: true,
     enabled: true,
     bridge_mode: 'ipv6',
-    pairing: { pending: false, expires_in_s: 0 },
+    pairing: { pending: false, expires_in_s: 0, unpacked: false },
     pairings: [],
     active_project: 'demo',
     connected: false,
@@ -85,7 +85,7 @@ describe('BrowserIntegrationComponent', () => {
         case 'browser_status':
           return current;
         case 'browser_pairing_start':
-          current = status({ pairing: { pending: true, expires_in_s: 120 } });
+          current = status({ pairing: { pending: true, expires_in_s: 120, unpacked: false } });
           return current;
         case 'browser_pairing_confirm':
           if (args?.['code'] !== '123456') throw new Error('The code does not match.');
@@ -205,6 +205,19 @@ describe('BrowserIntegrationComponent', () => {
     expect(pairings.length).toBe(1);
     expect(pairings[0].textContent).toContain('Work');
     expect(byTestId(root, 'browser-error')).toBeNull();
+  });
+
+  it('warns while the browser waiting for the code runs the manually loaded extension', async () => {
+    current = status({ pairing: { pending: true, expires_in_s: 100, unpacked: false } });
+    const root = await render();
+    expect(byTestId(root, 'browser-unpacked')).toBeNull();
+    current = status({ pairing: { pending: true, expires_in_s: 90, unpacked: true } });
+    fixture.componentRef.setInput('project', 'other');
+    fixture.detectChanges();
+    await settle();
+    expect(byTestId(root, 'browser-unpacked')?.textContent).toContain(
+      'The extension was loaded manually'
+    );
   });
 
   it('shows the error of a wrong code', async () => {

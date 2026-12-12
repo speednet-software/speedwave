@@ -4,6 +4,7 @@ mod body;
 mod codes;
 mod consts;
 mod crypto;
+mod extension;
 mod frame;
 mod schema;
 mod version;
@@ -31,6 +32,7 @@ pub use crypto::{
     verify_commitment, DirectionKey, EcdhKeyPair, InvalidKey, PairTranscript, PairingKey,
     PairingKeyError, SessionKeys, SharedSecret, INSTANCE_PURPOSE, PAIRING_ECDH_PURPOSE,
 };
+pub use extension::{extension_origin, is_unpacked_origin};
 pub use frame::{Frame, FrameError, FrameReceiver, FrameSender};
 pub use schema::protocol_schema;
 pub use version::{negotiate, UpdateSide, VersionRange};
