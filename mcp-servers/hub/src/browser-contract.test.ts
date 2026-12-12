@@ -210,7 +210,7 @@ describe('browser browse-level error results', () => {
     ],
     [
       'consentDenied',
-      'The user declined this site in the Speedwave panel in Chrome. Do not open it again in this session.',
+      'The user declined this site in the Speedwave panel in Chrome. Do not open it or read a tab on it again in this session; close such a tab if you opened it, or move it with navigate and a url.',
     ],
     [
       'staleRef',

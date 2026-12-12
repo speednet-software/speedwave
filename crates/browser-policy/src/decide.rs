@@ -34,7 +34,7 @@ const URL_NOT_FROM_PAGE_HINT: &str = "Open pages by following a link: pass the l
 const ORIGIN_NOT_ALLOWED_HINT: &str = "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.";
 const ORIGIN_DENIED_FIXED_HINT: &str = "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.";
 const CONSENT_PENDING_HINT: &str = "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.";
-const CONSENT_DENIED_HINT: &str = "The user declined this site in the Speedwave panel in Chrome. Do not open it again in this session.";
+const CONSENT_DENIED_HINT: &str = "The user declined this site in the Speedwave panel in Chrome. Do not open it or read a tab on it again in this session; close such a tab if you opened it, or move it with navigate and a url.";
 const STALE_REF_HINT: &str = "The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text.";
 const NAV_BLOCKED_HINT: &str = "The site answered with a file download, which Speedwave blocks. Ask the user to download the file themselves.";
 const NAVIGATION_FAILED_HINT: &str =
@@ -1167,7 +1167,7 @@ mod tests {
             (ErrorCode::OriginNotAllowed, "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again."),
             (ErrorCode::OriginDeniedFixed, "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves."),
             (ErrorCode::ConsentPending, "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again."),
-            (ErrorCode::ConsentDenied, "The user declined this site in the Speedwave panel in Chrome. Do not open it again in this session."),
+            (ErrorCode::ConsentDenied, "The user declined this site in the Speedwave panel in Chrome. Do not open it or read a tab on it again in this session; close such a tab if you opened it, or move it with navigate and a url."),
             (ErrorCode::StaleRef, "The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text."),
             (ErrorCode::NavBlocked, "The site answered with a file download, which Speedwave blocks. Ask the user to download the file themselves."),
             (ErrorCode::NavigationFailed, "The page did not load. Check the link, or ask the user to look at the tab."),
