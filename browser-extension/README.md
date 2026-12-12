@@ -54,13 +54,20 @@ npm run check       # all of the above, what CI runs
 
 The static checks in `test/static.test.ts` and `test/build.test.ts` fail the build on network APIs, remote code, HTML sinks, `chrome.tabs.update`, `chrome.tabs.create` outside `openTab` (only for an inactive blank tab without an opener), `chrome.windows.create`, `chrome.scripting`, `chrome.debugger` outside `src/sw/debugger.ts`, any CDP method or event outside the allowlists, `pierce`, `DOM.*`, `getDocument`, `inputValue`, `textValue`, `Accessibility.*` and `Runtime.*`.
 
-## Loading the dev build in Chrome
+## Installing the dev build (Load unpacked)
 
-1. Run `npm run build`, or download the `dist/dev` artifact of a merge request pipeline.
-2. Open `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and select `dist/dev`.
-3. The extension id is `idfhaokoogcmdgjaippibfcflfaoafda`. It comes from the public key in `keys/dev-key.pub.b64` (the first 32 hex characters of the SHA-256 of the key, mapped 0-f to a-p; `test/build.test.ts` checks it). Speedwave Desktop allows this id in the native host manifest it registers. The private half of the dev key does not exist; an unpacked load needs only the public key.
+Until the extension is in the Chrome Web Store, the team installs the dev build by hand. It works the same in Chrome, Edge and Brave.
 
-Desktop must have the browser integration turned on so that the native host is registered; until then the side panel reports that Speedwave Desktop is not installed for this browser.
+1. Get the build: run `npm run build` and take `dist/dev`, or download the `dist/dev` artifact of a merge request pipeline.
+2. Copy the contents of `dist/dev` into a folder of its own outside every Speedwave project directory, for example `~/Applications/speedwave-extension` on macOS or `%LOCALAPPDATA%\speedwave-extension` on Windows. A project directory is mounted into the agent's container read-write, so an extension loaded from there could be changed by the agent; `dist/dev` inside this checkout is replaced by every build.
+3. Open the extensions page (`chrome://extensions`, `edge://extensions` or `brave://extensions`), turn on Developer mode, choose "Load unpacked" and select that folder.
+4. In Speedwave Desktop, turn the browser integration on in a project. Desktop registers the native host `dev.speedwave.browser` for Chrome, Edge and Brave at once; no browser restart is needed. Then pair from the side panel. While the code is waiting, Desktop warns that the extension was loaded manually.
+
+To update: replace the folder's contents with a newer `dist/dev` and press the reload button of the extension on the extensions page. The extension does not update by itself. The pairing survives a reload, because the extension id stays the same.
+
+The extension id is `idfhaokoogcmdgjaippibfcflfaoafda` in every browser. It comes from the public key in `keys/dev-key.pub.b64`, which the build writes into the `key` field of the dev manifest (the first 32 hex characters of the SHA-256 of the key, mapped 0-f to a-p; `test/build.test.ts` checks it). Speedwave Desktop and its native host accept only this id. The repository holds only the public key, and an unpacked load needs nothing else. The private half of this key does not exist; a key whose private half is needed (a packed `.crx`, a store item with a fixed id) is generated anew, and its private half is kept in the team's 1Password vault, never in the repository.
+
+Until Desktop has the browser integration on, the side panel reports that Speedwave Desktop is not installed for this browser. Turning the integration off in every project removes the registration and closes the connection.
 
 ## Updating the protocol pin
 
