@@ -4,7 +4,7 @@ import { badgeText } from "../src/sw/badge.ts";
 import type { SessionState, SessionTab } from "../src/shared/types.ts";
 
 function tab(ref: string, paused: boolean): SessionTab {
-  return { ref, tabId: 1, origin: "https://example.com", title: "", paused, blocker: null, originUnconfirmed: false, openedByAgent: false, links: [] };
+  return { ref, tabId: 1, origin: "https://example.com", title: "", paused, blocker: null, originUnconfirmed: false, awaitingConsent: false, openedByAgent: false, links: [] };
 }
 
 function session(halted: boolean, tabs: SessionTab[], waiting = 0): SessionState {

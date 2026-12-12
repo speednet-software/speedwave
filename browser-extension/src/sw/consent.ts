@@ -15,25 +15,29 @@ export function checkTarget(url: string): Promise<ErrorCode | null> {
       return "NO_SESSION";
     }
     const origin = webOrigin(url);
-    if (origin === null || denied(origin)) {
-      return "ORIGIN_DENIED_FIXED";
-    }
-    if (session.denied.includes(origin)) {
-      return "CONSENT_DENIED";
-    }
-    if (allows(session.sites, origin)) {
-      if ((await getConfirmedOrigins()).includes(origin)) {
-        return null;
-      }
-      await askFor(session, { origin, mode: "first_use" });
-      return "CONSENT_PENDING";
-    }
-    if (session.sites.mode === "list" || !isSite(origin)) {
-      return "ORIGIN_NOT_ALLOWED";
-    }
-    await askFor(session, { origin, mode: "ask" });
-    return "CONSENT_PENDING";
+    return origin === null ? "ORIGIN_DENIED_FIXED" : originRefusal(session, origin);
   });
+}
+
+export async function originRefusal(session: SessionState, origin: string): Promise<ErrorCode | null> {
+  if (denied(origin)) {
+    return "ORIGIN_DENIED_FIXED";
+  }
+  if (session.denied.includes(origin)) {
+    return "CONSENT_DENIED";
+  }
+  if (allows(session.sites, origin)) {
+    if ((await getConfirmedOrigins()).includes(origin)) {
+      return null;
+    }
+    await askFor(session, { origin, mode: "first_use" });
+    return "CONSENT_PENDING";
+  }
+  if (session.sites.mode === "list" || !isSite(origin)) {
+    return "ORIGIN_NOT_ALLOWED";
+  }
+  await askFor(session, { origin, mode: "ask" });
+  return "CONSENT_PENDING";
 }
 
 export function decideConsent(origin: string, allow: boolean, env: SessionEnv): Promise<void> {

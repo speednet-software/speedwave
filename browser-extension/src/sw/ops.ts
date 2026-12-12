@@ -128,7 +128,7 @@ async function readTab(call: TabCall): Promise<OpResult> {
 }
 
 async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | undefined): Promise<ErrorCode | null> {
-  if (!tab.originUnconfirmed) {
+  if (!tab.originUnconfirmed && !tab.awaitingConsent) {
     return null;
   }
   const live = await describeTab(tab.tabId, timeoutMs).catch(() => null);
