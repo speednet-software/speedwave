@@ -31,7 +31,7 @@ export interface SessionTab {
   paused: boolean;
   blocker: string | null;
   originUnconfirmed: boolean;
-  awaitingConsent: boolean;
+  heldOrigin: string | null;
   openedByAgent: boolean;
   links: number[];
 }

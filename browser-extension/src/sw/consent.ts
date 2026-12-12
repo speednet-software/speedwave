@@ -1,11 +1,9 @@
 import { webOrigin } from "./origin.ts";
-import { isSite, MAX_SITE_RULES, type ErrorCode } from "./protocol.ts";
-import { event, notify, serialized, type SessionEnv } from "./session.ts";
-import { allows, denied } from "./sites.ts";
+import { MAX_SITE_RULES, type ErrorCode } from "./protocol.ts";
+import { event, notify, queueConsent, serialized, type SessionEnv } from "./session.ts";
 import { addConfirmedOrigin, getConfirmedOrigins, getSession, setSession } from "./state.ts";
-import type { PendingConsent, SessionState } from "../shared/types.ts";
+import { targetVerdict } from "./verdict.ts";
 
-const MAX_PENDING_CONSENTS = 20;
 const MAX_DENIED_ORIGINS = 100;
 
 export function checkTarget(url: string): Promise<ErrorCode | null> {
@@ -15,29 +13,16 @@ export function checkTarget(url: string): Promise<ErrorCode | null> {
       return "NO_SESSION";
     }
     const origin = webOrigin(url);
-    return origin === null ? "ORIGIN_DENIED_FIXED" : originRefusal(session, origin);
-  });
-}
-
-export async function originRefusal(session: SessionState, origin: string): Promise<ErrorCode | null> {
-  if (denied(origin)) {
-    return "ORIGIN_DENIED_FIXED";
-  }
-  if (session.denied.includes(origin)) {
-    return "CONSENT_DENIED";
-  }
-  if (allows(session.sites, origin)) {
-    if ((await getConfirmedOrigins()).includes(origin)) {
-      return null;
+    if (origin === null) {
+      return "ORIGIN_DENIED_FIXED";
     }
-    await askFor(session, { origin, mode: "first_use" });
+    const verdict = targetVerdict(session, origin, await getConfirmedOrigins());
+    if (verdict === null || typeof verdict === "string") {
+      return verdict;
+    }
+    await queueConsent(session, verdict);
     return "CONSENT_PENDING";
-  }
-  if (session.sites.mode === "list" || !isSite(origin)) {
-    return "ORIGIN_NOT_ALLOWED";
-  }
-  await askFor(session, { origin, mode: "ask" });
-  return "CONSENT_PENDING";
+  });
 }
 
 export function decideConsent(origin: string, allow: boolean, env: SessionEnv): Promise<void> {
@@ -64,10 +49,4 @@ export function decideConsent(origin: string, allow: boolean, env: SessionEnv): 
     await setSession(session);
     await notify(env, session.id, event("site.approved", null, { origin }));
   });
-}
-
-async function askFor(session: SessionState, consent: PendingConsent): Promise<void> {
-  const others = session.consents.filter((c) => c.origin !== consent.origin);
-  session.consents = [...others, consent].slice(-MAX_PENDING_CONSENTS);
-  await setSession(session);
 }

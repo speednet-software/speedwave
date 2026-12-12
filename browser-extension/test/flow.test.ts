@@ -1346,42 +1346,42 @@ async function browseSession(policy: SessionPolicy = BROWSE): Promise<FakeDeskto
   return desktop;
 }
 
-test("in a browse session a tab a page script moves to an allowed origin stays, reports nav.navigated and waits for the origin's confirmation; any other origin is offered", async () => {
+test("in a browse session a tab a page script moves to an allowed origin stays held without a prompt; any other origin is offered", async () => {
   const desktop = await browseSession();
   const tab = fake.tabs.get(7);
   assert.ok(tab !== undefined);
   tab.url = "https://docs.example.org/start";
   fake.onUpdated.fire(7, { status: "loading" });
-  await waitFor(() => desktop.events.length === 2);
-  assert.deepEqual(desktop.events[1], {
-    kind: "nav.navigated",
-    tab: "t1",
-    origin: "https://docs.example.org",
-    title: null,
-    blocker: null,
-  });
-  assert.equal(session()?.tabs[0]?.origin, "https://docs.example.org");
+  await waitFor(() => session()?.tabs[0]?.heldOrigin === "https://docs.example.org");
+  assert.equal(session()?.tabs[0]?.origin, "https://example.com");
   assert.ok(fake.attached.has(7));
-  assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
-  assert.equal(fake.badge, "?");
+  assert.deepEqual(session()?.consents, []);
+  assert.equal(fake.badge, "");
+  assert.equal(desktop.events.length, 1);
 
   tab.url = "https://accounts.example.org.evil.test/";
   fake.onUpdated.fire(7, { status: "complete" });
-  await waitFor(() => desktop.events.length === 3);
-  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
+  await waitFor(() => desktop.events.length === 2);
+  assert.deepEqual(desktop.events[1], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
   await waitFor(() => session() === null);
 });
+
+function moveByPage(tabId: number, url: string): Promise<void> {
+  const tab = fake.tabs.get(tabId);
+  assert.ok(tab !== undefined);
+  tab.url = url;
+  tab.title = "Title the page script set";
+  fake.snapshots.set(tabId, snapshotOf(url));
+  fake.onUpdated.fire(tabId, { status: "complete" });
+  const origin = new URL(url).origin;
+  return waitFor(() => session()?.tabs.some((t) => t.tabId === tabId && (t.heldOrigin === origin || t.origin === origin)) === true);
+}
 
 async function movedByPage(confirmed: string[] = []): Promise<FakeDesktop> {
   fake.local.data.set("confirmed_origins", confirmed);
   const desktop = await browseSession();
-  const tab = fake.tabs.get(7);
-  assert.ok(tab !== undefined);
-  tab.url = "https://docs.example.org/start";
-  fake.snapshots.set(7, snapshotOf("https://docs.example.org/start"));
   fake.cdp.set("Page.getLayoutMetrics", () => metrics());
-  fake.onUpdated.fire(7, { status: "complete" });
-  await waitFor(() => desktop.events.length === 2);
+  await moveByPage(7, "https://docs.example.org/start");
   fake.cdpCalls.length = 0;
   return desktop;
 }
@@ -1392,8 +1392,9 @@ function touchedPage(): string[] {
     .filter((m) => m === "DOMSnapshot.captureSnapshot" || m === "Input.dispatchMouseEvent" || m === "Page.captureScreenshot");
 }
 
-test("a tab a page script moved to an allowed origin not confirmed in this profile answers CONSENT_PENDING until Allow", async () => {
+test("an op on a tab a page script moved to an unconfirmed allowed origin raises the prompt and answers CONSENT_PENDING until Allow", async () => {
   const desktop = await movedByPage();
+  assert.deepEqual(session()?.consents, []);
   for (const [op, args] of [
     ["read_page", {}],
     ["screenshot", {}],
@@ -1403,19 +1404,38 @@ test("a tab a page script moved to an allowed origin not confirmed in this profi
   }
   assert.deepEqual(touchedPage(), []);
   assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
+  assert.equal(fake.badge, "?");
   assert.equal(session()?.tabs.length, 1);
+  assert.equal(desktop.events.length, 1);
 
   await controller.handlePanelRequest({ cmd: "consent", origin: "https://docs.example.org", allow: true });
   assert.equal(fake.badge, "");
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+  assert.deepEqual(events(desktop, 1), [
+    ["site.approved", null],
+    ["nav.navigated", "t1"],
+  ]);
+  assert.equal(desktop.events[2]?.["origin"], "https://docs.example.org");
   assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" })), {
     result: { tab: "t1", origin: "https://docs.example.org" },
     error: null,
   });
 });
 
+test("list_tabs gives the last confirmed title and origin of a held or declined tab, never the page's", async () => {
+  const desktop = await movedByPage();
+  const listed = async (): Promise<unknown> => (await result(desktop, desktop.call("s1", "list_tabs", null)))["result"];
+  const before = { tabs: [{ tab: "t1", title: "Example page", origin: "https://example.com" }] };
+  assert.deepEqual(await listed(), before);
+  await result(desktop, desktop.call("s1", "read_page", "t1"));
+  await controller.handlePanelRequest({ cmd: "consent", origin: "https://docs.example.org", allow: false });
+  assert.deepEqual(await listed(), before);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /Title the page script set/);
+});
+
 test("Deny for the origin a page script moved a tab to keeps the tab in the session and answers CONSENT_DENIED", async () => {
   const desktop = await movedByPage();
+  await result(desktop, desktop.call("s1", "read_page", "t1"));
   await controller.handlePanelRequest({ cmd: "consent", origin: "https://docs.example.org", allow: false });
   assert.deepEqual(session()?.denied, ["https://docs.example.org"]);
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "CONSENT_DENIED" });
@@ -1425,32 +1445,65 @@ test("Deny for the origin a page script moved a tab to keeps the tab in the sess
   });
   assert.deepEqual(touchedPage(), []);
   assert.deepEqual(session()?.consents, []);
-  assert.equal(session()?.tabs[0]?.origin, "https://docs.example.org");
   assert.deepEqual(session()?.offered, []);
 
-  const tab = fake.tabs.get(7);
-  assert.ok(tab !== undefined);
-  tab.url = "https://example.com/page";
-  fake.snapshots.set(7, snapshotOf("https://example.com/page"));
-  fake.local.data.set("confirmed_origins", ["https://example.com"]);
-  fake.onUpdated.fire(7, { status: "complete" });
-  await waitFor(() => session()?.tabs[0]?.origin === "https://example.com");
+  await moveByPage(7, "https://example.com/page");
+  await waitFor(() => session()?.tabs[0]?.heldOrigin === null);
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
 
-  tab.url = "https://docs.example.org/again";
-  fake.onUpdated.fire(7, { status: "complete" });
-  await waitFor(() => session()?.tabs[0]?.origin === "https://docs.example.org");
+  await moveByPage(7, "https://docs.example.org/again");
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "CONSENT_DENIED" });
   assert.deepEqual(session()?.consents, []);
   assert.equal(fake.badge, "");
 });
 
-test("a tab a page script moved to an allowed origin already confirmed in this profile is read without a consent", async () => {
+test("a tab a page script moved to one unconfirmed origin and then another gets one prompt, for the last, at the next op", async () => {
+  const desktop = await movedByPage();
+  await moveByPage(7, "https://wiki.example.org/");
+  assert.deepEqual(session()?.consents, []);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "CONSENT_PENDING" });
+  assert.deepEqual(session()?.consents, [{ origin: "https://wiki.example.org", mode: "first_use" }]);
+});
+
+test("a tab a page script moved to an allowed origin already confirmed in this profile reports nav.navigated and is read without a prompt", async () => {
   const desktop = await movedByPage(["https://docs.example.org"]);
+  await waitFor(() => desktop.events.length === 2);
+  assert.deepEqual(events(desktop, 1), [["nav.navigated", "t1"]]);
+  assert.equal(session()?.tabs[0]?.origin, "https://docs.example.org");
   assert.deepEqual(session()?.consents, []);
   assert.equal(fake.badge, "");
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
 });
+
+for (const decline of [false, true]) {
+  test(`a ${decline ? "declined" : "held"} tab takes close_tab and navigate to an address, not open_tab or navigate to a link`, async () => {
+    const desktop = await linkedSession();
+    const opened = await follow(desktop, "e103", "open_tab");
+    assert.equal(opened["error"], null);
+    const agentTab = session()?.tabs.find((t) => t.ref === "t2")?.tabId;
+    assert.ok(agentTab !== undefined);
+    await moveByPage(7, "https://docs.example.org/start");
+    await moveByPage(agentTab, "https://docs.example.org/other");
+    const refusal = decline ? "CONSENT_DENIED" : "CONSENT_PENDING";
+    if (decline) {
+      await result(desktop, desktop.call("s1", "read_page", "t1"));
+      await controller.handlePanelRequest({ cmd: "consent", origin: "https://docs.example.org", allow: false });
+    }
+    fake.cdpCalls.length = 0;
+    const created = fake.createdTabs.length;
+    assert.deepEqual(await follow(desktop, "e103", "open_tab"), { result: null, error: refusal });
+    assert.deepEqual(await follow(desktop, "e103"), { result: null, error: refusal });
+    assert.deepEqual(fake.cdpCalls.map((c) => c.method).filter((m) => m !== "Target.getTargetInfo"), []);
+    assert.equal(fake.createdTabs.length, created);
+
+    assert.deepEqual(await result(desktop, desktop.call("s1", "close_tab", "t2")), { result: { tab: "t2" }, error: null });
+    await waitFor(() => !fake.tabs.has(agentTab));
+    assert.deepEqual(await open(desktop, "https://example.com/next"), { result: { tab: "t1", origin: "https://example.com" }, error: null });
+    assert.equal(session()?.tabs[0]?.heldOrigin, null);
+    fake.snapshots.set(7, snapshotOf("https://example.com/next"));
+    assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+  });
+}
 
 test("in a browse session a tab that moves to a denied host under an allowed wildcard is offered", async () => {
   const desktop = await browseSession({ level: "browse", sites: { mode: "list", rules: ["*.google.com"] } });
@@ -2051,7 +2104,7 @@ test("a paused tab that navigated to another origin leaves the session as offere
   assert.ok(!fake.attached.has(7));
 });
 
-test("a paused tab a page script moved to an allowed origin not confirmed in this profile resumes and waits for the origin's confirmation", async () => {
+test("a paused tab a page script moved to an allowed origin not confirmed in this profile resumes held", async () => {
   const clock = new ManualClock();
   controller = testController({ clock });
   const desktop = await browseSession();
@@ -2064,13 +2117,12 @@ test("a paused tab a page script moved to an allowed origin not confirmed in thi
   fake.onUpdated.fire(7, { status: "complete" });
   await settle();
   clock.advance(1000);
-  await waitFor(() => desktop.events.length === 4);
-  assert.deepEqual(events(desktop, 2), [
-    ["nav.navigated", "t1"],
-    ["tab.resumed", "t1"],
-  ]);
-  assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(events(desktop, 2), [["tab.resumed", "t1"]]);
+  assert.equal(session()?.tabs[0]?.heldOrigin, "https://docs.example.org");
+  assert.deepEqual(session()?.consents, []);
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "CONSENT_PENDING" });
+  assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
   assert.ok(!fake.cdpCalls.some((c) => c.method === "DOMSnapshot.captureSnapshot"));
 });
 
@@ -2782,6 +2834,20 @@ test("a download announced by a session tab during a P2 op is cancelled, also a 
   );
   assert.equal(session()?.downloadBlocked, true);
   assert.doesNotMatch(JSON.stringify(desktop.received), /report\.pdf|5f0c|x\.zip/);
+});
+
+test("a download during a P2 op whose referrer is the site a held tab sits on is cancelled", async () => {
+  const desktop = await linkedSession();
+  assert.equal((await follow(desktop, "e103", "open_tab"))["error"], null);
+  const agentTab = session()?.tabs.find((t) => t.ref === "t2")?.tabId;
+  assert.ok(agentTab !== undefined);
+  await moveByPage(agentTab, "https://docs.example.org/start");
+  const outcomes: string[] = [];
+  scrollTriggers(async () => {
+    outcomes.push(await fake.download({ id: 1, url: "https://cdn.example.net/y.zip", referrer: "https://docs.example.org/start" }));
+  });
+  assert.equal((await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" })))["error"], null);
+  assert.deepEqual(outcomes, ["cancelled"]);
 });
 
 test("a download outside the window of a P2 op only gets its filename suggested, also with an announced URL", async () => {

@@ -74,7 +74,7 @@ async function blockedBy(item: DownloadCandidate, now: number): Promise<{ tab: s
   }
   const referrer = webOrigin(item.referrer ?? "");
   const session = await getSession();
-  return referrer !== null && session?.tabs.some((t) => t.origin === referrer) === true ? { tab: null } : undefined;
+  return referrer !== null && session?.tabs.some((t) => t.origin === referrer || t.heldOrigin === referrer) === true ? { tab: null } : undefined;
 }
 
 async function cancel(item: DownloadCandidate, blocked: { tab: string | null }, env: SessionEnv): Promise<void> {

@@ -98,7 +98,7 @@ export async function scroll(sessionId: string, tab: SessionTab, body: Bodies["o
       deadline.left(),
     );
     const live = await describeTab(tab.tabId, deadline.left());
-    const refused = await confirmRead(sessionId, tab.ref, live.origin, context.env);
+    const refused = await confirmRead(sessionId, tab.ref, live.origin, context.env, true);
     if (refused !== null || live.origin === null) {
       return failure(refused ?? "TAB_NOT_IN_SESSION");
     }

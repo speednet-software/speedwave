@@ -31,15 +31,23 @@ type TabOp = Exclude<Op, "list_tabs">;
 
 type BrowseHandler = (call: TabCall, browse: BrowseContext) => Promise<OpResult>;
 
-type TabHandler = { browse: false; run: (call: TabCall) => Promise<OpResult> } | { browse: true; run: BrowseHandler };
+type TabHandler =
+  | { browse: false; run: (call: TabCall) => Promise<OpResult> }
+  | { browse: true; readsPage: (body: Bodies["op.call"]) => boolean; run: BrowseHandler };
+
+const HOLD_REFUSALS: readonly ErrorCode[] = ["CONSENT_PENDING", "CONSENT_DENIED"];
 
 const TAB_OPS: Record<TabOp, TabHandler> = {
   read_page: { browse: false, run: readTab },
   screenshot: { browse: false, run: readTab },
-  navigate: { browse: true, run: ({ session, tab, body }, browse) => navigate(session.id, tab, body, browse) },
-  open_tab: { browse: true, run: ({ session, tab, body }, browse) => openTab(session.id, tab, body, browse) },
-  close_tab: { browse: true, run: ({ tab }) => closeTab(tab) },
-  scroll: { browse: true, run: ({ session, tab, body }, browse) => scroll(session.id, tab, body, browse) },
+  navigate: {
+    browse: true,
+    readsPage: (body) => body.link !== null,
+    run: ({ session, tab, body }, browse) => navigate(session.id, tab, body, browse),
+  },
+  open_tab: { browse: true, readsPage: () => true, run: ({ session, tab, body }, browse) => openTab(session.id, tab, body, browse) },
+  close_tab: { browse: true, readsPage: () => false, run: ({ tab }) => closeTab(tab) },
+  scroll: { browse: true, readsPage: () => true, run: ({ session, tab, body }, browse) => scroll(session.id, tab, body, browse) },
 };
 
 export async function runOp(
@@ -68,13 +76,13 @@ export async function runOp(
     return failure("TAB_NOT_IN_SESSION");
   }
   const call: TabCall = { session, tab, body, env, context };
-  return handler.browse ? runBrowseOp(call, handler.run) : handler.run(call);
+  return handler.browse ? runBrowseOp(call, handler.readsPage(body), handler.run) : handler.run(call);
 }
 
 async function listTabs(session: SessionState, timeoutMs: number | undefined): Promise<OpResult> {
   const tabs: TabInfo[] = await Promise.all(
     session.tabs.map(async (tab) => {
-      const live = await describeTab(tab.tabId, timeoutMs).catch(() => null);
+      const live = tab.heldOrigin === null ? await describeTab(tab.tabId, timeoutMs).catch(() => null) : null;
       if (live === null || live.origin === null) {
         return { tab: tab.ref, title: tab.title, origin: tab.origin };
       }
@@ -84,13 +92,13 @@ async function listTabs(session: SessionState, timeoutMs: number | undefined): P
   return { result: { tabs }, error: null };
 }
 
-async function runBrowseOp(call: TabCall, run: BrowseHandler): Promise<OpResult> {
+async function runBrowseOp(call: TabCall, readsPage: boolean, run: BrowseHandler): Promise<OpResult> {
   const { navigation } = call.context;
   await openDownloadWindow(navigation.now());
   try {
     const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);
-    const refused = await confirmLive(call, deadline.left());
-    if (refused !== null) {
+    const refused = await confirmLive(call, deadline.left(), readsPage);
+    if (refused !== null && (readsPage || !HOLD_REFUSALS.includes(refused))) {
       return failure(refused);
     }
     return await run(call, { env: call.env, navigation, deadline });
@@ -101,7 +109,7 @@ async function runBrowseOp(call: TabCall, run: BrowseHandler): Promise<OpResult>
 
 async function readTab(call: TabCall): Promise<OpResult> {
   const { session, tab, body, env, context } = call;
-  const confirmed = await confirmLive(call, context.timeoutMs);
+  const confirmed = await confirmLive(call, context.timeoutMs, true);
   if (confirmed !== null) {
     return failure(confirmed);
   }
@@ -117,7 +125,7 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (read.result === null || !("origin" in read.result)) {
     return read;
   }
-  const refused = await confirmRead(session.id, tab.ref, read.result.origin, env);
+  const refused = await confirmRead(session.id, tab.ref, read.result.origin, env, true);
   if (refused !== null) {
     return failure(refused);
   }
@@ -127,13 +135,13 @@ async function readTab(call: TabCall): Promise<OpResult> {
   return read;
 }
 
-async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | undefined): Promise<ErrorCode | null> {
-  if (!tab.originUnconfirmed && !tab.awaitingConsent) {
+async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | undefined, prompt: boolean): Promise<ErrorCode | null> {
+  if (!tab.originUnconfirmed && tab.heldOrigin === null) {
     return null;
   }
   const live = await describeTab(tab.tabId, timeoutMs).catch(() => null);
   if (live === null) {
     return "TAB_UNAVAILABLE";
   }
-  return confirmRead(session.id, tab.ref, live.origin, env);
+  return confirmRead(session.id, tab.ref, live.origin, env, prompt);
 }
