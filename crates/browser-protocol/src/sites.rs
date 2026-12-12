@@ -25,6 +25,7 @@ pub const FIXED_DENYLIST: &[&str] = &[
     "accounts.google.com",
     "myaccount.google.com",
     "passwords.google.com",
+    "admin.google.com",
     "login.microsoftonline.com",
     "login.live.com",
     "account.live.com",
