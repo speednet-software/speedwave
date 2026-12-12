@@ -202,7 +202,7 @@ describe('browser browse-level error results', () => {
     ],
     [
       'originDeniedFixed',
-      'Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages). Ask the user to open it themselves.',
+      'Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.',
     ],
     [
       'consentPending',

@@ -302,6 +302,7 @@ mod tests {
             "https://accounts.google.com/",
             "https://ACCOUNTS.google.com/signin?x=1",
             "http://my.1password.com:8080/",
+            "https://admin.google.com/ac/users",
         ] {
             assert_eq!(
                 policy.url_target(&url(denied_url)),

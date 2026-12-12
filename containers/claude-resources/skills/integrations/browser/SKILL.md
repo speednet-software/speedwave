@@ -42,7 +42,7 @@ The user turns browsing on per project in Speedwave Desktop and lists the sites 
 - A site on the list that the user has not yet confirmed in this Chrome profile, or, in the project mode "ask about new sites", a site outside the list, fails with `CONSENT_PENDING`. The Speedwave icon in Chrome shows `?`. Tell the user which site you want to open and ask them to approve it in the Speedwave panel, then call the tool again.
 - `CONSENT_DENIED` means the user declined the site. Do not try it again in this session.
 - `ORIGIN_NOT_ALLOWED` means the site is not on the project's list. Ask the user to add it in Speedwave Desktop if the task needs it.
-- `ORIGIN_DENIED_FIXED` means Speedwave never opens that kind of site (extension stores, password managers, account and sign-in pages). Ask the user to open it themselves.
+- `ORIGIN_DENIED_FIXED` means Speedwave never opens that kind of site (extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.
 
 ### Downloads
 

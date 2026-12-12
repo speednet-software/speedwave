@@ -90,7 +90,8 @@ impl fmt::Display for InvalidSettings {
             Self::DeniedSite(site) => write!(
                 f,
                 "\"{site}\" is a site Speedwave never opens (extension stores, password \
-                 managers, account and sign-in pages)."
+                 managers, account and sign-in pages, the Google Workspace admin \
+                 console)."
             ),
             Self::BuildUrlsOnWildcard(site) => write!(
                 f,
@@ -370,6 +371,7 @@ mod tests {
             "*.1password.com",
             "*.lastpass.com",
             "*.accounts.google.com",
+            "https://admin.google.com",
         ] {
             let err = invalid(&with_sites(&[site]));
             assert_eq!(err, InvalidSettings::DeniedSite(site.into()), "{site}");

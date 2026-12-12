@@ -32,7 +32,7 @@ const URL_HINT: &str = "Pass a full http or https address without spaces.";
 const DIRECTION_HINT: &str = "Call scroll with direction up or down.";
 const URL_NOT_FROM_PAGE_HINT: &str = "Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop.";
 const ORIGIN_NOT_ALLOWED_HINT: &str = "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.";
-const ORIGIN_DENIED_FIXED_HINT: &str = "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages). Ask the user to open it themselves.";
+const ORIGIN_DENIED_FIXED_HINT: &str = "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.";
 const CONSENT_PENDING_HINT: &str = "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.";
 const CONSENT_DENIED_HINT: &str = "The user declined this site in the Speedwave panel in Chrome. Do not open it again in this session.";
 const STALE_REF_HINT: &str = "The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text.";
@@ -1165,7 +1165,7 @@ mod tests {
         for (code, text) in [
             (ErrorCode::UrlNotFromPage, "Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop."),
             (ErrorCode::OriginNotAllowed, "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again."),
-            (ErrorCode::OriginDeniedFixed, "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages). Ask the user to open it themselves."),
+            (ErrorCode::OriginDeniedFixed, "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves."),
             (ErrorCode::ConsentPending, "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again."),
             (ErrorCode::ConsentDenied, "The user declined this site in the Speedwave panel in Chrome. Do not open it again in this session."),
             (ErrorCode::StaleRef, "The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text."),
