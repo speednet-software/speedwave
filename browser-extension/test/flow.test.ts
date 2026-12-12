@@ -2573,6 +2573,7 @@ test("ask mode: a new site waits for approval, an approval sends site.approved a
 test("a navigation target on the fixed denylist or outside the web is ORIGIN_DENIED_FIXED before any request", async () => {
   const desktop = await linkedSession({ level: "browse", sites: { mode: "ask", rules: ["*.google.com"] } });
   assert.deepEqual(await open(desktop, "https://accounts.google.com/"), { result: null, error: "ORIGIN_DENIED_FIXED" });
+  assert.deepEqual(await open(desktop, "https://admin.google.com/ac/users"), { result: null, error: "ORIGIN_DENIED_FIXED" });
   const changed = fixture("snapshot-page") as { strings: string[] };
   changed.strings[19] = "javascript:alert(1)";
   fake.snapshots.set(7, changed);
@@ -2620,6 +2621,23 @@ test("a paused request outside an agent navigation continues and turns Fetch off
   fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: "S1", request: { url: "https://evil.example/" } });
   await waitFor(() => fake.cdpCalls.some((c) => c.method === "Fetch.disable"));
   assert.equal(fake.cdpCalls[0]?.method, "Fetch.continueRequest");
+});
+
+test("a paused request without a decision within 2 s is failed", async () => {
+  await linkedSession();
+  fake.session.data.set("agent_navigations", { "7": Date.now() + 10_000 });
+  const busy = gate();
+  void serialized(() => busy.wait);
+  try {
+    const paused = Date.now();
+    pauseFrame("D1", "https://example.com/next", "main");
+    await waitFor(() => released(["D1"]).length === 1, 4_000);
+    const waited = Date.now() - paused;
+    assert.deepEqual(released(["D1"]), [["Fetch.failRequest", "D1"]]);
+    assert.ok(waited >= 1_950 && waited < 2_900, `failed after ${waited} ms`);
+  } finally {
+    busy.release();
+  }
 });
 
 test("a restarted worker fails a paused request when the main frame cannot be read, and decides one without a frame id", async () => {
