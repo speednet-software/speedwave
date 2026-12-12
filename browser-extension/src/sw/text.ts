@@ -1,6 +1,7 @@
 import { webOrigin } from "./origin.ts";
 import type { SkippedFrame } from "./protocol.ts";
 import { ELEMENT_BOUNDARY, redactSecrets } from "./secrets.ts";
+import { asSnapshot, attributeValue, numbers, stringAt, type Snapshot } from "./snapshot.ts";
 import { field } from "./unknown.ts";
 
 const SKIPPED_ELEMENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "INPUT", "TEXTAREA", "SELECT"]);
@@ -66,33 +67,11 @@ export interface PageExtract {
   links: number[];
 }
 
-export interface Snapshot {
-  strings: string[];
-  documents: unknown[];
-}
-
-export function numbers(value: unknown): number[] {
-  return Array.isArray(value) && value.every((n) => typeof n === "number") ? value : [];
-}
-
-export function stringAt(strings: string[], index: unknown): string {
-  return typeof index === "number" ? (strings[index] ?? "") : "";
-}
-
 function rare(doc: unknown, key: string): Map<number, number> {
   const data = field(field(doc, "nodes"), key);
   const index = numbers(field(data, "index"));
   const value = numbers(field(data, "value"));
   return new Map(index.map((node, i) => [node, value[i] ?? -1]));
-}
-
-export function asSnapshot(value: unknown): Snapshot {
-  const strings = field(value, "strings");
-  const documents = field(value, "documents");
-  if (!Array.isArray(strings) || !strings.every((s) => typeof s === "string") || !Array.isArray(documents)) {
-    throw new Error("unexpected DOMSnapshot shape");
-  }
-  return { strings, documents };
 }
 
 function dropBoundariesAtSpaces(text: string): string {
@@ -147,16 +126,6 @@ class TextWriter {
       .filter((line) => line !== "" && !/^(#{1,6}|-)$/.test(line))
       .join("\n");
   }
-}
-
-export function attributeValue(attributes: unknown, strings: string[], name: string): string | null {
-  const pairs = numbers(attributes);
-  for (let i = 0; i + 1 < pairs.length; i += 2) {
-    if ((strings[pairs[i] ?? -1] ?? "").toLowerCase() === name) {
-      return strings[pairs[i + 1] ?? -1] ?? "";
-    }
-  }
-  return null;
 }
 
 function documentText(doc: unknown, strings: string[], refPrefix: string, links: number[] | null): string {

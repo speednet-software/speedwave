@@ -1,6 +1,6 @@
 import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS } from "./debugger.ts";
 import type { ErrorCode } from "./protocol.ts";
-import { asSnapshot, attributeValue, numbers, stringAt, type Snapshot } from "./text.ts";
+import { asSnapshot, attributeValue, numbers, stringAt, type Snapshot } from "./snapshot.ts";
 import { field } from "./unknown.ts";
 import type { SessionTab } from "../shared/types.ts";
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { linkUrl } from "../src/sw/links.ts";
-import { asSnapshot, type Snapshot } from "../src/sw/text.ts";
+import { asSnapshot, type Snapshot } from "../src/sw/snapshot.ts";
 
 const page = asSnapshot(JSON.parse(readFileSync(new URL("./data/snapshot-page.json", import.meta.url), "utf8")));
 
