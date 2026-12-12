@@ -1,3 +1,4 @@
+import { withConsent } from "./consent-queue.ts";
 import { attachTab, blockedByExtension, detachTab, findBlocker, sendCommand } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
@@ -24,7 +25,6 @@ const REATTACH_CAP_MS = 30_000;
 const REATTACH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, REATTACH_CAP_MS] as const;
 
 const MAX_TAB_LINKS = 10_000;
-const MAX_PENDING_CONSENTS = 20;
 
 const PROJECT_CHANGED = "The project changed. Check the project shown and add the tab again.";
 
@@ -652,13 +652,13 @@ async function checkOrigin(
     }
     return null;
   }
-  const verdict = targetVerdict(session, origin, await getConfirmedOrigins());
-  if (verdict === null) {
+  const { refusal, consent } = targetVerdict(session, origin, await getConfirmedOrigins());
+  if (refusal === null) {
     await moveTab(session, tab, origin, env);
     return null;
   }
-  await hold(session, tab, origin, prompt && typeof verdict !== "string" ? verdict : null);
-  return typeof verdict === "string" ? verdict : "CONSENT_PENDING";
+  await hold(session, tab, origin, prompt ? consent : null);
+  return refusal;
 }
 
 function keeps(session: SessionState, origin: string): boolean {
@@ -678,7 +678,10 @@ async function hold(session: SessionState, tab: SessionTab, origin: string, cons
   tab.heldOrigin = origin;
   tab.links = [];
   tab.originUnconfirmed = false;
-  await (consent === null ? setSession(session) : queueConsent(session, consent));
+  if (consent !== null) {
+    session.consents = withConsent(session.consents, consent);
+  }
+  await setSession(session);
 }
 
 async function offer(session: SessionState, tabId: number, origin: string | null): Promise<void> {
@@ -735,12 +738,6 @@ async function ungroup(tabId: number): Promise<void> {
   } catch {
     return;
   }
-}
-
-export async function queueConsent(session: SessionState, consent: PendingConsent): Promise<void> {
-  const others = session.consents.filter((c) => c.origin !== consent.origin);
-  session.consents = [...others, consent].slice(-MAX_PENDING_CONSENTS);
-  await setSession(session);
 }
 
 export async function notify(env: SessionEnv, session: string, body: Bodies["event"]): Promise<void> {

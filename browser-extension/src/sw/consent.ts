@@ -1,6 +1,7 @@
+import { withConsent } from "./consent-queue.ts";
 import { webOrigin } from "./origin.ts";
 import { MAX_SITE_RULES, type ErrorCode } from "./protocol.ts";
-import { event, notify, queueConsent, serialized, type SessionEnv } from "./session.ts";
+import { event, notify, serialized, type SessionEnv } from "./session.ts";
 import { addConfirmedOrigin, getConfirmedOrigins, getSession, setSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
 
@@ -16,12 +17,12 @@ export function checkTarget(url: string): Promise<ErrorCode | null> {
     if (origin === null) {
       return "ORIGIN_DENIED_FIXED";
     }
-    const verdict = targetVerdict(session, origin, await getConfirmedOrigins());
-    if (verdict === null || typeof verdict === "string") {
-      return verdict;
+    const { refusal, consent } = targetVerdict(session, origin, await getConfirmedOrigins());
+    if (consent !== null) {
+      session.consents = withConsent(session.consents, consent);
+      await setSession(session);
     }
-    await queueConsent(session, verdict);
-    return "CONSENT_PENDING";
+    return refusal;
   });
 }
 
