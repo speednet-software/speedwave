@@ -93,11 +93,11 @@ pub mod api {
     /// Items of `bundle` that other crates use.
     pub mod bundle {
         pub use crate::bundle::{
-            generate_bundle_manifest, hash_inputs_resolvable, load_bundle_state,
-            load_current_bundle_manifest, manifest_app_version_in, prune_unshipped_files,
-            required_bundled_assets, save_bundle_state, sync_claude_resources,
-            validate_bundled_runtime_assets, BundleManifest, BundleReconcilePhase, BundleState,
-            BundledAssetKind, BUNDLE_MANIFEST_FILE,
+            browser_host_asset, generate_bundle_manifest, hash_inputs_resolvable,
+            load_bundle_state, load_current_bundle_manifest, manifest_app_version_in,
+            prune_unshipped_files, required_bundled_assets, save_bundle_state,
+            sync_claude_resources, validate_bundled_runtime_assets, BundleManifest,
+            BundleReconcilePhase, BundleState, BundledAssetKind, BUNDLE_MANIFEST_FILE,
         };
     }
     /// Items of `claude_home` that other crates use.

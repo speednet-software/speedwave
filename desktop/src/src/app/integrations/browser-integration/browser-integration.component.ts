@@ -27,6 +27,8 @@ import { BrowserSettingsComponent } from './browser-settings.component';
 
 const BROWSER_STATUS_POLL_MS = 2000;
 const FALLBACK_MARKER = 'Browser channel in fallback mode (IPv6 unavailable).';
+const UNPACKED_WARNING =
+  'The extension was loaded manually (Load unpacked). It does not update by itself: replace its folder with a new build and reload it in the browser.';
 
 /** Browser integration block. */
 @Component({
@@ -92,6 +94,11 @@ const FALLBACK_MARKER = 'Browser channel in fallback mode (IPv6 unavailable).';
                 s left).
               </span>
             </form>
+            @if (current?.pairing?.unpacked) {
+              <p class="text-[12px] text-[var(--amber)]" data-testid="browser-unpacked">
+                {{ unpackedWarning }}
+              </p>
+            }
           } @else {
             <div class="flex items-center gap-3">
               <button
@@ -200,6 +207,7 @@ export class BrowserIntegrationComponent {
   protected readonly error = signal('');
   protected readonly code = signal('');
   protected readonly fallbackMarker = FALLBACK_MARKER;
+  protected readonly unpackedWarning = UNPACKED_WARNING;
 
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);

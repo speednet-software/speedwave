@@ -31,6 +31,7 @@ E2E_RSYNC_EXCLUDES=(
     'desktop/src-tauri/notes-cli'
     'desktop/src-tauri/reminders-cli'
     'desktop/src-tauri/audio-capture-cli'
+    'desktop/src-tauri/browser-host'
 )
 
 WINDOWS_SSH_OPTS="$SSH_OPTS_BASE -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -p $WINDOWS_SSH_PORT"
@@ -632,6 +633,11 @@ New-Item -ItemType Directory -Path desktop\src-tauri\cli -Force | Out-Null
 cargo build -p speedwave-cli --release
 Assert-ExitCode
 Copy-Item $env:CARGO_TARGET_DIR\release\speedwave.exe desktop\src-tauri\cli\speedwave.exe
+Write-Host "── Building native messaging host binary..."
+New-Item -ItemType Directory -Path desktop\src-tauri\browser-host -Force | Out-Null
+cargo build -p speedwave-browser-host --release
+Assert-ExitCode
+Copy-Item $env:CARGO_TARGET_DIR\release\speedwave-browser-host.exe desktop\src-tauri\browser-host\speedwave-browser-host.exe
 Write-Host "Step 3 DONE"
 SCRIPT
 

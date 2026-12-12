@@ -2308,9 +2308,9 @@ impl SecurityCheck {
         use speedwave_fs::{check_tree, TreePolicy};
 
         let policy = TreePolicy::owner_only(expected_uid);
-        let tree = crate::fs_security::protected_roots(data_dir)
+        let tree = crate::fs_security::protected_trees(data_dir, expected_uid)
             .into_iter()
-            .flat_map(|root| check_tree(&root, &policy))
+            .flat_map(|(root, root_policy)| check_tree(&root, &root_policy))
             .map(|v| Self::violation_of(&v.path.display().to_string(), v.is_dir, &v.kind));
         let store = speedwave_secret_store::check_store_permissions(data_dir, &policy)
             .into_iter()

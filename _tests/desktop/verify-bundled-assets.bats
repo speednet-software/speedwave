@@ -58,6 +58,7 @@ populate_macos() {
     write_exec "$ROOT/mail-cli"
     write_exec "$ROOT/notes-cli"
     write_exec "$ROOT/audio-capture-cli"
+    write_exec "$ROOT/browser-host/speedwave-browser-host"
 }
 
 @test "verify-bundled-assets accepts complete macos tree" {
@@ -112,6 +113,7 @@ populate_windows() {
     write_file "$ROOT/wsl/ubuntu-rootfs.tar.gz"
     write_file "$ROOT/nodejs/node.exe"
     write_file "$ROOT/cli/speedwave.exe"
+    write_file "$ROOT/browser-host/speedwave-browser-host.exe"
     write_file "$ROOT/windows/sweep.ps1"
     write_file "$ROOT/windows/firewall.ps1"
     write_file "$ROOT/vulkan-1.dll" "not-the-pinned-loader"

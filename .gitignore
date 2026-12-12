@@ -74,6 +74,7 @@ desktop/src-tauri/mail-cli
 desktop/src-tauri/notes-cli
 desktop/src-tauri/reminders-cli
 desktop/src-tauri/audio-capture-cli
+desktop/src-tauri/browser-host/
 
 desktop/src-tauri/build-context/
 desktop/src-tauri/mcp-os/

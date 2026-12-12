@@ -25,8 +25,8 @@ pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyh
 
     let mut fixed = 0;
     let mut unfixable: Vec<String> = Vec::new();
-    for root in protected_roots(data_dir) {
-        let part = ensure_tree(&root, &policy)?;
+    for (root, root_policy) in protected_trees(data_dir, owner_uid) {
+        let part = ensure_tree(&root, &root_policy)?;
         fixed += part.fixed.len();
         unfixable.extend(part.unfixable.iter().map(|p| p.display().to_string()));
     }
@@ -51,7 +51,24 @@ pub(crate) fn ensure_data_dir_permissions_in(_data_dir: &std::path::Path) -> any
 }
 
 #[cfg(unix)]
-pub(crate) fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn protected_trees(
+    data_dir: &std::path::Path,
+    owner_uid: u32,
+) -> Vec<(std::path::PathBuf, speedwave_fs::TreePolicy)> {
+    let owner_only = speedwave_fs::TreePolicy::owner_only(owner_uid);
+    let executables = speedwave_fs::TreePolicy {
+        file_mode: speedwave_fs::OWNER_EXECUTABLE_FILE_MODE,
+        ..owner_only
+    };
+    protected_roots(data_dir)
+        .into_iter()
+        .map(|root| (root, owner_only))
+        .chain(std::iter::once((browser_host_dir(data_dir), executables)))
+        .collect()
+}
+
+#[cfg(unix)]
+fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     vec![
         data_dir.join("snapshots"),
         data_dir.join("tokens"),
@@ -65,6 +82,13 @@ pub(crate) fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::Path
         data_dir.join(crate::bundle::BUNDLE_STATE_FILE),
         data_dir.join(consts::MCP_OS_LOCK_FILE),
     ]
+}
+
+#[cfg(unix)]
+fn browser_host_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir
+        .join(speedwave_browser_protocol::BROWSER_SUBDIR)
+        .join(speedwave_browser_protocol::HOST_SUBDIR)
 }
 
 #[cfg(all(test, unix))]
@@ -156,6 +180,43 @@ mod tests {
             violations.is_empty(),
             "SecurityCheck should pass after autofix, got: {violations:?}"
         );
+    }
+
+    #[test]
+    fn test_ensure_keeps_the_native_host_executable_for_its_owner_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let host_dir = data_dir.join("browser/host");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        let host = host_dir.join("speedwave-browser-host");
+        std::fs::write(&host, "x").unwrap();
+        set_mode(&host_dir, 0o755);
+        set_mode(&host, 0o755);
+        let violations = violations_of(data_dir);
+        assert_eq!(violations.len(), 2, "{violations:?}");
+
+        ensure_data_dir_permissions_in(data_dir).unwrap();
+
+        assert_eq!(get_mode(&host_dir), 0o700);
+        assert_eq!(get_mode(&host), 0o700);
+        assert!(violations_of(data_dir).is_empty());
+    }
+
+    #[test]
+    fn test_check_reports_a_native_host_without_the_execute_bit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let host_dir = data_dir.join("browser/host");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        set_mode(&host_dir, 0o700);
+        let host = host_dir.join("speedwave-browser-host");
+        std::fs::write(&host, "x").unwrap();
+        set_mode(&host, 0o600);
+
+        let violations = violations_of(data_dir);
+
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("has mode 0o600, expected 0o700"));
     }
 
     #[test]

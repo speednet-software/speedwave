@@ -1,5 +1,5 @@
 name: 'Prepare Desktop Bundle'
-description: 'Downloads per-platform runtime assets (Lima/WSL/Node), bundles the build context + native binaries, builds the CLI, and verifies the bundle. Shared by the build lane in test.yml and by build-publish.yml.'
+description: 'Downloads per-platform runtime assets (Lima/WSL/Node), bundles the build context + native binaries, builds the CLI and the native messaging host, and verifies the bundle. Shared by the build lane in test.yml and by build-publish.yml.'
 inputs:
   platform:
     description: 'Runner platform (e.g. macos-latest, windows-latest)'
@@ -75,7 +75,7 @@ runs:
       shell: bash
       run: scripts/bundle-native-assets.sh
 
-    - name: Build CLI for bundling
+    - name: Build CLI and native messaging host for bundling
       shell: bash
       env:
         MATRIX_ARGS: ${{ inputs.args }}
@@ -87,18 +87,20 @@ runs:
         TDIR="${CARGO_TARGET_DIR:-target}"
         TDIR="${TDIR//\\//}"
         if [ -n "$TARGET" ]; then
-          cargo build --release --target "$TARGET" -p speedwave-cli
-          CLI_BIN="$TDIR/$TARGET/release/speedwave"
+          cargo build --release --target "$TARGET" -p speedwave-cli -p speedwave-browser-host
+          OUT="$TDIR/$TARGET/release"
         else
-          cargo build --release -p speedwave-cli
-          CLI_BIN="$TDIR/release/speedwave"
+          cargo build --release -p speedwave-cli -p speedwave-browser-host
+          OUT="$TDIR/release"
         fi
         # Windows: append .exe
+        EXE=""
         if [ "$MATRIX_PLATFORM" = "windows-latest" ]; then
-          CLI_BIN="${CLI_BIN}.exe"
+          EXE=".exe"
         fi
-        mkdir -p desktop/src-tauri/cli
-        cp "$CLI_BIN" desktop/src-tauri/cli/
+        mkdir -p desktop/src-tauri/cli desktop/src-tauri/browser-host
+        cp "$OUT/speedwave$EXE" desktop/src-tauri/cli/
+        cp "$OUT/speedwave-browser-host$EXE" desktop/src-tauri/browser-host/
 
     - name: Bundle static third-party licenses
       shell: bash
