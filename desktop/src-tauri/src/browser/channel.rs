@@ -727,20 +727,24 @@ impl Channel {
             (None, Some(OpOutput::ReadPage(page)))
                 if op == Op::ReadPage && Some(&page.tab) == tab.as_ref() =>
             {
-                if Some(&page.origin) != origin.as_ref() {
-                    self.drop_tab(project, &page.tab);
-                    return Err(failed(ErrorCode::TabNotInSession));
-                }
-                success_result(read_page_output(&page))
+                self.arrive(project, op, &page.tab, &page.origin)
+                    .map_err(failed)?;
+                return Ok(CallDone {
+                    result: success_result(read_page_output(&page)),
+                    tab: Some(page.tab),
+                    origin: Some(page.origin),
+                });
             }
             (None, Some(OpOutput::Screenshot(shot)))
                 if op == Op::Screenshot && Some(&shot.tab) == tab.as_ref() =>
             {
-                if Some(&shot.origin) != origin.as_ref() {
-                    self.drop_tab(project, &shot.tab);
-                    return Err(failed(ErrorCode::TabNotInSession));
-                }
-                screenshot_result(&shot).map_err(failed)?
+                self.arrive(project, op, &shot.tab, &shot.origin)
+                    .map_err(failed)?;
+                return Ok(CallDone {
+                    result: screenshot_result(&shot).map_err(failed)?,
+                    tab: Some(shot.tab),
+                    origin: Some(shot.origin),
+                });
             }
             (None, Some(OpOutput::Tab(reached)))
                 if matches!(op, Op::Navigate | Op::OpenTab | Op::Scroll)
@@ -2313,6 +2317,87 @@ pub(super) mod tests {
         .await;
         assert_eq!(text(&result), refusal(ErrorCode::TabNotInSession));
         assert_eq!(sessions(&b.channel)[0].2, 0);
+    }
+
+    async fn moved_during_the_call(
+        tool: &'static str,
+        caller: Caller,
+        output: OpOutput,
+    ) -> (Value, Option<Origin>, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
+        let (mut rx, session) = browse_link(&b.channel, true);
+        let calling = Arc::clone(&b.channel);
+        let call =
+            tokio::spawn(
+                async move { calling.call(&caller, tool, &json!({"tabRef": "t1"})).await },
+            );
+        let Some(LinkCommand::OpCall { reply, .. }) = rx.recv().await else {
+            panic!("expected op.call");
+        };
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            event(
+                EventKind::NavNavigated,
+                "t1",
+                Some("https://docs.example.com"),
+            ),
+        );
+        reply
+            .send(OpResultBody {
+                result: Some(output),
+                error: None,
+            })
+            .unwrap();
+        let result = call.await.unwrap();
+        let held = b
+            .channel
+            .lock()
+            .sessions
+            .values()
+            .find_map(|open| open.session.tab(&TabRef::new("t1").unwrap()))
+            .map(|tab| tab.origin.clone());
+        (result, held, audit(tmp.path(), "demo"))
+    }
+
+    #[tokio::test]
+    async fn a_page_read_on_the_origin_the_tab_moved_to_during_the_call_keeps_the_tab() {
+        let (result, held, journal) = moved_during_the_call(
+            "readPage",
+            demo(),
+            OpOutput::ReadPage(ReadPageOutput {
+                tab: TabRef::new("t1").unwrap(),
+                origin: Origin::new("https://docs.example.com").unwrap(),
+                text: "docs".into(),
+                cursor: None,
+                skipped_frames: Vec::new(),
+            }),
+        )
+        .await;
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(held, Some(Origin::new("https://docs.example.com").unwrap()));
+        assert!(journal.contains("\"tool\":\"read_page\",\"tab\":\"t1\",\"origin\":\"https://docs.example.com\",\"outcome\":\"ok\""), "{journal}");
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_on_the_origin_the_tab_moved_to_during_the_call_keeps_the_tab() {
+        let (result, held, journal) = moved_during_the_call(
+            "screenshot",
+            caller("demo", ScreenshotAccess::Enabled),
+            OpOutput::Screenshot(ScreenshotOutput {
+                tab: TabRef::new("t1").unwrap(),
+                origin: Origin::new("https://docs.example.com").unwrap(),
+                image: JpegImage::new("_9j_2w").unwrap(),
+                width: 4,
+                height: 2,
+                masked: 0,
+            }),
+        )
+        .await;
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(held, Some(Origin::new("https://docs.example.com").unwrap()));
+        assert!(journal.contains("\"tool\":\"screenshot\",\"tab\":\"t1\",\"origin\":\"https://docs.example.com\",\"outcome\":\"ok\""), "{journal}");
     }
 
     #[test]

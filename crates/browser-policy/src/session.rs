@@ -435,4 +435,48 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn a_read_result_is_checked_against_the_origin_the_tab_holds_when_it_arrives() {
+        let policy = browse(&["*.example.com"]);
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        s.navigate(
+            &tab("t1"),
+            origin("https://b.example.com"),
+            Level::Browse,
+            &policy,
+        );
+        for op in [Op::ReadPage, Op::Screenshot] {
+            assert_eq!(
+                s.arrive(op, &tab("t1"), origin("https://b.example.com"), &policy),
+                Arrival::Kept,
+                "{op:?}"
+            );
+        }
+        assert_eq!(
+            s.arrive(
+                Op::ReadPage,
+                &tab("t1"),
+                origin("https://a.example.com"),
+                &policy
+            ),
+            Arrival::Refused {
+                code: ErrorCode::TabNotInSession,
+                removed: true
+            }
+        );
+        assert_eq!(
+            s.arrive(
+                Op::Screenshot,
+                &tab("t1"),
+                origin("https://b.example.com"),
+                &policy
+            ),
+            Arrival::Refused {
+                code: ErrorCode::TabNotInSession,
+                removed: false
+            }
+        );
+    }
 }
