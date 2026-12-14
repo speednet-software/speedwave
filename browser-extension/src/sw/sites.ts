@@ -8,7 +8,8 @@ export function allows(policy: SitesPolicy, origin: string): boolean {
 }
 
 export function denied(origin: string): boolean {
-  const host = hostOf(origin);
+  const named = hostOf(origin);
+  const host = named?.endsWith(".") === true ? named.slice(0, -1) : named;
   return host !== null && DENYLIST.some((entry) => (entry.startsWith("*.") ? within(host, entry.slice(2)) : host === entry));
 }
 
