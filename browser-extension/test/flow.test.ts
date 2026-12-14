@@ -1346,6 +1346,55 @@ async function browseSession(policy: SessionPolicy = BROWSE): Promise<FakeDeskto
   return desktop;
 }
 
+async function sessionWithDocsFrame(confirmed: string[], denied: string[] = []): Promise<FakeDesktop> {
+  fake.local.data.set("confirmed_origins", confirmed);
+  const desktop = await browseSession();
+  const state = session();
+  assert.ok(state !== null);
+  fake.session.data.set("session", { ...state, denied });
+  const frame = structuredClone(fixture("snapshot-foreign")) as { strings: string[] };
+  frame.strings[0] = "https://docs.example.org/frame";
+  frame.strings[7] = "Docs frame text";
+  fake.snapshots.set(7, snapshotSample);
+  fake.frameTargets.set(7, [childFrame("S1", "https://docs.example.org/frame")]);
+  fake.sessionSnapshots.set("S1", frame);
+  return desktop;
+}
+
+const SAMPLE_TEXT = "# Visible heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text";
+
+test("read_page skips a frame of an allowed origin not confirmed in this profile and asks nothing", async () => {
+  const desktop = await sessionWithDocsFrame(["https://example.com"]);
+  const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.equal((res["result"] as Record<string, unknown>)["text"], SAMPLE_TEXT);
+  assert.deepEqual((res["result"] as Record<string, unknown>)["skipped_frames"], [
+    { origin: "https://ads.other.example", reason: "origin_not_allowed" },
+    { origin: "https://docs.example.org", reason: "origin_not_allowed" },
+  ]);
+  assert.deepEqual(session()?.consents, []);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /Docs frame text/);
+});
+
+test("read_page skips a frame of an origin declined in this session even when it is confirmed", async () => {
+  const desktop = await sessionWithDocsFrame(["https://example.com", "https://docs.example.org"], ["https://docs.example.org"]);
+  const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.equal((res["result"] as Record<string, unknown>)["text"], SAMPLE_TEXT);
+  assert.deepEqual((res["result"] as Record<string, unknown>)["skipped_frames"], [
+    { origin: "https://ads.other.example", reason: "origin_not_allowed" },
+    { origin: "https://docs.example.org", reason: "origin_not_allowed" },
+  ]);
+  assert.deepEqual(session()?.consents, []);
+});
+
+test("read_page reads a frame of an allowed origin confirmed in this profile", async () => {
+  const desktop = await sessionWithDocsFrame(["https://example.com", "https://docs.example.org"]);
+  const res = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.equal((res["result"] as Record<string, unknown>)["text"], `${SAMPLE_TEXT}\n[Frame 2: https://docs.example.org]\nDocs frame text`);
+  assert.deepEqual((res["result"] as Record<string, unknown>)["skipped_frames"], [
+    { origin: "https://ads.other.example", reason: "origin_not_allowed" },
+  ]);
+});
+
 test("in a browse session a tab a page script moves to an allowed origin stays held without a prompt; any other origin is offered", async () => {
   const desktop = await browseSession();
   const tab = fake.tabs.get(7);
@@ -1576,8 +1625,9 @@ test("read_page records the link ids of the tab's snapshot and a new document cl
 });
 
 for (const level of ["view", "browse"] as const) {
-  test(`read_page in a ${level} session also reads frames of origins the sites policy allows`, async () => {
+  test(`read_page in a ${level} session also reads frames of origins the sites policy allows and this profile confirmed`, async () => {
     const rules = ["https://example.com", "https://sub.example.com"];
+    fake.local.data.set("confirmed_origins", ["https://sub.example.com"]);
     const desktop = await browseSession({ level, sites: { mode: "list", rules } });
     fake.snapshots.set(7, fixture("snapshot-page"));
     const res = await result(desktop, desktop.call("s1", "read_page", "t1"));

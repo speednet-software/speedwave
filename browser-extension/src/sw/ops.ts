@@ -8,8 +8,8 @@ import { failure, type Bodies, type ErrorCode, type Op, type OpResult, type TabI
 import { readPage } from "./read-page.ts";
 import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordLinks, refusal, serialized, type SessionEnv } from "./session.ts";
-import { allows } from "./sites.ts";
-import { getSession } from "./state.ts";
+import { getConfirmedOrigins, getSession } from "./state.ts";
+import { targetVerdict } from "./verdict.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
 export interface OpContext {
@@ -113,11 +113,10 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (confirmed !== null) {
     return failure(confirmed);
   }
-  const allowsFrame = (origin: string): boolean => allows(session.sites, origin);
   const page =
     body.op === "screenshot"
       ? { read: await screenshot(tab, context.canvas, context.timeoutMs), links: null }
-      : await readPage(tab, body.cursor, context.frames, allowsFrame, context.timeoutMs);
+      : await readPage(tab, body.cursor, context.frames, await framesAllowedBy(session), context.timeoutMs);
   const read = page.read;
   if (read.error !== null) {
     return failure((await currentRefusal(session.id, tab.ref)) ?? read.error);
@@ -133,6 +132,11 @@ async function readTab(call: TabCall): Promise<OpResult> {
     await recordLinks(session.id, tab.ref, page.links);
   }
   return read;
+}
+
+async function framesAllowedBy(session: SessionState): Promise<(origin: string) => boolean> {
+  const confirmed = await getConfirmedOrigins();
+  return (origin) => targetVerdict(session, origin, confirmed).refusal === null;
 }
 
 async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | undefined, prompt: boolean): Promise<ErrorCode | null> {
