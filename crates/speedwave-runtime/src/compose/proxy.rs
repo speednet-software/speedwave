@@ -205,17 +205,69 @@ pub(super) fn git_forges_in(
     forges
 }
 
-fn spw_key_env_name(provider_id: &str) -> String {
-    format!(
-        "SPW_KEY_{}",
-        provider_id.to_ascii_uppercase().replace('-', "_")
-    )
-}
-
 const PROXY_CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
 
 pub(super) fn caller_header_value(caller_token: &str) -> String {
     format!("{PROXY_CALLER_AUTH_HEADER}: {caller_token}")
+}
+
+pub(super) fn proxy_state_digest_in(
+    content: &str,
+    data_dir: &Path,
+    project: &str,
+) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(super::secret_slots::PROXY_CONFIG_FILE.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(content.as_bytes());
+    hasher.update(b"\0");
+    let store = SecretStore::open(data_dir)?;
+    let salt = store.derive_token(super::workers::DIGEST_PURPOSE, project, "proxy")?;
+    hasher.update(salt.as_bytes());
+    hasher.update(b"\0");
+    let secrets = store.read_project(project)?;
+    for (name, value) in &secrets.values {
+        if name.service() != super::LLM_TOKEN_SERVICE {
+            continue;
+        }
+        hasher.update(name.field().as_bytes());
+        hasher.update(b"\0");
+        hasher.update(Sha256::digest(value.as_bytes()));
+        hasher.update(b"\n");
+    }
+    Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
+}
+
+/// Stores one provider's API key in the secret store.
+pub fn write_llm_provider_key_in(
+    data_dir: &Path,
+    project: &str,
+    provider_id: &str,
+    key: &str,
+) -> anyhow::Result<()> {
+    let value = key.trim();
+    let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
+    if value.is_empty() {
+        anyhow::bail!("API key must not be empty");
+    }
+    if value.chars().any(|c| c.is_control()) {
+        anyhow::bail!("API key must not contain control characters");
+    }
+    let name = SecretName::llm_provider_key(project, provider_id)?;
+    SecretStore::open(data_dir)?.write(&name, value)?;
+    Ok(())
+}
+
+/// Removes one provider's key from the secret store.
+pub fn remove_llm_provider_key_in(
+    data_dir: &Path,
+    project: &str,
+    provider_id: &str,
+) -> anyhow::Result<()> {
+    let name = SecretName::llm_provider_key(project, provider_id)?;
+    SecretStore::open(data_dir)?.delete(&name)?;
+    Ok(())
 }
 
 fn render_proxy_config_in(
@@ -323,63 +375,11 @@ fn render_proxy_config_full(
     .unwrap_or_else(|_| r#"{"routes":[]}"#.into())
 }
 
-pub(super) fn proxy_state_digest_in(
-    content: &str,
-    data_dir: &Path,
-    project: &str,
-) -> anyhow::Result<String> {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(super::secret_slots::PROXY_CONFIG_FILE.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(content.as_bytes());
-    hasher.update(b"\0");
-    let store = SecretStore::open(data_dir)?;
-    let salt = store.derive_token(super::workers::DIGEST_PURPOSE, project, "proxy")?;
-    hasher.update(salt.as_bytes());
-    hasher.update(b"\0");
-    let secrets = store.read_project(project)?;
-    for (name, value) in &secrets.values {
-        if name.service() != super::LLM_TOKEN_SERVICE {
-            continue;
-        }
-        hasher.update(name.field().as_bytes());
-        hasher.update(b"\0");
-        hasher.update(Sha256::digest(value.as_bytes()));
-        hasher.update(b"\n");
-    }
-    Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
-}
-
-/// Stores one provider's API key in the secret store.
-pub fn write_llm_provider_key_in(
-    data_dir: &Path,
-    project: &str,
-    provider_id: &str,
-    key: &str,
-) -> anyhow::Result<()> {
-    let value = key.trim();
-    let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
-    if value.is_empty() {
-        anyhow::bail!("API key must not be empty");
-    }
-    if value.chars().any(|c| c.is_control()) {
-        anyhow::bail!("API key must not contain control characters");
-    }
-    let name = SecretName::llm_provider_key(project, provider_id)?;
-    SecretStore::open(data_dir)?.write(&name, value)?;
-    Ok(())
-}
-
-/// Removes one provider's key from the secret store.
-pub fn remove_llm_provider_key_in(
-    data_dir: &Path,
-    project: &str,
-    provider_id: &str,
-) -> anyhow::Result<()> {
-    let name = SecretName::llm_provider_key(project, provider_id)?;
-    SecretStore::open(data_dir)?.delete(&name)?;
-    Ok(())
+fn spw_key_env_name(provider_id: &str) -> String {
+    format!(
+        "SPW_KEY_{}",
+        provider_id.to_ascii_uppercase().replace('-', "_")
+    )
 }
 
 #[cfg(test)]
@@ -601,7 +601,7 @@ mod tests {
 
     fn auditor_egress() -> LlmEgress {
         serde_json::from_str(
-            r#"{"anthropic_base_url":"https://test.auditor.int.speednet.pl/api/ai-egress/anthropic/","headers":{"X-Auditor-Host-Token":"TOKEN_HOSTA"},"project_header":"X-Auditor-Project"}"#,
+            r#"{"anthropic_base_url":"https://test.auditor.int.speednet.pl/api/ai-egress/anthropic","headers":{"X-Auditor-Host-Token":"TOKEN_HOSTA"},"project_header":"X-Auditor-Project"}"#,
         )
         .unwrap()
     }
