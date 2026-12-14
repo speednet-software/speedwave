@@ -160,8 +160,7 @@ export function updatePolicy(id: string, body: Bodies["session.policy"], env: Se
     await setSession(session);
     const dropped = (origin: string | null): boolean => origin !== null && allows(before, origin) && !allows(session.sites, origin);
     for (const tab of session.tabs.filter((t) => dropped(t.origin) || dropped(t.heldOrigin))) {
-      await offer(session, tab.tabId, tab.heldOrigin ?? tab.origin);
-      await leave(session, tab, "offered", env);
+      await offerBack(session, tab, tab.heldOrigin ?? tab.origin, env);
     }
   });
 }
@@ -486,29 +485,14 @@ export async function describeTab(tabId: number, timeoutMs?: number): Promise<Ta
 async function addToSession(session: SessionState, tabId: number, env: SessionEnv): Promise<SessionTab> {
   session.groupId = await groupTab(session, tabId);
   await setSession(session);
-  try {
-    await attachTab(tabId);
-  } catch (error) {
-    await ungroup(tabId);
-    throw error;
-  }
-  let summary: TargetSummary;
-  try {
-    summary = await describeTab(tabId);
-  } catch (error) {
-    await detachTab(tabId);
-    await ungroup(tabId);
-    throw error;
-  }
+  const summary = await attachTab(tabId)
+    .then(() => describeTab(tabId))
+    .catch((error: unknown) => refuseTab(tabId, error));
   if (summary.origin === null) {
-    await detachTab(tabId);
-    await ungroup(tabId);
-    throw new Error("Only web pages can be added");
+    return refuseTab(tabId, new Error("Only web pages can be added"));
   }
   if (denied(summary.origin)) {
-    await detachTab(tabId);
-    await ungroup(tabId);
-    throw new DeniedSite();
+    return refuseTab(tabId, new DeniedSite());
   }
   const tab: SessionTab = {
     ref: `t${session.nextRef}`,
@@ -541,6 +525,12 @@ async function groupTab(session: SessionState, tabId: number): Promise<number> {
   const groupId = await chrome.tabs.group({ tabIds: [tabId] });
   await chrome.tabGroups.update(groupId, { title: `${GROUP_TITLE_PREFIX}${session.projectLabel}`, color: GROUP_COLOR });
   return groupId;
+}
+
+async function refuseTab(tabId: number, error: unknown): Promise<never> {
+  await detachTab(tabId);
+  await ungroup(tabId);
+  throw error;
 }
 
 async function releaseTabs(session: SessionState): Promise<void> {
@@ -659,8 +649,7 @@ async function checkOrigin(
   prompt: boolean,
 ): Promise<ErrorCode | null> {
   if (origin === null || (origin !== tab.origin && !keeps(session, origin))) {
-    await offer(session, tab.tabId, origin);
-    await leave(session, tab, "offered", env);
+    await offerBack(session, tab, origin, env);
     return "TAB_NOT_IN_SESSION";
   }
   if (origin === tab.origin) {
@@ -701,6 +690,11 @@ async function hold(session: SessionState, tab: SessionTab, origin: string, cons
     session.consents = withConsent(session.consents, consent);
   }
   await setSession(session);
+}
+
+async function offerBack(session: SessionState, tab: SessionTab, origin: string | null, env: SessionEnv): Promise<void> {
+  await offer(session, tab.tabId, origin);
+  await leave(session, tab, "offered", env);
 }
 
 async function offer(session: SessionState, tabId: number, origin: string | null): Promise<void> {
