@@ -22,6 +22,8 @@
 ## Consequences
 
 - The user's login and the host token go to the organization's gateway instead of only `api.anthropic.com`. The mitigations are `https` in release, no `authorization` or `x-api-key` in `headers`, masked values in logs and no path to the frontend or the `claude` container.
-- A warning for an unknown key is logged on every load of the file, which happens once per project resolve.
+- A warning for an unknown key is logged on every call of `load_managed_config`: the boot checks, the PII policy and telemetry resolution, every project resolve and about a dozen Desktop commands.
+- A debug build ignores `managed-config.json` entirely, so `make dev` on a managed machine runs without the organization's `access.read_only`, forced PII policies and telemetry. The impact is low because whoever builds a debug binary can change the code.
+- A failed load of the policy makes the project's `llm_egress` unusable, and both the render and the secret staging refuse to write a `proxy.json`, so the native route is never staged after a bad file.
 - `claude_env` and model limiting, reload on a file change, blocking other providers and `ca_certs` are not decided here.
 - Linux does not read the policy file; this does not change.
