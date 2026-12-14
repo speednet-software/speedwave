@@ -84,6 +84,12 @@ li {
   border-bottom: 1px solid var(--line);
 }
 
+.consent-host {
+  font-size: 20px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .tab-title {
   overflow-wrap: anywhere;
 }

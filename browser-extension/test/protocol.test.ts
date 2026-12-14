@@ -5,9 +5,13 @@ import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
 import {
   ERROR_CODES,
   FRAME_TYPES,
+  isPageUrl,
+  isSite,
   LOCAL_RANGE,
   macInput,
   MAX_PAGE_TEXT_CHARS,
+  MAX_PAGE_URL_CHARS,
+  MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
   negotiate,
   ProtocolError,
@@ -57,9 +61,10 @@ const BODIES: Record<string, unknown> = {
   "auth.ok": {},
   "project.active": { project_label: "speedwave" },
   "session.request": { project_label: "speedwave" },
-  "session.open": { project_label: "speedwave", level: "view" },
+  "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] } },
+  "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] } },
   "session.close": { reason: "closed" },
-  "op.call": { op: "read_page", tab: "t1", cursor: null },
+  "op.call": { op: "read_page", tab: "t1", cursor: null, link: null, url: null, direction: null },
   "op.result": {
     result: { tab: "t1", origin: "https://example.com", text: "Hello", cursor: null, skipped_frames: [] },
     error: null,
@@ -117,10 +122,16 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
   const cases: [string, unknown][] = [
     ["auth.ok", { extra: 1 }],
     ["error", { code: "NOT_A_CODE" }],
-    ["op.call", { op: "click", tab: "t1", cursor: null }],
-    ["op.call", { op: "read_page", cursor: null }],
-    ["op.call", { op: "read_page", tab: "t1" }],
-    ["session.open", { project_label: "x", level: "act" }],
+    ["op.call", { op: "click", tab: "t1", cursor: null, link: null, url: null, direction: null }],
+    ["op.call", { op: "read_page", cursor: null, link: null, url: null, direction: null }],
+    ["op.call", { op: "read_page", tab: "t1", cursor: null }],
+    ["session.open", { project_label: "x", level: "act", sites: { mode: "list", rules: [] } }],
+    ["session.open", { project_label: "x", level: "view" }],
+    ["session.policy", { level: "browse", sites: { mode: "always", rules: [] } }],
+    ["event", { kind: "site.approved", tab: "t1", origin: "https://example.com", title: null, blocker: null }],
+    ["event", { kind: "site.approved", tab: null, origin: null, title: null, blocker: null }],
+    ["event", { kind: "nav.navigated", tab: null, origin: "https://example.com", title: null, blocker: null }],
+    ["event", { kind: "nav.navigated", tab: "t1", origin: null, title: null, blocker: null }],
     ["pair.offer", { pairing_id: B16, desktop_pub: B32, pair_nonce: B32 }],
     ["auth.hello", { pairing_id: B16, ext_nonce: B32 + "=" }],
     ["event", { kind: "tab.removed", tab: "t1", origin: null, title: "x", blocker: null }],
@@ -212,7 +223,7 @@ test("a non-integer number or a lone surrogate in a body is BAD_FRAME, as serde 
     assert.notEqual(body, hello);
     assert.equal(await code(() => decodeValue(envelope("desktop.hello", body))), "BAD_FRAME", body);
   }
-  const label = '{"project_label":"\\ud800","level":"view"}';
+  const label = '{"project_label":"\\ud800","level":"view","sites":{"mode":"list","rules":[]}}';
   assert.equal(await code(() => decodeValue(envelope("session.open", label))), "BAD_FRAME");
 });
 
@@ -321,29 +332,126 @@ async function opResultCode(result: unknown): Promise<string | null> {
   }
 }
 
-test("op.call carries a cursor only on read_page and a tab only on read_page and screenshot", async () => {
+const NO_ARGS = { tab: null, cursor: null, link: null, url: null, direction: null };
+
+test("op.call carries exactly the arguments its op takes", async () => {
   const ok: unknown[] = [
-    { op: "list_tabs", tab: null, cursor: null },
-    { op: "read_page", tab: "t1", cursor: null },
-    { op: "read_page", tab: "t1", cursor: 0xffffffff },
-    { op: "screenshot", tab: "t1", cursor: null },
+    { ...NO_ARGS, op: "list_tabs" },
+    { ...NO_ARGS, op: "read_page", tab: "t1" },
+    { ...NO_ARGS, op: "read_page", tab: "t1", cursor: 0xffffffff },
+    { ...NO_ARGS, op: "screenshot", tab: "t1" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", link: "e12" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: "https://example.com/" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: "http://example.com/ścieżka?a=b#c" },
+    { ...NO_ARGS, op: "open_tab", tab: "t1", link: "e9999999999999999" },
+    { ...NO_ARGS, op: "close_tab", tab: "t1" },
+    { ...NO_ARGS, op: "scroll", tab: "t1", direction: "up" },
+    { ...NO_ARGS, op: "scroll", tab: "t1", direction: "down" },
   ];
   for (const body of ok) {
     assert.equal((await decodeValue(envelope("op.call", body))).type, "op.call", JSON.stringify(body));
   }
   const bad: unknown[] = [
-    { op: "list_tabs", tab: null, cursor: 0 },
-    { op: "list_tabs", tab: "t1", cursor: null },
-    { op: "read_page", tab: null, cursor: null },
-    { op: "read_page", tab: "t1", cursor: -1 },
-    { op: "read_page", tab: "t1", cursor: 0x100000000 },
-    { op: "read_page", tab: "t1", cursor: 1.5 },
-    { op: "screenshot", tab: "t1", cursor: 0 },
-    { op: "screenshot", tab: null, cursor: null },
+    { ...NO_ARGS, op: "list_tabs", cursor: 0 },
+    { ...NO_ARGS, op: "list_tabs", tab: "t1" },
+    { ...NO_ARGS, op: "read_page" },
+    { ...NO_ARGS, op: "read_page", tab: "t1", cursor: -1 },
+    { ...NO_ARGS, op: "read_page", tab: "t1", cursor: 0x100000000 },
+    { ...NO_ARGS, op: "read_page", tab: "t1", cursor: 1.5 },
+    { ...NO_ARGS, op: "read_page", tab: "t1", link: "e1" },
+    { ...NO_ARGS, op: "screenshot", tab: "t1", cursor: 0 },
+    { ...NO_ARGS, op: "screenshot" },
+    { ...NO_ARGS, op: "navigate", tab: "t1" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", link: "e1", url: "https://example.com/" },
+    { ...NO_ARGS, op: "navigate", link: "e1" },
+    { ...NO_ARGS, op: "open_tab", tab: "t1", url: "https://example.com/" },
+    { ...NO_ARGS, op: "close_tab", tab: "t1", direction: "up" },
+    { ...NO_ARGS, op: "scroll", tab: "t1" },
+    { ...NO_ARGS, op: "scroll", tab: "t1", direction: "left" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", link: "e0" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", link: "#e12" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", link: "f1e2" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", link: "e12345678901234567" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: "javascript:alert(1)" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: "HTTPS://example.com" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: "https://" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: "https://example.com/a b" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: "https://example.com/\n" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: "https://example.com/\u007f" },
+    { ...NO_ARGS, op: "navigate", tab: "t1", url: `https://example.com/${"a".repeat(MAX_PAGE_URL_CHARS)}` },
   ];
   for (const body of bad) {
     assert.equal(await code(() => decodeValue(envelope("op.call", body))), "BAD_FRAME", JSON.stringify(body));
   }
+  const longest = `https://example.com/${"ż".repeat(MAX_PAGE_URL_CHARS - 20)}`;
+  assert.ok(isPageUrl(longest));
+  assert.ok(!isPageUrl(`${longest}a`));
+});
+
+test("a site is an exact origin without the default port or a wildcard over two labels, never an IP", () => {
+  for (const site of [
+    "https://example.com",
+    "http://example.com",
+    "https://sub.example.com:8443",
+    "http://localhost:3000",
+    "https://xn--bcher-kva.example",
+    "*.example.com",
+    "*.co.uk",
+    "https://a-b.example",
+    "http://example.com:443",
+    "https://example.com:80",
+  ]) {
+    assert.ok(isSite(site), site);
+  }
+  for (const site of [
+    "",
+    "*",
+    "*.",
+    "*.com",
+    "example.com",
+    "ftp://example.com",
+    "https://",
+    "https://Example.com",
+    "https://example.com/",
+    "https://example.com?q=1",
+    "https://user@example.com",
+    "https://example.com:0",
+    "https://example.com:08080",
+    "https://example.com:65536",
+    "https://example.com:",
+    "https://example.com:443",
+    "http://example.com:80",
+    "https://example..com",
+    "https://example.com.",
+    "https://-example.com",
+    "https://exa_mple.com",
+    "https://127.0.0.1",
+    "http://192.168.1.10:8080",
+    "*.10.0.0.1",
+    "https://[::1]",
+    "*.*.example.com",
+    "https://żółw.example",
+    "https://*.example.com",
+    `https://${"a".repeat(64)}.example`,
+  ]) {
+    assert.ok(!isSite(site), site);
+  }
+  assert.ok(isSite(`https://${"a".repeat(63)}.example`));
+});
+
+test("a tab result carries a tab and an origin, a closed tab result only the tab", async () => {
+  assert.equal(await opResultCode({ tab: "t1", origin: "https://example.com" }), null);
+  assert.equal(await opResultCode({ tab: "t1" }), null);
+  assert.equal(await opResultCode({ tab: "t1", origin: "https://example.com/x" }), "BAD_FRAME");
+  assert.equal(await opResultCode({ tab: "t1", origin: "https://example.com", extra: 1 }), "BAD_FRAME");
+  assert.equal(await opResultCode({}), "BAD_FRAME");
+});
+
+test("a sites policy has at most 100 rules", async () => {
+  const rules = (n: number) => Array.from({ length: n }, (_, i) => `https://s${i}.example`);
+  const policy = (n: number) => envelope("session.policy", { level: "browse", sites: { mode: "list", rules: rules(n) } });
+  assert.equal((await decodeValue(policy(MAX_SITE_RULES))).type, "session.policy");
+  assert.equal(await code(() => decodeValue(policy(MAX_SITE_RULES + 1))), "BAD_FRAME");
 });
 
 test("a read_page result has at most 48 000 code points of text and 64 skipped frames", async () => {
@@ -382,10 +490,13 @@ test("the new error codes follow NO_PROJECT in the schema's order", () => {
   assert.deepEqual(tail.slice(1).sort(), [
     "AUDIT_UNAVAILABLE",
     "BLOCKED_BY_OTHER_EXTENSION",
+    "BROWSE_DISABLED",
     "INVALID_ARGUMENT",
     "PROJECT_NOT_ACTIVE",
     "SCREENSHOT_BLOCKED_BY_PII_POLICY",
     "SCREENSHOT_DISABLED",
+    "TAB_NOT_OPENED_BY_AGENT",
+    "URL_NOT_FROM_PAGE",
   ]);
   assert.deepEqual(ERROR_CODES.slice(ERROR_CODES.indexOf("NO_PROJECT")), tail);
 });

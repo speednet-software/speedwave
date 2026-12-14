@@ -97,9 +97,15 @@
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"session.open\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\"}\",\"mac\":\"5GGwL3C8X-wjzA6G8ii2qP71z4Q-Hw0mNBMSoljlAHI\"}",
+    "frame": "{\"v\":1,\"type\":\"session.open\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com\\\",\\\"*.example.org\\\"]}}\",\"mac\":\"mNhzH3890jzPc_KfRLEEfZfAOfYIt_AirwGTLyx3a4k\"}",
     "key": "k_d2e",
     "name": "session.open"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"session.policy\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"ask\\\",\\\"rules\\\":[]}}\",\"mac\":\"g82gqZvk4O8U83Q7yafYXPtv_50JysmeyDSG2cB4gdw\"}",
+    "key": "k_d2e",
+    "name": "session.policy"
   },
   {
     "direction": "desktop_to_extension",
@@ -109,27 +115,57 @@
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null,\\\"cursor\\\":null}\",\"mac\":\"zHSqp--Y0nE5eLj1VNvRsX0NtkL7BlsFygh9xzQ4rSc\"}",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null,\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"MfCeXhLK2QkTgJRNFtEDLJmk0xYJ-yHnbkmfYOFmw4c\"}",
     "key": "k_d2e",
     "name": "op.call list_tabs"
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null}\",\"mac\":\"WDJz0rnhas0DrtGlqvwKEnAdaxH3Np4OrauuP8TooTY\"}",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"tJawiHc9xmskZ-ThITLtaERQT3bz6yVdpJejqBbGelE\"}",
     "key": "k_d2e",
     "name": "op.call read_page"
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":48000}\",\"mac\":\"Sdz6NLkroVldEr7PPKZrP4QDVqwU1M-qxKbSXo-Ci3k\"}",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":48000,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"1wydnEhwI5ixAPpix7Irm7Ahw6i1Pd245JVu7vfUJTA\"}",
     "key": "k_d2e",
     "name": "op.call read_page with a cursor"
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"screenshot\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null}\",\"mac\":\"Iptb4xdrZkiT2NUT3R5TXCKZbYjTVlwdCcW0qvh6ppw\"}",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"screenshot\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"4d-puedzkeS4Q0V92tRsVnLj-KGt0mWRYQEwF95b3-M\"}",
     "key": "k_d2e",
     "name": "op.call screenshot"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"navigate\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e12\\\",\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"-vhtQx6o0-rrgoU-90XZYgynf2Pd1SsbINu86PFeVlU\"}",
+    "key": "k_d2e",
+    "name": "op.call navigate to a link"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"navigate\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":\\\"https://example.com/\\\",\\\"direction\\\":null}\",\"mac\":\"4NvGaye8fD7TBncCmo-slfjnOBqCzJt5aub1-jCwvDw\"}",
+    "key": "k_d2e",
+    "name": "op.call navigate to a url"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"open_tab\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e12\\\",\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"69AeqOzwBIbQ8Tu9Cw10qaoExzKs2tZHjeyvyOpzxaU\"}",
+    "key": "k_d2e",
+    "name": "op.call open_tab"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"close_tab\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"MIL-JHXFPt6CpNhaIZcHwxWmLGrQWz-AOYD1t4FznBs\"}",
+    "key": "k_d2e",
+    "name": "op.call close_tab"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"scroll\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":\\\"down\\\"}\",\"mac\":\"ZiKW0BMBC5ZuEstkFCYYX2LWIeJd0jd_U7m54Y2WeH4\"}",
+    "key": "k_d2e",
+    "name": "op.call scroll"
   },
   {
     "direction": "extension_to_desktop",
@@ -154,6 +190,18 @@
     "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"image\\\":\\\"_9j_2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH_wAALCAAIAAgBAREA_8QAFAABAAAAAAAAAAAAAAAAAAAAAP_EABQQAQAAAAAAAAAAAAAAAAAAAAD_2gAIAQEAAD8AP__Z\\\",\\\"width\\\":8,\\\"height\\\":8,\\\"masked\\\":1},\\\"error\\\":null}\",\"mac\":\"ItTlE5FQsRGq6rZYlr2DaxWsLgl4e1TbsNFsMzvpWhA\"}",
     "key": "k_e2d",
     "name": "op.result screenshot"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\"},\\\"error\\\":null}\",\"mac\":\"QeivhQ4wrOE03JyTcSXV_YKd7G-_OXayFXdo2wHX_MY\"}",
+    "key": "k_e2d",
+    "name": "op.result tab"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\"},\\\"error\\\":null}\",\"mac\":\"3vaonuSWXYshuBjHLVaaWjX3F6i_J878_o-KyeSqhug\"}",
+    "key": "k_e2d",
+    "name": "op.result close_tab"
   },
   {
     "direction": "extension_to_desktop",
@@ -190,6 +238,18 @@
     "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"resume\\\",\\\"tab\\\":null,\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"PpAqg4407KrqvhOxG7yEI2i4A15oJevD4DzqUisrTuk\"}",
     "key": "k_e2d",
     "name": "event resume"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"site.approved\\\",\\\"tab\\\":null,\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"6BFnsUjEZ_YS0AhAcZe4TACtR9oFSCDKTIWW4mCizqI\"}",
+    "key": "k_e2d",
+    "name": "event site.approved"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"nav.navigated\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"l6_PDWHxaFz-esQkpPBe5jBO9Acytdu481IDzgZ04-4\"}",
+    "key": "k_e2d",
+    "name": "event nav.navigated"
   },
   {
     "direction": "extension_to_desktop",

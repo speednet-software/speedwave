@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { onFrameEvent, type FrameEvent } from "../src/sw/debugger.ts";
+import { onCdpEvent, type CdpEvent } from "../src/sw/debugger.ts";
 import { adFrameIds, AUTO_ATTACH, FrameSessions } from "../src/sw/frame-sessions.ts";
 import { installFakeChrome, type FakeChrome } from "./support/fake-chrome.ts";
 
@@ -12,7 +12,7 @@ beforeEach(() => {
   fake.addTab({ id: 7 });
   fake.attached.add(7);
   frames = new FrameSessions(200);
-  onFrameEvent((tabId, event) => frames.handle(tabId, event));
+  onCdpEvent((tabId, event) => frames.handle(tabId, event));
 });
 
 function frame(sessionId: string, parent: string | null, type = "iframe") {
@@ -110,8 +110,8 @@ test("detachedFromTarget removes the session; forget and clear drop the tab's se
 });
 
 test("events outside the allowlist are dropped without reading their params", () => {
-  const seen: FrameEvent[] = [];
-  onFrameEvent((_, event) => seen.push(event));
+  const seen: CdpEvent[] = [];
+  onCdpEvent((_, event) => seen.push(event));
   const trap = new Proxy({}, {
     get() {
       throw new Error("params read");

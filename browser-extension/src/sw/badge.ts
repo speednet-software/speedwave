@@ -31,6 +31,9 @@ export function badgeText(session: SessionState | null, running: number): string
   if (session?.halted === true) {
     return "!";
   }
+  if ((session?.consents.length ?? 0) > 0) {
+    return "?";
+  }
   if (session?.tabs.some((t) => t.paused) === true) {
     return "II";
   }

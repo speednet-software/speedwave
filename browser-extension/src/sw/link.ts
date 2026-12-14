@@ -20,6 +20,7 @@ import type { KeyStore } from "./keystore.ts";
 import { disconnectCause, type NativePort } from "./native.ts";
 import { FrameReader, FrameWriter } from "./frames.ts";
 import {
+  CAPABILITY_LEVEL_BROWSE,
   failure,
   LOCAL_RANGE,
   MAX_FRAME_TO_DESKTOP,
@@ -58,6 +59,7 @@ export interface Clock {
 export interface LinkHandlers {
   onProjectActive(label: string | null): Promise<void>;
   onSessionOpen(session: string, body: Bodies["session.open"]): Promise<void>;
+  onSessionPolicy(session: string, body: Bodies["session.policy"]): Promise<void>;
   onSessionClose(session: string | null, body: Bodies["session.close"]): Promise<void>;
   onOpCall(session: string | null, body: Bodies["op.call"]): Promise<OpResult>;
   onDesktopError(code: ErrorCode): Promise<void>;
@@ -304,6 +306,13 @@ export class Link {
           this.outsideInbound(this.deps.handlers.onSessionOpen(frame.envelope.session, frame.body));
           return;
         }
+        if (frame.type === "session.policy") {
+          if (frame.envelope.session === null) {
+            throw new ProtocolError("BAD_FRAME", "session.policy without a session id");
+          }
+          this.outsideInbound(this.deps.handlers.onSessionPolicy(frame.envelope.session, frame.body));
+          return;
+        }
         if (frame.type === "session.close") {
           this.outsideInbound(this.deps.handlers.onSessionClose(frame.envelope.session, frame.body));
           return;
@@ -341,7 +350,7 @@ export class Link {
       protocol_max: LOCAL_RANGE.max,
       ext_version: this.deps.extVersion,
       channel: this.deps.channel,
-      capabilities: [],
+      capabilities: [CAPABILITY_LEVEL_BROWSE],
       ext_install_id: await getOrCreateInstallId(),
       pairing_id: pairingId,
       browser: this.deps.browser,

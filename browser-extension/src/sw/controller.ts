@@ -1,12 +1,15 @@
 import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
-import { onFrameEvent } from "./debugger.ts";
+import { decideConsent } from "./consent.ts";
+import { onCdpEvent } from "./debugger.ts";
+import { determineFilename, downloadAnnounced, type DownloadCandidate } from "./downloads.ts";
 import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
+import { mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
 import { runOp } from "./ops.ts";
-import type { Channel } from "./protocol.ts";
+import { isOrigin, type Channel } from "./protocol.ts";
 import {
   abandonSession,
   addTab,
@@ -21,6 +24,7 @@ import {
   tabClosed,
   tabCreated,
   tabUpdated,
+  updatePolicy,
   type SessionEnv,
 } from "./session.ts";
 import {
@@ -42,6 +46,7 @@ export interface ControllerDeps {
   canvas: CanvasPort;
   cdpTimeoutMs?: number;
   clock?: Clock;
+  now?: () => number;
 }
 
 export interface Controller {
@@ -54,6 +59,7 @@ export interface Controller {
   tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo): Promise<void>;
   groupRemoved(groupId: number): Promise<void>;
   debuggerDetached(tabId: number, reason: string): Promise<void>;
+  determiningFilename(item: DownloadCandidate, suggest: () => void): boolean;
 }
 
 export const RECONNECT_ALARM = "speedwave-reconnect";
@@ -71,8 +77,19 @@ export function createController(deps: ControllerDeps): Controller {
   let link: Link | null = null;
   const clock = deps.clock ?? timerClock;
   const frames = new FrameSessions(deps.cdpTimeoutMs);
-  onFrameEvent((tabId, event) => frames.handle(tabId, event));
-  const context = { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs };
+  const navigation: NavigationEnv = { clock, now: deps.now ?? Date.now };
+  onCdpEvent((tabId, event) => {
+    if (event.kind === "paused") {
+      void requestPaused(tabId, event, navigation);
+    } else if (event.kind === "main_frame_navigated") {
+      mainFrameNavigated(tabId);
+    } else if (event.kind === "download") {
+      downloadAnnounced(tabId, event.url, navigation.now());
+    } else {
+      frames.handle(tabId, event);
+    }
+  });
+  const context = { frames, canvas: deps.canvas, timeoutMs: deps.cdpTimeoutMs, navigation };
   const env: SessionEnv = {
     get link() {
       return link;
@@ -128,6 +145,7 @@ export function createController(deps: ControllerDeps): Controller {
             await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
           }
         },
+        onSessionPolicy: (id, body) => updatePolicy(id, body),
         onSessionClose: async (id) => {
           await closeSession(id);
           frames.clear();
@@ -197,6 +215,9 @@ export function createController(deps: ControllerDeps): Controller {
           await endSession(env);
           frames.clear();
           return { ok: true, detail: "ended" };
+        case "consent":
+          await decideConsent(request.origin, request.allow, env);
+          return { ok: true, detail: request.allow ? "allowed" : "denied" };
       }
     },
     tabRemoved: async (tabId) => {
@@ -210,6 +231,7 @@ export function createController(deps: ControllerDeps): Controller {
       frames.forget(tabId);
       await debuggerDetached(tabId, reason, env);
     },
+    determiningFilename: (item, suggest) => determineFilename(item, suggest, env, navigation.now),
   };
 }
 
@@ -221,6 +243,10 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   if (cmd === "add_tab") {
     const { tabId, projectLabel } = value as { tabId?: unknown; projectLabel?: unknown };
     return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");
+  }
+  if (cmd === "consent") {
+    const { origin, allow } = value as { origin?: unknown; allow?: unknown };
+    return typeof origin === "string" && isOrigin(origin) && typeof allow === "boolean";
   }
   return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
 }

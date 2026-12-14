@@ -1,3 +1,5 @@
+import type { Level, SitesPolicy } from "../sw/protocol.ts";
+
 export const LINK_STATES = [
   "disconnected",
   "connecting",
@@ -29,6 +31,14 @@ export interface SessionTab {
   paused: boolean;
   blocker: string | null;
   originUnconfirmed: boolean;
+  heldOrigin: string | null;
+  openedByAgent: boolean;
+  links: number[];
+}
+
+export interface PendingConsent {
+  origin: string;
+  mode: "first_use" | "ask";
 }
 
 interface OfferedTab {
@@ -39,12 +49,18 @@ interface OfferedTab {
 export interface SessionState {
   id: string;
   projectLabel: string;
-  level: "view";
+  level: Level;
+  sites: SitesPolicy;
   groupId: number | null;
   nextRef: number;
   tabs: SessionTab[];
   offered: OfferedTab[];
   halted: boolean;
+  denied: string[];
+  consents: PendingConsent[];
+  downloadBlocked: boolean;
+  unsettledSites: string[];
+  sitesNotAdded: string[];
 }
 
 export type PanelRequest =
@@ -54,7 +70,8 @@ export type PanelRequest =
   | { cmd: "add_tab"; tabId: number; projectLabel?: string }
   | { cmd: "stop" }
   | { cmd: "resume" }
-  | { cmd: "end" };
+  | { cmd: "end" }
+  | { cmd: "consent"; origin: string; allow: boolean };
 
 export type PanelResponse = { ok: true; detail: string } | { ok: false; error: string };
 
@@ -65,9 +82,12 @@ export const SESSION_KEYS = {
   lostSessions: "lost_sessions",
   reconnectFailures: "reconnect_failures",
   activeProject: "active_project",
+  agentNavigations: "agent_navigations",
+  downloadWindow: "download_window",
 } as const;
 
 export const LOCAL_KEYS = {
   pairingId: "pairing_id",
   installId: "ext_install_id",
+  confirmedOrigins: "confirmed_origins",
 } as const;

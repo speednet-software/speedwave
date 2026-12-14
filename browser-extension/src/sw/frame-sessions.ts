@@ -1,4 +1,4 @@
-import { sendCommand, type FrameEvent } from "./debugger.ts";
+import { sendCommand, type CdpEvent } from "./debugger.ts";
 import { field, stringField } from "./unknown.ts";
 
 export const AUTO_ATTACH = {
@@ -25,12 +25,12 @@ export class FrameSessions {
     this.timeoutMs = timeoutMs;
   }
 
-  handle(tabId: number, event: FrameEvent): void {
+  handle(tabId: number, event: CdpEvent): void {
     if (event.kind === "detached") {
       this.tabs.get(tabId)?.delete(event.sessionId);
       return;
     }
-    if (event.type !== "iframe") {
+    if (event.kind !== "attached" || event.type !== "iframe") {
       return;
     }
     const sessions = this.tabs.get(tabId) ?? new Map<string, ChildSession>();

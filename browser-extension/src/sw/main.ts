@@ -78,6 +78,8 @@ chrome.tabGroups.onRemoved.addListener((group) => {
   void controller.groupRemoved(group.id);
 });
 
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => controller.determiningFilename(item, () => suggest()));
+
 onTabDetached((tabId, reason) => {
   void controller.debuggerDetached(tabId, reason);
 });

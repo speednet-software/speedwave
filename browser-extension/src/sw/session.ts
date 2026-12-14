@@ -1,15 +1,30 @@
+import { withConsent } from "./consent-queue.ts";
 import { attachTab, blockedByExtension, detachTab, findBlocker, sendCommand } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
 import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
-import { addLostSession, getActiveProject, getPendingTabs, getSession, setPendingTabs, setSession } from "./state.ts";
-import type { SessionState, SessionTab } from "../shared/types.ts";
+import { allows } from "./sites.ts";
+import {
+  addConfirmedOrigin,
+  addLostSession,
+  getActiveProject,
+  getConfirmedOrigins,
+  getPendingTabs,
+  getSession,
+  removeConfirmedOrigin,
+  setPendingTabs,
+  setSession,
+} from "./state.ts";
+import { targetVerdict } from "./verdict.ts";
+import type { PendingConsent, SessionState, SessionTab } from "../shared/types.ts";
 
 const GROUP_TITLE_PREFIX = "Speedwave: ";
 const GROUP_COLOR = "blue";
 const GROUP_CHECK_DELAY_MS = 500;
 const REATTACH_CAP_MS = 30_000;
 const REATTACH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, REATTACH_CAP_MS] as const;
+
+const MAX_TAB_LINKS = 10_000;
 
 const PROJECT_CHANGED = "The project changed. Check the project shown and add the tab again.";
 
@@ -96,11 +111,17 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       id,
       projectLabel: body.project_label,
       level: body.level,
+      sites: body.sites,
       groupId: null,
       nextRef: 1,
       tabs: [],
       offered: [],
       halted: false,
+      denied: [],
+      consents: [],
+      downloadBlocked: false,
+      unsettledSites: [],
+      sitesNotAdded: [],
     };
     await setSession(session);
     const pending = (await getPendingTabs()) ?? [];
@@ -117,6 +138,31 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       throw failure;
     }
   });
+}
+
+export function updatePolicy(id: string, body: Bodies["session.policy"]): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id === id) {
+      session.level = body.level;
+      session.sites = body.sites;
+      await settleSites(session);
+      await setSession(session);
+    }
+  });
+}
+
+async function settleSites(session: SessionState): Promise<void> {
+  const added = (origin: string): boolean => allows(session.sites, origin);
+  const refused = session.unsettledSites.filter((o) => !added(o));
+  for (const origin of refused) {
+    await removeConfirmedOrigin(origin);
+  }
+  for (const origin of session.sitesNotAdded.filter(added)) {
+    await addConfirmedOrigin(origin);
+  }
+  session.sitesNotAdded = [...new Set([...session.sitesNotAdded, ...refused])].filter((o) => !added(o));
+  session.unsettledSites = [];
 }
 
 export function closeSession(id: string | null): Promise<void> {
@@ -220,13 +266,17 @@ export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, env
       return;
     }
     if (change.status === "loading" || change.status === "complete") {
+      if (change.status === "loading" && tab.links.length > 0) {
+        tab.links = [];
+        await setSession(session);
+      }
       const summary = await describeTab(tabId).catch(() => null);
       if (summary === null) {
         tab.originUnconfirmed = true;
         await setSession(session);
         return;
       }
-      await checkOrigin(session, tab, summary.origin, env);
+      await checkOrigin(session, tab, summary.origin, env, false);
     }
   });
 }
@@ -308,6 +358,7 @@ export function confirmRead(
   ref: string,
   origin: string | null,
   env: SessionEnv,
+  prompt: boolean,
 ): Promise<ErrorCode | null> {
   return serialized(async () => {
     const session = await getSession();
@@ -319,10 +370,75 @@ export function confirmRead(
       return refused;
     }
     const tab = session.tabs.find((t) => t.ref === ref);
-    if (tab === undefined || !(await checkOrigin(session, tab, origin, env))) {
-      return "TAB_NOT_IN_SESSION";
+    return tab === undefined ? "TAB_NOT_IN_SESSION" : checkOrigin(session, tab, origin, env, prompt);
+  });
+}
+
+export function settleNavigation(sessionId: string, ref: string, origin: string): Promise<ErrorCode | null> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== sessionId) {
+      return "NO_SESSION";
     }
+    const refused = refusal(session, ref);
+    const tab = session.tabs.find((t) => t.ref === ref);
+    if (refused !== null || tab === undefined) {
+      return refused ?? "TAB_NOT_IN_SESSION";
+    }
+    tab.origin = origin;
+    tab.links = [];
+    tab.originUnconfirmed = false;
+    tab.heldOrigin = null;
+    await setSession(session);
     return null;
+  });
+}
+
+export function groupAgentTab(sessionId: string, tabId: number): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== sessionId) {
+      throw new Error("The session ended");
+    }
+    session.groupId = await groupTab(session, tabId);
+    await setSession(session);
+  });
+}
+
+export function adoptAgentTab(sessionId: string, tabId: number, origin: string, title: string, env: SessionEnv): Promise<string | null> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== sessionId || session.halted) {
+      return null;
+    }
+    const tab: SessionTab = {
+      ref: `t${session.nextRef}`,
+      tabId,
+      origin,
+      title,
+      paused: false,
+      blocker: null,
+      originUnconfirmed: false,
+      heldOrigin: null,
+      openedByAgent: true,
+      links: [],
+    };
+    session.nextRef += 1;
+    session.tabs.push(tab);
+    await setSession(session);
+    await notify(env, session.id, event("tab.added", tab.ref, { origin, title }));
+    return tab.ref;
+  });
+}
+
+export function recordLinks(sessionId: string, ref: string, links: number[]): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    const tab = session?.tabs.find((t) => t.ref === ref);
+    if (session?.id === sessionId && tab !== undefined) {
+      tab.links = links.slice(0, MAX_TAB_LINKS);
+      await setSession(session);
+    }
   });
 }
 
@@ -383,6 +499,9 @@ async function addToSession(session: SessionState, tabId: number, env: SessionEn
     paused: false,
     blocker: null,
     originUnconfirmed: false,
+    heldOrigin: null,
+    openedByAgent: false,
+    links: [],
   };
   session.nextRef += 1;
   session.tabs.push(tab);
@@ -487,7 +606,7 @@ async function reattach(session: SessionState, tab: SessionTab, env: SessionEnv)
     await detachTab(tab.tabId);
     return "failed";
   }
-  if (!(await checkOrigin(session, tab, summary.origin, env))) {
+  if ((await checkOrigin(session, tab, summary.origin, env, false)) === "TAB_NOT_IN_SESSION") {
     reattachRuns.delete(tab.tabId);
     return "left";
   }
@@ -513,17 +632,56 @@ async function liveTab(tabId: number): Promise<chrome.tabs.Tab | null> {
   }
 }
 
-async function checkOrigin(session: SessionState, tab: SessionTab, origin: string | null, env: SessionEnv): Promise<boolean> {
-  if (origin !== tab.origin) {
+async function checkOrigin(
+  session: SessionState,
+  tab: SessionTab,
+  origin: string | null,
+  env: SessionEnv,
+  prompt: boolean,
+): Promise<ErrorCode | null> {
+  if (origin === null || (origin !== tab.origin && !keeps(session, origin))) {
     await offer(session, tab.tabId, origin);
     await leave(session, tab, "offered", env);
-    return false;
+    return "TAB_NOT_IN_SESSION";
   }
-  if (tab.originUnconfirmed) {
-    tab.originUnconfirmed = false;
-    await setSession(session);
+  if (origin === tab.origin) {
+    if (tab.originUnconfirmed || tab.heldOrigin !== null) {
+      tab.originUnconfirmed = false;
+      tab.heldOrigin = null;
+      await setSession(session);
+    }
+    return null;
   }
-  return true;
+  const { refusal, consent } = targetVerdict(session, origin, await getConfirmedOrigins());
+  if (refusal === null) {
+    await moveTab(session, tab, origin, env);
+    return null;
+  }
+  await hold(session, tab, origin, prompt ? consent : null);
+  return refusal;
+}
+
+function keeps(session: SessionState, origin: string): boolean {
+  return session.level === "browse" && allows(session.sites, origin);
+}
+
+async function moveTab(session: SessionState, tab: SessionTab, origin: string, env: SessionEnv): Promise<void> {
+  tab.origin = origin;
+  tab.links = [];
+  tab.originUnconfirmed = false;
+  tab.heldOrigin = null;
+  await setSession(session);
+  await notify(env, session.id, event("nav.navigated", tab.ref, { origin }));
+}
+
+async function hold(session: SessionState, tab: SessionTab, origin: string, consent: PendingConsent | null): Promise<void> {
+  tab.heldOrigin = origin;
+  tab.links = [];
+  tab.originUnconfirmed = false;
+  if (consent !== null) {
+    session.consents = withConsent(session.consents, consent);
+  }
+  await setSession(session);
 }
 
 async function offer(session: SessionState, tabId: number, origin: string | null): Promise<void> {
@@ -582,14 +740,14 @@ async function ungroup(tabId: number): Promise<void> {
   }
 }
 
-async function notify(env: SessionEnv, session: string, body: Bodies["event"]): Promise<void> {
+export async function notify(env: SessionEnv, session: string, body: Bodies["event"]): Promise<void> {
   const link = env.link;
   if (link?.isReady === true) {
     await link.sendEvent(session, body).catch(() => undefined);
   }
 }
 
-function event(
+export function event(
   kind: EventKind,
   tab: string | null,
   extra: { origin?: string; title?: string; blocker?: string | null } = {},

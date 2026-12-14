@@ -33,19 +33,26 @@ import {
   LABEL_MAX_LENGTH,
   JPEG_IMAGE_PATTERN,
   LEVELS,
+  isSite,
+  LINK_REF_PATTERN,
   macInput,
   MAX_PAGE_TEXT_CHARS,
+  MAX_PAGE_URL_CHARS,
+  MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
   OPS,
   ORIGIN_MAX_LENGTH,
   ORIGIN_PATTERN,
   parseEnvelope,
   ProtocolError,
+  SCROLL_DIRECTIONS,
   SESSION_CLOSE_REASONS,
+  SITES_MODES,
   SKIP_REASONS,
   TITLE_MAX_LENGTH,
   type AnyFrame,
 } from "../src/sw/protocol.ts";
+import { allows, denied } from "../src/sw/sites.ts";
 import { sameHmacKey } from "./support/keys.ts";
 import { ROOT } from "./support/source.ts";
 
@@ -92,7 +99,13 @@ interface InvalidCase {
   pad_to_bytes: number | null;
 }
 
+interface SitesFixture {
+  denylist: string[];
+  cases: { rules: string[]; origin: string; allowed: boolean }[];
+}
+
 const pin = readJson<Pin>("PIN.json");
+const sites = readJson<SitesFixture>("fixtures/sites-v1.json");
 const vector = readJson<CryptoVector>("fixtures/crypto-v1.json");
 const validCases = readJson<ValidCase[]>("fixtures/frames-valid.json");
 const invalidCases = readJson<InvalidCase[]>("fixtures/frames-invalid.json");
@@ -154,6 +167,9 @@ test("closed lists and patterns match the pinned schema", () => {
   assert.deepEqual([...LEVELS], defs["Level"]?.enum);
   assert.deepEqual([...SESSION_CLOSE_REASONS], defs["SessionCloseReason"]?.enum);
   assert.deepEqual([...SKIP_REASONS], defs["SkipReason"]?.enum);
+  assert.deepEqual([...SITES_MODES], defs["SitesMode"]?.enum);
+  assert.deepEqual([...SCROLL_DIRECTIONS], defs["ScrollDirection"]?.enum);
+  assert.equal(LINK_REF_PATTERN.source, new RegExp(defs["LinkRef"]?.pattern ?? "").source);
   assert.equal(JPEG_IMAGE_PATTERN.source, new RegExp(defs["JpegImage"]?.pattern ?? "").source);
   assert.equal(ORIGIN_PATTERN.source, new RegExp(defs["Origin"]?.pattern ?? "").source);
   assert.equal(BROWSER_BRAND_PATTERN.source, new RegExp(defs["BrowserBrand"]?.pattern ?? "").source);
@@ -169,6 +185,34 @@ test("length limits match the pinned schema", () => {
   assert.equal(TITLE_MAX_LENGTH, defs["EventBody"]?.properties?.["title"]?.maxLength);
   assert.equal(MAX_PAGE_TEXT_CHARS, defs["ReadPageOutput"]?.properties?.["text"]?.maxLength);
   assert.equal(MAX_SKIPPED_FRAMES, defs["ReadPageOutput"]?.properties?.["skipped_frames"]?.maxItems);
+  assert.equal(MAX_PAGE_URL_CHARS, defs["PageUrl"]?.maxLength);
+  assert.equal(MAX_SITE_RULES, defs["SitesPolicy"]?.properties?.["rules"]?.maxItems);
+});
+
+test("site matching follows every case of the pinned sites fixture", () => {
+  assert.ok(sites.cases.length >= 20);
+  for (const c of sites.cases) {
+    for (const rule of c.rules) {
+      assert.ok(isSite(rule), rule);
+    }
+    for (const mode of SITES_MODES) {
+      assert.equal(allows({ mode, rules: c.rules }, c.origin), c.allowed, `${c.origin} under ${c.rules.join(", ")}`);
+    }
+  }
+});
+
+test("every host of the pinned denylist is denied whatever the scheme or port, and its neighbours are not", () => {
+  assert.ok(sites.denylist.length > 20);
+  for (const entry of sites.denylist) {
+    const host = entry.replace(/^\*\./, "");
+    for (const origin of [`https://${host}`, `http://${host}:8080`]) {
+      assert.ok(denied(origin), origin);
+      assert.ok(!allows({ mode: "list", rules: [origin.startsWith("https") ? origin : "*.never.example"] }, origin), origin);
+    }
+    assert.equal(denied(`https://sub.${host}`), sites.denylist.includes(`*.${host}`), entry);
+    assert.ok(!denied(`https://not${host}`), entry);
+  }
+  assert.ok(!denied("http://[::1]:3000"));
 });
 
 async function reader(direction: Direction, key: string | null): Promise<FrameReader> {

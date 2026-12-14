@@ -86,6 +86,19 @@ export class ManualClock implements StepClock {
   }
 }
 
+export interface SessionPolicy {
+  level: "view" | "browse";
+  sites: { mode: "list" | "ask"; rules: string[] };
+}
+
+export const VIEW_POLICY: SessionPolicy = { level: "view", sites: { mode: "list", rules: [] } };
+
+export interface OpArguments {
+  link?: string;
+  url?: string;
+  direction?: "up" | "down";
+}
+
 export interface FakeDesktopOptions {
   extensionOrigin: string;
   desktopPrivate?: Buffer;
@@ -243,12 +256,17 @@ export class FakeDesktop {
     this.end("AUTH_FAILED");
   }
 
-  openSession(session: string, projectLabel: string, re: string | null = null): void {
-    this.send("session.open", { project_label: projectLabel, level: "view" }, { session, re });
+  openSession(session: string, projectLabel: string, re: string | null = null, policy: SessionPolicy = VIEW_POLICY): void {
+    this.send("session.open", { project_label: projectLabel, ...policy }, { session, re });
   }
 
-  call(session: string | null, op: string, tab: string | null, cursor: number | null = null): string {
-    return this.send("op.call", { op, tab, cursor }, { session }).id;
+  policy(session: string, policy: SessionPolicy): void {
+    this.send("session.policy", policy, { session });
+  }
+
+  call(session: string | null, op: string, tab: string | null, cursor: number | null = null, args: OpArguments = {}): string {
+    const body = { op, tab, cursor, link: args.link ?? null, url: args.url ?? null, direction: args.direction ?? null };
+    return this.send("op.call", body, { session }).id;
   }
 
   private verifyInbound(env: WireEnvelope): void {

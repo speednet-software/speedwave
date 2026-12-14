@@ -1,4 +1,12 @@
-import { SESSION_KEYS, type LinkState, type LinkStatus, type PanelRequest, type PanelResponse, type SessionState } from "../shared/types.ts";
+import {
+  SESSION_KEYS,
+  type LinkState,
+  type LinkStatus,
+  type PanelRequest,
+  type PanelResponse,
+  type PendingConsent,
+  type SessionState,
+} from "../shared/types.ts";
 
 const STATE_TEXT: Record<LinkState, string> = {
   disconnected: "Not connected to Speedwave Desktop.",
@@ -153,6 +161,31 @@ async function render(): Promise<void> {
     );
     children.push(controls);
 
+    if (session.downloadBlocked) {
+      children.push(
+        el("p", "A download started while the agent was working was cancelled. If you started it, start it again.", "error"),
+      );
+    }
+
+    for (const origin of session.sitesNotAdded) {
+      children.push(
+        el(
+          "p",
+          `Speedwave Desktop did not add ${new URL(origin).host} to the project's sites. The list may be full; remove a site in Speedwave Desktop.`,
+          "error",
+        ),
+      );
+    }
+
+    if (session.consents.length > 0) {
+      children.push(el("h2", "Sites waiting for your approval"));
+      const consents = el("ul");
+      for (const consent of session.consents) {
+        consents.append(consentItem(consent, session.projectLabel, link.state === "ready"));
+      }
+      children.push(consents);
+    }
+
     if (session.offered.length > 0) {
       children.push(el("h2", "Offered tabs"));
       children.push(
@@ -175,6 +208,22 @@ async function render(): Promise<void> {
     children.push(el("p", message.text, message.error ? "error" : "muted"));
   }
   root.replaceChildren(...children);
+}
+
+function consentItem(consent: PendingConsent, projectLabel: string, connected: boolean): HTMLLIElement {
+  const item = el("li");
+  item.append(el("div", new URL(consent.origin).host, "consent-host"), el("div", consent.origin, "muted"));
+  item.append(el("div", `Project: ${projectLabel}`));
+  if (consent.mode === "ask") {
+    item.append(el("p", "Read the site name before you approve.", "muted"));
+  }
+  const controls = el("div", undefined, "controls");
+  controls.append(
+    button("Allow", connected, () => run({ cmd: "consent", origin: consent.origin, allow: true }, "Site allowed.")),
+    button("Deny", true, () => run({ cmd: "consent", origin: consent.origin, allow: false }, "Site declined for this session.")),
+  );
+  item.append(controls);
+  return item;
 }
 
 function addRefusal(link: LinkStatus, active: string | null | undefined): string | null {
