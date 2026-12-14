@@ -40,8 +40,7 @@ const MALFORMED: &str = "llm_egress is malformed: expected anthropic_base_url (s
 
 impl<'de> Deserialize<'de> for LlmEgress {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let raw: RawLlmEgress = serde_json::from_value(value)
+        let raw = RawLlmEgress::deserialize(deserializer)
             .map_err(|_| <D::Error as serde::de::Error>::custom(MALFORMED))?;
         Self::try_from(raw).map_err(<D::Error as serde::de::Error>::custom)
     }
@@ -263,6 +262,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(egress.ignored_fields(), ["ca_certs", "claude_env"]);
+    }
+
+    #[test]
+    fn a_repeated_headers_key_is_an_error_that_shows_no_header_value() {
+        let json = r#"{"anthropic_base_url":"https://gw.example/a","headers":{"X-Token":"TOKEN_SECRET"},"headers":{}}"#;
+        let error = parse(json).unwrap_err().to_string();
+        assert!(!error.contains("TOKEN_SECRET"), "{error}");
     }
 
     #[test]
