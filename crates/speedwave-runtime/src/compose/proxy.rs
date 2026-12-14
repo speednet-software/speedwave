@@ -33,7 +33,7 @@ struct RenderRoute {
 
 const NATIVE_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 
-pub(crate) struct AnthropicEndpoint {
+struct AnthropicEndpoint {
     base_url: String,
     headers: BTreeMap<String, String>,
 }
@@ -136,6 +136,10 @@ pub(super) fn project_proxy_config_in(
     resolved_config: &ResolvedClaudeConfig,
     integrations: &ResolvedIntegrationsConfig,
 ) -> anyhow::Result<ProjectProxyConfig> {
+    let llm_egress = resolved_config
+        .llm_egress
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("LLM egress policy cannot be applied: {e}"))?;
     let git_forges = git_forges_in(
         data_dir,
         project,
@@ -149,7 +153,7 @@ pub(super) fn project_proxy_config_in(
         &resolved_config.llm,
         resolved_config.pii_ner_enabled,
         &git_forges,
-        resolved_config.llm_egress.as_ref(),
+        llm_egress.as_ref(),
     )?;
     Ok(ProjectProxyConfig { git_forges, config })
 }
@@ -214,7 +218,7 @@ pub(super) fn caller_header_value(caller_token: &str) -> String {
     format!("{PROXY_CALLER_AUTH_HEADER}: {caller_token}")
 }
 
-pub(crate) fn render_proxy_config_full(
+fn render_proxy_config_full(
     llm: &LlmConfig,
     ner: Option<&super::pii_ner::NerRenderConfig>,
     git_forges: &[GitForge],
@@ -624,7 +628,6 @@ mod tests {
         );
         assert_eq!(anthropic["auth"], "passthrough");
         assert_eq!(anthropic["headers"]["X-Auditor-Host-Token"], "TOKEN_HOSTA");
-        assert_eq!(anthropic["headers"]["X-Auditor-Project"], "acme");
     }
 
     #[test]

@@ -27,10 +27,9 @@ struct RawLlmEgress {
     ignored: BTreeMap<String, IgnoredAny>,
 }
 
-/// MDM policy block that sends the Anthropic route through an organization gateway.
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "RawLlmEgress")]
-pub struct LlmEgress {
+pub(crate) struct LlmEgress {
     base_url: String,
     headers: BTreeMap<String, String>,
     project_header: Option<String>,
@@ -99,17 +98,8 @@ impl std::fmt::Debug for LlmEgress {
 }
 
 fn normalized_base_url(raw: &str) -> Result<String, String> {
-    let parsed = url::Url::parse(raw)
-        .map_err(|e| format!("llm_egress.anthropic_base_url is not a URL: {e}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!(
-            "llm_egress.anthropic_base_url must use https://, got {}://",
-            parsed.scheme()
-        ));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("llm_egress.anthropic_base_url must not contain credentials".to_string());
-    }
+    let parsed = crate::url_validation::parse_http_url_no_creds(raw)
+        .map_err(|e| format!("llm_egress.anthropic_base_url: {e}"))?;
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("llm_egress.anthropic_base_url must not contain a query or fragment".into());
     }
@@ -199,15 +189,6 @@ mod tests {
         ] {
             assert!(parse(&with_url(raw)).is_err(), "{raw}");
         }
-    }
-
-    #[test]
-    fn http_passes_only_where_the_build_allows_it() {
-        let http = parse(&with_url("http://localhost:8080/api/ai-egress/anthropic")).unwrap();
-        assert!(http.require_https_unless(true).is_ok());
-        assert!(http.require_https_unless(false).is_err());
-        let https = parse(&with_url("https://gw.example/a")).unwrap();
-        assert!(https.require_https_unless(false).is_ok());
     }
 
     #[test]

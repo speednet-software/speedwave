@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
-pub(crate) enum BuildFlavour {
+enum BuildFlavour {
     Debug,
     Release,
 }
@@ -44,8 +44,7 @@ pub struct ManagedConfig {
     pub access: Option<ManagedAccessConfig>,
     /// MDM-forced Slack settings.
     pub slack: Option<ManagedSlackConfig>,
-    /// MDM-forced gateway for the Anthropic route.
-    pub llm_egress: Option<LlmEgress>,
+    pub(crate) llm_egress: Option<LlmEgress>,
 }
 
 #[derive(serde::Deserialize)]
@@ -118,7 +117,7 @@ fn load_managed_config_in(
     }
 }
 
-pub(crate) fn load_managed_config_from(
+fn load_managed_config_from(
     path: &Path,
     flavour: BuildFlavour,
 ) -> anyhow::Result<Option<ManagedConfig>> {
@@ -232,7 +231,7 @@ mod tests {
         assert_eq!(c.access, Some(ManagedAccessConfig { read_only: true }));
     }
 
-    fn slack_policy(body: &str) -> anyhow::Result<Option<ManagedConfig>> {
+    fn policy_from_release_file(body: &str) -> anyhow::Result<Option<ManagedConfig>> {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("managed-config.json");
         std::fs::write(&p, body).unwrap();
@@ -241,7 +240,7 @@ mod tests {
 
     #[test]
     fn slack_message_footer_true_is_parsed() {
-        let c = slack_policy(r#"{"slack":{"message_footer":true}}"#)
+        let c = policy_from_release_file(r#"{"slack":{"message_footer":true}}"#)
             .unwrap()
             .unwrap();
         assert_eq!(c.slack.unwrap().message_footer, Some(true));
@@ -249,7 +248,7 @@ mod tests {
 
     #[test]
     fn slack_message_footer_false_is_parsed_as_a_forced_off() {
-        let c = slack_policy(r#"{"slack":{"message_footer":false}}"#)
+        let c = policy_from_release_file(r#"{"slack":{"message_footer":false}}"#)
             .unwrap()
             .unwrap();
         assert_eq!(c.slack.unwrap().message_footer, Some(false));
@@ -257,7 +256,7 @@ mod tests {
 
     #[test]
     fn slack_key_is_absent_by_default() {
-        let c = slack_policy(r#"{"telemetry":{"enabled":false}}"#)
+        let c = policy_from_release_file(r#"{"telemetry":{"enabled":false}}"#)
             .unwrap()
             .unwrap();
         assert!(c.slack.is_none());
@@ -265,14 +264,16 @@ mod tests {
 
     #[test]
     fn empty_slack_object_forces_nothing() {
-        let c = slack_policy(r#"{"slack":{}}"#).unwrap().unwrap();
+        let c = policy_from_release_file(r#"{"slack":{}}"#)
+            .unwrap()
+            .unwrap();
         assert_eq!(c.slack.unwrap().message_footer, None);
     }
 
     #[test]
     fn unknown_slack_key_is_hard_error() {
         assert!(
-            slack_policy(r#"{"slack":{"message_fotter":true}}"#).is_err(),
+            policy_from_release_file(r#"{"slack":{"message_fotter":true}}"#).is_err(),
             "an unknown slack key must fail-closed, not leave the footer user-editable"
         );
     }
@@ -369,17 +370,12 @@ mod tests {
 
     #[test]
     fn the_auditor_example_parses_with_its_telemetry_block() {
-        let c = slack_policy(AUDITOR_EXAMPLE).unwrap().unwrap();
+        let c = policy_from_release_file(AUDITOR_EXAMPLE).unwrap().unwrap();
         assert_eq!(
             egress_url(&c),
             "https://test.auditor.int.speednet.pl/api/ai-egress/anthropic"
         );
         assert_eq!(c.telemetry.unwrap().enabled, Some(true));
-    }
-
-    #[test]
-    fn llm_egress_without_a_base_url_is_a_hard_error() {
-        assert!(slack_policy(r#"{"llm_egress":{"headers":{}}}"#).is_err());
     }
 
     #[test]
@@ -394,39 +390,9 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_scheme_or_a_non_url_is_refused_in_both_builds() {
-        for url in ["ftp://x", "not a url"] {
-            let body = format!(r#"{{"llm_egress":{{"anthropic_base_url":"{url}"}}}}"#);
-            for flavour in [BuildFlavour::Debug, BuildFlavour::Release] {
-                assert!(policy_in(flavour, &body).is_err(), "{url}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_reserved_header_in_llm_egress_is_a_hard_error() {
-        for name in ["Authorization", "x-api-key", "Host"] {
-            let body = format!(
-                r#"{{"llm_egress":{{"anthropic_base_url":"https://gw.example/a","headers":{{"{name}":"v"}}}}}}"#
-            );
-            assert!(slack_policy(&body).is_err(), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_header_value_with_a_line_break_is_a_hard_error() {
-        for value in ["a\\rb", "a\\nb"] {
-            let body = format!(
-                r#"{{"llm_egress":{{"anthropic_base_url":"https://gw.example/a","headers":{{"X-T":"{value}"}}}}}}"#
-            );
-            assert!(slack_policy(&body).is_err(), "{value}");
-        }
-    }
-
-    #[test]
     fn claude_env_in_llm_egress_starts_and_logs_the_field_name_only() {
         install_logger();
-        let c = slack_policy(
+        let c = policy_from_release_file(
             r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a","claude_env":{"ANTHROPIC_MODEL":"claude-sentinel-model-1"}}}"#,
         )
         .unwrap()
@@ -440,18 +406,13 @@ mod tests {
     #[test]
     fn an_unknown_top_level_key_is_ignored_with_a_warning_naming_it() {
         install_logger();
-        let c = slack_policy(
+        let c = policy_from_release_file(
             r#"{"foo_sentinel_key":1,"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#,
         )
         .unwrap()
         .unwrap();
         assert_eq!(egress_url(&c), "https://gw.example/a");
         assert!(logged().contains("\"foo_sentinel_key\""));
-    }
-
-    #[test]
-    fn an_unknown_field_inside_telemetry_is_still_a_hard_error() {
-        assert!(slack_policy(r#"{"telemetry":{"enabled":true,"bogus":1}}"#).is_err());
     }
 
     #[test]

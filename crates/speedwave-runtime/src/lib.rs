@@ -259,7 +259,6 @@ pub mod api {
     }
     /// Items of `managed_config` that other crates use.
     pub mod managed_config {
-        pub use crate::llm_egress::LlmEgress;
         pub use crate::managed_config::{load_managed_config, ManagedConfig};
     }
     /// Items of `mcp_os_process` that other crates use.

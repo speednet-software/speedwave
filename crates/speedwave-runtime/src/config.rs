@@ -1731,8 +1731,7 @@ pub struct ResolvedClaudeConfig {
     pub git_repositories: GitRepositoryLists,
     /// Composed access policy.
     pub access: speedwave_access_policy::AccessPolicy,
-    /// MDM gateway for the Anthropic route.
-    pub llm_egress: Option<crate::llm_egress::LlmEgress>,
+    pub(crate) llm_egress: Result<Option<crate::llm_egress::LlmEgress>, String>,
 }
 
 impl Default for ResolvedClaudeConfig {
@@ -1746,7 +1745,7 @@ impl Default for ResolvedClaudeConfig {
             pii_ner_enabled: false,
             git_repositories: GitRepositoryLists::default(),
             access: speedwave_access_policy::AccessPolicy::default(),
-            llm_egress: None,
+            llm_egress: Ok(None),
         }
     }
 }
@@ -1829,7 +1828,7 @@ pub(crate) fn resolve_project_config_in_with_load(
                 managed_pii_policy.as_ref(),
                 managed_access.as_ref(),
             );
-            claude.llm_egress = llm_egress;
+            claude.llm_egress = Ok(llm_egress);
             (claude, integrations)
         }
         Err(e) => {
@@ -1852,6 +1851,9 @@ pub(crate) fn resolve_project_config_in_with_load(
                 .env
                 .extend(crate::telemetry_env::telemetry_env_map(&disabled));
             claude.telemetry = disabled;
+            claude.llm_egress = Err(format!(
+                "organization policy configuration is unreadable: {e}"
+            ));
             claude.pii_policy = Err(format!(
                 "cannot resolve PII policy: organization policy configuration is unreadable: {e}"
             ));
@@ -1992,7 +1994,7 @@ pub(crate) fn resolve_project_config_in_with_managed(
         pii_ner_enabled,
         git_repositories,
         access,
-        llm_egress: None,
+        llm_egress: Ok(None),
     };
     (claude, integrations)
 }
@@ -6429,26 +6431,56 @@ mod tests {
     }
 
     #[test]
-    fn mdm_read_only_loaded_from_the_managed_file_reaches_resolved_access() {
+    fn mdm_read_only_reaches_resolved_access() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("managed-config.json");
-        std::fs::write(&path, r#"{"access":{"read_only":true}}"#).unwrap();
-        let managed = crate::managed_config::load_managed_config_from(
-            &path,
-            crate::managed_config::BuildFlavour::Release,
-        )
-        .unwrap();
+        let managed = crate::managed_config::ManagedConfig {
+            access: Some(ManagedAccessConfig { read_only: true }),
+            ..Default::default()
+        };
         let (claude, _) = resolve_project_config_in_with_load(
             tmp.path(),
             tmp.path(),
             &config_with_read_only(tmp.path(), false),
             "p",
-            Ok(managed),
+            Ok(Some(managed)),
         );
         assert_eq!(
             claude.access.default,
             speedwave_access_policy::AccessMode::ReadOnly
         );
+    }
+
+    #[test]
+    fn mdm_llm_egress_reaches_the_resolved_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let managed = crate::managed_config::ManagedConfig {
+            llm_egress: Some(
+                serde_json::from_str(r#"{"anthropic_base_url":"https://gw.example/a"}"#).unwrap(),
+            ),
+            ..Default::default()
+        };
+        let (claude, _) = resolve_project_config_in_with_load(
+            tmp.path(),
+            tmp.path(),
+            &SpeedwaveUserConfig::default(),
+            "p",
+            Ok(Some(managed)),
+        );
+        let egress = claude.llm_egress.unwrap().unwrap();
+        assert_eq!(egress.base_url(), "https://gw.example/a");
+    }
+
+    #[test]
+    fn an_unreadable_managed_file_makes_the_egress_policy_unusable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude, _) = resolve_project_config_in_with_load(
+            tmp.path(),
+            tmp.path(),
+            &SpeedwaveUserConfig::default(),
+            "p",
+            Err(anyhow::anyhow!("managed config is invalid")),
+        );
+        assert!(claude.llm_egress.is_err());
     }
 
     fn config_with_integrations(
