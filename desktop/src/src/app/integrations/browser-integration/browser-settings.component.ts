@@ -166,16 +166,19 @@ const NOT_COVERED: readonly string[] = [
                   [attr.data-testid]="'browser-site-row-' + rule.site"
                 >
                   <span class="mono text-[12px] text-[var(--ink)]">{{ rule.site }}</span>
+                  @let wildcard = isWildcard(rule);
                   <app-toggle
                     [testId]="'browser-site-build-urls-' + rule.site"
                     [ariaLabel]="'Let the agent build page addresses for ' + rule.site"
                     [checked]="rule.build_urls"
-                    [disabled]="busy()"
+                    [disabled]="busy() || (wildcard && !rule.build_urls)"
                     (changed)="onBuildUrls(rule, $event)"
                   />
-                  <span class="text-[11px] text-[var(--ink-mute)]"
-                    >The agent can send any text to this site in the page address.</span
-                  >
+                  <span class="text-[11px] text-[var(--ink-mute)]">{{
+                    wildcard
+                      ? 'Only for an exact site address.'
+                      : 'The agent can send any text to this site in the page address.'
+                  }}</span>
                   <button
                     type="button"
                     class="pill accent ml-auto hover:bg-[var(--accent-soft)]"
@@ -276,6 +279,10 @@ export class BrowserSettingsComponent {
     void this.router.navigate(['/settings'], { fragment: this.settingsSection });
   }
 
+  protected isWildcard(rule: BrowserSiteRule): boolean {
+    return rule.site.startsWith('*.');
+  }
+
   protected onDraft(event: Event): void {
     this.draft.set((event.target as HTMLInputElement).value);
   }
@@ -302,6 +309,7 @@ export class BrowserSettingsComponent {
     const current = this.view();
     if (!current) return;
     const buildUrls = (event.target as HTMLInputElement).checked;
+    if (buildUrls && this.isWildcard(rule)) return;
     await this.saveWith({
       allowlist: current.settings.allowlist.map((r) =>
         r.site === rule.site ? { ...r, build_urls: buildUrls } : r

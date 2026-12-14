@@ -477,7 +477,7 @@ mod tests {
 
     fn fake_link(channel: &Arc<Channel>) -> tokio::sync::mpsc::UnboundedReceiver<LinkCommand> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        channel.attach_link(PairingId::new([1; 16]), 1, tx, &[]);
+        channel.attach_link(PairingId::new([1; 16]), 1, tx, true, &[]);
         rx
     }
 

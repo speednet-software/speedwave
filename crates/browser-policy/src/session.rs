@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use speedwave_browser_protocol::{Level, Origin, SessionId, TabRef};
+use speedwave_browser_protocol::{ErrorCode, Level, Op, Origin, SessionId, TabRef};
+
+use crate::policy::ProjectPolicy;
 
 /// An added tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,6 +11,8 @@ pub struct SessionTab {
     pub origin: Origin,
     /// Title.
     pub title: String,
+    /// The agent opened the tab.
+    pub opened_by_agent: bool,
 }
 
 /// The added tabs of one project.
@@ -28,6 +32,20 @@ pub enum Navigation {
     Dropped,
     /// The tab is not in the session.
     Unknown,
+}
+
+/// What a result of an agent operation did to its tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrival {
+    /// The tab stays on the reported origin.
+    Kept,
+    /// The result is refused.
+    Refused {
+        /// Error code of the call.
+        code: ErrorCode,
+        /// The tab left the session.
+        removed: bool,
+    },
 }
 
 impl Session {
@@ -52,13 +70,26 @@ impl Session {
 
     /// Adds or replaces `tab`.
     pub fn add_tab(&mut self, tab: TabRef, origin: Origin, title: impl Into<String>) {
+        let opened_by_agent = self.tabs.get(&tab).is_some_and(|t| t.opened_by_agent);
         self.tabs.insert(
             tab,
             SessionTab {
                 origin,
                 title: title.into(),
+                opened_by_agent,
             },
         );
+    }
+
+    /// Adds `tab` as one the agent opened.
+    pub fn mark_opened_by_agent(&mut self, tab: TabRef, origin: Origin) {
+        let held = self.tabs.entry(tab).or_insert_with(|| SessionTab {
+            origin: origin.clone(),
+            title: String::new(),
+            opened_by_agent: true,
+        });
+        held.origin = origin;
+        held.opened_by_agent = true;
     }
 
     /// Removes `tab`.
@@ -66,17 +97,56 @@ impl Session {
         self.tabs.remove(tab).is_some()
     }
 
-    /// Applies a navigation of `tab` to `origin` at `level`.
-    pub fn navigate(&mut self, tab: &TabRef, origin: Origin, level: Level) -> Navigation {
-        let Some(held) = self.tabs.get(tab) else {
+    /// Applies a navigation of `tab` to `origin` in a session at `level`.
+    pub fn navigate(
+        &mut self,
+        tab: &TabRef,
+        origin: Origin,
+        level: Level,
+        policy: &ProjectPolicy,
+    ) -> Navigation {
+        let Some(held) = self.tabs.get_mut(tab) else {
             return Navigation::Unknown;
         };
-        match level {
-            Level::View if held.origin == origin => Navigation::Kept,
-            Level::View => {
-                self.tabs.remove(tab);
-                Navigation::Dropped
+        if held.origin == origin || (level == Level::Browse && policy.keeps(&origin)) {
+            held.origin = origin;
+            Navigation::Kept
+        } else {
+            self.tabs.remove(tab);
+            Navigation::Dropped
+        }
+    }
+
+    /// Applies the result of `op` that left `tab` on `origin`.
+    pub fn arrive(
+        &mut self,
+        op: Op,
+        tab: &TabRef,
+        origin: Origin,
+        policy: &ProjectPolicy,
+    ) -> Arrival {
+        let held = self.tabs.get(tab).map(|t| t.origin.clone());
+        let refuse = |session: &mut Self, code| Arrival::Refused {
+            code,
+            removed: session.tabs.remove(tab).is_some(),
+        };
+        match op {
+            Op::Navigate | Op::OpenTab if !policy.allows(&origin) => {
+                refuse(self, ErrorCode::OriginNotAllowed)
             }
+            Op::OpenTab => {
+                self.mark_opened_by_agent(tab.clone(), origin);
+                Arrival::Kept
+            }
+            Op::Navigate => match self.tabs.get_mut(tab) {
+                Some(held) => {
+                    held.origin = origin;
+                    Arrival::Kept
+                }
+                None => refuse(self, ErrorCode::TabNotInSession),
+            },
+            _ if held.as_ref() == Some(&origin) => Arrival::Kept,
+            _ => refuse(self, ErrorCode::TabNotInSession),
         }
     }
 
@@ -94,6 +164,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{BrowserLevel, BrowserSettings, SiteRule};
+
+    fn browse(sites: &[&str]) -> ProjectPolicy {
+        ProjectPolicy::new(
+            &BrowserSettings {
+                level: BrowserLevel::Browse,
+                allowlist: sites
+                    .iter()
+                    .map(|site| SiteRule {
+                        site: (*site).into(),
+                        build_urls: false,
+                    })
+                    .collect(),
+                ..BrowserSettings::default()
+            },
+            false,
+        )
+    }
 
     fn tab(text: &str) -> TabRef {
         TabRef::new(text).unwrap_or_else(|_| panic!("tab ref"))
@@ -132,7 +220,12 @@ mod tests {
         let mut s = session();
         s.add_tab(tab("t1"), origin("https://a.example"), "A");
         assert_eq!(
-            s.navigate(&tab("t1"), origin("https://a.example"), Level::View),
+            s.navigate(
+                &tab("t1"),
+                origin("https://a.example"),
+                Level::View,
+                &ProjectPolicy::default()
+            ),
             Navigation::Kept
         );
         assert_eq!(
@@ -146,7 +239,12 @@ mod tests {
         let mut s = session();
         s.add_tab(tab("t1"), origin("https://a.example"), "A");
         assert_eq!(
-            s.navigate(&tab("t1"), origin("https://b.example"), Level::View),
+            s.navigate(
+                &tab("t1"),
+                origin("https://b.example"),
+                Level::View,
+                &ProjectPolicy::default()
+            ),
             Navigation::Dropped
         );
         assert!(s.tab(&tab("t1")).is_none());
@@ -157,7 +255,12 @@ mod tests {
         let mut s = session();
         s.add_tab(tab("t1"), origin("https://a.example"), "A");
         assert_eq!(
-            s.navigate(&tab("t2"), origin("https://b.example"), Level::View),
+            s.navigate(
+                &tab("t2"),
+                origin("https://b.example"),
+                Level::View,
+                &ProjectPolicy::default()
+            ),
             Navigation::Unknown
         );
         assert_eq!(s.tabs().count(), 1);
@@ -170,5 +273,210 @@ mod tests {
         s.add_tab(tab("t1"), origin("https://c.example"), "C");
         assert_eq!(s.tabs().count(), 1);
         assert_eq!(s.tab(&tab("t1")).map(|t| t.title.as_str()), Some("C"));
+    }
+
+    #[test]
+    fn a_browse_session_keeps_a_tab_that_moves_to_an_allowed_origin() {
+        let mut s = session();
+        let policy = browse(&["*.example.com"]);
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        assert_eq!(
+            s.navigate(
+                &tab("t1"),
+                origin("https://b.example.com"),
+                Level::Browse,
+                &policy
+            ),
+            Navigation::Kept
+        );
+        assert_eq!(
+            s.tab(&tab("t1")).map(|t| t.origin.as_str()),
+            Some("https://b.example.com")
+        );
+        assert_eq!(
+            s.navigate(
+                &tab("t1"),
+                origin("https://evil.test"),
+                Level::Browse,
+                &policy
+            ),
+            Navigation::Dropped
+        );
+        assert!(s.tab(&tab("t1")).is_none());
+    }
+
+    #[test]
+    fn a_view_session_drops_a_moved_tab_even_when_the_policy_allows_the_origin() {
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        assert_eq!(
+            s.navigate(
+                &tab("t1"),
+                origin("https://b.example.com"),
+                Level::View,
+                &browse(&["*.example.com"])
+            ),
+            Navigation::Dropped
+        );
+    }
+
+    #[test]
+    fn an_agent_tab_is_added_once_and_keeps_its_mark_when_the_event_follows() {
+        let mut s = session();
+        s.mark_opened_by_agent(tab("t2"), origin("https://a.example.com"));
+        assert_eq!(s.tab(&tab("t2")).map(|t| t.opened_by_agent), Some(true));
+        s.add_tab(tab("t2"), origin("https://a.example.com"), "Opened");
+        let held = s.tab(&tab("t2")).cloned();
+        assert_eq!(held.as_ref().map(|t| t.opened_by_agent), Some(true));
+        assert_eq!(held.map(|t| t.title), Some("Opened".to_string()));
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "Mine");
+        assert_eq!(s.tab(&tab("t1")).map(|t| t.opened_by_agent), Some(false));
+        s.mark_opened_by_agent(tab("t1"), origin("https://b.example.com"));
+        assert_eq!(s.tabs().count(), 2);
+    }
+
+    #[test]
+    fn a_navigation_result_moves_the_tab_only_to_an_allowed_origin() {
+        let policy = browse(&["*.example.com"]);
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        assert_eq!(
+            s.arrive(
+                Op::Navigate,
+                &tab("t1"),
+                origin("https://b.example.com"),
+                &policy
+            ),
+            Arrival::Kept
+        );
+        assert_eq!(
+            s.tab(&tab("t1")).map(|t| t.origin.as_str()),
+            Some("https://b.example.com")
+        );
+        assert_eq!(
+            s.arrive(
+                Op::Navigate,
+                &tab("t1"),
+                origin("https://evil.test"),
+                &policy
+            ),
+            Arrival::Refused {
+                code: ErrorCode::OriginNotAllowed,
+                removed: true
+            }
+        );
+        assert_eq!(
+            s.arrive(
+                Op::Navigate,
+                &tab("t9"),
+                origin("https://b.example.com"),
+                &policy
+            ),
+            Arrival::Refused {
+                code: ErrorCode::TabNotInSession,
+                removed: false
+            }
+        );
+    }
+
+    #[test]
+    fn an_opened_tab_joins_the_session_as_the_agent_s_only_on_an_allowed_origin() {
+        let policy = browse(&["*.example.com"]);
+        let mut s = session();
+        assert_eq!(
+            s.arrive(
+                Op::OpenTab,
+                &tab("t2"),
+                origin("https://b.example.com"),
+                &policy
+            ),
+            Arrival::Kept
+        );
+        assert_eq!(s.tab(&tab("t2")).map(|t| t.opened_by_agent), Some(true));
+        assert_eq!(
+            s.arrive(
+                Op::OpenTab,
+                &tab("t3"),
+                origin("https://evil.test"),
+                &policy
+            ),
+            Arrival::Refused {
+                code: ErrorCode::OriginNotAllowed,
+                removed: false
+            }
+        );
+        assert!(s.tab(&tab("t3")).is_none());
+    }
+
+    #[test]
+    fn a_scroll_result_from_another_origin_drops_the_tab() {
+        let policy = browse(&["*.example.com"]);
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        assert_eq!(
+            s.arrive(
+                Op::Scroll,
+                &tab("t1"),
+                origin("https://a.example.com"),
+                &policy
+            ),
+            Arrival::Kept
+        );
+        assert_eq!(
+            s.arrive(
+                Op::Scroll,
+                &tab("t1"),
+                origin("https://b.example.com"),
+                &policy
+            ),
+            Arrival::Refused {
+                code: ErrorCode::TabNotInSession,
+                removed: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_read_result_is_checked_against_the_origin_the_tab_holds_when_it_arrives() {
+        let policy = browse(&["*.example.com"]);
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        s.navigate(
+            &tab("t1"),
+            origin("https://b.example.com"),
+            Level::Browse,
+            &policy,
+        );
+        for op in [Op::ReadPage, Op::Screenshot] {
+            assert_eq!(
+                s.arrive(op, &tab("t1"), origin("https://b.example.com"), &policy),
+                Arrival::Kept,
+                "{op:?}"
+            );
+        }
+        assert_eq!(
+            s.arrive(
+                Op::ReadPage,
+                &tab("t1"),
+                origin("https://a.example.com"),
+                &policy
+            ),
+            Arrival::Refused {
+                code: ErrorCode::TabNotInSession,
+                removed: true
+            }
+        );
+        assert_eq!(
+            s.arrive(
+                Op::Screenshot,
+                &tab("t1"),
+                origin("https://b.example.com"),
+                &policy
+            ),
+            Arrival::Refused {
+                code: ErrorCode::TabNotInSession,
+                removed: false
+            }
+        );
     }
 }

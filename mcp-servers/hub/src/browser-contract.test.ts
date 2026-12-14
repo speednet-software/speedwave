@@ -39,7 +39,15 @@ function teachingText(result: ErrorResult | undefined): string {
 describe('browser tools contract', () => {
   it('merges every tool without validation errors under the hub names', () => {
     const metadata = merged();
-    expect(metadata.map((m) => m.name)).toEqual(['listTabs', 'readPage', 'screenshot']);
+    expect(metadata.map((m) => m.name)).toEqual([
+      'listTabs',
+      'readPage',
+      'screenshot',
+      'navigate',
+      'openTab',
+      'closeTab',
+      'scroll',
+    ]);
     for (const m of metadata) {
       expect(validateMergeResult(SERVICE, m.name, m)).toEqual([]);
       expect(m.deferLoading).toBe(false);
@@ -47,9 +55,13 @@ describe('browser tools contract', () => {
     }
   });
 
-  it('lets read-only mode call every tool', () => {
-    for (const m of merged()) {
-      expect(decideAccess(ALL_READ_ONLY, m)).toEqual({ allowed: true });
+  it('lets read-only mode call the view tools and blocks the browse tools', () => {
+    const allowed = merged()
+      .filter((m) => decideAccess(ALL_READ_ONLY, m).allowed)
+      .map((m) => m.name);
+    expect(allowed).toEqual(['listTabs', 'readPage', 'screenshot']);
+    for (const m of merged().filter((m) => !allowed.includes(m.name))) {
+      expect(decideAccess(ALL_READ_ONLY, m)).toMatchObject({ allowed: false, reason: 'read-only' });
     }
   });
 });
@@ -147,5 +159,72 @@ describe('browser error results', () => {
           'Call readPage without cursor for the first part, then with the cursor the previous result returned.',
       })
     );
+  });
+});
+
+describe('browser browse-level error results', () => {
+  it('teaches to follow a link when the model built an address', () => {
+    expect(teachingText(errors.urlNotFromPage)).toBe(
+      buildTeachingMessage({
+        nextStep:
+          "Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop.",
+      })
+    );
+  });
+
+  it('names an embedded frame link as an invalid linkRef', () => {
+    expect(teachingText(errors.frameLinkRef)).toBe(
+      buildTeachingMessage({
+        paramName: 'linkRef',
+        received: 'f1e2',
+        nextStep:
+          "Links inside embedded frames cannot be followed. Use a link of the page itself, or ask the user to open the frame's page in a tab.",
+      })
+    );
+  });
+
+  it.each([
+    [
+      'browseDisabled',
+      "This project lets the agent only read the tabs the user adds. Ask the user to choose Browse in the project's browser settings in Speedwave Desktop.",
+    ],
+    [
+      'readOnly',
+      'Read-only mode lets the agent only read the tabs the user adds. Ask the user to open the page and add the tab in the Speedwave panel in Chrome.',
+    ],
+    [
+      'tabNotOpenedByAgent',
+      'closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab.',
+    ],
+    [
+      'originNotAllowed',
+      "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.",
+    ],
+    [
+      'originDeniedFixed',
+      'Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.',
+    ],
+    [
+      'consentPending',
+      'The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.',
+    ],
+    [
+      'consentDenied',
+      'The user declined this site in the Speedwave panel in Chrome. Do not open it or read a tab on it again in this session; close such a tab if you opened it, or move it with navigate and a url.',
+    ],
+    [
+      'staleRef',
+      'The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text.',
+    ],
+    [
+      'navBlocked',
+      'The site answered with a file download, which Speedwave blocks. Ask the user to download the file themselves.',
+    ],
+    [
+      'navigationFailed',
+      'The page did not load. Check the link, or ask the user to look at the tab.',
+    ],
+  ])('teaches the next step of %s', (sample, nextStep) => {
+    expect(teachingText(errors[sample])).toBe(buildTeachingMessage({ nextStep }));
   });
 });

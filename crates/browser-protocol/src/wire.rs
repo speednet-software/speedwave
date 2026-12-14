@@ -111,7 +111,12 @@ macro_rules! wire_enum {
 
 pub(crate) use wire_enum;
 
+use crate::consts::MAX_PAGE_URL_CHARS;
+
 const MAX_ORIGIN_BYTES: usize = 300;
+const MAX_HOST_BYTES: usize = 253;
+const MAX_LABEL_BYTES: usize = 63;
+const MAX_LINK_DIGITS: usize = 16;
 const JPEG_MAGIC: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
 macro_rules! checked_string {
@@ -264,6 +269,60 @@ fn is_port(port: &str) -> bool {
         && port.parse::<u32>().is_ok_and(|n| n <= 65_535)
 }
 
+fn is_link_ref(value: &str) -> bool {
+    value.strip_prefix('e').is_some_and(|digits| {
+        (1..=MAX_LINK_DIGITS).contains(&digits.len())
+            && !digits.starts_with('0')
+            && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn is_page_url(value: &str) -> bool {
+    let rest = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"));
+    rest.is_some_and(|rest| !rest.is_empty())
+        && value.chars().count() <= MAX_PAGE_URL_CHARS
+        && !value.chars().any(|c| c.is_ascii_control() || c == ' ')
+}
+
+fn is_site(value: &str) -> bool {
+    if let Some(domain) = value.strip_prefix("*.") {
+        return domain.contains('.') && is_host(domain);
+    }
+    let (default_port, authority) = match value.strip_prefix("https://") {
+        Some(authority) => ("443", authority),
+        None => match value.strip_prefix("http://") {
+            Some(authority) => ("80", authority),
+            None => return false,
+        },
+    };
+    match authority.split_once(':') {
+        Some((host, port)) => {
+            is_host(host) && is_port(port) && !port.starts_with('0') && port != default_port
+        }
+        None => is_host(authority),
+    }
+}
+
+pub(crate) fn is_host(host: &str) -> bool {
+    host.len() <= MAX_HOST_BYTES
+        && host.split('.').all(is_label)
+        && host
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_label(label: &str) -> bool {
+    (1..=MAX_LABEL_BYTES).contains(&label.len())
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 checked_string!(
     /// Frame id.
     FrameId,
@@ -328,6 +387,39 @@ checked_string!(
     max MAX_ORIGIN_BYTES,
     is_origin
 );
+
+checked_string!(
+    /// Link reference.
+    LinkRef,
+    "link ref",
+    "^e[1-9][0-9]{0,15}$",
+    is_link_ref
+);
+
+checked_string!(
+    /// Page address.
+    PageUrl,
+    "page url",
+    "^https?://[^\\x00-\\x20\\x7f]+$",
+    max MAX_PAGE_URL_CHARS,
+    is_page_url
+);
+
+checked_string!(
+    /// Site rule.
+    Site,
+    "site",
+    "^(https?://[a-z0-9-]+(\\.[a-z0-9-]+)*(:[1-9][0-9]{0,4})?|\\*\\.[a-z0-9-]+(\\.[a-z0-9-]+)+)$",
+    max MAX_ORIGIN_BYTES,
+    is_site
+);
+
+impl Site {
+    /// The domain of a wildcard rule.
+    pub fn wildcard_domain(&self) -> Option<&str> {
+        self.0.strip_prefix("*.")
+    }
+}
 
 checked_string!(
     /// JPEG image as base64url.
@@ -432,6 +524,126 @@ mod tests {
         ] {
             assert!(Origin::new(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn link_refs_are_e_and_a_number_without_leading_zero() {
+        for good in ["e1", "e12", "e9999999999999999"] {
+            assert!(LinkRef::new(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "e",
+            "e0",
+            "e012",
+            "#e12",
+            "E12",
+            "f1e2",
+            "e1a",
+            "e12345678901234567",
+        ] {
+            assert!(LinkRef::new(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn page_urls_are_http_or_https_without_controls_or_spaces() {
+        for good in [
+            "https://example.com",
+            "http://example.com/a?b=c#d",
+            "https://example.com/ścieżka",
+        ] {
+            assert!(PageUrl::new(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "https://",
+            "ftp://example.com",
+            "HTTPS://example.com",
+            "javascript:alert(1)",
+            "https://example.com/a b",
+            "https://example.com/\n",
+            "https://example.com/\u{7f}",
+        ] {
+            assert!(PageUrl::new(bad).is_err(), "{bad}");
+        }
+        let prefix = "https://example.com/";
+        let longest = format!("{prefix}{}", "ż".repeat(MAX_PAGE_URL_CHARS - prefix.len()));
+        assert!(PageUrl::new(longest.clone()).is_ok());
+        assert!(PageUrl::new(format!("{longest}a")).is_err());
+    }
+
+    #[test]
+    fn origins_and_wildcards_are_sites() {
+        for site in [
+            "https://example.com",
+            "http://example.com",
+            "https://sub.example.com:8443",
+            "http://localhost:3000",
+            "https://xn--bcher-kva.example",
+            "*.example.com",
+            "*.co.uk",
+            "https://a-b.example",
+            "http://example.com:443",
+            "https://example.com:80",
+        ] {
+            assert!(Site::new(site).is_ok(), "{site}");
+            assert!(site.starts_with('*') || Origin::new(site).is_ok(), "{site}");
+        }
+        assert_eq!(
+            Site::new("*.example.com")
+                .ok()
+                .as_ref()
+                .and_then(Site::wildcard_domain),
+            Some("example.com")
+        );
+        assert_eq!(
+            Site::new("https://example.com")
+                .ok()
+                .as_ref()
+                .and_then(Site::wildcard_domain),
+            None
+        );
+    }
+
+    #[test]
+    fn anything_else_is_not_a_site() {
+        for site in [
+            "",
+            "*",
+            "*.",
+            "*.com",
+            "example.com",
+            "ftp://example.com",
+            "https://",
+            "https://Example.com",
+            "https://example.com/",
+            "https://example.com/path",
+            "https://example.com?q=1",
+            "https://example.com#top",
+            "https://user@example.com",
+            "https://example.com:0",
+            "https://example.com:08080",
+            "https://example.com:65536",
+            "https://example.com:",
+            "https://example.com:443",
+            "http://example.com:80",
+            "https://example..com",
+            "https://example.com.",
+            "https://-example.com",
+            "https://exa_mple.com",
+            "https://127.0.0.1",
+            "http://192.168.1.10:8080",
+            "*.10.0.0.1",
+            "https://[::1]",
+            "*.*.example.com",
+            "https://żółw.example",
+            "https://*.example.com",
+        ] {
+            assert!(Site::new(site).is_err(), "{site}");
+        }
+        assert!(Site::new(format!("https://{}.example", "a".repeat(64))).is_err());
+        assert!(Site::new(format!("https://{}.example", "a".repeat(63))).is_ok());
     }
 
     #[test]

@@ -2,12 +2,14 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use crate::codes::{
-    ByeReason, Channel, ErrorCode, EventKind, FrameType, Level, Op, SessionCloseReason, SkipReason,
+    ByeReason, Channel, ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection,
+    SessionCloseReason, SkipReason,
 };
 use crate::consts::{MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES};
+use crate::sites::SitesPolicy;
 use crate::wire::{
-    nullable, BrowserBrand, Bytes, ExtensionId, InstallId, InstanceId, JpegImage, Origin,
-    SessionId, TabRef,
+    nullable, BrowserBrand, Bytes, ExtensionId, InstallId, InstanceId, JpegImage, LinkRef, Origin,
+    PageUrl, SessionId, TabRef,
 };
 
 /// Pairing id.
@@ -202,6 +204,18 @@ pub struct SessionOpenBody {
     pub project_label: String,
     /// Access level.
     pub level: Level,
+    /// Sites policy.
+    pub sites: SitesPolicy,
+}
+
+/// Body of `session.policy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPolicyBody {
+    /// Access level.
+    pub level: Level,
+    /// Sites policy.
+    pub sites: SitesPolicy,
 }
 
 /// Body of `session.close`.
@@ -224,6 +238,15 @@ pub struct OpCallBody {
     /// Text offset of the page to read.
     #[serde(deserialize_with = "nullable")]
     pub cursor: Option<u32>,
+    /// Link to follow.
+    #[serde(deserialize_with = "nullable")]
+    pub link: Option<LinkRef>,
+    /// Address to open.
+    #[serde(deserialize_with = "nullable")]
+    pub url: Option<PageUrl>,
+    /// Scroll direction.
+    #[serde(deserialize_with = "nullable")]
+    pub direction: Option<ScrollDirection>,
 }
 
 /// A listed tab.
@@ -295,6 +318,24 @@ pub struct ScreenshotOutput {
     pub masked: u32,
 }
 
+/// Result of `navigate`, `open_tab` and `scroll`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TabOutput {
+    /// Tab.
+    pub tab: TabRef,
+    /// Page origin.
+    pub origin: Origin,
+}
+
+/// Result of `close_tab`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClosedTabOutput {
+    /// Tab closed.
+    pub tab: TabRef,
+}
+
 /// Operation output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -305,6 +346,10 @@ pub enum OpOutput {
     ReadPage(ReadPageOutput),
     /// Result of `screenshot`.
     Screenshot(ScreenshotOutput),
+    /// Result of `navigate`, `open_tab` and `scroll`.
+    Tab(TabOutput),
+    /// Result of `close_tab`.
+    ClosedTab(ClosedTabOutput),
 }
 
 /// Body of `op.result`.
@@ -407,6 +452,7 @@ bodies! {
     ProjectActive(ProjectActiveBody),
     SessionRequest(SessionRequestBody),
     SessionOpen(SessionOpenBody),
+    SessionPolicy(SessionPolicyBody),
     SessionClose(SessionCloseBody),
     OpCall(OpCallBody),
     OpResult(OpResultBody),
@@ -430,11 +476,9 @@ impl Body {
             Self::DesktopHello(b) => b.protocol_min <= b.protocol_max,
             Self::ExtHello(b) => b.protocol_min <= b.protocol_max,
             Self::PairReveal(b) => b.label.chars().count() <= MAX_LABEL_CHARS,
-            Self::OpCall(b) => match b.op {
-                Op::ListTabs => b.tab.is_none() && b.cursor.is_none(),
-                Op::ReadPage => b.tab.is_some(),
-                Op::Screenshot => b.tab.is_some() && b.cursor.is_none(),
-            },
+            Self::SessionOpen(b) => b.sites.is_consistent(),
+            Self::SessionPolicy(b) => b.sites.is_consistent(),
+            Self::OpCall(b) => b.is_consistent(),
             Self::OpResult(b) => {
                 b.result.is_some() != b.error.is_some()
                     && match &b.result {
@@ -448,12 +492,47 @@ impl Body {
                         _ => true,
                     }
             }
-            Self::Event(b) => match &b.title {
-                None => true,
-                Some(title) => b.kind == EventKind::TabAdded && title_fits(title),
-            },
+            Self::Event(b) => b.is_consistent(),
             _ => true,
         }
+    }
+}
+
+impl OpCallBody {
+    fn is_consistent(&self) -> bool {
+        let given = (
+            self.tab.is_some(),
+            self.cursor.is_some(),
+            self.link.is_some(),
+            self.url.is_some(),
+            self.direction.is_some(),
+        );
+        match self.op {
+            Op::ListTabs => given == (false, false, false, false, false),
+            Op::ReadPage => matches!(given, (true, _, false, false, false)),
+            Op::Screenshot | Op::CloseTab => given == (true, false, false, false, false),
+            Op::Navigate => matches!(
+                given,
+                (true, false, true, false, false) | (true, false, false, true, false)
+            ),
+            Op::OpenTab => given == (true, false, true, false, false),
+            Op::Scroll => given == (true, false, false, false, true),
+        }
+    }
+}
+
+impl EventBody {
+    fn is_consistent(&self) -> bool {
+        let title_ok = match &self.title {
+            None => true,
+            Some(title) => self.kind == EventKind::TabAdded && title_fits(title),
+        };
+        let shape_ok = match self.kind {
+            EventKind::SiteApproved => self.tab.is_none() && self.origin.is_some(),
+            EventKind::NavNavigated => self.tab.is_some() && self.origin.is_some(),
+            _ => true,
+        };
+        title_ok && shape_ok
     }
 }
 

@@ -127,6 +127,7 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-122](ADR-122-browser-channel-and-pairing.md)                      | Browser channel and pairing: native messaging host, host-only `HostBridge`, ECDH with commit-then-reveal and a typed code   | Proposed                                                                           |
 | [ADR-123](ADR-123-browser-protocol-contract-between-repositories.md)   | Browser protocol contract between repositories: one crate, generated schema and fixtures, strict frames                     | Proposed                                                                           |
 | [ADR-124](ADR-124-page-reading-and-data-protection.md)                 | Page reading and data protection: `DOMSnapshot` text, masked screenshots, no `evalJs`, local journal without page content   | Proposed                                                                           |
+| [ADR-125](ADR-125-browser-browsing-level.md)                           | Browser browsing level (P2): links and start addresses only, site policy on both sides, PSL wildcards, ask mode             | Proposed                                                                           |
 
 ## Creating a New ADR
 

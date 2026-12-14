@@ -77,5 +77,9 @@ mod tests {
         assert_eq!(page["text"]["maxLength"], 48_000);
         assert_eq!(page["skipped_frames"]["maxItems"], 64);
         assert_eq!(defs["JpegImage"]["pattern"], "^_9j_[A-Za-z0-9_-]*$");
+        assert_eq!(defs["PageUrl"]["maxLength"], 2048);
+        assert_eq!(defs["LinkRef"]["pattern"], "^e[1-9][0-9]{0,15}$");
+        assert_eq!(defs["Site"]["maxLength"], 300);
+        assert_eq!(defs["SitesPolicy"]["properties"]["rules"]["maxItems"], 100);
     }
 }

@@ -214,7 +214,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_MAC",
     "frames": [
-      "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null}\",\"mac\":\"WDJz0rnhas0DrtGlqvwKEnAdaxH3Np4OrauuP8TooTY\"}"
+      "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"tJawiHc9xmskZ-ThITLtaERQT3bz6yVdpJejqBbGelE\"}"
     ],
     "key": null,
     "name": "mac before authentication",
@@ -224,7 +224,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_MAC",
     "frames": [
-      "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null}\",\"mac\":\"ADJz0rnhas0DrtGlqvwKEnAdaxH3Np4OrauuP8TooTY\"}"
+      "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"AJawiHc9xmskZ-ThITLtaERQT3bz6yVdpJejqBbGelE\"}"
     ],
     "key": "k_d2e",
     "name": "bad MAC",
@@ -294,7 +294,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null,\\\"cursor\\\":0}\",\"id\":\"f1\",\"mac\":\"Quasu49IsBnPp6s6NaKzasn1muzMOl8HCxg5C8MsW6A\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+      "{\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null,\\\"cursor\\\":0,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"RN_KbIDXlQUHYn9GnWQykwatQQ8WUOC_IxYnENL3GDs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "list_tabs with a cursor",
@@ -304,7 +304,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"op\\\":\\\"screenshot\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":0}\",\"id\":\"f1\",\"mac\":\"_zUuEhxzCbQiAlYYSqkYQ0BR9vwTWPLTFetgcCP7ES0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+      "{\"body\":\"{\\\"op\\\":\\\"screenshot\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":0,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"RJNZR262UeweOTPm3pXbmwhh9BRKK6GdIyyjfLtUTf8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "screenshot with a cursor",
@@ -338,6 +338,46 @@
     ],
     "key": "k_e2d",
     "name": "screenshot image that is not a JPEG",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"op\\\":\\\"navigate\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e12\\\",\\\"url\\\":\\\"https://example.com/\\\",\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"Df2bX1dpl8sNLmRvDavKwxDmkHe1CY7WjwNYp35dzqM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "navigate with both a link and a url",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"op\\\":\\\"open_tab\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e012\\\",\\\"url\\\":null,\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"2Jw3gCimnxz_IhbcizK_ufDzcgR9ZeoRV1wGmLAnKjY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "link ref with a leading zero",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com:443\\\",\\\"*.example.org\\\"]}}\",\"id\":\"f1\",\"mac\":\"CS4aGtvqFPBk5q8rAxrz2-a8fCvrwTCkRohRreKctZE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "site with the default port",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"always\\\",\\\"rules\\\":[]}}\",\"id\":\"f1\",\"mac\":\"-LzL77GvDWrZmZoIXAuSOM0W2H5ayjhRT2DaVl7rUE0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown sites mode",
     "pad_to_bytes": null
   },
   {

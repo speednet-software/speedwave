@@ -88,6 +88,20 @@
       ],
       "type": "string"
     },
+    "ClosedTabOutput": {
+      "additionalProperties": false,
+      "description": "Result of `close_tab`.",
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab closed."
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "type": "object"
+    },
     "DesktopHelloBody": {
       "additionalProperties": false,
       "description": "Body of `desktop.hello`.",
@@ -221,7 +235,10 @@
         "INVALID_ARGUMENT",
         "BLOCKED_BY_OTHER_EXTENSION",
         "AUDIT_UNAVAILABLE",
-        "PROJECT_NOT_ACTIVE"
+        "PROJECT_NOT_ACTIVE",
+        "URL_NOT_FROM_PAGE",
+        "BROWSE_DISABLED",
+        "TAB_NOT_OPENED_BY_AGENT"
       ],
       "type": "string"
     },
@@ -302,7 +319,8 @@
         "update.pending",
         "tab.paused",
         "tab.resumed",
-        "resume"
+        "resume",
+        "site.approved"
       ],
       "type": "string"
     },
@@ -431,6 +449,7 @@
         "project.active",
         "session.request",
         "session.open",
+        "session.policy",
         "session.close",
         "op.call",
         "op.result",
@@ -474,7 +493,8 @@
     },
     "Level": {
       "enum": [
-        "view"
+        "view",
+        "browse"
       ],
       "type": "string"
     },
@@ -501,6 +521,10 @@
       ],
       "type": "object"
     },
+    "LinkRef": {
+      "pattern": "^e[1-9][0-9]{0,15}$",
+      "type": "string"
+    },
     "ListTabsOutput": {
       "additionalProperties": false,
       "description": "Result of `list_tabs`.",
@@ -522,7 +546,11 @@
       "enum": [
         "list_tabs",
         "read_page",
-        "screenshot"
+        "screenshot",
+        "navigate",
+        "open_tab",
+        "close_tab",
+        "scroll"
       ],
       "type": "string"
     },
@@ -539,6 +567,28 @@
             "null"
           ]
         },
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScrollDirection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scroll direction."
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Link to follow."
+        },
         "op": {
           "$ref": "#/$defs/Op",
           "description": "Operation."
@@ -553,12 +603,26 @@
             }
           ],
           "description": "Target tab."
+        },
+        "url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Address to open."
         }
       },
       "required": [
         "cursor",
+        "direction",
+        "link",
         "op",
-        "tab"
+        "tab",
+        "url"
       ],
       "type": "object"
     },
@@ -575,6 +639,14 @@
         {
           "$ref": "#/$defs/ScreenshotOutput",
           "description": "Result of `screenshot`."
+        },
+        {
+          "$ref": "#/$defs/TabOutput",
+          "description": "Result of `navigate`, `open_tab` and `scroll`."
+        },
+        {
+          "$ref": "#/$defs/ClosedTabOutput",
+          "description": "Result of `close_tab`."
         }
       ],
       "description": "Operation output."
@@ -615,6 +687,11 @@
     "Origin": {
       "maxLength": 300,
       "pattern": "^[a-z][a-z0-9+.-]*://([a-z0-9._-]+|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?$",
+      "type": "string"
+    },
+    "PageUrl": {
+      "maxLength": 2048,
+      "pattern": "^https?://[^\\x00-\\x20\\x7f]+$",
       "type": "string"
     },
     "PairOfferBody": {
@@ -814,6 +891,13 @@
       ],
       "type": "object"
     },
+    "ScrollDirection": {
+      "enum": [
+        "up",
+        "down"
+      ],
+      "type": "string"
+    },
     "SessionCloseBody": {
       "additionalProperties": false,
       "description": "Body of `session.close`.",
@@ -854,11 +938,35 @@
         "project_label": {
           "description": "Project label.",
           "type": "string"
+        },
+        "sites": {
+          "$ref": "#/$defs/SitesPolicy",
+          "description": "Sites policy."
         }
       },
       "required": [
         "level",
-        "project_label"
+        "project_label",
+        "sites"
+      ],
+      "type": "object"
+    },
+    "SessionPolicyBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.policy`.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "Access level."
+        },
+        "sites": {
+          "$ref": "#/$defs/SitesPolicy",
+          "description": "Sites policy."
+        }
+      },
+      "required": [
+        "level",
+        "sites"
       ],
       "type": "object"
     },
@@ -873,6 +981,41 @@
       },
       "required": [
         "project_label"
+      ],
+      "type": "object"
+    },
+    "Site": {
+      "maxLength": 300,
+      "pattern": "^(https?://[a-z0-9-]+(\\.[a-z0-9-]+)*(:[1-9][0-9]{0,4})?|\\*\\.[a-z0-9-]+(\\.[a-z0-9-]+)+)$",
+      "type": "string"
+    },
+    "SitesMode": {
+      "enum": [
+        "list",
+        "ask"
+      ],
+      "type": "string"
+    },
+    "SitesPolicy": {
+      "additionalProperties": false,
+      "description": "Sites policy of a session.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/SitesMode",
+          "description": "Mode."
+        },
+        "rules": {
+          "description": "Rules.",
+          "items": {
+            "$ref": "#/$defs/Site"
+          },
+          "maxItems": 100,
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "rules"
       ],
       "type": "object"
     },
@@ -932,6 +1075,25 @@
         "origin",
         "tab",
         "title"
+      ],
+      "type": "object"
+    },
+    "TabOutput": {
+      "additionalProperties": false,
+      "description": "Result of `navigate`, `open_tab` and `scroll`.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "origin",
+        "tab"
       ],
       "type": "object"
     },
@@ -1068,6 +1230,9 @@
     },
     "session.open": {
       "$ref": "#/$defs/SessionOpenBody"
+    },
+    "session.policy": {
+      "$ref": "#/$defs/SessionPolicyBody"
     },
     "session.request": {
       "$ref": "#/$defs/SessionRequestBody"
