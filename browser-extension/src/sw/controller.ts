@@ -145,7 +145,7 @@ export function createController(deps: ControllerDeps): Controller {
             await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
           }
         },
-        onSessionPolicy: (id, body) => updatePolicy(id, body),
+        onSessionPolicy: (id, body) => updatePolicy(id, body, env),
         onSessionClose: async (id) => {
           await closeSession(id);
           frames.clear();

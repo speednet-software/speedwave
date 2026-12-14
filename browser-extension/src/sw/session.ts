@@ -140,14 +140,21 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
   });
 }
 
-export function updatePolicy(id: string, body: Bodies["session.policy"]): Promise<void> {
+export function updatePolicy(id: string, body: Bodies["session.policy"], env: SessionEnv): Promise<void> {
   return serialized(async () => {
     const session = await getSession();
-    if (session?.id === id) {
-      session.level = body.level;
-      session.sites = body.sites;
-      await settleSites(session);
-      await setSession(session);
+    if (session?.id !== id) {
+      return;
+    }
+    const before = session.sites;
+    session.level = body.level;
+    session.sites = body.sites;
+    await settleSites(session);
+    await setSession(session);
+    const dropped = (origin: string | null): boolean => origin !== null && allows(before, origin) && !allows(session.sites, origin);
+    for (const tab of session.tabs.filter((t) => dropped(t.origin) || dropped(t.heldOrigin))) {
+      await offer(session, tab.tabId, tab.heldOrigin ?? tab.origin);
+      await leave(session, tab, "offered", env);
     }
   });
 }

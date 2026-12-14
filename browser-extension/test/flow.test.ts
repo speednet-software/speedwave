@@ -1632,6 +1632,51 @@ test("ask mode: a session.policy without an approved site takes back the profile
   assert.ok((fake.local.data.get("confirmed_origins") as string[]).includes("https://new.example"));
 });
 
+test("a session.policy that drops a site takes the session tab on it out of the session and read_page on it gives TAB_NOT_IN_SESSION", async () => {
+  const desktop = await browseSession();
+  fake.addTab({ id: 8, url: "https://docs.example.org/x", title: "Docs" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
+  await waitFor(() => desktop.events.length === 2);
+  desktop.policy("s1", { level: "browse", sites: { mode: "list", rules: ["https://example.com"] } });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t2", origin: null, title: null, blocker: null });
+  assert.ok(!fake.attached.has(8));
+  assert.equal(fake.tabs.get(8)?.groupId, -1);
+  assert.deepEqual(session()?.offered, [{ tabId: 8, origin: "https://docs.example.org" }]);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t2")), { result: null, error: "TAB_NOT_IN_SESSION" });
+  assert.deepEqual(session()?.tabs.map((t) => t.ref), ["t1"]);
+});
+
+test("a session.policy that only changes the level, or drops a site no tab is on, keeps a tab on a site that was never in the rules", async () => {
+  const desktop = await browseSession();
+  fake.addTab({ id: 8, url: "http://localhost:8080/a", title: "Local" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
+  await waitFor(() => desktop.events.length === 2);
+  desktop.policy("s1", { level: "view", sites: BROWSE.sites });
+  await waitFor(() => session()?.level === "view");
+  desktop.policy("s1", { level: "view", sites: { mode: "list", rules: ["https://example.com"] } });
+  await waitFor(() => session()?.sites.rules.length === 1);
+  await serialized(async () => undefined);
+  assert.equal(desktop.events.length, 2);
+  assert.deepEqual(session()?.tabs.map((t) => t.ref), ["t1", "t2"]);
+  assert.ok(fake.attached.has(7) && fake.attached.has(8));
+});
+
+for (const [dropped, rules] of [
+  ["the site it is held on", ["https://example.com"]],
+  ["the site it was confirmed on", ["*.example.org"]],
+] as const) {
+  test(`a session.policy that drops ${dropped} takes a held tab out of the session`, async () => {
+    const desktop = await movedByPage();
+    desktop.policy("s1", { level: "browse", sites: { mode: "list", rules: [...rules] } });
+    await waitFor(() => desktop.events.length === 2);
+    assert.deepEqual(desktop.events[1], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
+    assert.ok(!fake.attached.has(7));
+    await waitFor(() => session() === null);
+    assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "NO_SESSION" });
+  });
+}
+
 test("read_page records the link ids of the tab's snapshot and a new document clears them", async () => {
   const desktop = await sessionWithTabs();
   fake.snapshots.set(7, fixture("snapshot-page"));
