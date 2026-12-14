@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const CALLER_TOKEN_FILE: &str = "caller-token";
@@ -39,6 +40,24 @@ pub enum Scheme {
     None,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+pub struct StaticHeaders(BTreeMap<String, String>);
+
+impl StaticHeaders {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+}
+
+impl std::fmt::Debug for StaticHeaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Route {
     pub prefix: String,
@@ -48,6 +67,8 @@ pub struct Route {
     pub provider_kind: String,
     #[serde(default)]
     pub provider_id: String,
+    #[serde(default)]
+    pub headers: StaticHeaders,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,6 +242,7 @@ mod tests {
                     auth: Auth::Bare(BareAuth::Passthrough),
                     provider_kind: "anthropic_oauth".to_string(),
                     provider_id: "anthropic".to_string(),
+                    headers: Default::default(),
                 },
                 Route {
                     prefix: "openrouter".to_string(),
@@ -231,6 +253,7 @@ mod tests {
                     },
                     provider_kind: "openrouter".to_string(),
                     provider_id: "openrouter".to_string(),
+                    headers: Default::default(),
                 },
                 Route {
                     prefix: "local".to_string(),
@@ -241,6 +264,7 @@ mod tests {
                     },
                     provider_kind: "local".to_string(),
                     provider_id: "local".to_string(),
+                    headers: Default::default(),
                 },
             ],
             usage_path: PathBuf::from("/usage/usage.jsonl"),
@@ -329,6 +353,15 @@ mod tests {
     }
 
     #[test]
+    fn route_debug_names_the_headers_and_hides_their_values() {
+        let json = r#"{"prefix":"anthropic","base_url":"https://gw.example/anthropic","auth":"passthrough","headers":{"X-Auditor-Host-Token":"TOKEN_HOSTA"}}"#;
+        let route: Route = serde_json::from_str(json).unwrap();
+        let shown = format!("{route:?}");
+        assert!(shown.contains("X-Auditor-Host-Token"), "{shown}");
+        assert!(!shown.contains("TOKEN_HOSTA"), "{shown}");
+    }
+
+    #[test]
     fn build_forward_client_succeeds_on_primary_path() {
         let _client = build_forward_client();
     }
@@ -360,6 +393,7 @@ mod tests {
                 },
                 provider_kind: "openrouter".to_string(),
                 provider_id: "my-or".to_string(),
+                headers: Default::default(),
             }],
             usage_path: PathBuf::from("/usage/usage.jsonl"),
             ..Default::default()
