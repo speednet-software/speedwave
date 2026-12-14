@@ -2324,6 +2324,35 @@ pub(super) mod tests {
         caller: Caller,
         output: OpOutput,
     ) -> (Value, Option<Origin>, String) {
+        during_the_call(
+            tool,
+            caller,
+            navigated_to("https://docs.example.com"),
+            output,
+        )
+        .await
+    }
+
+    fn navigated_to(origin: &'static str) -> impl FnOnce(&Channel, &SessionId) {
+        move |channel, session| {
+            channel.event(
+                &pairing(1),
+                Some(session),
+                event(EventKind::NavNavigated, "t1", Some(origin)),
+            );
+        }
+    }
+
+    fn closed_by_desktop(channel: &Channel, _: &SessionId) {
+        assert!(channel.end_session(&pairing(1)));
+    }
+
+    async fn during_the_call(
+        tool: &'static str,
+        caller: Caller,
+        meanwhile: impl FnOnce(&Channel, &SessionId),
+        output: OpOutput,
+    ) -> (Value, Option<Origin>, String) {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
         let (mut rx, session) = browse_link(&b.channel, true);
@@ -2335,15 +2364,7 @@ pub(super) mod tests {
         let Some(LinkCommand::OpCall { reply, .. }) = rx.recv().await else {
             panic!("expected op.call");
         };
-        b.channel.event(
-            &pairing(1),
-            Some(&session),
-            event(
-                EventKind::NavNavigated,
-                "t1",
-                Some("https://docs.example.com"),
-            ),
-        );
+        meanwhile(&b.channel, &session);
         reply
             .send(OpResultBody {
                 result: Some(output),
@@ -2398,6 +2419,70 @@ pub(super) mod tests {
         assert!(result.get("isError").is_none(), "{result}");
         assert_eq!(held, Some(Origin::new("https://docs.example.com").unwrap()));
         assert!(journal.contains("\"tool\":\"screenshot\",\"tab\":\"t1\",\"origin\":\"https://docs.example.com\",\"outcome\":\"ok\""), "{journal}");
+    }
+
+    fn page_on(origin: &str) -> OpOutput {
+        OpOutput::ReadPage(ReadPageOutput {
+            tab: TabRef::new("t1").unwrap(),
+            origin: Origin::new(origin).unwrap(),
+            text: "page".into(),
+            cursor: None,
+            skipped_frames: Vec::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_page_read_that_arrives_after_the_session_closed_answers_no_session() {
+        let (result, held, journal) = during_the_call(
+            "readPage",
+            demo(),
+            closed_by_desktop,
+            page_on("https://a.example.com"),
+        )
+        .await;
+        assert_eq!(text(&result), refusal(ErrorCode::NoSession));
+        assert_eq!(held, None);
+        assert!(journal.contains("\"tool\":\"read_page\",\"tab\":\"t1\",\"origin\":\"https://a.example.com\",\"outcome\":\"NO_SESSION\""), "{journal}");
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_that_arrives_after_the_session_closed_answers_no_session() {
+        let (result, held, journal) = during_the_call(
+            "screenshot",
+            caller("demo", ScreenshotAccess::Enabled),
+            closed_by_desktop,
+            OpOutput::Screenshot(ScreenshotOutput {
+                tab: TabRef::new("t1").unwrap(),
+                origin: Origin::new("https://a.example.com").unwrap(),
+                image: JpegImage::new("_9j_2w").unwrap(),
+                width: 4,
+                height: 2,
+                masked: 0,
+            }),
+        )
+        .await;
+        assert_eq!(text(&result), refusal(ErrorCode::NoSession));
+        assert_eq!(held, None);
+        assert!(journal.contains("\"tool\":\"screenshot\",\"tab\":\"t1\",\"origin\":\"https://a.example.com\",\"outcome\":\"NO_SESSION\""), "{journal}");
+    }
+
+    #[tokio::test]
+    async fn a_page_read_after_the_tab_moved_off_the_allowed_sites_during_the_call_is_refused() {
+        let (result, held, journal) = during_the_call(
+            "readPage",
+            demo(),
+            navigated_to("https://evil.test"),
+            page_on("https://evil.test"),
+        )
+        .await;
+        assert_eq!(text(&result), refusal(ErrorCode::TabNotInSession));
+        assert_eq!(held, None, "the navigation dropped the tab");
+        assert_eq!(journal.matches("\"kind\":\"tab.removed\"").count(), 1);
+        assert!(journal.contains("\"tool\":\"read_page\",\"tab\":\"t1\",\"origin\":\"https://a.example.com\",\"outcome\":\"TAB_NOT_IN_SESSION\""), "{journal}");
+        assert!(
+            !journal.contains("\"origin\":\"https://evil.test\",\"outcome\""),
+            "{journal}"
+        );
     }
 
     #[test]
