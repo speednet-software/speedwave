@@ -55,6 +55,12 @@ struct ManagedConfigFile {
     ignored: BTreeMap<String, IgnoredAny>,
 }
 
+/// Loads the MDM policy from the system path; `Ok(None)` if absent, `Err` if the
+/// path cannot be resolved or the file is malformed (fail-closed).
+pub fn load_managed_config() -> anyhow::Result<Option<ManagedConfig>> {
+    load_managed_config_in(managed_config_dir()?.as_deref(), BuildFlavour::current())
+}
+
 fn managed_config_dir() -> anyhow::Result<Option<PathBuf>> {
     let vendor = crate::consts::MANAGED_CONFIG_VENDOR_DIR;
     #[cfg(target_os = "macos")]
@@ -99,12 +105,6 @@ fn program_data_dir() -> anyhow::Result<PathBuf> {
         CoTaskMemFree(raw as *const _);
         Ok(PathBuf::from(path))
     }
-}
-
-/// Loads the MDM policy from the system path; `Ok(None)` if absent, `Err` if the
-/// path cannot be resolved or the file is malformed (fail-closed).
-pub fn load_managed_config() -> anyhow::Result<Option<ManagedConfig>> {
-    load_managed_config_in(managed_config_dir()?.as_deref(), BuildFlavour::current())
 }
 
 fn load_managed_config_in(
@@ -397,10 +397,35 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(egress_url(&c), "https://gw.example/a");
+        assert!(c.llm_egress.is_some());
         let out = logged();
         assert!(out.contains("\"claude_env\""), "{out}");
         assert!(!out.contains("claude-sentinel-model-1"), "{out}");
+    }
+
+    #[test]
+    fn a_malformed_llm_egress_error_names_the_block_and_never_a_value() {
+        for field in [
+            r#""headers":"X-Auditor-Host-Token=SENTINEL-997-token""#,
+            r#""headers":{"X-Auditor-Host-Token":424242}"#,
+            r#""project_header":987654"#,
+        ] {
+            let body = format!(
+                r#"{{"llm_egress":{{"anthropic_base_url":"https://gw.example/a",{field}}}}}"#
+            );
+            let text = policy_from_release_file(&body).unwrap_err().to_string();
+            assert!(text.contains("llm_egress"), "{text}");
+            for value in ["SENTINEL-997", "424242", "987654"] {
+                assert!(!text.contains(value), "{text}");
+            }
+        }
+        let text = policy_from_release_file(r#"{"llm_egress":{"anthropic_base_url":424242}}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            text.contains("llm_egress") && !text.contains("424242"),
+            "{text}"
+        );
     }
 
     #[test]

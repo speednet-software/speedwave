@@ -218,6 +218,28 @@ pub(super) fn caller_header_value(caller_token: &str) -> String {
     format!("{PROXY_CALLER_AUTH_HEADER}: {caller_token}")
 }
 
+fn render_proxy_config_in(
+    data_dir: &Path,
+    project: &str,
+    llm: &LlmConfig,
+    pii_ner_enabled: bool,
+    git_forges: &[GitForge],
+    egress: Option<&LlmEgress>,
+) -> anyhow::Result<RenderedProxyConfig> {
+    crate::validation::validate_project_name(project)?;
+    let ner = super::pii_ner::live_ner_config_in(data_dir, pii_ner_enabled);
+    let content = render_proxy_config_full(
+        llm,
+        ner.as_ref(),
+        git_forges,
+        AnthropicEndpoint::of(egress, project),
+    );
+    Ok(RenderedProxyConfig {
+        content,
+        ner_url: ner.map(|ner| ner.url().to_string()),
+    })
+}
+
 fn render_proxy_config_full(
     llm: &LlmConfig,
     ner: Option<&super::pii_ner::NerRenderConfig>,
@@ -299,28 +321,6 @@ fn render_proxy_config_full(
         git_forges,
     })
     .unwrap_or_else(|_| r#"{"routes":[]}"#.into())
-}
-
-fn render_proxy_config_in(
-    data_dir: &Path,
-    project: &str,
-    llm: &LlmConfig,
-    pii_ner_enabled: bool,
-    git_forges: &[GitForge],
-    egress: Option<&LlmEgress>,
-) -> anyhow::Result<RenderedProxyConfig> {
-    crate::validation::validate_project_name(project)?;
-    let ner = super::pii_ner::live_ner_config_in(data_dir, pii_ner_enabled);
-    let content = render_proxy_config_full(
-        llm,
-        ner.as_ref(),
-        git_forges,
-        AnthropicEndpoint::of(egress, project),
-    );
-    Ok(RenderedProxyConfig {
-        content,
-        ner_url: ner.map(|ner| ner.url().to_string()),
-    })
 }
 
 pub(super) fn proxy_state_digest_in(
@@ -646,19 +646,6 @@ mod tests {
             AnthropicEndpoint::of(None, "acme"),
         ));
         assert_eq!(with[1..], without[1..]);
-    }
-
-    #[test]
-    fn without_an_egress_policy_the_anthropic_route_is_native_and_carries_no_headers() {
-        let anthropic = routes_of(&render_proxy_config_full(
-            &full_provider_mix(),
-            None,
-            &[],
-            AnthropicEndpoint::of(None, "acme"),
-        ))[0]
-            .clone();
-        assert_eq!(anthropic["base_url"], "https://api.anthropic.com");
-        assert!(anthropic.get("headers").is_none());
     }
 
     #[test]

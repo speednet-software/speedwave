@@ -27,13 +27,24 @@ struct RawLlmEgress {
     ignored: BTreeMap<String, IgnoredAny>,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(try_from = "RawLlmEgress")]
+#[derive(Clone)]
 pub(crate) struct LlmEgress {
     base_url: String,
     headers: BTreeMap<String, String>,
     project_header: Option<String>,
     ignored_fields: Vec<String>,
+}
+
+const MALFORMED: &str = "llm_egress is malformed: expected anthropic_base_url (string), \
+                         headers (map of strings) and project_header (string)";
+
+impl<'de> Deserialize<'de> for LlmEgress {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let raw: RawLlmEgress = serde_json::from_value(value)
+            .map_err(|_| <D::Error as serde::de::Error>::custom(MALFORMED))?;
+        Self::try_from(raw).map_err(<D::Error as serde::de::Error>::custom)
+    }
 }
 
 impl TryFrom<RawLlmEgress> for LlmEgress {
