@@ -1514,6 +1514,17 @@ test("a tab a page script moved to one unconfirmed origin and then another gets 
   assert.deepEqual(session()?.consents, [{ origin: "https://wiki.example.org", mode: "first_use" }]);
 });
 
+for (const confirmed of [[], ["https://wiki.example.org"]]) {
+  test(`a pending consent for the origin a held tab sat on stays queued when a page script moves the tab on (${confirmed.length === 0 ? "held again" : "confirmed"})`, async () => {
+    const desktop = await movedByPage(confirmed);
+    assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "CONSENT_PENDING" });
+    assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
+    await moveByPage(7, "https://wiki.example.org/");
+    assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
+    assert.equal(fake.badge, "?");
+  });
+}
+
 test("a tab a page script moved to an allowed origin already confirmed in this profile reports nav.navigated and is read without a prompt", async () => {
   const desktop = await movedByPage(["https://docs.example.org"]);
   await waitFor(() => desktop.events.length === 2);
@@ -2649,6 +2660,28 @@ test("an allowed origin not yet confirmed in this profile waits for the panel, a
   assert.deepEqual(await open(desktop, "https://docs.example.org/away"), { result: null, error: "CONSENT_PENDING" });
   assert.deepEqual(session()?.consents, [{ origin: "https://wiki.example.org", mode: "first_use" }]);
   assert.equal(fake.tabs.get(7)?.url, "https://docs.example.org/start");
+});
+
+test("a consent a failed navigate queued for its redirect target stays queued after the op and the next one", async () => {
+  const desktop = await linkedSession();
+  fake.redirects.set(LINK_TARGET, "https://docs.example.org/landing");
+  assert.deepEqual(await follow(desktop, "e103"), { result: null, error: "CONSENT_PENDING" });
+  assert.equal(fake.tabs.get(7)?.url, "https://example.com/page");
+  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+  assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
+  assert.equal(fake.badge, "?");
+});
+
+test("a consent queued during a navigate abandoned on a failing Page.navigate stays queued", async () => {
+  const desktop = await linkedSession();
+  fake.cdp.set("Page.navigate", async () => {
+    pauseFrame("R1", "https://docs.example.org/landing", "main");
+    await waitFor(() => session()?.consents.length === 1);
+    throw new Error("Page.navigate failed");
+  });
+  assert.deepEqual(await follow(desktop, "e103"), { result: null, error: "TAB_UNAVAILABLE" });
+  assert.deepEqual(session()?.consents, [{ origin: "https://docs.example.org", mode: "first_use" }]);
+  assert.equal(fake.badge, "?");
 });
 
 test("ask mode: a new site waits for approval, an approval sends site.approved and the retry goes through, a decline is CONSENT_DENIED", async () => {
