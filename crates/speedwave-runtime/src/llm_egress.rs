@@ -36,7 +36,7 @@ pub(crate) struct LlmEgress {
 }
 
 const MALFORMED: &str = "llm_egress is malformed: expected anthropic_base_url (string), \
-                         headers (map of strings) and project_header (string)";
+                         headers (map of strings) and project_header (string), each at most once";
 
 impl<'de> Deserialize<'de> for LlmEgress {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

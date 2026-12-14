@@ -387,6 +387,10 @@ fn spw_key_env_name(provider_id: &str) -> String {
 mod tests {
     use super::*;
 
+    fn render_full_mix(forges: &[GitForge], endpoint: AnthropicEndpoint) -> String {
+        render_proxy_config_full(&full_provider_mix(), None, forges, endpoint)
+    }
+
     fn render_proxy_config(llm: &LlmConfig) -> String {
         render_proxy_config_full(llm, None, &[], AnthropicEndpoint::of(None, "proj"))
     }
@@ -576,12 +580,7 @@ mod tests {
         let tail = r#"],"ner":{"url":"http://host.docker.internal:50555","token":"t","min_confidence":0.6,"labels":["#;
         assert!(rendered.contains(tail), "{rendered}");
         assert_eq!(
-            render_proxy_config_full(
-                &full_provider_mix(),
-                None,
-                &[],
-                AnthropicEndpoint::of(None, "proj")
-            ),
+            render_full_mix(&[], AnthropicEndpoint::of(None, "proj")),
             render_proxy_config(&full_provider_mix())
         );
     }
@@ -614,12 +613,7 @@ mod tests {
     #[test]
     fn egress_policy_points_the_anthropic_route_at_the_gateway_with_its_headers() {
         let egress = auditor_egress();
-        let json = render_proxy_config_full(
-            &full_provider_mix(),
-            None,
-            &[],
-            AnthropicEndpoint::of(Some(&egress), "acme"),
-        );
+        let json = render_full_mix(&[], AnthropicEndpoint::of(Some(&egress), "acme"));
         let anthropic = &routes_of(&json)[0];
         assert_eq!(anthropic["prefix"], "anthropic");
         assert_eq!(
@@ -633,18 +627,11 @@ mod tests {
     #[test]
     fn egress_policy_leaves_the_other_providers_routes_unchanged() {
         let egress = auditor_egress();
-        let with = routes_of(&render_proxy_config_full(
-            &full_provider_mix(),
-            None,
+        let with = routes_of(&render_full_mix(
             &[],
             AnthropicEndpoint::of(Some(&egress), "acme"),
         ));
-        let without = routes_of(&render_proxy_config_full(
-            &full_provider_mix(),
-            None,
-            &[],
-            AnthropicEndpoint::of(None, "acme"),
-        ));
+        let without = routes_of(&render_full_mix(&[], AnthropicEndpoint::of(None, "acme")));
         assert_eq!(with[1..], without[1..]);
     }
 
@@ -850,12 +837,7 @@ mod tests {
     }
 
     fn rendered_git_forges(forges: &[GitForge]) -> serde_json::Value {
-        let json = render_proxy_config_full(
-            &full_provider_mix(),
-            None,
-            forges,
-            AnthropicEndpoint::of(None, "proj"),
-        );
+        let json = render_full_mix(forges, AnthropicEndpoint::of(None, "proj"));
         serde_json::from_str::<serde_json::Value>(&json).unwrap()["git_forges"].clone()
     }
 
@@ -866,12 +848,7 @@ mod tests {
             Some("https://gitlab.example.com"),
         );
         assert!(forges.is_empty());
-        let json = render_proxy_config_full(
-            &full_provider_mix(),
-            None,
-            &forges,
-            AnthropicEndpoint::of(None, "proj"),
-        );
+        let json = render_full_mix(&forges, AnthropicEndpoint::of(None, "proj"));
         assert!(!json.contains("git_forges"), "{json}");
     }
 
@@ -988,12 +965,7 @@ mod tests {
             &lists(&["*"], &[]),
         );
         assert!(forges[0].repositories.is_empty());
-        let json = render_proxy_config_full(
-            &full_provider_mix(),
-            None,
-            &forges,
-            AnthropicEndpoint::of(None, "proj"),
-        );
+        let json = render_full_mix(&forges, AnthropicEndpoint::of(None, "proj"));
         assert!(json.contains(r#""repositories":[]"#), "{json}");
         assert_eq!(
             rendered_git_forges(&forges)[0]["repositories"],
