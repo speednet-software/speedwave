@@ -1571,21 +1571,23 @@ for (const decline of [false, true]) {
   });
 }
 
-test("in a browse session a tab that moves to a denied host under an allowed wildcard is offered", async () => {
-  const desktop = await browseSession({ level: "browse", sites: { mode: "list", rules: ["*.google.com"] } });
-  const tab = fake.tabs.get(7);
-  assert.ok(tab !== undefined);
-  fake.addTab({ id: 8, url: "https://docs.google.com/d", title: "Doc" });
-  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
-  await waitFor(() => desktop.events.length === 2);
-  const docs = fake.tabs.get(8);
-  assert.ok(docs !== undefined);
-  docs.url = "https://accounts.google.com/signin";
-  fake.onUpdated.fire(8, { status: "complete" });
-  await waitFor(() => desktop.events.length === 3);
-  assert.equal(desktop.events[2]?.["kind"], "tab.removed");
-  assert.deepEqual(session()?.offered, [{ tabId: 8, origin: "https://accounts.google.com" }]);
-});
+for (const level of ["view", "browse"] as const) {
+  test(`in a ${level} session a tab that moves to a denied host under an allowed wildcard is offered and cannot be added again`, async () => {
+    const desktop = await browseSession({ level, sites: { mode: "list", rules: ["*.google.com"] } });
+    fake.addTab({ id: 8, url: "https://docs.google.com/d", title: "Doc" });
+    await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
+    await waitFor(() => desktop.events.length === 2);
+    const docs = fake.tabs.get(8);
+    assert.ok(docs !== undefined);
+    docs.url = "https://accounts.google.com/signin";
+    fake.onUpdated.fire(8, { status: "complete" });
+    await waitFor(() => desktop.events.length === 3);
+    assert.equal(desktop.events[2]?.["kind"], "tab.removed");
+    assert.deepEqual(session()?.offered, [{ tabId: 8, origin: "https://accounts.google.com" }]);
+    await assert.rejects(controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 }), /cannot be added to a session/);
+    assert.equal(desktop.events.length, 3);
+  });
+}
 
 test("Allow in the panel confirms the site, sends site.approved and clears the ? badge; Deny keeps it from the session", async () => {
   const desktop = await browseSession({ level: "browse", sites: { mode: "ask", rules: [] } });
@@ -2546,6 +2548,26 @@ test("a page without a web origin cannot be added", async () => {
   assert.equal(fake.tabs.get(8)?.groupId, -1);
   assert.ok(!fake.attached.has(8));
   assert.equal(session()?.tabs.length, 1);
+});
+
+test("a page on the fixed denylist cannot be added, directly or while the session opens, and reaches Desktop as no session tab", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/", title: "Example" });
+  fake.addTab({ id: 8, url: "https://accounts.google.com/signin", title: "Sign in" });
+  fake.addTab({ id: 9, url: "https://my.1password.com/vaults", title: "Vault" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 9, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 1 && status().error === "TAB_UNAVAILABLE");
+  await assert.rejects(controller.handlePanelRequest({ cmd: "add_tab", tabId: 8, projectLabel: "speedwave" }), /cannot be added to a session/);
+  await serialized(async () => undefined);
+  for (const tabId of [8, 9]) {
+    assert.equal(fake.tabs.get(tabId)?.groupId, -1);
+    assert.ok(!fake.attached.has(tabId));
+  }
+  assert.deepEqual(session()?.tabs.map((t) => t.origin), ["https://example.com"]);
+  assert.deepEqual(desktop.events.map((e) => [e["kind"], e["origin"]]), [["tab.added", "https://example.com"]]);
 });
 
 test("a failed attach on session.open keeps the connection and shows TAB_UNAVAILABLE", async () => {

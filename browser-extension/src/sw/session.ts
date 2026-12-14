@@ -3,7 +3,7 @@ import { attachTab, blockedByExtension, detachTab, findBlocker, sendCommand } fr
 import type { Clock } from "./link.ts";
 import { webOrigin } from "./origin.ts";
 import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
-import { allows } from "./sites.ts";
+import { allows, denied } from "./sites.ts";
 import {
   addConfirmedOrigin,
   addLostSession,
@@ -497,6 +497,11 @@ async function addToSession(session: SessionState, tabId: number, env: SessionEn
     await detachTab(tabId);
     await ungroup(tabId);
     throw new Error("Only web pages can be added");
+  }
+  if (denied(summary.origin)) {
+    await detachTab(tabId);
+    await ungroup(tabId);
+    throw new Error("This site cannot be added to a session");
   }
   const tab: SessionTab = {
     ref: `t${session.nextRef}`,
