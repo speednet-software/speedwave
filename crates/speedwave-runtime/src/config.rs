@@ -1819,17 +1819,18 @@ pub(crate) fn resolve_project_config_in_with_load(
                 Some(m) => (m.telemetry, m.pii_policy, m.access, m.llm_egress),
                 None => (None, None, None, None),
             };
-            let (mut claude, integrations) = resolve_project_config_in_with_managed(
+            resolve_project_config_in_with_managed(
                 data_dir,
                 project_dir,
                 user_config,
                 project_name,
-                managed_telemetry.as_ref(),
-                managed_pii_policy.as_ref(),
-                managed_access.as_ref(),
-            );
-            claude.llm_egress = Ok(llm_egress);
-            (claude, integrations)
+                ManagedInputs {
+                    telemetry: managed_telemetry.as_ref(),
+                    pii_policy: managed_pii_policy.as_ref(),
+                    access: managed_access.as_ref(),
+                    llm_egress: Ok(llm_egress),
+                },
+            )
         }
         Err(e) => {
             let (mut claude, integrations) = resolve_project_config_in_with_managed(
@@ -1837,9 +1838,12 @@ pub(crate) fn resolve_project_config_in_with_load(
                 project_dir,
                 user_config,
                 project_name,
-                None,
-                None,
-                None,
+                ManagedInputs {
+                    llm_egress: Err(format!(
+                        "organization policy configuration is unreadable: {e}"
+                    )),
+                    ..Default::default()
+                },
             );
             let disabled = ResolvedTelemetry::disabled();
             for f in crate::telemetry_env::TelemetryField::ALL {
@@ -1851,13 +1855,28 @@ pub(crate) fn resolve_project_config_in_with_load(
                 .env
                 .extend(crate::telemetry_env::telemetry_env_map(&disabled));
             claude.telemetry = disabled;
-            claude.llm_egress = Err(format!(
-                "organization policy configuration is unreadable: {e}"
-            ));
             claude.pii_policy = Err(format!(
                 "cannot resolve PII policy: organization policy configuration is unreadable: {e}"
             ));
             (claude, integrations)
+        }
+    }
+}
+
+pub(crate) struct ManagedInputs<'a> {
+    telemetry: Option<&'a ManagedTelemetryConfig>,
+    pii_policy: Option<&'a ManagedPiiPolicyConfig>,
+    access: Option<&'a ManagedAccessConfig>,
+    llm_egress: Result<Option<crate::llm_egress::LlmEgress>, String>,
+}
+
+impl Default for ManagedInputs<'_> {
+    fn default() -> Self {
+        Self {
+            telemetry: None,
+            pii_policy: None,
+            access: None,
+            llm_egress: Ok(None),
         }
     }
 }
@@ -1867,10 +1886,14 @@ pub(crate) fn resolve_project_config_in_with_managed(
     project_dir: &Path,
     user_config: &SpeedwaveUserConfig,
     project_name: &str,
-    managed_telemetry: Option<&ManagedTelemetryConfig>,
-    managed_pii_policy: Option<&ManagedPiiPolicyConfig>,
-    managed_access: Option<&ManagedAccessConfig>,
+    managed: ManagedInputs,
 ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+    let ManagedInputs {
+        telemetry: managed_telemetry,
+        pii_policy: managed_pii_policy,
+        access: managed_access,
+        llm_egress,
+    } = managed;
     let repo = load_repo_config_logged(project_dir);
 
     let mut env = defaults::base_env();
@@ -1994,7 +2017,7 @@ pub(crate) fn resolve_project_config_in_with_managed(
         pii_ner_enabled,
         git_repositories,
         access,
-        llm_egress: Ok(None),
+        llm_egress,
     };
     (claude, integrations)
 }
@@ -2294,9 +2317,7 @@ mod tests {
             project_dir,
             user_config,
             project_name,
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         )
     }
 
@@ -3074,9 +3095,7 @@ mod tests {
             project_dir.path(),
             &SpeedwaveUserConfig::default(),
             "mcp-desc",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
 
         assert_eq!(
@@ -3863,9 +3882,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -3914,9 +3934,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -3965,9 +3986,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -4011,9 +4033,7 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         )
         .0;
         assert_eq!(
@@ -6285,9 +6305,7 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         let resolved = claude.pii_policy.unwrap();
         assert!(!resolved.rules.iter().any(|r| r.id == "API_KEY"));
@@ -6308,9 +6326,7 @@ mod tests {
             tmp.path(),
             &SpeedwaveUserConfig::default(),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         let resolved = claude.pii_policy.unwrap();
         assert!(resolved.rules.is_empty());
@@ -6374,9 +6390,10 @@ mod tests {
             dir,
             &config_with_read_only(dir, read_only),
             "p",
-            None,
-            None,
-            managed,
+            ManagedInputs {
+                access: managed,
+                ..Default::default()
+            },
         )
         .0
         .access
@@ -6629,9 +6646,7 @@ mod tests {
             tmp.path(),
             &config_with_integrations(tmp.path(), integrations),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         assert_eq!(claude.access.default, Full);
         assert_eq!(claude.access.mode_of("slack"), ReadOnly);
@@ -6656,9 +6671,7 @@ mod tests {
             tmp.path(),
             &config_with_integrations(tmp.path(), integrations),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         assert_eq!(claude.access.mode_of("slack"), ReadOnly);
         assert_eq!(claude.access.mode_of("redmine"), Full);
@@ -6691,9 +6704,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            Some(&managed),
-            None,
+            ManagedInputs {
+                pii_policy: Some(&managed),
+                ..Default::default()
+            },
         );
         let resolved = claude.pii_policy.unwrap();
         assert_eq!(
@@ -6737,9 +6751,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            Some(&managed),
-            None,
+            ManagedInputs {
+                pii_policy: Some(&managed),
+                ..Default::default()
+            },
         );
         assert!(
             claude.pii_policy.is_err(),
