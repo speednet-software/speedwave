@@ -1459,11 +1459,17 @@ test("an op on a tab a page script moved to an unconfirmed allowed origin raises
 
   await controller.handlePanelRequest({ cmd: "consent", origin: "https://docs.example.org", allow: true });
   assert.equal(fake.badge, "");
-  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+  const read = desktop.call("s1", "read_page", "t1");
+  assert.equal((await result(desktop, read))["error"], null);
   assert.deepEqual(events(desktop, 1), [
     ["site.approved", null],
     ["nav.navigated", "t1"],
   ]);
+  const sent = desktop.received.map((env) => (env.type === "event" ? String(JSON.parse(env.body)["kind"]) : env.re === read ? env.type : null));
+  assert.deepEqual(
+    sent.filter((s) => s === "nav.navigated" || s === "op.result"),
+    ["nav.navigated", "op.result"],
+  );
   assert.equal(desktop.events[2]?.["origin"], "https://docs.example.org");
   assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" })), {
     result: { tab: "t1", origin: "https://docs.example.org" },
