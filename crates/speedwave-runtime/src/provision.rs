@@ -9,8 +9,20 @@ use std::path::PathBuf;
 /// Adaptive from [`crate::resources`]: host_ram / 2, clamped 4–32 GiB.
 #[cfg(any(target_os = "macos", test))]
 pub fn desired_lima_vm_memory() -> String {
-    let gib = crate::resources::desired_vm_memory_gib(crate::resources::host_total_memory_gib());
-    format!("{gib}GiB")
+    format!("{}GiB", desired_lima_vm_memory_gib())
+}
+
+/// Local-test override: `SPEEDWAVE_VM_MEMORY_GIB` (4..32) caps the VM on a machine that
+/// already runs other VMs; absent = the adaptive default.
+#[cfg(any(target_os = "macos", test))]
+pub fn desired_lima_vm_memory_gib() -> u32 {
+    if let Some(v) = std::env::var("SPEEDWAVE_VM_MEMORY_GIB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+    {
+        return v.clamp(4, 32);
+    }
+    crate::resources::desired_vm_memory_gib(crate::resources::host_total_memory_gib())
 }
 
 /// Desired Lima VM vCPU count derived from host logical CPUs (macOS).
@@ -108,7 +120,7 @@ const LIMA_TIMESYNC_PROVISION_SENTINEL: &str = "99-speedwave-no-settime.conf";
 #[cfg(any(target_os = "macos", test))]
 pub fn lima_vm_config_needs_update(config_content: &str) -> bool {
     use crate::resources;
-    let desired_gib = resources::desired_vm_memory_gib(resources::host_total_memory_gib());
+    let desired_gib = desired_lima_vm_memory_gib();
     lima_vm_config_needs_update_with(config_content, desired_gib, desired_lima_vm_cpus())
 }
 
