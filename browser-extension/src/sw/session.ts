@@ -51,6 +51,12 @@ type Leave = "removed" | "detached" | "offered";
 
 type Reattach = "attached" | "left" | "blocked" | "failed";
 
+class DeniedSite extends Error {
+  constructor() {
+    super("This site cannot be added to a session");
+  }
+}
+
 let queue: Promise<unknown> = Promise.resolve();
 
 const reattachRuns = new Map<number, symbol>();
@@ -101,7 +107,7 @@ export function addTab(tabId: number, shownProject: string | undefined, env: Ses
   });
 }
 
-export function openSession(id: string, body: Bodies["session.open"], env: SessionEnv): Promise<void> {
+export function openSession(id: string, body: Bodies["session.open"], env: SessionEnv): Promise<ErrorCode | null> {
   return serialized(async () => {
     const previous = await getSession();
     if (previous !== null) {
@@ -126,17 +132,18 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
     await setSession(session);
     const pending = (await getPendingTabs()) ?? [];
     await setPendingTabs(null);
-    let failure: unknown = null;
+    let failure: ErrorCode | null = null;
     for (const tabId of pending) {
       try {
         await addToSession(session, tabId, env);
       } catch (error) {
-        failure ??= error;
+        failure ??= error instanceof DeniedSite ? "ORIGIN_DENIED_FIXED" : "TAB_UNAVAILABLE";
       }
     }
-    if (failure !== null) {
-      throw failure;
+    if (pending.length > 0) {
+      await endIfEmpty(session, env);
     }
+    return failure;
   });
 }
 
@@ -501,7 +508,7 @@ async function addToSession(session: SessionState, tabId: number, env: SessionEn
   if (denied(summary.origin)) {
     await detachTab(tabId);
     await ungroup(tabId);
-    throw new Error("This site cannot be added to a session");
+    throw new DeniedSite();
   }
   const tab: SessionTab = {
     ref: `t${session.nextRef}`,

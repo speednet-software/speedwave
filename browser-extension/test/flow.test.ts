@@ -2559,7 +2559,7 @@ test("a page on the fixed denylist cannot be added, directly or while the sessio
   await controller.handlePanelRequest({ cmd: "add_tab", tabId: 9, projectLabel: "speedwave" });
   await waitFor(() => desktop.sessionRequests === 1);
   desktop.openSession("s1", "speedwave");
-  await waitFor(() => desktop.events.length === 1 && status().error === "TAB_UNAVAILABLE");
+  await waitFor(() => desktop.events.length === 1 && status().error === "ORIGIN_DENIED_FIXED");
   await assert.rejects(controller.handlePanelRequest({ cmd: "add_tab", tabId: 8, projectLabel: "speedwave" }), /cannot be added to a session/);
   await serialized(async () => undefined);
   for (const tabId of [8, 9]) {
@@ -2568,6 +2568,21 @@ test("a page on the fixed denylist cannot be added, directly or while the sessio
   }
   assert.deepEqual(session()?.tabs.map((t) => t.origin), ["https://example.com"]);
   assert.deepEqual(desktop.events.map((e) => [e["kind"], e["origin"]]), [["tab.added", "https://example.com"]]);
+});
+
+test("a first tab on the fixed denylist shows ORIGIN_DENIED_FIXED and Desktop gets the empty session closed", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 9, active: true, url: "https://my.1password.com/vaults", title: "Vault" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 9, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => status().error === "ORIGIN_DENIED_FIXED");
+  assert.equal(status().state, "ready");
+  assert.equal(fake.tabs.get(9)?.groupId, -1);
+  assert.ok(!fake.attached.has(9));
+  assert.equal(session(), null);
+  assert.deepEqual(desktop.closes, [{ session: "s1", reason: "tabs_closed" }]);
+  assert.deepEqual(desktop.events, []);
 });
 
 test("a denylisted host written with a trailing dot cannot be added", async () => {
@@ -2584,7 +2599,7 @@ test("a denylisted host written with a trailing dot cannot be added", async () =
   assert.deepEqual(desktop.events.map((e) => [e["kind"], e["origin"]]), [["tab.added", "https://example.com"]]);
 });
 
-test("a failed attach on session.open keeps the connection and shows TAB_UNAVAILABLE", async () => {
+test("a failed attach on session.open keeps the connection, shows TAB_UNAVAILABLE and closes the empty session", async () => {
   const desktop = await pairedAndReady();
   fake.addTab({ id: 7, active: true });
   fake.attached.add(7);
@@ -2594,9 +2609,9 @@ test("a failed attach on session.open keeps the connection and shows TAB_UNAVAIL
   await waitFor(() => status().error === "TAB_UNAVAILABLE");
   assert.equal(status().state, "ready");
   assert.equal(fake.tabs.get(7)?.groupId, -1);
-  assert.deepEqual(session()?.tabs, []);
-  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), { result: { tabs: [] }, error: null });
-  assert.deepEqual(desktop.closes, []);
+  assert.equal(session(), null);
+  assert.deepEqual(desktop.closes, [{ session: "s1", reason: "tabs_closed" }]);
+  assert.deepEqual(desktop.events, []);
 });
 
 const LINK_TARGET = "https://example.com/doc?key=HREF-SECRET-2";

@@ -9,7 +9,7 @@ import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
 import { mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
 import { runOp } from "./ops.ts";
-import { isOrigin, type Channel } from "./protocol.ts";
+import { isOrigin, type Channel, type ErrorCode } from "./protocol.ts";
 import {
   abandonSession,
   addTab,
@@ -139,10 +139,9 @@ export function createController(deps: ControllerDeps): Controller {
       handlers: {
         onProjectActive: (label) => setActiveProject(label),
         onSessionOpen: async (id, body) => {
-          try {
-            await openSession(id, body, env);
-          } catch {
-            await setLinkStatus({ ...(await getLinkStatus()), error: "TAB_UNAVAILABLE" });
+          const failure = await openSession(id, body, env).catch((): ErrorCode => "TAB_UNAVAILABLE");
+          if (failure !== null) {
+            await setLinkStatus({ ...(await getLinkStatus()), error: failure });
           }
         },
         onSessionPolicy: (id, body) => updatePolicy(id, body, env),
