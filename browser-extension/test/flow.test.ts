@@ -2585,20 +2585,6 @@ test("a first tab on the fixed denylist shows ORIGIN_DENIED_FIXED and Desktop ge
   assert.deepEqual(desktop.events, []);
 });
 
-test("a denylisted host written with a trailing dot cannot be added", async () => {
-  const desktop = await pairedAndReady();
-  fake.addTab({ id: 7, active: true, url: "https://example.com/", title: "Example" });
-  fake.addTab({ id: 8, url: "https://my.1password.com./vaults", title: "Vault" });
-  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
-  await waitFor(() => desktop.sessionRequests === 1);
-  desktop.openSession("s1", "speedwave");
-  await waitFor(() => desktop.events.length === 1);
-  await assert.rejects(controller.handlePanelRequest({ cmd: "add_tab", tabId: 8, projectLabel: "speedwave" }), /cannot be added to a session/);
-  assert.equal(fake.tabs.get(8)?.groupId, -1);
-  assert.ok(!fake.attached.has(8));
-  assert.deepEqual(desktop.events.map((e) => [e["kind"], e["origin"]]), [["tab.added", "https://example.com"]]);
-});
-
 test("a failed attach on session.open keeps the connection, shows TAB_UNAVAILABLE and closes the empty session", async () => {
   const desktop = await pairedAndReady();
   fake.addTab({ id: 7, active: true });

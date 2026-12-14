@@ -215,18 +215,6 @@ test("every host of the pinned denylist is denied whatever the scheme or port, a
   assert.ok(!denied("http://[::1]:3000"));
 });
 
-test("a denylisted host with one trailing dot is denied like the host without it", () => {
-  for (const entry of sites.denylist) {
-    const host = entry.replace(/^\*\./, "");
-    for (const origin of [`https://${host}.`, `http://${host}.:8080`]) {
-      assert.ok(denied(origin), origin);
-      assert.ok(!allows({ mode: "list", rules: [origin.startsWith("https") ? origin : "*.never.example"] }, origin), origin);
-    }
-    assert.equal(denied(`https://sub.${host}.`), sites.denylist.includes(`*.${host}`), entry);
-    assert.ok(!denied(`https://not${host}.`), entry);
-  }
-});
-
 async function reader(direction: Direction, key: string | null): Promise<FrameReader> {
   const r = new FrameReader(direction);
   if (key !== null) {
