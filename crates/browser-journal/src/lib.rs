@@ -192,7 +192,7 @@ pub enum Event {
         tool: Option<Op>,
         /// Target tab.
         tab: Option<TabRef>,
-        /// Origin the result reported, else the tab origin at the call.
+        /// Origin of an accepted result, else the tab origin at the call.
         origin: Option<Origin>,
         /// Result.
         outcome: Outcome,
