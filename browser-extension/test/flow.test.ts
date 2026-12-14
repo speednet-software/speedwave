@@ -1571,21 +1571,23 @@ for (const decline of [false, true]) {
   });
 }
 
-test("in a browse session a tab that moves to a denied host under an allowed wildcard is offered", async () => {
-  const desktop = await browseSession({ level: "browse", sites: { mode: "list", rules: ["*.google.com"] } });
-  const tab = fake.tabs.get(7);
-  assert.ok(tab !== undefined);
-  fake.addTab({ id: 8, url: "https://docs.google.com/d", title: "Doc" });
-  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
-  await waitFor(() => desktop.events.length === 2);
-  const docs = fake.tabs.get(8);
-  assert.ok(docs !== undefined);
-  docs.url = "https://accounts.google.com/signin";
-  fake.onUpdated.fire(8, { status: "complete" });
-  await waitFor(() => desktop.events.length === 3);
-  assert.equal(desktop.events[2]?.["kind"], "tab.removed");
-  assert.deepEqual(session()?.offered, [{ tabId: 8, origin: "https://accounts.google.com" }]);
-});
+for (const level of ["view", "browse"] as const) {
+  test(`in a ${level} session a tab that moves to a denied host under an allowed wildcard is offered and cannot be added again`, async () => {
+    const desktop = await browseSession({ level, sites: { mode: "list", rules: ["*.google.com"] } });
+    fake.addTab({ id: 8, url: "https://docs.google.com/d", title: "Doc" });
+    await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
+    await waitFor(() => desktop.events.length === 2);
+    const docs = fake.tabs.get(8);
+    assert.ok(docs !== undefined);
+    docs.url = "https://accounts.google.com/signin";
+    fake.onUpdated.fire(8, { status: "complete" });
+    await waitFor(() => desktop.events.length === 3);
+    assert.equal(desktop.events[2]?.["kind"], "tab.removed");
+    assert.deepEqual(session()?.offered, [{ tabId: 8, origin: "https://accounts.google.com" }]);
+    await assert.rejects(controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 }), /cannot be added to a session/);
+    assert.equal(desktop.events.length, 3);
+  });
+}
 
 test("Allow in the panel confirms the site, sends site.approved and clears the ? badge; Deny keeps it from the session", async () => {
   const desktop = await browseSession({ level: "browse", sites: { mode: "ask", rules: [] } });
@@ -1631,6 +1633,51 @@ test("ask mode: a session.policy without an approved site takes back the profile
   assert.deepEqual(session()?.sitesNotAdded, []);
   assert.ok((fake.local.data.get("confirmed_origins") as string[]).includes("https://new.example"));
 });
+
+test("a session.policy that drops a site takes the session tab on it out of the session and read_page on it gives TAB_NOT_IN_SESSION", async () => {
+  const desktop = await browseSession();
+  fake.addTab({ id: 8, url: "https://docs.example.org/x", title: "Docs" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
+  await waitFor(() => desktop.events.length === 2);
+  desktop.policy("s1", { level: "browse", sites: { mode: "list", rules: ["https://example.com"] } });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t2", origin: null, title: null, blocker: null });
+  assert.ok(!fake.attached.has(8));
+  assert.equal(fake.tabs.get(8)?.groupId, -1);
+  assert.deepEqual(session()?.offered, [{ tabId: 8, origin: "https://docs.example.org" }]);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t2")), { result: null, error: "TAB_NOT_IN_SESSION" });
+  assert.deepEqual(session()?.tabs.map((t) => t.ref), ["t1"]);
+});
+
+test("a session.policy that only changes the level, or drops a site no tab is on, keeps a tab on a site that was never in the rules", async () => {
+  const desktop = await browseSession();
+  fake.addTab({ id: 8, url: "http://localhost:8080/a", title: "Local" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 8 });
+  await waitFor(() => desktop.events.length === 2);
+  desktop.policy("s1", { level: "view", sites: BROWSE.sites });
+  await waitFor(() => session()?.level === "view");
+  desktop.policy("s1", { level: "view", sites: { mode: "list", rules: ["https://example.com"] } });
+  await waitFor(() => session()?.sites.rules.length === 1);
+  await serialized(async () => undefined);
+  assert.equal(desktop.events.length, 2);
+  assert.deepEqual(session()?.tabs.map((t) => t.ref), ["t1", "t2"]);
+  assert.ok(fake.attached.has(7) && fake.attached.has(8));
+});
+
+for (const [dropped, rules] of [
+  ["the site it is held on", ["https://example.com"]],
+  ["the site it was confirmed on", ["*.example.org"]],
+] as const) {
+  test(`a session.policy that drops ${dropped} takes a held tab out of the session`, async () => {
+    const desktop = await movedByPage();
+    desktop.policy("s1", { level: "browse", sites: { mode: "list", rules: [...rules] } });
+    await waitFor(() => desktop.events.length === 2);
+    assert.deepEqual(desktop.events[1], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
+    assert.ok(!fake.attached.has(7));
+    await waitFor(() => session() === null);
+    assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "NO_SESSION" });
+  });
+}
 
 test("read_page records the link ids of the tab's snapshot and a new document clears them", async () => {
   const desktop = await sessionWithTabs();
@@ -2503,7 +2550,59 @@ test("a page without a web origin cannot be added", async () => {
   assert.equal(session()?.tabs.length, 1);
 });
 
-test("a failed attach on session.open keeps the connection and shows TAB_UNAVAILABLE", async () => {
+test("a page on the fixed denylist cannot be added, directly or while the session opens, and reaches Desktop as no session tab", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/", title: "Example" });
+  fake.addTab({ id: 8, url: "https://accounts.google.com/signin", title: "Sign in" });
+  fake.addTab({ id: 9, url: "https://my.1password.com/vaults", title: "Vault" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 9, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => desktop.events.length === 1 && status().error === "ORIGIN_DENIED_FIXED");
+  await assert.rejects(controller.handlePanelRequest({ cmd: "add_tab", tabId: 8, projectLabel: "speedwave" }), /cannot be added to a session/);
+  await serialized(async () => undefined);
+  for (const tabId of [8, 9]) {
+    assert.equal(fake.tabs.get(tabId)?.groupId, -1);
+    assert.ok(!fake.attached.has(tabId));
+  }
+  assert.deepEqual(session()?.tabs.map((t) => t.origin), ["https://example.com"]);
+  assert.deepEqual(desktop.events.map((e) => [e["kind"], e["origin"]]), [["tab.added", "https://example.com"]]);
+});
+
+test("a first tab on the fixed denylist shows ORIGIN_DENIED_FIXED and Desktop gets the empty session closed", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 9, active: true, url: "https://my.1password.com/vaults", title: "Vault" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 9, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => status().error === "ORIGIN_DENIED_FIXED");
+  assert.equal(status().state, "ready");
+  assert.equal(fake.tabs.get(9)?.groupId, -1);
+  assert.ok(!fake.attached.has(9));
+  assert.equal(session(), null);
+  assert.deepEqual(desktop.closes, [{ session: "s1", reason: "tabs_closed" }]);
+  assert.deepEqual(desktop.events, []);
+});
+
+test("a later first tab that opens its session clears the refusal of the first tab before it", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 9, active: true, url: "https://my.1password.com/vaults", title: "Vault" });
+  fake.addTab({ id: 7, url: "https://example.com/", title: "Example" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 9, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => status().error === "ORIGIN_DENIED_FIXED" && session() === null);
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 2);
+  desktop.openSession("s2", "speedwave");
+  await waitFor(() => desktop.events.length === 1);
+  await serialized(async () => undefined);
+  assert.equal(status().error, null);
+  assert.deepEqual(session()?.tabs.map((t) => t.origin), ["https://example.com"]);
+});
+
+test("a failed attach on session.open keeps the connection, shows TAB_UNAVAILABLE and closes the empty session", async () => {
   const desktop = await pairedAndReady();
   fake.addTab({ id: 7, active: true });
   fake.attached.add(7);
@@ -2513,9 +2612,9 @@ test("a failed attach on session.open keeps the connection and shows TAB_UNAVAIL
   await waitFor(() => status().error === "TAB_UNAVAILABLE");
   assert.equal(status().state, "ready");
   assert.equal(fake.tabs.get(7)?.groupId, -1);
-  assert.deepEqual(session()?.tabs, []);
-  assert.deepEqual(await result(desktop, desktop.call("s1", "list_tabs", null)), { result: { tabs: [] }, error: null });
-  assert.deepEqual(desktop.closes, []);
+  assert.equal(session(), null);
+  assert.deepEqual(desktop.closes, [{ session: "s1", reason: "tabs_closed" }]);
+  assert.deepEqual(desktop.events, []);
 });
 
 const LINK_TARGET = "https://example.com/doc?key=HREF-SECRET-2";

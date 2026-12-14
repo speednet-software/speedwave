@@ -105,6 +105,8 @@ async function render(): Promise<void> {
   }
   if (link.error === "NO_PROJECT") {
     children.push(el("p", "The project in Speedwave Desktop changed. Check the project below and add the tab again.", "error"));
+  } else if (link.error === "ORIGIN_DENIED_FIXED") {
+    children.push(el("p", "This site cannot be added to a session.", "error"));
   } else if (link.error !== null) {
     children.push(el("p", `Error code: ${link.error}`, "error"));
   }

@@ -22,6 +22,7 @@ import { FrameReader, FrameWriter } from "./frames.ts";
 import {
   CAPABILITY_LEVEL_BROWSE,
   failure,
+  LABEL_MAX_LENGTH,
   LOCAL_RANGE,
   MAX_FRAME_TO_DESKTOP,
   MAX_FRAME_TO_EXTENSION,
@@ -541,7 +542,7 @@ export class Link {
   }
 
   private profileLabel(): string {
-    return `${this.deps.browser.brand} ${this.deps.browser.major}`.slice(0, 64);
+    return `${this.deps.browser.brand} ${this.deps.browser.major}`.slice(0, LABEL_MAX_LENGTH);
   }
 
   private outsideInbound(work: Promise<void>): void {

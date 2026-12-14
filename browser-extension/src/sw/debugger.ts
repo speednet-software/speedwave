@@ -86,6 +86,9 @@ export async function sendCommand(
   if (needsBrowseLevel(method) && (await getSession())?.level !== "browse") {
     throw new Error("CDP method needs a session at the browse level");
   }
+  if (method === "Input.dispatchMouseEvent" && params["type"] !== "mouseWheel") {
+    throw new Error("Input.dispatchMouseEvent takes only mouseWheel");
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new CdpTimeout(`${method} timed out`)), timeoutMs);
