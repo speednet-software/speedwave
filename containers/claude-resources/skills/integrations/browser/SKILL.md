@@ -20,7 +20,7 @@ Access goes through MCP Hub via `search_tools` + `execute_code` and the injected
 ## What the tools read
 
 - `listTabs` returns the tabs in the session and their count. A tab the user did not add is not in the list.
-- `readPage` returns the page text of one tab in parts of at most 48,000 characters. `cursor` is where the next part starts, null on the last part. Secret shapes such as API keys and tokens are replaced with `[ukryto sekret]`; frames from sites other than the tab's own that the project does not allow are left out and listed in `skippedFrames`.
+- `readPage` returns the page text of one tab in parts of at most 48,000 characters. `cursor` is where the next part starts, null on the last part. Secret shapes such as API keys and tokens are replaced with `[ukryto sekret]`; a frame from a site other than the tab's own is read only when the project allows the site and the user has approved it in Chrome and not declined it; other frames are left out and listed in `skippedFrames`, and they do not ask the user for approval.
 - `screenshot` returns a JPEG of the visible part of the active tab, with form fields painted over. It works only when the user turned screenshots on in the project's browser settings and the project has no PII policy.
 - Password fields and saved passwords are hidden.
 
