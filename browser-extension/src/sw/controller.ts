@@ -140,9 +140,7 @@ export function createController(deps: ControllerDeps): Controller {
         onProjectActive: (label) => setActiveProject(label),
         onSessionOpen: async (id, body) => {
           const failure = await openSession(id, body, env).catch((): ErrorCode => "TAB_UNAVAILABLE");
-          if (failure !== null) {
-            await setLinkStatus({ ...(await getLinkStatus()), error: failure });
-          }
+          await setLinkStatus({ ...(await getLinkStatus()), error: failure });
         },
         onSessionPolicy: (id, body) => updatePolicy(id, body, env),
         onSessionClose: async (id) => {

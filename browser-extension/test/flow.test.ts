@@ -2585,6 +2585,23 @@ test("a first tab on the fixed denylist shows ORIGIN_DENIED_FIXED and Desktop ge
   assert.deepEqual(desktop.events, []);
 });
 
+test("a later first tab that opens its session clears the refusal of the first tab before it", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 9, active: true, url: "https://my.1password.com/vaults", title: "Vault" });
+  fake.addTab({ id: 7, url: "https://example.com/", title: "Example" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 9, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave");
+  await waitFor(() => status().error === "ORIGIN_DENIED_FIXED" && session() === null);
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 2);
+  desktop.openSession("s2", "speedwave");
+  await waitFor(() => desktop.events.length === 1);
+  await serialized(async () => undefined);
+  assert.equal(status().error, null);
+  assert.deepEqual(session()?.tabs.map((t) => t.origin), ["https://example.com"]);
+});
+
 test("a failed attach on session.open keeps the connection, shows TAB_UNAVAILABLE and closes the empty session", async () => {
   const desktop = await pairedAndReady();
   fake.addTab({ id: 7, active: true });
