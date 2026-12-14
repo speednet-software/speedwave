@@ -55,7 +55,7 @@
 - Frames carry a MAC but are not encrypted against a process of the same user that relays traffic through a rewritten lock; it reads page text.
 - A person who types a code the extension panel did not show pairs a foreign client.
 - The port is reachable before authentication by other users of the same machine and, on Windows, by processes in WSL distributions. In the IPv4 fallback the port is also reachable from the Speedwave VM, so from the project containers; the token and `K` remain the controls (RM-86955 ticket 06).
-- RM-87098: a project directory that contains the data directory mounts it at `/workspace`, bridge lock included. That gap is wider than this integration (it also exposes `secret-store.key`) and out of scope here; `NoBrowserBridgeMount` rejects a mount of the data directory itself but not of its ancestor.
+- RM-86541: a project directory that contains the data directory mounts it at `/workspace`, bridge lock included. That gap is wider than this integration (it also exposes `secret-store.key`) and out of scope here; `NoBrowserBridgeMount` rejects a mount of the data directory itself but not of its ancestor.
 
 ## Alternatives rejected
 
