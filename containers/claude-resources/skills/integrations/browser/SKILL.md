@@ -43,7 +43,7 @@ The user turns browsing on per project in Speedwave Desktop and lists the sites 
 - A tab already in the session fails with `CONSENT_PENDING` too when the page itself moved it to a site the user has not confirmed. Ask the user to approve that site in the Speedwave panel, then call the tool again. Until then you can still close the tab if you opened it, or move it with `navigate` and a `url`.
 - `CONSENT_DENIED` means the user declined the site. Do not try it again in this session. A tab on a declined site stays in `listTabs` but cannot be read: leave it, close it if you opened it, or move it with `navigate` and a `url`.
 - `ORIGIN_NOT_ALLOWED` means the site is not on the project's list. Ask the user to add it in Speedwave Desktop if the task needs it.
-- `ORIGIN_DENIED_FIXED` means Speedwave never opens that kind of site (extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.
+- `ORIGIN_DENIED_FIXED` means Speedwave never opens that kind of site (extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves. Such a tab cannot be added to the session, so you cannot read it either.
 
 ### Downloads
 
