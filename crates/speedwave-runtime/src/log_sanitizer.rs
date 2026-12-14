@@ -58,6 +58,7 @@ static RULES: LazyLock<Vec<SanitizeRule>> = LazyLock::new(|| {
             "${1}***REDACTED***",
         ),
         (r"(?i)(x-speedwave-proxy-auth:\s*)\S+", "${1}***REDACTED***"),
+        (r#"("headers"\s*:\s*\{)[^}]*(\})"#, "${1}***REDACTED***${2}"),
     ];
 
     definitions
@@ -110,7 +111,7 @@ pub fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
 mod tests {
     use super::*;
 
-    const EXPECTED_RULE_COUNT: usize = 25;
+    const EXPECTED_RULE_COUNT: usize = 26;
 
     #[test]
     fn test_rules_count() {
@@ -153,6 +154,7 @@ mod tests {
             r#"(?i)((?:password|passwd|secret|api_key|apikey|api_secret|access_token|private_key|[a-z0-9_]*_token)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s"',;&]+)"?"#,
             r"(OTEL_EXPORTER_OTLP_HEADERS=)[^\r\n]+",
             r"(?i)(x-speedwave-proxy-auth:\s*)\S+",
+            r#"("headers"\s*:\s*\{)[^}]*(\})"#,
         ];
 
         assert_eq!(
@@ -1282,5 +1284,24 @@ mod tests {
     fn does_not_redact_proxy_auth_header_name_alone() {
         let s = "the x-speedwave-proxy-auth header is required";
         assert_eq!(sanitize(s), s, "bare header-name prose must pass through");
+    }
+
+    #[test]
+    fn redacts_the_values_of_a_rendered_headers_object() {
+        let out = sanitize(
+            r#"{"prefix":"anthropic","headers":{"X-Auditor-Host-Token":"TOKEN_HOSTA","X-Project":"acme"},"auth":"passthrough"}"#,
+        );
+        assert!(
+            !out.contains("TOKEN_HOSTA") && !out.contains("acme"),
+            "{out}"
+        );
+        assert!(out.contains(r#""headers":{***REDACTED***}"#), "{out}");
+        assert!(out.contains(r#""auth":"passthrough""#), "{out}");
+    }
+
+    #[test]
+    fn does_not_redact_the_word_headers_in_prose() {
+        let s = "the headers of the request are logged by name only";
+        assert_eq!(sanitize(s), s);
     }
 }

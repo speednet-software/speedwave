@@ -3,9 +3,11 @@ use crate::config::{
     ResolvedIntegrationsConfig,
 };
 use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService, GitHost};
+use crate::llm_egress::LlmEgress;
 use serde::Serialize;
 use speedwave_access_policy::{AccessMode, AccessPolicy};
 use speedwave_secret_store::{SecretName, SecretStore};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Serialize)]
@@ -25,6 +27,30 @@ struct RenderRoute {
     auth: RouteAuth,
     provider_kind: &'static str,
     provider_id: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    headers: BTreeMap<String, String>,
+}
+
+const NATIVE_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+
+pub(crate) struct AnthropicEndpoint {
+    base_url: String,
+    headers: BTreeMap<String, String>,
+}
+
+impl AnthropicEndpoint {
+    fn of(egress: Option<&LlmEgress>, project: &str) -> Self {
+        match egress {
+            Some(egress) => Self {
+                base_url: egress.base_url().to_string(),
+                headers: egress.route_headers(project),
+            },
+            None => Self {
+                base_url: NATIVE_ANTHROPIC_BASE_URL.to_string(),
+                headers: BTreeMap::new(),
+            },
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -123,6 +149,7 @@ pub(super) fn project_proxy_config_in(
         &resolved_config.llm,
         resolved_config.pii_ner_enabled,
         &git_forges,
+        resolved_config.llm_egress.as_ref(),
     )?;
     Ok(ProjectProxyConfig { git_forges, config })
 }
@@ -191,6 +218,7 @@ pub(crate) fn render_proxy_config_full(
     llm: &LlmConfig,
     ner: Option<&super::pii_ner::NerRenderConfig>,
     git_forges: &[GitForge],
+    anthropic: AnthropicEndpoint,
 ) -> String {
     let mut routes = Vec::new();
 
@@ -201,10 +229,11 @@ pub(crate) fn render_proxy_config_full(
 
     routes.push(RenderRoute {
         prefix: "anthropic".into(),
-        base_url: "https://api.anthropic.com".into(),
+        base_url: anthropic.base_url,
         auth: RouteAuth::Bare("passthrough"),
         provider_kind: anthropic_kind,
         provider_id: "anthropic".into(),
+        headers: anthropic.headers,
     });
 
     for entry in &llm.providers {
@@ -224,6 +253,7 @@ pub(crate) fn render_proxy_config_full(
                     },
                     provider_kind: "openrouter",
                     provider_id: entry.id.clone(),
+                    headers: BTreeMap::new(),
                 });
             }
             LlmProviderKind::Local => {
@@ -253,6 +283,7 @@ pub(crate) fn render_proxy_config_full(
                     auth,
                     provider_kind: "local",
                     provider_id: entry.id.clone(),
+                    headers: BTreeMap::new(),
                 });
             }
         }
@@ -272,10 +303,16 @@ fn render_proxy_config_in(
     llm: &LlmConfig,
     pii_ner_enabled: bool,
     git_forges: &[GitForge],
+    egress: Option<&LlmEgress>,
 ) -> anyhow::Result<RenderedProxyConfig> {
     crate::validation::validate_project_name(project)?;
     let ner = super::pii_ner::live_ner_config_in(data_dir, pii_ner_enabled);
-    let content = render_proxy_config_full(llm, ner.as_ref(), git_forges);
+    let content = render_proxy_config_full(
+        llm,
+        ner.as_ref(),
+        git_forges,
+        AnthropicEndpoint::of(egress, project),
+    );
     Ok(RenderedProxyConfig {
         content,
         ner_url: ner.map(|ner| ner.url().to_string()),
@@ -347,7 +384,7 @@ mod tests {
     use super::*;
 
     fn render_proxy_config(llm: &LlmConfig) -> String {
-        render_proxy_config_full(llm, None, &[])
+        render_proxy_config_full(llm, None, &[], AnthropicEndpoint::of(None, "proj"))
     }
 
     #[test]
@@ -425,7 +462,7 @@ mod tests {
     }
 
     fn rendered_content(dir: &Path, llm: &LlmConfig, forges: &[GitForge]) -> String {
-        render_proxy_config_in(dir, "proj", llm, true, forges)
+        render_proxy_config_in(dir, "proj", llm, true, forges, None)
             .unwrap()
             .content
     }
@@ -463,7 +500,8 @@ mod tests {
     #[test]
     fn render_proxy_config_rejects_an_invalid_project_name() {
         let dir = tempfile::tempdir().unwrap();
-        let result = render_proxy_config_in(dir.path(), "../evil", &full_provider_mix(), true, &[]);
+        let result =
+            render_proxy_config_in(dir.path(), "../evil", &full_provider_mix(), true, &[], None);
         assert!(result.is_err());
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     }
@@ -473,7 +511,7 @@ mod tests {
         use crate::host_mcp_process::lock::{self, LockFile, LockService};
         let dir = tempfile::tempdir().unwrap();
         let cfg = full_provider_mix();
-        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, true, &[]).unwrap();
+        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, true, &[], None).unwrap();
         assert!(!rendered.content.contains(r#""ner":"#));
         assert_eq!(rendered.ner_url, None);
 
@@ -484,7 +522,7 @@ mod tests {
             "ner-tok".into(),
         );
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
-        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, true, &[]).unwrap();
+        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, true, &[], None).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
         assert_eq!(doc["ner"]["token"], "ner-tok");
         assert_eq!(doc["ner"]["min_confidence"], 0.6);
@@ -513,7 +551,7 @@ mod tests {
         );
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
 
-        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, false, &[]).unwrap();
+        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, false, &[], None).unwrap();
         assert!(!rendered.content.contains(r#""ner":"#));
         assert_eq!(
             rendered.ner_url, None,
@@ -525,11 +563,21 @@ mod tests {
     fn render_full_places_ner_after_the_routes() {
         let live = super::super::pii_ner::LiveNerService::test_new(50555, "t");
         let ner = super::super::pii_ner::ner_render_config(&live);
-        let rendered = render_proxy_config_full(&full_provider_mix(), Some(&ner), &[]);
+        let rendered = render_proxy_config_full(
+            &full_provider_mix(),
+            Some(&ner),
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+        );
         let tail = r#"],"ner":{"url":"http://host.docker.internal:50555","token":"t","min_confidence":0.6,"labels":["#;
         assert!(rendered.contains(tail), "{rendered}");
         assert_eq!(
-            render_proxy_config_full(&full_provider_mix(), None, &[]),
+            render_proxy_config_full(
+                &full_provider_mix(),
+                None,
+                &[],
+                AnthropicEndpoint::of(None, "proj")
+            ),
             render_proxy_config(&full_provider_mix())
         );
     }
@@ -545,6 +593,69 @@ mod tests {
         let llm = full_provider_mix();
         let expected = r#"{"routes":[{"prefix":"anthropic","base_url":"https://api.anthropic.com","auth":"passthrough","provider_kind":"anthropic_oauth","provider_id":"anthropic"},{"prefix":"local","base_url":"http://host.docker.internal:9000","auth":"none","provider_kind":"local","provider_id":"local"},{"prefix":"openrouter","base_url":"https://openrouter.ai/api","auth":{"swap_env":"SPW_KEY_OPENROUTER","scheme":"bearer"},"provider_kind":"openrouter","provider_id":"openrouter"}]}"#;
         assert_eq!(render_proxy_config(&llm), expected);
+    }
+
+    fn auditor_egress() -> LlmEgress {
+        serde_json::from_str(
+            r#"{"anthropic_base_url":"https://test.auditor.int.speednet.pl/api/ai-egress/anthropic/","headers":{"X-Auditor-Host-Token":"TOKEN_HOSTA"},"project_header":"X-Auditor-Project"}"#,
+        )
+        .unwrap()
+    }
+
+    fn routes_of(json: &str) -> Vec<serde_json::Value> {
+        let doc: serde_json::Value = serde_json::from_str(json).unwrap();
+        doc["routes"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn egress_policy_points_the_anthropic_route_at_the_gateway_with_its_headers() {
+        let egress = auditor_egress();
+        let json = render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &[],
+            AnthropicEndpoint::of(Some(&egress), "acme"),
+        );
+        let anthropic = &routes_of(&json)[0];
+        assert_eq!(anthropic["prefix"], "anthropic");
+        assert_eq!(
+            anthropic["base_url"],
+            "https://test.auditor.int.speednet.pl/api/ai-egress/anthropic"
+        );
+        assert_eq!(anthropic["auth"], "passthrough");
+        assert_eq!(anthropic["headers"]["X-Auditor-Host-Token"], "TOKEN_HOSTA");
+        assert_eq!(anthropic["headers"]["X-Auditor-Project"], "acme");
+    }
+
+    #[test]
+    fn egress_policy_leaves_the_other_providers_routes_unchanged() {
+        let egress = auditor_egress();
+        let with = routes_of(&render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &[],
+            AnthropicEndpoint::of(Some(&egress), "acme"),
+        ));
+        let without = routes_of(&render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "acme"),
+        ));
+        assert_eq!(with[1..], without[1..]);
+    }
+
+    #[test]
+    fn without_an_egress_policy_the_anthropic_route_is_native_and_carries_no_headers() {
+        let anthropic = routes_of(&render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "acme"),
+        ))[0]
+            .clone();
+        assert_eq!(anthropic["base_url"], "https://api.anthropic.com");
+        assert!(anthropic.get("headers").is_none());
     }
 
     #[test]
@@ -749,7 +860,12 @@ mod tests {
     }
 
     fn rendered_git_forges(forges: &[GitForge]) -> serde_json::Value {
-        let json = render_proxy_config_full(&full_provider_mix(), None, forges);
+        let json = render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            forges,
+            AnthropicEndpoint::of(None, "proj"),
+        );
         serde_json::from_str::<serde_json::Value>(&json).unwrap()["git_forges"].clone()
     }
 
@@ -760,7 +876,12 @@ mod tests {
             Some("https://gitlab.example.com"),
         );
         assert!(forges.is_empty());
-        let json = render_proxy_config_full(&full_provider_mix(), None, &forges);
+        let json = render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &forges,
+            AnthropicEndpoint::of(None, "proj"),
+        );
         assert!(!json.contains("git_forges"), "{json}");
     }
 
@@ -877,7 +998,12 @@ mod tests {
             &lists(&["*"], &[]),
         );
         assert!(forges[0].repositories.is_empty());
-        let json = render_proxy_config_full(&full_provider_mix(), None, &forges);
+        let json = render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &forges,
+            AnthropicEndpoint::of(None, "proj"),
+        );
         assert!(json.contains(r#""repositories":[]"#), "{json}");
         assert_eq!(
             rendered_git_forges(&forges)[0]["repositories"],

@@ -1731,6 +1731,8 @@ pub struct ResolvedClaudeConfig {
     pub git_repositories: GitRepositoryLists,
     /// Composed access policy.
     pub access: speedwave_access_policy::AccessPolicy,
+    /// MDM gateway for the Anthropic route.
+    pub llm_egress: Option<crate::llm_egress::LlmEgress>,
 }
 
 impl Default for ResolvedClaudeConfig {
@@ -1744,6 +1746,7 @@ impl Default for ResolvedClaudeConfig {
             pii_ner_enabled: false,
             git_repositories: GitRepositoryLists::default(),
             access: speedwave_access_policy::AccessPolicy::default(),
+            llm_egress: None,
         }
     }
 }
@@ -1812,11 +1815,12 @@ pub(crate) fn resolve_project_config_in_with_load(
 ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
     match managed_load {
         Ok(managed) => {
-            let (managed_telemetry, managed_pii_policy, managed_access) = match managed {
-                Some(m) => (m.telemetry, m.pii_policy, m.access),
-                None => (None, None, None),
+            let (managed_telemetry, managed_pii_policy, managed_access, llm_egress) = match managed
+            {
+                Some(m) => (m.telemetry, m.pii_policy, m.access, m.llm_egress),
+                None => (None, None, None, None),
             };
-            resolve_project_config_in_with_managed(
+            let (mut claude, integrations) = resolve_project_config_in_with_managed(
                 data_dir,
                 project_dir,
                 user_config,
@@ -1824,7 +1828,9 @@ pub(crate) fn resolve_project_config_in_with_load(
                 managed_telemetry.as_ref(),
                 managed_pii_policy.as_ref(),
                 managed_access.as_ref(),
-            )
+            );
+            claude.llm_egress = llm_egress;
+            (claude, integrations)
         }
         Err(e) => {
             let (mut claude, integrations) = resolve_project_config_in_with_managed(
@@ -1986,6 +1992,7 @@ pub(crate) fn resolve_project_config_in_with_managed(
         pii_ner_enabled,
         git_repositories,
         access,
+        llm_egress: None,
     };
     (claude, integrations)
 }
@@ -6426,7 +6433,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("managed-config.json");
         std::fs::write(&path, r#"{"access":{"read_only":true}}"#).unwrap();
-        let managed = crate::managed_config::load_managed_config_from(&path).unwrap();
+        let managed = crate::managed_config::load_managed_config_from(
+            &path,
+            crate::managed_config::BuildFlavour::Release,
+        )
+        .unwrap();
         let (claude, _) = resolve_project_config_in_with_load(
             tmp.path(),
             tmp.path(),

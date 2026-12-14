@@ -4346,6 +4346,47 @@ services:
 
     #[test]
     #[serial_test::serial(host_addressing)]
+    fn a_gateway_header_value_reaches_only_the_proxy_config_slot() {
+        const HEADER_VALUE: &str = "SENTINEL-gateway-header-0008";
+        let data_dir = tempfile::tempdir().unwrap();
+        plant_secrets(data_dir.path());
+        let integrations = all_enabled_integrations();
+        let config = ResolvedClaudeConfig {
+            llm_egress: Some(
+                serde_json::from_str(&format!(
+                    r#"{{"anthropic_base_url":"https://gw.example/anthropic","headers":{{"X-Gateway-Token":"{HEADER_VALUE}"}},"project_header":"X-Project"}}"#
+                ))
+                .unwrap(),
+            ),
+            ..api_key_config()
+        };
+
+        let yaml = render_secrets_project(data_dir.path(), &config, &integrations);
+        let payload = collect_payload(data_dir.path(), SECRETS_PROJECT, &config, &integrations);
+
+        assert!(!yaml.contains(HEADER_VALUE));
+        let proxy_config =
+            payload_file_text(&payload, "proxy", "config", SECRETS_PROJECT, "proxy.json").unwrap();
+        assert!(proxy_config.contains(HEADER_VALUE));
+        assert!(proxy_config.contains(SECRETS_PROJECT));
+        let slots_with_value: Vec<String> = payload
+            .slots
+            .iter()
+            .filter(|slot| {
+                slot.files
+                    .iter()
+                    .any(|f| String::from_utf8_lossy(&f.content).contains(HEADER_VALUE))
+            })
+            .map(|slot| slot.slot.vm_dir(SECRETS_PROJECT))
+            .collect();
+        let proxy_slot = crate::secrets_tmpfs::layout::Slot::new("proxy", "config")
+            .unwrap()
+            .vm_dir(SECRETS_PROJECT);
+        assert_eq!(slots_with_value, [proxy_slot]);
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
     fn a_direct_local_render_carries_no_token_or_header_value() {
         let data_dir = tempfile::tempdir().unwrap();
         write_local_llm_secret(

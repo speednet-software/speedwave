@@ -21,6 +21,7 @@ pub(crate) const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
 pub(crate) const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 pub(crate) const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
 pub(crate) const MANAGED_CONFIG_FILE: &str = "managed-config.json";
+pub(crate) const MANAGED_CONFIG_DEV_FILE: &str = "managed-config-dev.json";
 /// CLI binary name.
 pub const CLI_BINARY: &str = "speedwave";
 /// Prefix for per-project compose project names and networks.
