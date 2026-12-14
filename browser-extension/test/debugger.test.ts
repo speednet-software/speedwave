@@ -37,9 +37,21 @@ test("a browse method is sent only for a session at the browse level, the releas
   storeSession("browse");
   for (const method of BROWSE_CDP_METHODS) {
     if (method !== "Page.navigate") {
-      assert.deepEqual(await sendCommand({ tabId: 7 }, method, {}), {}, method);
+      const params = method === "Input.dispatchMouseEvent" ? { type: "mouseWheel" } : {};
+      assert.deepEqual(await sendCommand({ tabId: 7 }, method, params), {}, method);
     }
   }
+});
+
+test("Input.dispatchMouseEvent reaches CDP only as a mouseWheel event", async () => {
+  storeSession("browse");
+  for (const params of [{ type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1 }, { type: "mouseMoved", x: 1, y: 1 }, {}]) {
+    await assert.rejects(sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", params), /mouseWheel/, JSON.stringify(params));
+  }
+  assert.deepEqual(fake.cdpCalls, []);
+  const wheel = { type: "mouseWheel", x: 1, y: 1, deltaX: 0, deltaY: 100 };
+  assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", wheel), {});
+  assert.deepEqual(fake.cdpCalls.map((c) => c.method), ["Input.dispatchMouseEvent"]);
 });
 
 test("Fetch and Page events of the tab's own session become page events without their other params", () => {
