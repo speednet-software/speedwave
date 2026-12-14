@@ -123,7 +123,7 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-118](ADR-118-explicit-library-api-and-unreachable-pub.md)         | Explicit library API: private modules, `pub use` in `lib.rs`, `unreachable_pub`; the runtime API in `api`                  | Accepted                                                                           |
 | [ADR-119](ADR-119-generated-tauri-command-functions.md)                | Generated TypeScript functions for Tauri commands (`crates/tauri-commands`); `@internal`                                   | Accepted                                                                           |
 | [ADR-120](ADR-120-slack-message-footer-setting-and-mdm-key.md)         | Slack message footer setting and the `slack.message_footer` MDM key                                                        | Accepted                                                                           |
-| [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md)      | The `llm_egress` MDM key, the developer policy file and unknown keys in the managed config                                | Accepted                                                                           |
+| [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md)      | The `llm_egress` MDM key, the per-instance developer policy file and unknown keys in the managed config                  | Accepted                                                                           |
 
 ## Creating a New ADR
 

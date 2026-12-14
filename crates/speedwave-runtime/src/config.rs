@@ -1863,7 +1863,7 @@ pub(crate) fn resolve_project_config_in_with_load(
     }
 }
 
-pub(crate) struct ManagedInputs<'a> {
+struct ManagedInputs<'a> {
     telemetry: Option<&'a ManagedTelemetryConfig>,
     pii_policy: Option<&'a ManagedPiiPolicyConfig>,
     access: Option<&'a ManagedAccessConfig>,
@@ -1881,7 +1881,7 @@ impl Default for ManagedInputs<'_> {
     }
 }
 
-pub(crate) fn resolve_project_config_in_with_managed(
+fn resolve_project_config_in_with_managed(
     data_dir: &Path,
     project_dir: &Path,
     user_config: &SpeedwaveUserConfig,

@@ -256,42 +256,36 @@ mod tests {
         assert_eq!(c.access, Some(ManagedAccessConfig { read_only: true }));
     }
 
-    fn policy_from_release_file(body: &str) -> anyhow::Result<Option<ManagedConfig>> {
+    fn policy_from_release_file(body: &str) -> anyhow::Result<(ManagedConfig, Vec<String>)> {
         let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("managed-config.json");
+        let p = tmp
+            .path()
+            .join(crate::consts::managed_config_file_name(None));
         std::fs::write(&p, body).unwrap();
-        load_managed_config_from(&p, BuildFlavour::Release)
+        read_policy(&p, BuildFlavour::Release).map(|policy| policy.unwrap())
     }
 
     #[test]
     fn slack_message_footer_true_is_parsed() {
-        let c = policy_from_release_file(r#"{"slack":{"message_footer":true}}"#)
-            .unwrap()
-            .unwrap();
+        let (c, _) = policy_from_release_file(r#"{"slack":{"message_footer":true}}"#).unwrap();
         assert_eq!(c.slack.unwrap().message_footer, Some(true));
     }
 
     #[test]
     fn slack_message_footer_false_is_parsed_as_a_forced_off() {
-        let c = policy_from_release_file(r#"{"slack":{"message_footer":false}}"#)
-            .unwrap()
-            .unwrap();
+        let (c, _) = policy_from_release_file(r#"{"slack":{"message_footer":false}}"#).unwrap();
         assert_eq!(c.slack.unwrap().message_footer, Some(false));
     }
 
     #[test]
     fn slack_key_is_absent_by_default() {
-        let c = policy_from_release_file(r#"{"telemetry":{"enabled":false}}"#)
-            .unwrap()
-            .unwrap();
+        let (c, _) = policy_from_release_file(r#"{"telemetry":{"enabled":false}}"#).unwrap();
         assert!(c.slack.is_none());
     }
 
     #[test]
     fn empty_slack_object_forces_nothing() {
-        let c = policy_from_release_file(r#"{"slack":{}}"#)
-            .unwrap()
-            .unwrap();
+        let (c, _) = policy_from_release_file(r#"{"slack":{}}"#).unwrap();
         assert_eq!(c.slack.unwrap().message_footer, None);
     }
 
@@ -371,7 +365,7 @@ mod tests {
 
     #[test]
     fn the_auditor_example_parses_with_its_telemetry_block() {
-        let c = policy_from_release_file(AUDITOR_EXAMPLE).unwrap().unwrap();
+        let (c, _) = policy_from_release_file(AUDITOR_EXAMPLE).unwrap();
         assert_eq!(
             egress_url(&c),
             "https://test.auditor.int.speednet.pl/api/ai-egress/anthropic"
@@ -390,19 +384,11 @@ mod tests {
         );
     }
 
-    fn warnings_of_release_file(body: &str) -> Vec<String> {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("managed-config.json");
-        std::fs::write(&p, body).unwrap();
-        read_policy(&p, BuildFlavour::Release).unwrap().unwrap().1
-    }
-
     #[test]
     fn claude_env_in_llm_egress_starts_and_warns_with_the_field_name_only() {
         let body = r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a","claude_env":{"ANTHROPIC_MODEL":"SENTINEL-997-claude-env"}}}"#;
-        let c = policy_from_release_file(body).unwrap().unwrap();
+        let (c, warnings) = policy_from_release_file(body).unwrap();
         assert!(c.llm_egress.is_some());
-        let warnings = warnings_of_release_file(body);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("\"claude_env\""), "{warnings:?}");
         assert!(!warnings[0].contains("SENTINEL-997"), "{warnings:?}");
@@ -448,8 +434,7 @@ mod tests {
     fn an_unknown_top_level_key_is_ignored_with_a_warning_naming_it() {
         let body =
             r#"{"foo_sentinel_key":1,"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#;
-        let c = policy_from_release_file(body).unwrap().unwrap();
-        let warnings = warnings_of_release_file(body);
+        let (c, warnings) = policy_from_release_file(body).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("\"foo_sentinel_key\""), "{warnings:?}");
         assert_eq!(egress_url(&c), "https://gw.example/a");
