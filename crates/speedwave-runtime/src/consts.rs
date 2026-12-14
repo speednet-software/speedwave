@@ -20,8 +20,7 @@ pub(crate) const CLI_SESSION_LOCK_FILE: &str = "cli-session.lock";
 pub(crate) const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
 pub(crate) const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 pub(crate) const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
-pub(crate) const MANAGED_CONFIG_FILE: &str = "managed-config.json";
-pub(crate) const MANAGED_CONFIG_DEV_FILE: &str = "managed-config-dev.json";
+const MANAGED_CONFIG_FILE_STEM: &str = "managed-config";
 /// CLI binary name.
 pub const CLI_BINARY: &str = "speedwave";
 /// Prefix for per-project compose project names and networks.
@@ -1110,12 +1109,26 @@ fn instance_basename_any_separator(data_dir: &std::path::Path) -> String {
 
 /// Unix CLI filename from a data-dir path.
 pub fn derive_cli_binary_name_from(data_dir: &std::path::Path) -> String {
+    match instance_suffix_from(data_dir) {
+        Some(suffix) => format!("{CLI_BINARY}-{suffix}"),
+        None => CLI_BINARY.to_string(),
+    }
+}
+
+pub(crate) fn managed_config_file_name(data_dir: Option<&std::path::Path>) -> String {
+    match data_dir.and_then(instance_suffix_from) {
+        Some(suffix) => format!("{MANAGED_CONFIG_FILE_STEM}-{suffix}.json"),
+        None => format!("{MANAGED_CONFIG_FILE_STEM}.json"),
+    }
+}
+
+fn instance_suffix_from(data_dir: &std::path::Path) -> Option<String> {
     let basename = instance_basename_any_separator(data_dir);
     if basename == CLI_BINARY {
-        return CLI_BINARY.to_string();
+        return None;
     }
     let suffix = basename.strip_prefix("speedwave-").unwrap_or(&basename);
-    format!("{CLI_BINARY}-{suffix}")
+    Some(suffix.to_string())
 }
 
 /// `~/.local/bin/<name>` on Unix, `None` anywhere else. Inverse of [`cli_install_path_for`].
@@ -2206,6 +2219,22 @@ mod tests {
             .join(".local")
             .join("bin")
             .join(name)
+    }
+
+    #[test]
+    fn managed_config_file_name_follows_the_instance_of_the_data_dir() {
+        let name = |dir: Option<&str>| managed_config_file_name(dir.map(std::path::Path::new));
+        assert_eq!(name(None), "managed-config.json");
+        assert_eq!(name(Some("/home/u/.speedwave")), "managed-config.json");
+        assert_eq!(
+            name(Some("/home/u/.speedwave-dev")),
+            "managed-config-dev.json"
+        );
+        assert_eq!(
+            name(Some("/home/u/.speedwave-test1")),
+            "managed-config-test1.json"
+        );
+        assert_eq!(name(Some("/opt/sw-test")), "managed-config-sw-test.json");
     }
 
     #[test]

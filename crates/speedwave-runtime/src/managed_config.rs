@@ -25,10 +25,10 @@ impl BuildFlavour {
         matches!(self, Self::Debug)
     }
 
-    fn policy_file_name(self) -> &'static str {
+    fn policy_file_name(self, data_dir: &Path) -> String {
         match self {
-            Self::Debug => crate::consts::MANAGED_CONFIG_DEV_FILE,
-            Self::Release => crate::consts::MANAGED_CONFIG_FILE,
+            Self::Debug => crate::consts::managed_config_file_name(Some(data_dir)),
+            Self::Release => crate::consts::managed_config_file_name(None),
         }
     }
 }
@@ -58,7 +58,11 @@ struct ManagedConfigFile {
 /// Loads the MDM policy from the system path; `Ok(None)` if absent, `Err` if the
 /// path cannot be resolved or the file is malformed (fail-closed).
 pub fn load_managed_config() -> anyhow::Result<Option<ManagedConfig>> {
-    load_managed_config_in(managed_config_dir()?.as_deref(), BuildFlavour::current())
+    load_managed_config_in(
+        managed_config_dir()?.as_deref(),
+        crate::consts::data_dir(),
+        BuildFlavour::current(),
+    )
 }
 
 fn managed_config_dir() -> anyhow::Result<Option<PathBuf>> {
@@ -109,10 +113,13 @@ fn program_data_dir() -> anyhow::Result<PathBuf> {
 
 fn load_managed_config_in(
     dir: Option<&Path>,
+    data_dir: &Path,
     flavour: BuildFlavour,
 ) -> anyhow::Result<Option<ManagedConfig>> {
     match dir {
-        Some(dir) => load_managed_config_from(&dir.join(flavour.policy_file_name()), flavour),
+        Some(dir) => {
+            load_managed_config_from(&dir.join(flavour.policy_file_name(data_dir)), flavour)
+        }
         None => Ok(None),
     }
 }
@@ -121,9 +128,23 @@ fn load_managed_config_from(
     path: &Path,
     flavour: BuildFlavour,
 ) -> anyhow::Result<Option<ManagedConfig>> {
+    let Some((cfg, warnings)) = read_policy(path, flavour)? else {
+        return Ok(None);
+    };
+    for warning in &warnings {
+        log::warn!("{warning}");
+    }
+    Ok(Some(cfg))
+}
+
+fn read_policy(
+    path: &Path,
+    flavour: BuildFlavour,
+) -> anyhow::Result<Option<(ManagedConfig, Vec<String>)>> {
     if !path.exists() {
         return Ok(None);
     }
+    let mut warnings = Vec::new();
     let content = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("reading managed config {}: {e}", path.display()))?;
     let file: ManagedConfigFile = serde_json::from_str(&content)
@@ -141,13 +162,17 @@ fn load_managed_config_from(
             .require_https_unless(flavour.allows_http())
             .map_err(|e| anyhow::anyhow!("managed config {} is invalid: {e}", path.display()))?;
         for field in egress.ignored_fields() {
-            log::warn!("ignoring unknown field {field:?} in llm_egress of the managed config");
+            warnings.push(format!(
+                "ignoring unknown field {field:?} in llm_egress of the managed config"
+            ));
         }
     }
     for key in file.ignored.keys() {
-        log::warn!("ignoring unknown key {key:?} in the managed config");
+        warnings.push(format!(
+            "ignoring unknown key {key:?} in the managed config"
+        ));
     }
-    Ok(Some(cfg))
+    Ok(Some((cfg, warnings)))
 }
 
 #[cfg(test)]
@@ -335,37 +360,13 @@ mod tests {
 
     fn policy_in(flavour: BuildFlavour, body: &str) -> anyhow::Result<Option<ManagedConfig>> {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(flavour.policy_file_name()), body).unwrap();
-        load_managed_config_in(Some(tmp.path()), flavour)
+        let data_dir = Path::new("/home/u/.speedwave");
+        std::fs::write(tmp.path().join(flavour.policy_file_name(data_dir)), body).unwrap();
+        load_managed_config_in(Some(tmp.path()), data_dir, flavour)
     }
 
     fn egress_url(c: &ManagedConfig) -> String {
         c.llm_egress.as_ref().unwrap().base_url().to_string()
-    }
-
-    struct CapturedLogs(std::sync::Mutex<Vec<String>>);
-
-    impl log::Log for CapturedLogs {
-        fn enabled(&self, _: &log::Metadata) -> bool {
-            true
-        }
-
-        fn log(&self, record: &log::Record) {
-            self.0.lock().unwrap().push(format!("{}", record.args()));
-        }
-
-        fn flush(&self) {}
-    }
-
-    static LOGS: CapturedLogs = CapturedLogs(std::sync::Mutex::new(Vec::new()));
-
-    fn install_logger() {
-        let _ = log::set_logger(&LOGS);
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-
-    fn logged() -> String {
-        LOGS.0.lock().unwrap().join("\n")
     }
 
     #[test]
@@ -389,18 +390,33 @@ mod tests {
         );
     }
 
+    fn warnings_of_release_file(body: &str) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("managed-config.json");
+        std::fs::write(&p, body).unwrap();
+        read_policy(&p, BuildFlavour::Release).unwrap().unwrap().1
+    }
+
     #[test]
-    fn claude_env_in_llm_egress_starts_and_logs_the_field_name_only() {
-        install_logger();
-        let c = policy_from_release_file(
-            r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a","claude_env":{"ANTHROPIC_MODEL":"claude-sentinel-model-1"}}}"#,
-        )
-        .unwrap()
-        .unwrap();
+    fn claude_env_in_llm_egress_starts_and_warns_with_the_field_name_only() {
+        let body = r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a","claude_env":{"ANTHROPIC_MODEL":"SENTINEL-997-claude-env"}}}"#;
+        let c = policy_from_release_file(body).unwrap().unwrap();
         assert!(c.llm_egress.is_some());
-        let out = logged();
-        assert!(out.contains("\"claude_env\""), "{out}");
-        assert!(!out.contains("claude-sentinel-model-1"), "{out}");
+        let warnings = warnings_of_release_file(body);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("\"claude_env\""), "{warnings:?}");
+        assert!(!warnings[0].contains("SENTINEL-997"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_repeated_key_inside_llm_egress_fails_without_naming_a_value() {
+        let text = policy_from_release_file(
+            r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a","headers":{"X-A":"SENTINEL-997-first"},"headers":{"X-A":"SENTINEL-997-second"}}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(text.contains("llm_egress"), "{text}");
+        assert!(!text.contains("SENTINEL-997"), "{text}");
     }
 
     #[test]
@@ -430,61 +446,121 @@ mod tests {
 
     #[test]
     fn an_unknown_top_level_key_is_ignored_with_a_warning_naming_it() {
-        install_logger();
-        let c = policy_from_release_file(
-            r#"{"foo_sentinel_key":1,"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#,
-        )
-        .unwrap()
-        .unwrap();
+        let body =
+            r#"{"foo_sentinel_key":1,"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#;
+        let c = policy_from_release_file(body).unwrap().unwrap();
+        let warnings = warnings_of_release_file(body);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("\"foo_sentinel_key\""), "{warnings:?}");
         assert_eq!(egress_url(&c), "https://gw.example/a");
-        assert!(logged().contains("\"foo_sentinel_key\""));
+    }
+
+    const ALL_POLICY_FILES: [&str; 3] = [
+        "managed-config.json",
+        "managed-config-dev.json",
+        "managed-config-test1.json",
+    ];
+
+    fn forced_policies_read_from(
+        flavour: BuildFlavour,
+        data_dir: &str,
+        present_files: &[&str],
+    ) -> Option<Vec<String>> {
+        let tmp = tempfile::tempdir().unwrap();
+        for file in present_files {
+            let body = format!(r#"{{"pii_policy":{{"forced_policies":["{file}"]}}}}"#);
+            std::fs::write(tmp.path().join(file), body).unwrap();
+        }
+        load_managed_config_in(Some(tmp.path()), Path::new(data_dir), flavour)
+            .unwrap()
+            .map(|c| c.pii_policy.unwrap().forced_policies)
     }
 
     #[test]
-    fn debug_build_reads_only_the_dev_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(crate::consts::MANAGED_CONFIG_FILE),
-            r#"{"slack":{"message_footer":true}}"#,
-        )
-        .unwrap();
-        assert!(
-            load_managed_config_in(Some(tmp.path()), BuildFlavour::Debug)
-                .unwrap()
-                .is_none()
-        );
-        std::fs::write(
-            tmp.path().join(crate::consts::MANAGED_CONFIG_DEV_FILE),
-            r#"{"slack":{"message_footer":false}}"#,
-        )
-        .unwrap();
-        let c = load_managed_config_in(Some(tmp.path()), BuildFlavour::Debug)
-            .unwrap()
-            .unwrap();
-        assert_eq!(c.slack.unwrap().message_footer, Some(false));
+    fn release_build_reads_only_the_regular_file_whatever_the_instance() {
+        for data_dir in [
+            "/home/u/.speedwave",
+            "/home/u/.speedwave-dev",
+            "/opt/sw-test",
+        ] {
+            assert_eq!(
+                forced_policies_read_from(BuildFlavour::Release, data_dir, &ALL_POLICY_FILES),
+                Some(vec!["managed-config.json".to_string()]),
+                "{data_dir}"
+            );
+            assert_eq!(
+                forced_policies_read_from(
+                    BuildFlavour::Release,
+                    data_dir,
+                    &["managed-config-dev.json", "managed-config-test1.json"]
+                ),
+                None,
+                "{data_dir}"
+            );
+        }
     }
 
     #[test]
-    fn release_build_reads_only_the_regular_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(crate::consts::MANAGED_CONFIG_DEV_FILE),
-            r#"{"slack":{"message_footer":false}}"#,
-        )
-        .unwrap();
-        assert!(
-            load_managed_config_in(Some(tmp.path()), BuildFlavour::Release)
-                .unwrap()
-                .is_none()
+    fn debug_build_without_an_instance_reads_the_regular_file() {
+        assert_eq!(
+            forced_policies_read_from(BuildFlavour::Debug, "/home/u/.speedwave", &ALL_POLICY_FILES),
+            Some(vec!["managed-config.json".to_string()])
         );
-        std::fs::write(
-            tmp.path().join(crate::consts::MANAGED_CONFIG_FILE),
-            r#"{"slack":{"message_footer":true}}"#,
-        )
-        .unwrap();
-        let c = load_managed_config_in(Some(tmp.path()), BuildFlavour::Release)
-            .unwrap()
-            .unwrap();
-        assert_eq!(c.slack.unwrap().message_footer, Some(true));
+    }
+
+    #[test]
+    fn debug_build_of_the_dev_instance_reads_only_the_dev_file() {
+        assert_eq!(
+            forced_policies_read_from(
+                BuildFlavour::Debug,
+                "/home/u/.speedwave-dev",
+                &ALL_POLICY_FILES
+            ),
+            Some(vec!["managed-config-dev.json".to_string()])
+        );
+    }
+
+    #[test]
+    fn debug_build_of_a_named_instance_reads_only_its_own_file() {
+        assert_eq!(
+            forced_policies_read_from(
+                BuildFlavour::Debug,
+                "/home/u/.speedwave-test1",
+                &ALL_POLICY_FILES
+            ),
+            Some(vec!["managed-config-test1.json".to_string()])
+        );
+    }
+
+    #[test]
+    fn debug_build_of_a_custom_data_dir_reads_the_file_of_its_basename() {
+        assert_eq!(
+            forced_policies_read_from(
+                BuildFlavour::Debug,
+                "/opt/sw-test",
+                &["managed-config.json", "managed-config-sw-test.json"]
+            ),
+            Some(vec!["managed-config-sw-test.json".to_string()])
+        );
+    }
+
+    #[test]
+    fn debug_build_of_an_instance_without_its_own_file_has_no_policy() {
+        assert_eq!(
+            forced_policies_read_from(
+                BuildFlavour::Debug,
+                "/home/u/.speedwave-test1",
+                &["managed-config.json", "managed-config-dev.json"]
+            ),
+            None
+        );
+        assert_eq!(
+            forced_policies_read_from(
+                BuildFlavour::Debug,
+                "/home/u/.speedwave-dev",
+                &["managed-config.json", "managed-config-test1.json"]
+            ),
+            None
+        );
     }
 }
