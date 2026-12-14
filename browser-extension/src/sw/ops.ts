@@ -134,11 +134,6 @@ async function readTab(call: TabCall): Promise<OpResult> {
   return read;
 }
 
-async function framesAllowedBy(session: SessionState): Promise<(origin: string) => boolean> {
-  const confirmed = await getConfirmedOrigins();
-  return (origin) => targetVerdict(session, origin, confirmed).refusal === null;
-}
-
 async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | undefined, prompt: boolean): Promise<ErrorCode | null> {
   if (!tab.originUnconfirmed && tab.heldOrigin === null) {
     return null;
@@ -148,4 +143,9 @@ async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | u
     return "TAB_UNAVAILABLE";
   }
   return confirmRead(session.id, tab.ref, live.origin, env, prompt);
+}
+
+async function framesAllowedBy(session: SessionState): Promise<(origin: string) => boolean> {
+  const confirmed = await getConfirmedOrigins();
+  return (origin) => targetVerdict(session, origin, confirmed).refusal === null;
 }
