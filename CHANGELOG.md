@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.23.0](https://github.com/speednet-software/speedwave/compare/v0.22.0+303...v0.23.0+337) (2026-12-11)
+
+
+### Features
+- Write CLI logs to a per-project file and keep them off the Claude terminal (#1574)
+- Replace the Beta features switch with feature flags (#1577)
+- Encrypt secrets at rest in one secret store (#1579)
+- Start the update from the first Update now click (#1599)
+- Schedule, list and cancel scheduled messages (#1600)
+- Add a Speedwave footer to Slack messages sent by the agent (#1609)
+
+### Bug Fixes
+- Release the rig lock when a run is cancelled (#1573)
+- Turn off spellcheck and autocorrect in text fields except the chat message (#1578)
+- Read worker bearers from file on every call (#1582)
+- Keep legacy path reasons readable in the sanitized log (#1584)
+- Stop tokenizing PII until a policy is selected (#1586)
+- Resume the known conversation when a chat session has ended (#1592)
+- Add GitLab connection test and sub-path support (#1596)
+- Handshake HostBridge connections in separate tasks with a timeout (#1610)
+- Block chat link clicks that are not http(s) or fragments (#1611)
+- Bump ws, cross-spawn, serde_json and curve25519-dalek past advisories (#1612)
+
+
 ## [0.22.0](https://github.com/speednet-software/speedwave/compare/v0.21.0+260...v0.22.0+303) (2026-11-26)
 
 
