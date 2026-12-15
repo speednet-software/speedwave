@@ -55,6 +55,12 @@ struct ManagedConfigFile {
     ignored: BTreeMap<String, IgnoredAny>,
 }
 
+impl ManagedConfig {
+    pub(crate) fn restricts_llm_to_anthropic(&self) -> bool {
+        self.llm_egress.is_some()
+    }
+}
+
 /// Loads the MDM policy from the system path; `Ok(None)` if absent, `Err` if the
 /// path cannot be resolved or the file is malformed (fail-closed).
 pub fn load_managed_config() -> anyhow::Result<Option<ManagedConfig>> {

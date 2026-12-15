@@ -346,10 +346,11 @@ fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::R
 }
 
 pub fn check_claude_auth(project: &str) -> anyhow::Result<bool> {
-    let user_config = speedwave_runtime::api::config::load_user_config().unwrap_or_else(|e| {
+    let mut user_config = speedwave_runtime::api::config::load_user_config().unwrap_or_else(|e| {
         log::warn!("failed to load user config, defaulting to anthropic path: {e}");
         speedwave_runtime::api::config::SpeedwaveUserConfig::default()
     });
+    crate::llm_cmd::restrict_to_llm_policy(&mut user_config).map_err(anyhow::Error::msg)?;
     if !project_needs_anthropic_auth(&user_config, project) {
         log::info!("non-OAuth provider — skipping Anthropic OAuth check");
         return Ok(true);

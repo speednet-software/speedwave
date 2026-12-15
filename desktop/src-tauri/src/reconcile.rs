@@ -339,7 +339,8 @@ pub(crate) fn restore_projects(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<Vec<String>, String> {
     let data_dir = speedwave_runtime::api::consts::data_dir();
-    let cfg = config::load_user_config().unwrap_or_default();
+    let mut cfg = config::load_user_config().unwrap_or_default();
+    crate::llm_cmd::restrict_to_llm_policy(&mut cfg)?;
     restore_batch(
         projects,
         |p| restore_skip_reason(&cfg, data_dir, p),

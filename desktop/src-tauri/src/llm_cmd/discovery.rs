@@ -802,6 +802,15 @@ pub(crate) async fn discover_llm_models_with_fallback(
 
 #[tauri::command]
 pub async fn discover_llm_models(args: DiscoverLlmModelsArgs) -> Result<DiscoverResult, String> {
+    let managed = super::load_managed_config()?;
+    discover_llm_models_in(args, managed.as_ref()).await
+}
+
+async fn discover_llm_models_in(
+    args: DiscoverLlmModelsArgs,
+    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
+) -> Result<DiscoverResult, String> {
+    speedwave_runtime::api::llm_policy::ensure_provider_allowed(managed, &args.provider)?;
     log::info!(
         "discovering LLM models: provider={} base_url={} api_key_present={} custom_headers_present={}",
         args.provider,
@@ -858,6 +867,31 @@ mod tests {
     ) -> Result<DiscoverResult, String> {
         let transport = HostProbe::new(client.clone(), timeout);
         super::do_discover_llm_models(provider, base_url, &transport).await
+    }
+
+    fn discover_args(provider: &str, base_url: &str) -> DiscoverLlmModelsArgs {
+        DiscoverLlmModelsArgs {
+            provider: provider.to_string(),
+            base_url: base_url.to_string(),
+            api_key: None,
+            custom_headers: None,
+            project: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_for_non_anthropic_providers_is_refused_under_the_policy() {
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
+        for (provider, base_url) in [
+            ("openrouter", ""),
+            ("local", "http://localhost:1234"),
+            ("ollama", "http://localhost:11434"),
+        ] {
+            let err = discover_llm_models_in(discover_args(provider, base_url), Some(&policy))
+                .await
+                .unwrap_err();
+            assert_eq!(err, "LLM providers are managed by your organization.");
+        }
     }
 
     fn ts_string_after<'a>(src: &'a str, marker: &str) -> &'a str {
@@ -1927,7 +1961,7 @@ mod tests {
         assert_eq!(r, None, "Some(Some(\"\")) means no auth");
     }
 
-    fn discover_args(provider: &str, project: Option<&str>) -> DiscoverLlmModelsArgs {
+    fn discover_args_for_project(provider: &str, project: Option<&str>) -> DiscoverLlmModelsArgs {
         DiscoverLlmModelsArgs {
             provider: provider.to_string(),
             base_url: String::new(),
@@ -1941,8 +1975,8 @@ mod tests {
     fn a_probe_reads_the_stored_credentials_of_the_forms_project_else_the_active_one() {
         let active = || Some("alpha".to_string());
 
-        let named = credential_project(&discover_args("local", Some("beta")), active());
-        let unnamed = credential_project(&discover_args("local", None), active());
+        let named = credential_project(&discover_args_for_project("local", Some("beta")), active());
+        let unnamed = credential_project(&discover_args_for_project("local", None), active());
 
         assert_eq!(named.as_deref(), Some("beta"));
         assert_eq!(unnamed.as_deref(), Some("alpha"));
