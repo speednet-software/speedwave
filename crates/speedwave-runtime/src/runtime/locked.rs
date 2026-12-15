@@ -423,11 +423,11 @@ impl LockedRuntime {
     }
 
     fn release_dead_ip_reservations(&self, project: &str) {
-        let candidates = super::ip_reservations::project_network_candidates(project);
+        let candidates = crate::compose::project_network_candidates(project);
         match self.inner.remove_dead_ip_reservations(&candidates) {
             Ok(removed) => {
-                if let Some(line) = super::ip_reservations::removal_warning(&removed) {
-                    log::warn!("project {project}: {line}");
+                if let Some(warning) = super::ip_reservations::removal_warning(project, &removed) {
+                    log::warn!("{warning}");
                 }
             }
             Err(e) => log::warn!(
@@ -512,19 +512,6 @@ mod tests {
             handles.start_events(),
             vec!["sweep", "up", "sweep", "recreate", "sweep", "up_service"]
         );
-    }
-
-    #[test]
-    fn the_sweep_covers_the_project_networks_and_no_other() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        rt.compose_up("acme").unwrap();
-        let sweeps = handles.reservation_sweeps();
-        assert_eq!(sweeps.len(), 1);
-        let main = crate::compose::project_network_name("acme");
-        assert!(sweeps[0].contains(&main));
-        assert!(sweeps[0]
-            .iter()
-            .all(|n| n.contains("_acme_") || n.starts_with("acme_")));
     }
 
     #[test]

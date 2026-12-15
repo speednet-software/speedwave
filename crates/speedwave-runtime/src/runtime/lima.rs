@@ -96,7 +96,7 @@ impl LimaRuntime {
     }
 
     fn run_root_sh(&self, command: &str) -> anyhow::Result<String> {
-        self.runner.run(
+        self.runner.run_bounded(
             "limactl",
             &[
                 "shell",
@@ -107,6 +107,7 @@ impl LimaRuntime {
                 "-c",
                 command,
             ],
+            consts::CONTAINER_EXEC_PROBE_TIMEOUT,
         )
     }
 
@@ -3882,6 +3883,36 @@ mod tests {
         assert!(calls
             .iter()
             .all(|(_, t)| *t == consts::CONTAINER_EXEC_PROBE_TIMEOUT));
+    }
+
+    #[test]
+    fn remove_dead_ip_reservations_lists_through_sudo_sh_bounded() {
+        use crate::runtime::networks::tests::BRIDGED_INSPECT;
+        let (rt, calls) = network_script(&[Ok(BRIDGED_INSPECT), Ok("")]);
+        let removed = rt
+            .remove_dead_ip_reservations(&["acme_speedwave_acme_network_office".to_string()])
+            .unwrap();
+        assert!(removed.is_empty());
+        let calls = calls.lock().unwrap();
+        let listing = format!(
+            "limactl shell {} -- sudo sh -c echo ",
+            consts::lima_vm_name()
+        );
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.starts_with(&listing), "{}", calls[1].0);
+        assert!(calls
+            .iter()
+            .all(|(_, t)| *t == consts::CONTAINER_EXEC_PROBE_TIMEOUT));
+    }
+
+    #[test]
+    fn remove_dead_ip_reservations_fails_when_the_vm_is_stopped() {
+        let runner = MockRunner::new().with_response(&vm_status_key(), "Stopped");
+        let rt = LimaRuntime::with_runner(Box::new(runner));
+        let err = rt
+            .remove_dead_ip_reservations(&["acme_speedwave_acme_network_office".to_string()])
+            .unwrap_err();
+        assert!(err.to_string().contains("is not running"), "{err}");
     }
 
     #[test]

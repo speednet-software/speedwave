@@ -201,6 +201,24 @@ impl WslRuntime {
         )
     }
 
+    fn run_root_sh(&self, command: &str) -> anyhow::Result<String> {
+        let remote_cmd = super::shell_quote_argv(&["sh", "-c", command]);
+        self.runner.run_bounded(
+            "wsl.exe",
+            &[
+                "-d",
+                self.distro(),
+                "-u",
+                "root",
+                "--",
+                "sh",
+                "-c",
+                &remote_cmd,
+            ],
+            consts::CONTAINER_EXEC_PROBE_TIMEOUT,
+        )
+    }
+
     fn run_bounded_up(&self, up_argv: &[String]) -> anyhow::Result<()> {
         let args: Vec<&str> = up_argv.iter().map(String::as_str).collect();
         self.run_in_distro(&args, false)
@@ -650,7 +668,7 @@ impl ContainerRuntime for WslRuntime {
         super::ip_reservations::remove_dead_with(
             candidate_networks,
             &|args| self.network_command(args),
-            &|script| self.run_in_distro(&["sh", "-c", script], true),
+            &|script| self.run_root_sh(script),
         )
     }
 
@@ -3468,6 +3486,24 @@ mod tests {
             calls.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
             vec![inspect.clone(), inspect]
         );
+        assert!(calls
+            .iter()
+            .all(|(_, t)| *t == consts::CONTAINER_EXEC_PROBE_TIMEOUT));
+    }
+
+    #[test]
+    fn remove_dead_ip_reservations_lists_as_root_in_the_distro_bounded() {
+        use crate::runtime::networks::tests::BRIDGED_INSPECT;
+        let (rt, calls) = network_script(&[Ok(BRIDGED_INSPECT), Ok("")]);
+        let removed = rt
+            .remove_dead_ip_reservations(&["acme_speedwave_acme_network_office".to_string()])
+            .unwrap();
+        assert!(removed.is_empty());
+        let calls = calls.lock().unwrap();
+        let root_prefix = format!("wsl.exe -d {} -u root -- sh -c ", consts::wsl_distro_name());
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.starts_with(&root_prefix), "{}", calls[1].0);
+        assert!(!calls[0].0.contains("-u root"), "{}", calls[0].0);
         assert!(calls
             .iter()
             .all(|(_, t)| *t == consts::CONTAINER_EXEC_PROBE_TIMEOUT));

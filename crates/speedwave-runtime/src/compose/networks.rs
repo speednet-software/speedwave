@@ -57,6 +57,13 @@ pub(crate) fn declares_external(decl: &serde_yaml_ng::Value) -> bool {
     decl.get("external").and_then(|e| e.as_bool()) == Some(true)
 }
 
+pub(crate) fn project_network_candidates(project: &str) -> Vec<String> {
+    let main = project_network_name(project);
+    let mut names = vec![compose_created_network_name(project, &main), main];
+    names.extend(egress_less_network_names(project));
+    names
+}
+
 pub(crate) fn egress_less_network_names(project: &str) -> Vec<String> {
     egress_less_network_owners(project)
         .into_iter()
@@ -90,6 +97,10 @@ pub(crate) fn egress_less_network_name(network_name: &str, config_key: &str) -> 
 }
 
 pub(crate) fn legacy_compose_network_name(project: &str, key: &str) -> String {
+    compose_created_network_name(project, key)
+}
+
+fn compose_created_network_name(project: &str, key: &str) -> String {
     format!("{project}_{key}")
 }
 
@@ -114,6 +125,17 @@ mod tests {
             format!("acme_{}_acme_network_office", consts::compose_prefix())
         );
         assert_ne!(legacy_compose_network_name("acme", &office), office);
+    }
+
+    #[test]
+    fn project_network_candidates_cover_every_project_network() {
+        let main = project_network_name("acme");
+        let mut expected = vec![format!("acme_{main}"), main];
+        expected.extend(egress_less_network_names("acme"));
+        assert_eq!(project_network_candidates("acme"), expected);
+        assert!(project_network_candidates("acme")
+            .iter()
+            .all(|name| !name.contains("other")));
     }
 
     #[test]
