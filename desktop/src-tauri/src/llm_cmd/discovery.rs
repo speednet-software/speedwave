@@ -802,6 +802,14 @@ pub(crate) async fn discover_llm_models_with_fallback(
 
 #[tauri::command]
 pub async fn discover_llm_models(args: DiscoverLlmModelsArgs) -> Result<DiscoverResult, String> {
+    discover_llm_models_in(args, super::llm_managed_by_policy()?).await
+}
+
+async fn discover_llm_models_in(
+    args: DiscoverLlmModelsArgs,
+    managed: bool,
+) -> Result<DiscoverResult, String> {
+    super::refuse_non_anthropic_under_policy(managed, &args.provider)?;
     log::info!(
         "discovering LLM models: provider={} base_url={} api_key_present={} custom_headers_present={}",
         args.provider,
@@ -858,6 +866,30 @@ mod tests {
     ) -> Result<DiscoverResult, String> {
         let transport = HostProbe::new(client.clone(), timeout);
         super::do_discover_llm_models(provider, base_url, &transport).await
+    }
+
+    fn discover_args(provider: &str, base_url: &str) -> DiscoverLlmModelsArgs {
+        DiscoverLlmModelsArgs {
+            provider: provider.to_string(),
+            base_url: base_url.to_string(),
+            api_key: None,
+            custom_headers: None,
+            project: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_for_non_anthropic_providers_is_refused_under_the_policy() {
+        for (provider, base_url) in [
+            ("openrouter", ""),
+            ("local", "http://localhost:1234"),
+            ("ollama", "http://localhost:11434"),
+        ] {
+            let err = discover_llm_models_in(discover_args(provider, base_url), true)
+                .await
+                .unwrap_err();
+            assert_eq!(err, "LLM providers are managed by your organization.");
+        }
     }
 
     fn ts_string_after<'a>(src: &'a str, marker: &str) -> &'a str {

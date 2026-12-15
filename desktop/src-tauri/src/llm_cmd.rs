@@ -15,6 +15,24 @@ pub(crate) use usage::{
 
 pub(crate) const DISCOVERY_TIMEOUT_SECS: u64 = 5;
 
+pub(crate) const MANAGED_LLM_ERROR: &str = "LLM providers are managed by your organization.";
+
+pub(crate) fn llm_managed_by_policy() -> Result<bool, String> {
+    speedwave_runtime::api::managed_config::load_managed_config()
+        .map(|managed| managed.is_some_and(|m| m.restricts_llm_to_anthropic()))
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn refuse_non_anthropic_under_policy(
+    managed: bool,
+    provider_id: &str,
+) -> Result<(), String> {
+    if managed && provider_id != speedwave_runtime::api::config::ANTHROPIC_PROVIDER_ID {
+        return Err(MANAGED_LLM_ERROR.to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn build_llm_probe_client_with_auth(
     bearer: Option<&str>,
     custom_headers: Option<&str>,
