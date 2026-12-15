@@ -1,0 +1,16 @@
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - when: never
+
+check:
+  image: node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+  script:
+    - npm ci --ignore-scripts
+    - npm run check
+  artifacts:
+    name: "speedwave-extension-dev-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - dist/dev
+    expire_in: 1 week
