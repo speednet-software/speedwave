@@ -1961,7 +1961,7 @@ mod tests {
         assert_eq!(r, None, "Some(Some(\"\")) means no auth");
     }
 
-    fn discover_args(provider: &str, project: Option<&str>) -> DiscoverLlmModelsArgs {
+    fn discover_args_for_project(provider: &str, project: Option<&str>) -> DiscoverLlmModelsArgs {
         DiscoverLlmModelsArgs {
             provider: provider.to_string(),
             base_url: String::new(),
@@ -1975,8 +1975,8 @@ mod tests {
     fn a_probe_reads_the_stored_credentials_of_the_forms_project_else_the_active_one() {
         let active = || Some("alpha".to_string());
 
-        let named = credential_project(&discover_args("local", Some("beta")), active());
-        let unnamed = credential_project(&discover_args("local", None), active());
+        let named = credential_project(&discover_args_for_project("local", Some("beta")), active());
+        let unnamed = credential_project(&discover_args_for_project("local", None), active());
 
         assert_eq!(named.as_deref(), Some("beta"));
         assert_eq!(unnamed.as_deref(), Some("alpha"));

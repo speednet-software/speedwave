@@ -3583,7 +3583,7 @@ mod tests {
             .expect("selecting Anthropic must be allowed");
 
         let stored = saved_alpha_llm(tmp.path());
-        assert_eq!(stored.active.unwrap().provider_id, "anthropic");
+        assert_eq!(stored.active.clone().unwrap().provider_id, "anthropic");
         assert_eq!(provider_ids(&stored), vec!["anthropic", "openrouter"]);
     }
 
