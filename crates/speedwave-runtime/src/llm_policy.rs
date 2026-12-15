@@ -76,9 +76,9 @@ pub fn ensure_llm_update_allowed(
 
 /// Appends the stored non-Anthropic entries to a saved provider list under the policy.
 pub fn keep_stored_non_anthropic(
+    managed: Option<&ManagedConfig>,
     providers: &mut Vec<LlmProviderEntry>,
     stored_providers: &[LlmProviderEntry],
-    managed: Option<&ManagedConfig>,
 ) {
     if !is_restricted(managed) {
         return;
@@ -308,7 +308,7 @@ mod tests {
     fn a_saved_provider_list_keeps_the_stored_non_anthropic_entries_under_the_policy() {
         let mut saved = vec![anthropic()];
 
-        keep_stored_non_anthropic(&mut saved, &[anthropic(), openrouter()], Some(&policy()));
+        keep_stored_non_anthropic(Some(&policy()), &mut saved, &[anthropic(), openrouter()]);
 
         assert_eq!(ids(&saved), vec!["anthropic", "openrouter"]);
     }
@@ -317,7 +317,7 @@ mod tests {
     fn a_saved_provider_list_is_left_alone_without_the_policy() {
         let mut saved = vec![anthropic()];
 
-        keep_stored_non_anthropic(&mut saved, &[anthropic(), openrouter()], None);
+        keep_stored_non_anthropic(None, &mut saved, &[anthropic(), openrouter()]);
 
         assert_eq!(ids(&saved), vec!["anthropic"]);
     }

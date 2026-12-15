@@ -1871,9 +1871,9 @@ async fn update_llm_config_in(
                     }
                 }
                 speedwave_runtime::api::llm_policy::keep_stored_non_anthropic(
+                    managed,
                     &mut providers,
                     &stored.providers,
-                    managed,
                 );
                 providers
             }
@@ -3550,11 +3550,8 @@ mod tests {
         let before = std::fs::read_to_string(tmp.path().join("config.json")).unwrap();
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
         let update = LlmConfigUpdate {
-            providers: Some(vec![
-                anthropic_entry_with_model("claude-opus-4-6"),
-                openrouter_entry(),
-            ]),
-            active: Some(active_provider("openrouter")),
+            providers: Some(vec![anthropic_entry_with_model("claude-opus-4-6")]),
+            active: Some(active_provider("anthropic")),
             api_key: Some(Some("sk-local".to_string())),
             ..Default::default()
         };
