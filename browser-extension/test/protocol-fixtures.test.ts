@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { base64urlDecode, base64urlEncode } from "../src/sw/bytes.ts";
@@ -56,16 +55,10 @@ import { allows, denied } from "../src/sw/sites.ts";
 import { sameHmacKey } from "./support/keys.ts";
 import { ROOT } from "./support/source.ts";
 
-const PROTOCOL_DIR = join(ROOT, "protocol");
+const PROTOCOL_DIR = join(ROOT, "..", "crates", "browser-protocol");
 
 function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(join(PROTOCOL_DIR, path), "utf8")) as T;
-}
-
-interface Pin {
-  source: string;
-  commit: string;
-  sha256: Record<string, string>;
 }
 
 interface Jwk {
@@ -104,7 +97,6 @@ interface SitesFixture {
   cases: { rules: string[]; origin: string; allowed: boolean }[];
 }
 
-const pin = readJson<Pin>("PIN.json");
 const sites = readJson<SitesFixture>("fixtures/sites-v1.json");
 const vector = readJson<CryptoVector>("fixtures/crypto-v1.json");
 const validCases = readJson<ValidCase[]>("fixtures/frames-valid.json");
@@ -145,18 +137,7 @@ async function importPrivate(jwk: Jwk): Promise<CryptoKey> {
   ]);
 }
 
-test("the pinned protocol files match PIN.json", () => {
-  assert.equal(pin.source, "speednet-software/speedwave crates/browser-protocol");
-  assert.match(pin.commit, /^[0-9a-f]{40}$/);
-  const present = ["schema", "fixtures"].flatMap((dir) => readdirSync(join(PROTOCOL_DIR, dir)).map((f) => `${dir}/${f}`));
-  assert.deepEqual(present.sort(), Object.keys(pin.sha256).sort());
-  for (const [file, digest] of Object.entries(pin.sha256)) {
-    const actual = createHash("sha256").update(readFileSync(join(PROTOCOL_DIR, file))).digest("hex");
-    assert.equal(actual, digest, file);
-  }
-});
-
-test("closed lists and patterns match the pinned schema", () => {
+test("closed lists and patterns match the protocol schema", () => {
   const defs = schema.$defs;
   assert.deepEqual([...FRAME_TYPES], defs["FrameType"]?.enum);
   assert.deepEqual([...ERROR_CODES], defs["ErrorCode"]?.enum);
@@ -176,7 +157,7 @@ test("closed lists and patterns match the pinned schema", () => {
   assert.equal(EXTENSION_ID_PATTERN.source, new RegExp(defs["ExtensionId"]?.pattern ?? "").source);
 });
 
-test("length limits match the pinned schema", () => {
+test("length limits match the protocol schema", () => {
   const defs = schema.$defs;
   assert.equal(ORIGIN_MAX_LENGTH, defs["Origin"]?.maxLength);
   assert.equal(HOST_ORIGIN_MAX_LENGTH, defs["HostHelloBody"]?.properties?.["origin"]?.maxLength);
@@ -189,7 +170,7 @@ test("length limits match the pinned schema", () => {
   assert.equal(MAX_SITE_RULES, defs["SitesPolicy"]?.properties?.["rules"]?.maxItems);
 });
 
-test("site matching follows every case of the pinned sites fixture", () => {
+test("site matching follows every case of the protocol sites fixture", () => {
   assert.ok(sites.cases.length >= 20);
   for (const c of sites.cases) {
     for (const rule of c.rules) {
@@ -201,7 +182,7 @@ test("site matching follows every case of the pinned sites fixture", () => {
   }
 });
 
-test("every host of the pinned denylist is denied whatever the scheme or port, and its neighbours are not", () => {
+test("every host of the protocol denylist is denied whatever the scheme or port, and its neighbours are not", () => {
   assert.ok(sites.denylist.length > 20);
   for (const entry of sites.denylist) {
     const host = entry.replace(/^\*\./, "");

@@ -1,4 +1,4 @@
-import sitesFixture from "../../protocol/fixtures/sites-v1.json" with { type: "json" };
+import sitesFixture from "../../../crates/browser-protocol/fixtures/sites-v1.json" with { type: "json" };
 import type { SitesPolicy } from "./protocol.ts";
 
 const DENYLIST: readonly string[] = sitesFixture.denylist;

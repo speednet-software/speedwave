@@ -483,10 +483,10 @@ test("a screenshot result carries a base64url JPEG and unsigned sizes", async ()
 
 test("the new error codes follow NO_PROJECT in the schema's order", () => {
   const schema = JSON.parse(
-    readFileSync(new URL("../protocol/schema/browser-protocol-v1.schema.json", import.meta.url), "utf8"),
+    readFileSync(new URL("../../crates/browser-protocol/schema/browser-protocol-v1.schema.json", import.meta.url), "utf8"),
   ) as { $defs: { ErrorCode: { enum: string[] } } };
-  const pinned = schema.$defs.ErrorCode.enum;
-  const tail = pinned.slice(pinned.indexOf("NO_PROJECT"));
+  const codes = schema.$defs.ErrorCode.enum;
+  const tail = codes.slice(codes.indexOf("NO_PROJECT"));
   assert.deepEqual(tail.slice(1).sort(), [
     "AUDIT_UNAVAILABLE",
     "BLOCKED_BY_OTHER_EXTENSION",

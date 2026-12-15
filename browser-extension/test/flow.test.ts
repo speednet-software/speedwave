@@ -2488,7 +2488,7 @@ test("NO_PROJECT from Desktop clears the pending tab, shows the code and the nex
 
 test("pairing with the fixture keys and nonces shows the fixture code and stores the fixture K", async () => {
   const vector = JSON.parse(
-    readFileSync(new URL("../protocol/fixtures/crypto-v1.json", import.meta.url), "utf8"),
+    readFileSync(new URL("../../crates/browser-protocol/fixtures/crypto-v1.json", import.meta.url), "utf8"),
   ) as Record<string, string> & { ext_key: { jwk: JsonWebKey; public: string }; desktop_key: { scalar: string } };
   const b = (name: string) => Buffer.from(vector[name] ?? "", "base64url");
   fake.local.data.set("ext_install_id", vector["ext_install_id"]);
