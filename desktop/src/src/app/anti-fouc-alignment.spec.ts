@@ -18,6 +18,14 @@ function runAntiFoucScript(): void {
   new Function(inlineScriptSource())();
 }
 
+function removeMatchMedia(): () => void {
+  const original = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+  Reflect.deleteProperty(window as unknown as Record<string, unknown>, 'matchMedia');
+  return () => {
+    if (original) Object.defineProperty(window, 'matchMedia', original);
+  };
+}
+
 describe('anti-FOUC script behavior', () => {
   let restoreMedia: () => void = () => undefined;
 
@@ -126,12 +134,14 @@ describe('anti-FOUC script behavior', () => {
   });
 
   it('stays light and silent when matchMedia is unavailable', () => {
+    restoreMedia = removeMatchMedia();
     expect(window.matchMedia).toBeUndefined();
     expect(() => runAntiFoucScript()).not.toThrow();
     expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
   it('stays light and silent when both localStorage and matchMedia are unavailable', () => {
+    restoreMedia = removeMatchMedia();
     expect(window.matchMedia).toBeUndefined();
     const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
     Object.defineProperty(globalThis, 'localStorage', {
