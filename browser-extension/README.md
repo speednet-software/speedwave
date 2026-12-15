@@ -19,7 +19,7 @@ How it works:
 - When another extension takes a tab from the debugger while the tab stays open (a password manager's menu in a login form does this), the tab is paused: the panel marks it "Paused by another extension", the agent's calls on it fail, and the extension tries to attach again after 1, 2, 4, 8, 16 and 30 s, then every 30 s, until it succeeds.
 - The toolbar badge shows `!` for a stopped session, `?` for a site waiting for approval, `II` for a paused tab and `...` while the agent works; it is empty otherwise.
 
-The protocol is defined in the speedwave repo (`crates/browser-protocol`); `protocol/` holds a pinned copy of its schema and test fixtures.
+The protocol is defined in `crates/browser-protocol` of this repository. The extension has no copy of it: `src/sw/sites.ts` imports the fixed denylist from `../crates/browser-protocol/fixtures/sites-v1.json`, and `test/protocol-fixtures.test.ts` runs the schema and every fixture of that directory through the codec, the crypto code and the site matching. A protocol change that the extension does not follow fails `npm run check`.
 
 ## Permissions
 
@@ -44,7 +44,7 @@ npm ci --ignore-scripts
 npm run typecheck   # tsc on src/
 npm test            # node --test on test/**/*.test.ts, with Node's type stripping
 npm run build       # dist/store and dist/dev
-npm run check       # all of the above, what CI runs
+npm run check       # all of the above, what the browser-extension lane of CI runs
 ```
 
 `build.mjs` bundles `src/sw/main.ts` and `src/panel/main.ts` with esbuild, without minification or source maps, and copies `public/`. Two variants come from the same code:
@@ -58,27 +58,13 @@ The static checks in `test/static.test.ts` and `test/build.test.ts` fail the bui
 
 Until the extension is in the Chrome Web Store, the team installs the dev build by hand. It works the same in Chrome, Edge and Brave.
 
-1. Get the build: run `npm run build` and take `dist/dev`, or download [the dev build of the last successful pipeline on `main`](https://gitlab.speednet.pl/speedwave/browser-extension/-/jobs/artifacts/main/download?job=check), a zip that contains `dist/dev`.
-2. Copy the contents of `dist/dev` into a folder of its own outside every Speedwave project directory, for example `~/Applications/speedwave-extension` on macOS or `%LOCALAPPDATA%\speedwave-extension` on Windows. A project directory is mounted into the agent's container read-write, so an extension loaded from there could be changed by the agent; `dist/dev` inside this checkout is replaced by every build.
+1. Get the build: run `npm run build` in `browser-extension/` and take `browser-extension/dist/dev`, or download the `browser-extension-dev` artifact of a green `Tests` run in [GitHub Actions](https://github.com/speednet-software/speedwave/actions/workflows/test.yml) (the run's summary page, section Artifacts), a zip with the contents of `browser-extension/dist/dev`. The artifact is kept for 7 days. Pull requests and merge queue entries upload it only when they change `browser-extension/` or `crates/browser-protocol/`; the scheduled runs on `dev` (Monday to Friday) always do.
+2. Copy the contents of `browser-extension/dist/dev` into a folder of its own outside every Speedwave project directory, for example `~/Applications/speedwave-extension` on macOS or `%LOCALAPPDATA%\speedwave-extension` on Windows. A project directory is mounted into the agent's container read-write, so an extension loaded from there could be changed by the agent, and a checkout of this repository is often one; `browser-extension/dist/dev` inside the checkout is replaced by every build.
 3. Open the extensions page (`chrome://extensions`, `edge://extensions` or `brave://extensions`), turn on Developer mode, choose "Load unpacked" and select that folder.
 4. In Speedwave Desktop, turn the browser integration on in a project. Desktop registers the native host `dev.speedwave.browser` for Chrome, Edge and Brave at once; no browser restart is needed. Then pair from the side panel. While the code is waiting, Desktop warns that the extension was loaded manually.
 
-To update: replace the folder's contents with a newer `dist/dev` and press the reload button of the extension on the extensions page. The extension does not update by itself. The pairing survives a reload, because the extension id stays the same.
+To update: replace the folder's contents with a newer `browser-extension/dist/dev` and press the reload button of the extension on the extensions page. The extension does not update by itself. The pairing survives a reload, because the extension id stays the same.
 
 The extension id is `idfhaokoogcmdgjaippibfcflfaoafda` in every browser. It comes from the public key in `keys/dev-key.pub.b64`, which the build writes into the `key` field of the dev manifest (the first 32 hex characters of the SHA-256 of the key, mapped 0-f to a-p; `test/build.test.ts` checks it). Speedwave Desktop and its native host accept only this id. The repository holds only the public key, and an unpacked load needs nothing else. The private half of this key does not exist; a key whose private half is needed (a packed `.crx`, a store item with a fixed id) is generated anew, and its private half is kept in the team's 1Password vault, never in the repository.
 
 Until Desktop has the browser integration on, the side panel reports that Speedwave Desktop is not installed for this browser. Turning the integration off in every project removes the registration and closes the connection.
-
-## Updating the protocol pin
-
-The extension never edits `protocol/`. To move the pin to a newer protocol commit, in a checkout of the speedwave repo next to this one:
-
-```sh
-SHA=$(git -C ../speedwave log -1 --format=%H -- crates/browser-protocol/schema crates/browser-protocol/fixtures)
-for f in schema/browser-protocol-v1.schema.json fixtures/crypto-v1.json fixtures/frames-valid.json fixtures/frames-invalid.json fixtures/sites-v1.json; do
-  git -C ../speedwave show "$SHA:crates/browser-protocol/$f" > "protocol/$f"
-done
-sha256sum protocol/schema/*.json protocol/fixtures/*.json
-```
-
-Then write `$SHA` into `commit` in `protocol/PIN.json`, replace the `sha256` values with the printed hashes, and run `npm run check`. `test/protocol-pin.test.ts` verifies the hashes and runs every fixture through the codec, the crypto code and the site matching (`fixtures/sites-v1.json` is also the source of the fixed denylist, imported at build time); a failure there means the extension has to follow the protocol change.
