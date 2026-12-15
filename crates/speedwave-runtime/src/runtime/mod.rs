@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::Mutex;
 
 pub(crate) mod compose_locks;
+mod ip_reservations;
 #[cfg(target_os = "macos")]
 pub(crate) mod lima;
 pub(crate) mod locked;
@@ -83,6 +84,11 @@ pub(crate) trait ContainerRuntime: Send + Sync {
     fn remove_network(&self, name: &str) -> anyhow::Result<()>;
 
     fn network_exists(&self, name: &str) -> anyhow::Result<bool>;
+
+    fn remove_dead_ip_reservations(
+        &self,
+        candidate_networks: &[String],
+    ) -> anyhow::Result<Vec<ip_reservations::Reservation>>;
 
     fn compose_validate(&self, project: &str) -> anyhow::Result<()>;
 
@@ -1775,6 +1781,12 @@ mod tests {
         }
         fn network_exists(&self, _: &str) -> anyhow::Result<bool> {
             Ok(false)
+        }
+        fn remove_dead_ip_reservations(
+            &self,
+            _: &[String],
+        ) -> anyhow::Result<Vec<ip_reservations::Reservation>> {
+            Ok(Vec::new())
         }
         fn compose_validate(&self, _: &str) -> anyhow::Result<()> {
             Ok(())

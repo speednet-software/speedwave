@@ -643,6 +643,17 @@ impl ContainerRuntime for WslRuntime {
         super::networks::network_exists_with(name, &|args| self.network_command(args))
     }
 
+    fn remove_dead_ip_reservations(
+        &self,
+        candidate_networks: &[String],
+    ) -> anyhow::Result<Vec<super::ip_reservations::Reservation>> {
+        super::ip_reservations::remove_dead_with(
+            candidate_networks,
+            &|args| self.network_command(args),
+            &|script| self.run_in_distro(&["sh", "-c", script], true),
+        )
+    }
+
     fn compose_validate(&self, project: &str) -> anyhow::Result<()> {
         let distro = self.distro();
         let compose_file = wsl_compose_file_path(project)?;

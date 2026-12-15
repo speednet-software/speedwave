@@ -95,6 +95,21 @@ impl LimaRuntime {
         super::parse_version(version_output)
     }
 
+    fn run_root_sh(&self, command: &str) -> anyhow::Result<String> {
+        self.runner.run(
+            "limactl",
+            &[
+                "shell",
+                consts::lima_vm_name(),
+                "--",
+                "sudo",
+                "sh",
+                "-c",
+                command,
+            ],
+        )
+    }
+
     fn cleanup_stale_cni(&self, targets: &super::CniTargets) -> anyhow::Result<()> {
         let vm = consts::lima_vm_name();
         let cmd = super::cni_cleanup_command(targets);
@@ -626,6 +641,18 @@ impl ContainerRuntime for LimaRuntime {
     fn network_exists(&self, name: &str) -> anyhow::Result<bool> {
         self.require_running()?;
         super::networks::network_exists_with(name, &|args| self.network_command(args))
+    }
+
+    fn remove_dead_ip_reservations(
+        &self,
+        candidate_networks: &[String],
+    ) -> anyhow::Result<Vec<super::ip_reservations::Reservation>> {
+        self.require_running()?;
+        super::ip_reservations::remove_dead_with(
+            candidate_networks,
+            &|args| self.network_command(args),
+            &|script| self.run_root_sh(script),
+        )
     }
 
     fn compose_validate(&self, project: &str) -> anyhow::Result<()> {
