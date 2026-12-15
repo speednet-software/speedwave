@@ -151,6 +151,15 @@ function classifyDiscoveryFailure(msg: string): {
     <section id="section-llm-provider">
       <h2 class="view-title view-title-section text-[var(--ink)]">LLM providers</h2>
 
+      @if (managedByPolicy()) {
+        <div
+          class="mono mt-3 rounded border border-[var(--accent-dim)] bg-[var(--accent-soft)] px-3 py-2 text-[11px] text-[var(--accent)]"
+          data-testid="settings-llm-managed-notice"
+        >
+          Managed by your organization. Model traffic goes through your organization's Auditor.
+        </div>
+      }
+
       @if (legacyMigrationProvider()) {
         <div
           class="mono mt-3 rounded border border-[var(--accent-dim)] bg-[var(--accent-soft)] px-3 py-2 text-[11px] text-[var(--accent)]"
@@ -314,242 +323,248 @@ function classifyDiscoveryFailure(msg: string): {
         }
       </div>
 
-      <div
-        class="mt-2 rounded border"
-        [class]="
-          selectedTarget() === 'local'
-            ? 'border-[var(--accent-dim)] bg-[var(--accent-soft)]'
-            : 'border-[var(--line)] bg-[var(--bg-1)]'
-        "
-      >
-        <button
-          type="button"
-          role="radio"
-          [attr.aria-checked]="selectedTarget() === 'local'"
-          class="mono flex w-full items-center justify-between px-3 py-2 text-left text-[11px] font-medium"
-          [class]="selectedTarget() === 'local' ? 'text-[var(--accent)]' : 'text-[var(--ink-dim)]'"
-          data-testid="settings-llm-provider-local"
-          (click)="selectProvider('local')"
-        >
-          <span>
-            {{ selectedTarget() === 'local' ? '● ' : '○ ' }}local
-            <span class="text-[10px] text-[var(--ink-mute)]"> · own server</span>
-          </span>
-          @if (selectedTarget() !== 'local' && baseUrlByProviderView()) {
-            <span class="mono text-[10px] text-[var(--ink-mute)]">{{
-              baseUrlByProviderView()
-            }}</span>
-          }
-        </button>
-
-        @if (selectedTarget() === 'local') {
-          <div class="border-t border-[var(--line)] px-3 py-3">
-            <!-- Order: base_url → api_key → discover → model (only after a
-                 successful discover or a saved model) → advanced. -->
-            <div>
-              <label
-                class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                for="llm-base-url"
-                >base_url</label
-              >
-              <input
-                id="llm-base-url"
-                type="text"
-                [value]="baseUrl()"
-                (input)="onBaseUrlInput(inputValue($event))"
-                [placeholder]="defaultBaseUrl()"
-                class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
-                data-testid="settings-llm-base-url"
-              />
-            </div>
-
-            <!-- Bearer for servers requiring auth; on a load-balanced cluster
-                 a unique per-user value also pins session stickiness. -->
-            <div class="mt-3">
-              <label
-                class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                for="llm-api-key"
-                >api_key (optional)</label
-              >
-              <input
-                id="llm-api-key"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-                [value]="apiKey()"
-                (input)="onApiKeyInput(inputValue($event))"
-                [placeholder]="
-                  hasApiKey()
-                    ? '••••• (key saved — type to replace, clear to remove)'
-                    : 'Bearer token (e.g. sk-…)'
-                "
-                class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
-                data-testid="settings-llm-api-key"
-              />
-            </div>
-
-            <button
-              type="button"
-              data-testid="settings-llm-refresh"
-              class="mono mt-3 inline-flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-              [disabled]="discoveryState().kind === 'in-flight'"
-              (click)="discoverModels(true)"
-              appTooltip="Test the connection to this server (models list + Messages API)"
-              placement="top"
-            >
-              @if (discoveryState().kind === 'in-flight') {
-                &#8635; testing connection...
-              } @else {
-                &#8635; test connection
-              }
-            </button>
-
-            @let discovery = discoveryState();
-            @if (discovery.kind === 'failed') {
-              <p
-                class="mono mt-1 text-[11px] text-[var(--amber)]"
-                [attr.data-testid]="
-                  discovery.reason === 'messages-endpoint'
-                    ? 'settings-llm-messages-endpoint-warning'
-                    : 'settings-llm-discovery-error'
-                "
-              >
-                {{ discoveryFailureMessage() }} Fix the connection to save.
-              </p>
-            }
-            @if (discovery.kind === 'in-flight') {
-              <p
-                class="mono mt-1 text-[11px] text-[var(--ink-mute)]"
-                data-testid="settings-llm-discovering"
-              >
-                Probing {{ discovery.url }}...
-              </p>
-            }
-
-            @if (discovery.kind === 'ready') {
-              <p
-                class="mono mt-3 text-[11px] text-[var(--ink-mute)]"
-                data-testid="settings-llm-test-success"
-              >
-                Server OK · {{ discovery.models.length }} models · Messages API OK · new sessions
-                start on {{ localStartModel(discovery.models) }} until you pick one in chat
-              </p>
-            }
-
-            <details class="mt-3">
-              <summary
-                class="mono cursor-pointer text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-              >
-                advanced
-              </summary>
-              <div class="mt-2">
-                <label
-                  class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                  for="llm-custom-headers"
-                  >custom_headers</label
-                >
-                <textarea
-                  id="llm-custom-headers"
-                  rows="3"
-                  spellcheck="false"
-                  [value]="customHeaders()"
-                  (input)="onCustomHeadersInput(inputValue($event))"
-                  [placeholder]="
-                    hasCustomHeaders()
-                      ? '••••• (saved — type to replace, clear to remove)'
-                      : 'X-Tenant-ID: foo'
-                  "
-                  class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
-                  data-testid="settings-llm-custom-headers"
-                ></textarea>
-                <p class="mono mt-1 text-[10px] text-[var(--ink-mute)]">
-                  One header per line, <code>Name: Value</code>. Cannot set Authorization. Sessions
-                  with custom headers bypass the proxy (no usage tracking).
-                </p>
-              </div>
-            </details>
-          </div>
-        }
-      </div>
-
-      @for (entry of extraProviders(); track entry.id) {
+      @if (!managedByPolicy()) {
         <div
           class="mt-2 rounded border"
           [class]="
-            selectedTarget() === entry.id
+            selectedTarget() === 'local'
               ? 'border-[var(--accent-dim)] bg-[var(--accent-soft)]'
               : 'border-[var(--line)] bg-[var(--bg-1)]'
           "
-          [attr.data-testid]="'settings-llm-extra-' + entry.id"
         >
           <button
             type="button"
             role="radio"
-            [attr.aria-checked]="selectedTarget() === entry.id"
-            class="mono flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] font-medium"
+            [attr.aria-checked]="selectedTarget() === 'local'"
+            class="mono flex w-full items-center justify-between px-3 py-2 text-left text-[11px] font-medium"
             [class]="
-              selectedTarget() === entry.id ? 'text-[var(--accent)]' : 'text-[var(--ink-dim)]'
+              selectedTarget() === 'local' ? 'text-[var(--accent)]' : 'text-[var(--ink-dim)]'
             "
-            [attr.data-testid]="'settings-llm-extra-select-' + entry.id"
-            (click)="onExtraHeaderClick(entry)"
+            data-testid="settings-llm-provider-local"
+            (click)="selectProvider('local')"
           >
-            {{ selectedTarget() === entry.id ? '●' : '○' }} {{ entry.id }}
-            <span class="text-[10px] text-[var(--ink-mute)]"> · openrouter </span>
+            <span>
+              {{ selectedTarget() === 'local' ? '● ' : '○ ' }}local
+              <span class="text-[10px] text-[var(--ink-mute)]"> · own server</span>
+            </span>
+            @if (selectedTarget() !== 'local' && baseUrlByProviderView()) {
+              <span class="mono text-[10px] text-[var(--ink-mute)]">{{
+                baseUrlByProviderView()
+              }}</span>
+            }
           </button>
-          @if (expandedExtraId === entry.id) {
-            <!-- Order: api_key → discover → model (only after catalog loads),
-                 matching the local card. -->
+
+          @if (selectedTarget() === 'local') {
             <div class="border-t border-[var(--line)] px-3 py-3">
-              <label
-                class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                [attr.for]="'extra-key-' + entry.id"
-                >api_key</label
-              >
-              <input
-                [id]="'extra-key-' + entry.id"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-                [value]="entry.keyInput"
-                (input)="onExtraKeyInput(entry, inputValue($event))"
-                [placeholder]="
-                  entry.hasKey ? '••••• (key saved — type to replace, clear to remove)' : 'api key'
-                "
-                class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
-                [attr.data-testid]="'settings-llm-extra-key-' + entry.id"
-              />
+              <!-- Order: base_url → api_key → discover → model (only after a
+                 successful discover or a saved model) → advanced. -->
+              <div>
+                <label
+                  class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                  for="llm-base-url"
+                  >base_url</label
+                >
+                <input
+                  id="llm-base-url"
+                  type="text"
+                  [value]="baseUrl()"
+                  (input)="onBaseUrlInput(inputValue($event))"
+                  [placeholder]="defaultBaseUrl()"
+                  class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
+                  data-testid="settings-llm-base-url"
+                />
+              </div>
+
+              <!-- Bearer for servers requiring auth; on a load-balanced cluster
+                 a unique per-user value also pins session stickiness. -->
+              <div class="mt-3">
+                <label
+                  class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                  for="llm-api-key"
+                  >api_key (optional)</label
+                >
+                <input
+                  id="llm-api-key"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [value]="apiKey()"
+                  (input)="onApiKeyInput(inputValue($event))"
+                  [placeholder]="
+                    hasApiKey()
+                      ? '••••• (key saved — type to replace, clear to remove)'
+                      : 'Bearer token (e.g. sk-…)'
+                  "
+                  class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
+                  data-testid="settings-llm-api-key"
+                />
+              </div>
 
               <button
                 type="button"
+                data-testid="settings-llm-refresh"
                 class="mono mt-3 inline-flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                [disabled]="entry.discovering || !canDiscoverExtra(entry)"
-                (click)="discoverExtraModels(entry)"
-                [attr.data-testid]="'settings-llm-extra-refresh-' + entry.id"
+                [disabled]="discoveryState().kind === 'in-flight'"
+                (click)="discoverModels(true)"
+                appTooltip="Test the connection to this server (models list + Messages API)"
+                placement="top"
               >
-                {{ entry.discovering ? '↻ testing connection...' : '↻ test connection' }}
+                @if (discoveryState().kind === 'in-flight') {
+                  &#8635; testing connection...
+                } @else {
+                  &#8635; test connection
+                }
               </button>
 
-              @if (entry.discoverError) {
+              @let discovery = discoveryState();
+              @if (discovery.kind === 'failed') {
                 <p
                   class="mono mt-1 text-[11px] text-[var(--amber)]"
-                  [attr.data-testid]="'settings-llm-extra-discovery-error-' + entry.id"
+                  [attr.data-testid]="
+                    discovery.reason === 'messages-endpoint'
+                      ? 'settings-llm-messages-endpoint-warning'
+                      : 'settings-llm-discovery-error'
+                  "
                 >
-                  {{ extraDiscoveryErrorMessage(entry) }} Fix the connection to save.
+                  {{ discoveryFailureMessage() }} Fix the connection to save.
+                </p>
+              }
+              @if (discovery.kind === 'in-flight') {
+                <p
+                  class="mono mt-1 text-[11px] text-[var(--ink-mute)]"
+                  data-testid="settings-llm-discovering"
+                >
+                  Probing {{ discovery.url }}...
                 </p>
               }
 
-              @if (entry.lastTest?.passed) {
+              @if (discovery.kind === 'ready') {
                 <p
                   class="mono mt-3 text-[11px] text-[var(--ink-mute)]"
-                  [attr.data-testid]="'settings-llm-extra-test-success-' + entry.id"
+                  data-testid="settings-llm-test-success"
                 >
-                  Key OK · new sessions start on {{ extraStartModel(entry) }} until you pick one in
-                  chat
+                  Server OK · {{ discovery.models.length }} models · Messages API OK · new sessions
+                  start on {{ localStartModel(discovery.models) }} until you pick one in chat
                 </p>
               }
+
+              <details class="mt-3">
+                <summary
+                  class="mono cursor-pointer text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                >
+                  advanced
+                </summary>
+                <div class="mt-2">
+                  <label
+                    class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                    for="llm-custom-headers"
+                    >custom_headers</label
+                  >
+                  <textarea
+                    id="llm-custom-headers"
+                    rows="3"
+                    spellcheck="false"
+                    [value]="customHeaders()"
+                    (input)="onCustomHeadersInput(inputValue($event))"
+                    [placeholder]="
+                      hasCustomHeaders()
+                        ? '••••• (saved — type to replace, clear to remove)'
+                        : 'X-Tenant-ID: foo'
+                    "
+                    class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
+                    data-testid="settings-llm-custom-headers"
+                  ></textarea>
+                  <p class="mono mt-1 text-[10px] text-[var(--ink-mute)]">
+                    One header per line, <code>Name: Value</code>. Cannot set Authorization.
+                    Sessions with custom headers bypass the proxy (no usage tracking).
+                  </p>
+                </div>
+              </details>
             </div>
           }
         </div>
+
+        @for (entry of extraProviders(); track entry.id) {
+          <div
+            class="mt-2 rounded border"
+            [class]="
+              selectedTarget() === entry.id
+                ? 'border-[var(--accent-dim)] bg-[var(--accent-soft)]'
+                : 'border-[var(--line)] bg-[var(--bg-1)]'
+            "
+            [attr.data-testid]="'settings-llm-extra-' + entry.id"
+          >
+            <button
+              type="button"
+              role="radio"
+              [attr.aria-checked]="selectedTarget() === entry.id"
+              class="mono flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] font-medium"
+              [class]="
+                selectedTarget() === entry.id ? 'text-[var(--accent)]' : 'text-[var(--ink-dim)]'
+              "
+              [attr.data-testid]="'settings-llm-extra-select-' + entry.id"
+              (click)="onExtraHeaderClick(entry)"
+            >
+              {{ selectedTarget() === entry.id ? '●' : '○' }} {{ entry.id }}
+              <span class="text-[10px] text-[var(--ink-mute)]"> · openrouter </span>
+            </button>
+            @if (expandedExtraId === entry.id) {
+              <!-- Order: api_key → discover → model (only after catalog loads),
+                 matching the local card. -->
+              <div class="border-t border-[var(--line)] px-3 py-3">
+                <label
+                  class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                  [attr.for]="'extra-key-' + entry.id"
+                  >api_key</label
+                >
+                <input
+                  [id]="'extra-key-' + entry.id"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [value]="entry.keyInput"
+                  (input)="onExtraKeyInput(entry, inputValue($event))"
+                  [placeholder]="
+                    entry.hasKey
+                      ? '••••• (key saved — type to replace, clear to remove)'
+                      : 'api key'
+                  "
+                  class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
+                  [attr.data-testid]="'settings-llm-extra-key-' + entry.id"
+                />
+
+                <button
+                  type="button"
+                  class="mono mt-3 inline-flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  [disabled]="entry.discovering || !canDiscoverExtra(entry)"
+                  (click)="discoverExtraModels(entry)"
+                  [attr.data-testid]="'settings-llm-extra-refresh-' + entry.id"
+                >
+                  {{ entry.discovering ? '↻ testing connection...' : '↻ test connection' }}
+                </button>
+
+                @if (entry.discoverError) {
+                  <p
+                    class="mono mt-1 text-[11px] text-[var(--amber)]"
+                    [attr.data-testid]="'settings-llm-extra-discovery-error-' + entry.id"
+                  >
+                    {{ extraDiscoveryErrorMessage(entry) }} Fix the connection to save.
+                  </p>
+                }
+
+                @if (entry.lastTest?.passed) {
+                  <p
+                    class="mono mt-3 text-[11px] text-[var(--ink-mute)]"
+                    [attr.data-testid]="'settings-llm-extra-test-success-' + entry.id"
+                  >
+                    Key OK · new sessions start on {{ extraStartModel(entry) }} until you pick one
+                    in chat
+                  </p>
+                }
+              </div>
+            }
+          </div>
+        }
       }
 
       <div class="mt-4 flex items-center gap-3">
@@ -578,6 +593,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   defaultBaseUrl = signal('');
   saving = signal(false);
   saved = signal(false);
+  managedByPolicy = signal(false);
 
   apiKey = signal('');
   apiKeyTouched = signal(false);
@@ -1513,6 +1529,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       rowPickedWhileLoading = this.extraProviders().find(
         (p) => p.id === this.targetPickedWhileLoading
       );
+      this.managedByPolicy.set(!!config.managed_by_policy);
       const persistedProvider = config.provider || 'anthropic';
       if (LEGACY_LOCAL_PROVIDERS.includes(persistedProvider)) {
         this.legacyMigrationProvider.set(persistedProvider);
