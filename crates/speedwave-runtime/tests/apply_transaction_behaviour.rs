@@ -16,14 +16,18 @@ use speedwave_runtime::update_test_support::{
 
 const VALID_YAML: &str = "version: '3'\nnetworks:\n  default:\n    driver: bridge\nservices:\n  app:\n    image: nginx\n    networks:\n      - default\n";
 
+/// The data dir basename is the instance name, which must be a lowercase slug, so the
+/// random `tempdir()` name is not used as the data dir itself.
 fn shared_data_dir() -> &'static std::path::Path {
-    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let d = DIR.get_or_init(|| {
+    static DIR: OnceLock<(tempfile::TempDir, std::path::PathBuf)> = OnceLock::new();
+    let (_guard, data_dir) = DIR.get_or_init(|| {
         let t = tempfile::tempdir().expect("tempdir");
-        std::env::set_var("SPEEDWAVE_DATA_DIR", t.path());
-        t
+        let data_dir = t.path().join("speedwave-test");
+        std::fs::create_dir_all(&data_dir).expect("create data dir");
+        std::env::set_var("SPEEDWAVE_DATA_DIR", &data_dir);
+        (t, data_dir)
     });
-    d.path()
+    data_dir
 }
 
 #[test]
