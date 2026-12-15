@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { base64urlDecode, base64urlEncode } from "../src/sw/bytes.ts";
@@ -56,8 +56,10 @@ import { sameHmacKey } from "./support/keys.ts";
 import { ROOT } from "./support/source.ts";
 
 const PROTOCOL_DIR = join(ROOT, "..", "crates", "browser-protocol");
+const readPaths = new Set<string>();
 
 function readJson<T>(path: string): T {
+  readPaths.add(path);
   return JSON.parse(readFileSync(join(PROTOCOL_DIR, path), "utf8")) as T;
 }
 
@@ -136,6 +138,11 @@ async function importPrivate(jwk: Jwk): Promise<CryptoKey> {
     "deriveBits",
   ]);
 }
+
+test("the test reads every fixture and schema file of crates/browser-protocol", () => {
+  const present = ["schema", "fixtures"].flatMap((dir) => readdirSync(join(PROTOCOL_DIR, dir)).map((f) => `${dir}/${f}`));
+  assert.deepEqual(present.sort(), [...readPaths].sort());
+});
 
 test("closed lists and patterns match the protocol schema", () => {
   const defs = schema.$defs;
