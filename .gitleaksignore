@@ -55,3 +55,8 @@ desktop/src/src/app/meeting-transcription/recording-controls/recording-controls.
 crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:2
 crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:38
 crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:50
+
+browser-extension/protocol/fixtures/crypto-v1.json:generic-api-key:2
+browser-extension/protocol/fixtures/crypto-v1.json:generic-api-key:38
+browser-extension/protocol/fixtures/crypto-v1.json:generic-api-key:50
+browser-extension/test/secrets.test.ts:private-key:42
