@@ -4407,7 +4407,7 @@ describe('LlmProviderComponent', () => {
       expect(
         el.querySelector('[data-testid="settings-llm-managed-notice"]')?.textContent
       ).toContain(
-        "Managed by your organization. Model traffic goes through your organization's Auditor."
+        "Managed by your organization. Model traffic goes through your organization's gateway."
       );
       expect(el.querySelector('[data-testid="settings-llm-provider-anthropic"]')).toBeTruthy();
       expect(el.querySelector('[data-testid="settings-auth-method-oauth"]')).toBeTruthy();

@@ -156,7 +156,7 @@ function classifyDiscoveryFailure(msg: string): {
           class="mono mt-3 rounded border border-[var(--accent-dim)] bg-[var(--accent-soft)] px-3 py-2 text-[11px] text-[var(--accent)]"
           data-testid="settings-llm-managed-notice"
         >
-          Managed by your organization. Model traffic goes through your organization's Auditor.
+          Managed by your organization. Model traffic goes through your organization's gateway.
         </div>
       }
 
