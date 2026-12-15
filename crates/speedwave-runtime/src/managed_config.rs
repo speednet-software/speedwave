@@ -47,19 +47,18 @@ pub struct ManagedConfig {
     pub(crate) llm_egress: Option<LlmEgress>,
 }
 
-impl ManagedConfig {
-    /// True when the policy restricts model traffic to Anthropic through the organization gateway.
-    pub fn restricts_llm_to_anthropic(&self) -> bool {
-        self.llm_egress.is_some()
-    }
-}
-
 #[derive(serde::Deserialize)]
 struct ManagedConfigFile {
     #[serde(flatten)]
     config: ManagedConfig,
     #[serde(flatten)]
     ignored: BTreeMap<String, IgnoredAny>,
+}
+
+impl ManagedConfig {
+    pub(crate) fn restricts_llm_to_anthropic(&self) -> bool {
+        self.llm_egress.is_some()
+    }
 }
 
 /// Loads the MDM policy from the system path; `Ok(None)` if absent, `Err` if the
@@ -368,15 +367,6 @@ mod tests {
 
     fn egress_url(c: &ManagedConfig) -> String {
         c.llm_egress.as_ref().unwrap().base_url().to_string()
-    }
-
-    #[test]
-    fn only_an_llm_egress_block_restricts_the_llm_to_anthropic() {
-        let (with_block, _) = policy_from_release_file(AUDITOR_EXAMPLE).unwrap();
-        let (without_block, _) =
-            policy_from_release_file(r#"{"slack":{"message_footer":true}}"#).unwrap();
-        assert!(with_block.restricts_llm_to_anthropic());
-        assert!(!without_block.restricts_llm_to_anthropic());
     }
 
     #[test]

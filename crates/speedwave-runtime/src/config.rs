@@ -150,8 +150,10 @@ impl LlmConfig {
         self.is_v2_shaped() && self.active.is_none()
     }
 
-    /// Keeps only Anthropic providers, drops a non-Anthropic active selection and re-enables the proxy.
-    pub fn restrict_to_anthropic(&mut self) {
+    pub(crate) fn restrict_to_anthropic(&mut self) {
+        if self.schema_version.is_none() && is_local_provider(self.provider.as_deref()) {
+            migrate_llm(self, AnthropicEvidence::None);
+        }
         self.providers.retain(|p| p.kind.is_anthropic());
         if self.active_provider().is_none() {
             self.active = None;
@@ -6713,6 +6715,8 @@ mod tests {
         assert!(!llm.has_api_key);
         assert!(!llm.has_custom_headers);
         assert_eq!(llm.context_tokens, None);
+        migrate_llm(&mut llm, AnthropicEvidence::Oauth);
+        assert!(llm.is_unconfigured());
     }
 
     fn config_with_integrations(

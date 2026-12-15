@@ -328,7 +328,8 @@ pub(crate) fn list_model_picker(
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<Option<ModelPicker>, String> {
     check_project(&project)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
+    let mut user_config = config::load_user_config().map_err(|e| e.to_string())?;
+    crate::llm_cmd::restrict_to_llm_policy(&mut user_config)?;
     picker_for(&user_config, state.inner(), &project)
 }
 

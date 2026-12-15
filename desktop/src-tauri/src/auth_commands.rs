@@ -256,7 +256,9 @@ pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, Stri
             speedwave_runtime::api::consts::data_dir().as_path(),
             &project,
         );
-        let user_config = speedwave_runtime::api::config::load_user_config().unwrap_or_default();
+        let mut user_config =
+            speedwave_runtime::api::config::load_user_config().unwrap_or_default();
+        crate::llm_cmd::restrict_to_llm_policy(&mut user_config)?;
         let needs_anthropic_auth =
             setup_wizard::project_needs_anthropic_auth(&user_config, &project);
         let verdict = if needs_anthropic_auth {
@@ -780,6 +782,61 @@ mod tests {
         );
         let provider_configured = !migrated.is_unconfigured();
         assert!(!provider_configured);
+    }
+
+    #[test]
+    fn under_the_llm_policy_a_stored_openrouter_project_has_no_configured_provider() {
+        use speedwave_runtime::api::config::{
+            ClaudeOverrides, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
+            ProjectUserEntry, SpeedwaveUserConfig, LLM_SCHEMA_VERSION,
+        };
+        let llm = LlmConfig {
+            schema_version: Some(LLM_SCHEMA_VERSION),
+            providers: vec![LlmProviderEntry {
+                id: "openrouter".to_string(),
+                kind: LlmProviderKind::OpenRouter,
+                base_url: None,
+                model: Some("vendor/model".to_string()),
+                has_api_key: true,
+                context_tokens: None,
+                has_custom_headers: false,
+            }],
+            active: Some(LlmActive {
+                provider_id: "openrouter".to_string(),
+                model: None,
+            }),
+            ..Default::default()
+        };
+        let mut user_config = SpeedwaveUserConfig::default();
+        user_config.projects.push(ProjectUserEntry {
+            name: "proj".to_string(),
+            dir: "/tmp/proj".to_string(),
+            claude: Some(ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(llm),
+            }),
+            integrations: None,
+            plugin_settings: None,
+            policy: None,
+            effort_pin: None,
+            read_only: false,
+        });
+        let data_dir = tempfile::tempdir().unwrap();
+        assert!(project_llm_configured_in(
+            data_dir.path(),
+            &user_config,
+            "proj"
+        ));
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
+
+        speedwave_runtime::api::llm_policy::restrict_user_config(&mut user_config, Some(&policy));
+
+        assert!(!project_llm_configured_in(
+            data_dir.path(),
+            &user_config,
+            "proj"
+        ));
     }
 
     #[test]

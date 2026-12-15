@@ -15,21 +15,16 @@ pub(crate) use usage::{
 
 pub(crate) const DISCOVERY_TIMEOUT_SECS: u64 = 5;
 
-pub(crate) const MANAGED_LLM_ERROR: &str = "LLM providers are managed by your organization.";
-
-pub(crate) fn llm_managed_by_policy() -> Result<bool, String> {
-    speedwave_runtime::api::managed_config::load_managed_config()
-        .map(|managed| managed.is_some_and(|m| m.restricts_llm_to_anthropic()))
-        .map_err(|e| e.to_string())
+pub(crate) fn load_managed_config(
+) -> Result<Option<speedwave_runtime::api::managed_config::ManagedConfig>, String> {
+    speedwave_runtime::api::managed_config::load_managed_config().map_err(|e| e.to_string())
 }
 
-pub(crate) fn refuse_non_anthropic_under_policy(
-    managed: bool,
-    provider_id: &str,
+pub(crate) fn restrict_to_llm_policy(
+    user_config: &mut speedwave_runtime::api::config::SpeedwaveUserConfig,
 ) -> Result<(), String> {
-    if managed && provider_id != speedwave_runtime::api::config::ANTHROPIC_PROVIDER_ID {
-        return Err(MANAGED_LLM_ERROR.to_string());
-    }
+    let managed = load_managed_config()?;
+    speedwave_runtime::api::llm_policy::restrict_user_config(user_config, managed.as_ref());
     Ok(())
 }
 
@@ -84,6 +79,15 @@ pub(crate) fn strip_bearer_prefix(s: &str) -> Option<String> {
         None
     } else {
         Some(stripped.to_string())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    #[expect(clippy::expect_used, reason = "test fixture")]
+    pub(crate) fn llm_egress_policy() -> speedwave_runtime::api::managed_config::ManagedConfig {
+        serde_json::from_str(r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#)
+            .expect("policy fixture parses")
     }
 }
 

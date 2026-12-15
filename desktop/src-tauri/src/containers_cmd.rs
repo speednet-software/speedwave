@@ -843,14 +843,14 @@ pub fn get_llm_config(project: Option<String>) -> Result<LlmConfigResponse, Stri
     get_llm_config_in(
         speedwave_runtime::api::consts::data_dir(),
         project.as_deref(),
-        crate::llm_cmd::llm_managed_by_policy()?,
+        crate::llm_cmd::load_managed_config()?.as_ref(),
     )
 }
 
 fn get_llm_config_in(
     data_dir: &std::path::Path,
     project: Option<&str>,
-    managed: bool,
+    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
 ) -> Result<LlmConfigResponse, String> {
     let user_config =
         config::load_user_config_from(&data_dir.join("config.json")).map_err(|e| e.to_string())?;
@@ -863,9 +863,7 @@ fn get_llm_config_in(
     if let Some(name) = project {
         llm.sync_has_api_key_from_disk_in(data_dir, name);
     }
-    if managed {
-        llm.restrict_to_anthropic();
-    }
+    let managed_by_policy = speedwave_runtime::api::llm_policy::restrict_llm(&mut llm, managed);
     let default_base_url = llm
         .provider
         .as_deref()
@@ -881,7 +879,7 @@ fn get_llm_config_in(
     Ok(LlmConfigResponse {
         llm,
         default_base_url,
-        managed_by_policy: managed,
+        managed_by_policy,
     })
 }
 
@@ -920,7 +918,8 @@ pub(crate) fn active_provider_summary_from(
 
 #[tauri::command]
 pub fn get_active_provider_summary(project: String) -> Result<ActiveProviderSummary, String> {
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
+    let mut user_config = config::load_user_config().map_err(|e| e.to_string())?;
+    crate::llm_cmd::restrict_to_llm_policy(&mut user_config)?;
     active_provider_summary_from(&user_config, &project)
 }
 
@@ -1680,7 +1679,7 @@ pub async fn update_llm_config(update: LlmConfigUpdate) -> Result<(), String> {
     update_llm_config_in(
         speedwave_runtime::api::consts::data_dir(),
         update,
-        crate::llm_cmd::llm_managed_by_policy()?,
+        crate::llm_cmd::load_managed_config()?.as_ref(),
     )
     .await
 }
@@ -1688,13 +1687,25 @@ pub async fn update_llm_config(update: LlmConfigUpdate) -> Result<(), String> {
 async fn update_llm_config_in(
     data_dir: &std::path::Path,
     mut update: LlmConfigUpdate,
-    managed: bool,
+    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
 ) -> Result<(), String> {
     let config_path = data_dir.join("config.json");
     let loaded = config::load_user_config_from(&config_path).ok();
-    if managed {
-        ensure_update_names_only_anthropic(&update, loaded.as_ref())?;
-    }
+    speedwave_runtime::api::llm_policy::ensure_llm_update_allowed(
+        managed,
+        update.provider.as_deref(),
+        update.providers.as_deref(),
+        update.active.as_ref(),
+        loaded
+            .as_ref()
+            .and_then(|c| c.active_project_entry())
+            .and_then(|p| p.claude.as_ref())
+            .and_then(|c| c.llm.as_ref())
+            .map(|llm| llm.providers.as_slice())
+            .unwrap_or(&[]),
+        update.api_key.is_some() || update.custom_headers.is_some(),
+        update.proxy_enabled == Some(false),
+    )?;
     if let Some(active) = loaded.as_ref().and_then(|c| c.active_project.as_deref()) {
         ensure_saving_for_active_project(active, update.project.as_deref())
             .map_err(|e| e.to_string())?;
@@ -1859,9 +1870,11 @@ async fn update_llm_config_in(
                         }
                     }
                 }
-                if managed {
-                    keep_stored_non_anthropic_entries(&mut providers, &stored.providers)?;
-                }
+                speedwave_runtime::api::llm_policy::keep_stored_non_anthropic(
+                    &mut providers,
+                    &stored.providers,
+                    managed,
+                );
                 providers
             }
             None => stored.providers.clone(),
@@ -1889,50 +1902,6 @@ async fn update_llm_config_in(
         Ok(())
     })
     .map_err(|e| e.to_string())
-}
-
-fn ensure_update_names_only_anthropic(
-    update: &LlmConfigUpdate,
-    stored: Option<&config::SpeedwaveUserConfig>,
-) -> Result<(), String> {
-    let stored_providers = stored
-        .and_then(|c| c.active_project_entry())
-        .and_then(|p| p.claude.as_ref())
-        .and_then(|c| c.llm.as_ref())
-        .map(|llm| llm.providers.as_slice())
-        .unwrap_or(&[]);
-    let providers = update.providers.as_deref().unwrap_or(stored_providers);
-    let names_other_provider = update
-        .provider
-        .as_deref()
-        .is_some_and(|id| id != config::ANTHROPIC_PROVIDER_ID)
-        || update
-            .providers
-            .iter()
-            .flatten()
-            .any(|entry| !entry.kind.is_anthropic())
-        || update.active.as_ref().is_some_and(|active| {
-            !providers
-                .iter()
-                .any(|p| p.id == active.provider_id && p.kind.is_anthropic())
-        });
-    if names_other_provider {
-        return Err(crate::llm_cmd::MANAGED_LLM_ERROR.to_string());
-    }
-    Ok(())
-}
-
-fn keep_stored_non_anthropic_entries(
-    providers: &mut Vec<speedwave_runtime::api::config::LlmProviderEntry>,
-    stored: &[speedwave_runtime::api::config::LlmProviderEntry],
-) -> anyhow::Result<()> {
-    for entry in stored.iter().filter(|e| !e.kind.is_anthropic()) {
-        if providers.iter().any(|p| p.id == entry.id) {
-            anyhow::bail!(crate::llm_cmd::MANAGED_LLM_ERROR);
-        }
-        providers.push(entry.clone());
-    }
-    Ok(())
 }
 
 fn model_required_error(provider_id: &str) -> String {
@@ -2057,14 +2026,14 @@ pub async fn set_llm_provider_key(
     key: Option<String>,
     project: Option<String>,
 ) -> Result<Option<String>, String> {
-    let managed = crate::llm_cmd::llm_managed_by_policy()?;
     tokio::task::spawn_blocking(move || {
+        let managed = crate::llm_cmd::load_managed_config()?;
         set_llm_provider_key_then(
             speedwave_runtime::api::consts::data_dir(),
             &provider_id,
             key.as_deref(),
             project.as_deref(),
-            managed,
+            managed.as_ref(),
             crate::integrations_cmd::restage_container_secrets_now,
         )
     })
@@ -2077,7 +2046,7 @@ fn set_llm_provider_key_then(
     provider_id: &str,
     key: Option<&str>,
     project: Option<&str>,
-    managed: bool,
+    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
     restage: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     let active = set_llm_provider_key_in(data_dir, provider_id, key, project, managed)?;
@@ -2089,9 +2058,9 @@ fn set_llm_provider_key_in(
     provider_id: &str,
     key: Option<&str>,
     project: Option<&str>,
-    managed: bool,
+    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
 ) -> Result<String, String> {
-    crate::llm_cmd::refuse_non_anthropic_under_policy(managed, provider_id)?;
+    speedwave_runtime::api::llm_policy::ensure_provider_allowed(managed, provider_id)?;
     log::info!(
         "setting LLM provider key provider_id={provider_id} action={}",
         if key.is_some_and(|k| !k.trim().is_empty()) {
@@ -2743,7 +2712,7 @@ mod tests {
     async fn update_llm_config_accepts_anthropic_without_model() {
         let tmp = seeded_config_tempdir();
         let result =
-            update_llm_config_in(tmp.path(), llm_update("anthropic", None, None), false).await;
+            update_llm_config_in(tmp.path(), llm_update("anthropic", None, None), None).await;
         if let Err(err) = result {
             assert!(
                 !err.contains("requires a model name"),
@@ -2841,8 +2810,8 @@ mod tests {
     fn the_llm_form_loads_the_project_it_was_built_for_not_the_active_one() {
         let tmp = two_local_projects_tempdir();
 
-        let named = get_llm_config_in(tmp.path(), Some("beta"), false).unwrap();
-        let active = get_llm_config_in(tmp.path(), None, false).unwrap();
+        let named = get_llm_config_in(tmp.path(), Some("beta"), None).unwrap();
+        let active = get_llm_config_in(tmp.path(), None, None).unwrap();
 
         assert_eq!(named.llm.providers[0].model.as_deref(), Some("llama-beta"));
         assert_eq!(
@@ -2862,8 +2831,8 @@ mod tests {
         )
         .unwrap();
 
-        let named = get_llm_config_in(tmp.path(), Some("beta"), false).unwrap();
-        let active = get_llm_config_in(tmp.path(), None, false).unwrap();
+        let named = get_llm_config_in(tmp.path(), Some("beta"), None).unwrap();
+        let active = get_llm_config_in(tmp.path(), None, None).unwrap();
 
         assert!(named.llm.providers[0].has_api_key);
         assert!(!active.llm.providers[0].has_api_key);
@@ -2873,7 +2842,7 @@ mod tests {
     fn the_llm_form_of_a_project_missing_from_the_config_loads_empty() {
         let tmp = two_local_projects_tempdir();
 
-        let missing = get_llm_config_in(tmp.path(), Some("gamma"), false).unwrap();
+        let missing = get_llm_config_in(tmp.path(), Some("gamma"), None).unwrap();
 
         assert!(missing.llm.providers.is_empty());
         assert!(missing.llm.active.is_none());
@@ -3035,7 +3004,7 @@ mod tests {
             model: None,
         });
 
-        let err = update_llm_config_in(tmp.path(), update, false)
+        let err = update_llm_config_in(tmp.path(), update, None)
             .await
             .unwrap_err();
 
@@ -3085,7 +3054,7 @@ mod tests {
         let config_path = tmp.path().join("config.json");
         let before = std::fs::read_to_string(&config_path).expect("read seeded config");
 
-        let err = update_llm_config_in(tmp.path(), local_update_for("beta"), false)
+        let err = update_llm_config_in(tmp.path(), local_update_for("beta"), None)
             .await
             .unwrap_err();
 
@@ -3104,7 +3073,7 @@ mod tests {
     async fn a_settings_save_for_the_active_project_is_applied() {
         let tmp = seeded_config_tempdir_with_local_model("llama-old");
 
-        update_llm_config_in(tmp.path(), local_update_for("alpha"), false)
+        update_llm_config_in(tmp.path(), local_update_for("alpha"), None)
             .await
             .unwrap();
 
@@ -3257,7 +3226,7 @@ mod tests {
         let tmp = seeded_config_tempdir_with_local_model("llama");
 
         let err =
-            set_llm_provider_key_in(tmp.path(), "local", Some("sk-local"), Some("beta"), false)
+            set_llm_provider_key_in(tmp.path(), "local", Some("sk-local"), Some("beta"), None)
                 .unwrap_err();
 
         assert!(err.contains("not 'beta'"), "{err}");
@@ -3279,7 +3248,7 @@ mod tests {
             "local",
             Some("sk-local"),
             Some("alpha"),
-            false,
+            None,
             |p| {
                 restaged
                     .borrow_mut()
@@ -3297,7 +3266,7 @@ mod tests {
         let tmp = seeded_config_tempdir_with_local_model("llama");
 
         let restage_error =
-            set_llm_provider_key_then(tmp.path(), "local", Some("sk-local"), None, false, |_| {
+            set_llm_provider_key_then(tmp.path(), "local", Some("sk-local"), None, None, |_| {
                 Err("engine did not answer".to_string())
             })
             .unwrap();
@@ -3316,7 +3285,7 @@ mod tests {
             "local",
             Some("sk-local"),
             Some("beta"),
-            false,
+            None,
             |_| {
                 restaged.set(true);
                 Ok(())
@@ -3333,7 +3302,7 @@ mod tests {
         let tmp = seeded_config_tempdir_with_local_model("llama");
 
         let changed =
-            set_llm_provider_key_in(tmp.path(), "local", Some("sk-local"), Some("alpha"), false)
+            set_llm_provider_key_in(tmp.path(), "local", Some("sk-local"), Some("alpha"), None)
                 .unwrap();
 
         assert_eq!(changed, "alpha");
@@ -3395,7 +3364,7 @@ mod tests {
             ..Default::default()
         };
 
-        update_llm_config_in(&data_dir, update, false)
+        update_llm_config_in(&data_dir, update, None)
             .await
             .expect("the save must succeed");
 
@@ -3443,7 +3412,7 @@ mod tests {
 
         let call_data_dir = data_dir.clone();
         let handle =
-            tokio::spawn(async move { update_llm_config_in(&call_data_dir, update, false).await });
+            tokio::spawn(async move { update_llm_config_in(&call_data_dir, update, None).await });
 
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
@@ -3548,10 +3517,11 @@ mod tests {
     }
 
     #[test]
-    fn under_the_policy_the_llm_form_gets_only_anthropic_and_the_managed_flag() {
+    fn under_the_policy_the_llm_form_gets_the_restricted_config_and_the_managed_flag() {
         let tmp = tempdir_with_stored_providers("openrouter");
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
-        let resp = get_llm_config_in(tmp.path(), None, true).unwrap();
+        let resp = get_llm_config_in(tmp.path(), None, Some(&policy)).unwrap();
 
         assert_eq!(provider_ids(&resp.llm), vec!["anthropic"]);
         assert!(resp.llm.active.is_none());
@@ -3562,22 +3532,10 @@ mod tests {
     }
 
     #[test]
-    fn under_the_policy_an_active_anthropic_stays_active_in_the_llm_form() {
-        let tmp = tempdir_with_stored_providers("anthropic");
-
-        let resp = get_llm_config_in(tmp.path(), None, true).unwrap();
-
-        assert_eq!(
-            resp.llm.active.as_ref().map(|a| a.provider_id.as_str()),
-            Some("anthropic")
-        );
-    }
-
-    #[test]
     fn without_the_policy_the_llm_form_keeps_every_provider_and_omits_the_flag() {
         let tmp = tempdir_with_stored_providers("openrouter");
 
-        let resp = get_llm_config_in(tmp.path(), None, false).unwrap();
+        let resp = get_llm_config_in(tmp.path(), None, None).unwrap();
 
         assert_eq!(provider_ids(&resp.llm), vec!["anthropic", "openrouter"]);
         assert!(serde_json::to_value(&resp)
@@ -3587,66 +3545,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn under_the_policy_selecting_openrouter_is_refused_and_nothing_is_saved() {
+    async fn under_the_policy_a_refused_update_writes_nothing() {
         let tmp = tempdir_with_stored_providers("anthropic");
+        let before = std::fs::read_to_string(tmp.path().join("config.json")).unwrap();
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
         let update = LlmConfigUpdate {
             providers: Some(vec![
                 anthropic_entry_with_model("claude-opus-4-6"),
                 openrouter_entry(),
             ]),
             active: Some(active_provider("openrouter")),
+            api_key: Some(Some("sk-local".to_string())),
             ..Default::default()
         };
 
-        let err = update_llm_config_in(tmp.path(), update, true)
+        let err = update_llm_config_in(tmp.path(), update, Some(&policy))
             .await
             .unwrap_err();
 
         assert_eq!(err, MANAGED_REFUSAL);
-        let stored = saved_alpha_llm(tmp.path());
-        assert_eq!(stored.active.unwrap().provider_id, "anthropic");
-    }
-
-    #[tokio::test]
-    async fn under_the_policy_selecting_a_stored_openrouter_without_a_list_is_refused() {
-        let tmp = tempdir_with_stored_providers("anthropic");
-        let update = LlmConfigUpdate {
-            active: Some(active_provider("openrouter")),
-            ..Default::default()
-        };
-
-        let err = update_llm_config_in(tmp.path(), update, true)
-            .await
-            .unwrap_err();
-
-        assert_eq!(err, MANAGED_REFUSAL);
-    }
-
-    #[tokio::test]
-    async fn under_the_policy_a_non_anthropic_flat_provider_is_refused() {
-        let tmp = tempdir_with_stored_providers("anthropic");
-
-        let err = update_llm_config_in(
-            tmp.path(),
-            llm_update("local", Some("m"), Some("http://localhost:1234")),
-            true,
-        )
-        .await
-        .unwrap_err();
-
-        assert_eq!(err, MANAGED_REFUSAL);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("config.json")).unwrap(),
+            before
+        );
+        assert!(!tmp.path().join("secrets").exists());
     }
 
     #[tokio::test]
     async fn under_the_policy_selecting_anthropic_saves_and_keeps_the_other_stored_entries() {
         let tmp = tempdir_with_stored_providers("openrouter");
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
         let update = LlmConfigUpdate {
             providers: Some(vec![anthropic_entry_with_model("claude-opus-4-6")]),
             active: Some(active_provider("anthropic")),
             ..Default::default()
         };
 
-        update_llm_config_in(tmp.path(), update, true)
+        update_llm_config_in(tmp.path(), update, Some(&policy))
             .await
             .expect("selecting Anthropic must be allowed");
 
@@ -3658,9 +3593,16 @@ mod tests {
     #[test]
     fn under_the_policy_a_non_anthropic_provider_key_is_refused_and_not_written() {
         let tmp = tempdir_with_stored_providers("anthropic");
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
-        let err = set_llm_provider_key_in(tmp.path(), "openrouter", Some("sk-or-x"), None, true)
-            .unwrap_err();
+        let err = set_llm_provider_key_in(
+            tmp.path(),
+            "openrouter",
+            Some("sk-or-x"),
+            None,
+            Some(&policy),
+        )
+        .unwrap_err();
 
         assert_eq!(err, MANAGED_REFUSAL);
         assert!(!provider_key_exists(tmp.path(), "alpha", "openrouter"));
@@ -3669,10 +3611,39 @@ mod tests {
     #[test]
     fn under_the_policy_an_anthropic_provider_key_is_still_saved() {
         let tmp = tempdir_with_stored_providers("anthropic");
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
-        set_llm_provider_key_in(tmp.path(), "anthropic", Some("sk-ant-x"), None, true).unwrap();
+        set_llm_provider_key_in(
+            tmp.path(),
+            "anthropic",
+            Some("sk-ant-x"),
+            None,
+            Some(&policy),
+        )
+        .unwrap();
 
         assert!(provider_key_exists(tmp.path(), "alpha", "anthropic"));
+    }
+
+    #[test]
+    fn under_the_policy_the_model_selector_has_no_active_provider_for_a_stored_openrouter() {
+        let mut cfg = make_config_with_active_project();
+        cfg.find_project_mut("alpha").unwrap().claude = Some(ClaudeOverrides {
+            env: None,
+            settings: None,
+            llm: Some(LlmConfig {
+                schema_version: Some(config::LLM_SCHEMA_VERSION),
+                providers: vec![openrouter_entry()],
+                active: Some(active_provider("openrouter")),
+                ..Default::default()
+            }),
+        });
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
+        assert!(active_provider_summary_from(&cfg, "alpha").is_ok());
+
+        speedwave_runtime::api::llm_policy::restrict_user_config(&mut cfg, Some(&policy));
+
+        assert!(active_provider_summary_from(&cfg, "alpha").is_err());
     }
 
     #[tokio::test]
@@ -3687,7 +3658,7 @@ mod tests {
             ..Default::default()
         };
 
-        update_llm_config_in(tmp.path(), update, false)
+        update_llm_config_in(tmp.path(), update, None)
             .await
             .expect("save must succeed");
 
@@ -3720,7 +3691,7 @@ mod tests {
             ..Default::default()
         };
 
-        update_llm_config_in(tmp.path(), update, false)
+        update_llm_config_in(tmp.path(), update, None)
             .await
             .expect("save must succeed");
 
@@ -4121,7 +4092,7 @@ mod tests {
             ..Default::default()
         };
 
-        let err = update_llm_config_in(&data_dir, update, false)
+        let err = update_llm_config_in(&data_dir, update, None)
             .await
             .expect_err("a whitespace-only model must not satisfy the model-required guard");
         assert!(err.contains("requires a model name"), "got: {err}");
@@ -4749,7 +4720,7 @@ mod tests {
         let result = update_llm_config_in(
             tmp.path(),
             llm_update("ollama", Some("llama-3.3"), Some("http://localhost:11434")),
-            false,
+            None,
         )
         .await;
         if let Err(e) = result {
@@ -4786,7 +4757,7 @@ mod tests {
                 Some("llama3.3"),
                 Some("http://localhost:11434/v1"),
             ),
-            false,
+            None,
         )
         .await;
         if let Err(err) = result {
@@ -4845,7 +4816,7 @@ mod tests {
         let result = update_llm_config_in(
             tmp.path(),
             llm_update("ollama", Some("llama3.3"), Some("http://127.0.0.1:11434")),
-            false,
+            None,
         )
         .await;
         if let Err(err) = result {
@@ -4868,7 +4839,7 @@ mod tests {
                 Some("llama3.3"),
                 Some("http://192.168.1.50:11434"),
             ),
-            false,
+            None,
         )
         .await;
         if let Err(err) = result {
@@ -4885,7 +4856,7 @@ mod tests {
         let result = update_llm_config_in(
             tmp.path(),
             llm_update("ollama", Some("x"), Some("http://my-ollama.company.com")),
-            false,
+            None,
         )
         .await;
         if let Err(err) = result {
