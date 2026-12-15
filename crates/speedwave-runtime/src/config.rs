@@ -150,6 +150,27 @@ impl LlmConfig {
         self.is_v2_shaped() && self.active.is_none()
     }
 
+    /// Keeps only Anthropic providers, drops a non-Anthropic active selection and re-enables the proxy.
+    pub fn restrict_to_anthropic(&mut self) {
+        self.providers.retain(|p| p.kind.is_anthropic());
+        if self.active_provider().is_none() {
+            self.active = None;
+        }
+        self.proxy_enabled = None;
+        if self
+            .provider
+            .as_deref()
+            .is_some_and(|p| p != ANTHROPIC_PROVIDER_ID)
+        {
+            self.provider = None;
+            self.model = None;
+            self.base_url = None;
+            self.context_tokens = None;
+            self.has_api_key = false;
+            self.has_custom_headers = false;
+        }
+    }
+
     /// Selects an Anthropic provider active, adding an `anthropic` OAuth entry if none exists
     /// (mirrors the entry's own model, ADR-073; foreign shapes cleared). Returns true if changed.
     pub fn set_active_to_anthropic(&mut self) -> bool {
@@ -1964,6 +1985,9 @@ fn resolve_project_config_in_with_managed(
     apply_repo_model_suggestion(&mut llm, repo_model_suggestion);
 
     llm.sync_has_api_key_from_disk_in(data_dir, project_name);
+    if matches!(llm_egress, Ok(Some(_))) {
+        llm.restrict_to_anthropic();
+    }
 
     let mut flags: Vec<String> = defaults::DEFAULT_FLAGS
         .iter()
@@ -6498,6 +6522,197 @@ mod tests {
             Err(anyhow::anyhow!("managed config is invalid")),
         );
         assert!(claude.llm_egress.is_err());
+    }
+
+    fn llm_provider(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {
+        LlmProviderEntry {
+            id: id.to_string(),
+            kind,
+            base_url: (kind == LlmProviderKind::Local).then(|| "http://localhost:1234".to_string()),
+            model: (!kind.is_anthropic()).then(|| "some-model".to_string()),
+            has_api_key: false,
+            context_tokens: None,
+            has_custom_headers: false,
+        }
+    }
+
+    fn llm_with_active(providers: Vec<LlmProviderEntry>, active: Option<&str>) -> LlmConfig {
+        LlmConfig {
+            schema_version: Some(LLM_SCHEMA_VERSION),
+            providers,
+            active: active.map(|id| LlmActive {
+                provider_id: id.to_string(),
+                model: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn resolved_llm(dir: &Path, stored: LlmConfig, policy: bool) -> ResolvedClaudeConfig {
+        let mut user_config = config_with_read_only(dir, false);
+        user_config.projects[0].claude = Some(ClaudeOverrides {
+            env: None,
+            settings: None,
+            llm: Some(stored),
+        });
+        let managed = crate::managed_config::ManagedConfig {
+            llm_egress: policy.then(|| {
+                serde_json::from_str(r#"{"anthropic_base_url":"https://gw.example/a"}"#).unwrap()
+            }),
+            ..Default::default()
+        };
+        resolve_project_config_in_with_load(dir, dir, &user_config, "p", Ok(Some(managed))).0
+    }
+
+    fn provider_ids(llm: &LlmConfig) -> Vec<&str> {
+        llm.providers.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn under_the_egress_policy_an_active_anthropic_subscription_stays_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = llm_with_active(
+            vec![
+                llm_provider("anthropic", LlmProviderKind::AnthropicOauth),
+                llm_provider("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("anthropic"),
+        );
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert_eq!(provider_ids(&llm), vec!["anthropic"]);
+        assert_eq!(
+            llm.active_provider().map(|p| p.kind),
+            Some(LlmProviderKind::AnthropicOauth)
+        );
+    }
+
+    #[test]
+    fn under_the_egress_policy_an_active_anthropic_api_key_stays_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = llm_with_active(
+            vec![llm_provider("anthropic", LlmProviderKind::AnthropicApiKey)],
+            Some("anthropic"),
+        );
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert_eq!(
+            llm.active_provider().map(|p| p.kind),
+            Some(LlmProviderKind::AnthropicApiKey)
+        );
+    }
+
+    #[test]
+    fn under_the_egress_policy_an_active_openrouter_leaves_no_active_provider() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = llm_with_active(
+            vec![
+                llm_provider("anthropic", LlmProviderKind::AnthropicOauth),
+                llm_provider("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("openrouter"),
+        );
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert_eq!(provider_ids(&llm), vec!["anthropic"]);
+        assert!(llm.active.is_none());
+        assert!(llm.is_unconfigured());
+        assert!(llm.is_logged_out());
+    }
+
+    #[test]
+    fn under_the_egress_policy_an_active_local_provider_with_headers_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut local = llm_provider("local", LlmProviderKind::Local);
+        local.has_custom_headers = true;
+        let stored = llm_with_active(vec![local], Some("local"));
+        let resolved = resolved_llm(tmp.path(), stored, true);
+        assert!(resolved.llm.providers.is_empty());
+        assert!(resolved.llm.is_unconfigured());
+        assert!(!resolved
+            .flags
+            .iter()
+            .any(|f| f == "--exclude-dynamic-system-prompt-sections"));
+    }
+
+    #[test]
+    fn under_the_egress_policy_a_disabled_proxy_is_enabled_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stored = llm_with_active(
+            vec![llm_provider("anthropic", LlmProviderKind::AnthropicOauth)],
+            Some("anthropic"),
+        );
+        stored.proxy_enabled = Some(false);
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert!(llm.proxy_enabled.unwrap_or(true));
+    }
+
+    #[test]
+    fn under_the_egress_policy_a_logged_out_project_stays_logged_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = llm_with_active(
+            vec![
+                llm_provider("anthropic", LlmProviderKind::AnthropicOauth),
+                llm_provider("local", LlmProviderKind::Local),
+            ],
+            None,
+        );
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert_eq!(provider_ids(&llm), vec!["anthropic"]);
+        assert!(llm.is_logged_out());
+    }
+
+    #[test]
+    fn under_the_egress_policy_a_repo_model_suggestion_does_not_bring_back_a_provider() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".speedwave.json"),
+            r#"{"claude":{"llm":{"model":"vendor/some-model"}}}"#,
+        )
+        .unwrap();
+        let mut openrouter = llm_provider("openrouter", LlmProviderKind::OpenRouter);
+        openrouter.model = None;
+        let stored = llm_with_active(vec![openrouter], Some("openrouter"));
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert!(llm.providers.is_empty());
+        assert!(llm.is_unconfigured());
+    }
+
+    #[test]
+    fn without_the_egress_policy_every_provider_and_a_disabled_proxy_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stored = llm_with_active(
+            vec![
+                llm_provider("anthropic", LlmProviderKind::AnthropicOauth),
+                llm_provider("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("openrouter"),
+        );
+        stored.proxy_enabled = Some(false);
+        let llm = resolved_llm(tmp.path(), stored, false).llm;
+        assert_eq!(provider_ids(&llm), vec!["anthropic", "openrouter"]);
+        assert_eq!(
+            llm.active_provider().map(|p| p.kind),
+            Some(LlmProviderKind::OpenRouter)
+        );
+        assert_eq!(llm.proxy_enabled, Some(false));
+    }
+
+    #[test]
+    fn restricting_a_flat_local_config_clears_its_legacy_fields() {
+        let mut llm = LlmConfig {
+            provider: Some("local".to_string()),
+            model: Some("m".to_string()),
+            base_url: Some("http://localhost:1234".to_string()),
+            has_api_key: true,
+            has_custom_headers: true,
+            context_tokens: Some(1000),
+            ..Default::default()
+        };
+        llm.restrict_to_anthropic();
+        assert_eq!(llm.provider, None);
+        assert_eq!(llm.model, None);
+        assert_eq!(llm.base_url, None);
+        assert!(!llm.has_api_key);
+        assert!(!llm.has_custom_headers);
+        assert_eq!(llm.context_tokens, None);
     }
 
     fn config_with_integrations(
