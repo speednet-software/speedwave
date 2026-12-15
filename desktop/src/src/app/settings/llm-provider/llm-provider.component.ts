@@ -593,7 +593,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   defaultBaseUrl = signal('');
   saving = signal(false);
   saved = signal(false);
-  managedByPolicy = signal(false);
+  protected managedByPolicy = signal(false);
 
   apiKey = signal('');
   apiKeyTouched = signal(false);
