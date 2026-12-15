@@ -1731,6 +1731,7 @@ pub struct ResolvedClaudeConfig {
     pub git_repositories: GitRepositoryLists,
     /// Composed access policy.
     pub access: speedwave_access_policy::AccessPolicy,
+    pub(crate) llm_egress: Result<Option<crate::llm_egress::LlmEgress>, String>,
 }
 
 impl Default for ResolvedClaudeConfig {
@@ -1744,6 +1745,7 @@ impl Default for ResolvedClaudeConfig {
             pii_ner_enabled: false,
             git_repositories: GitRepositoryLists::default(),
             access: speedwave_access_policy::AccessPolicy::default(),
+            llm_egress: Ok(None),
         }
     }
 }
@@ -1812,18 +1814,22 @@ pub(crate) fn resolve_project_config_in_with_load(
 ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
     match managed_load {
         Ok(managed) => {
-            let (managed_telemetry, managed_pii_policy, managed_access) = match managed {
-                Some(m) => (m.telemetry, m.pii_policy, m.access),
-                None => (None, None, None),
+            let (managed_telemetry, managed_pii_policy, managed_access, llm_egress) = match managed
+            {
+                Some(m) => (m.telemetry, m.pii_policy, m.access, m.llm_egress),
+                None => (None, None, None, None),
             };
             resolve_project_config_in_with_managed(
                 data_dir,
                 project_dir,
                 user_config,
                 project_name,
-                managed_telemetry.as_ref(),
-                managed_pii_policy.as_ref(),
-                managed_access.as_ref(),
+                ManagedInputs {
+                    telemetry: managed_telemetry.as_ref(),
+                    pii_policy: managed_pii_policy.as_ref(),
+                    access: managed_access.as_ref(),
+                    llm_egress: Ok(llm_egress),
+                },
             )
         }
         Err(e) => {
@@ -1832,9 +1838,12 @@ pub(crate) fn resolve_project_config_in_with_load(
                 project_dir,
                 user_config,
                 project_name,
-                None,
-                None,
-                None,
+                ManagedInputs {
+                    llm_egress: Err(format!(
+                        "organization policy configuration is unreadable: {e}"
+                    )),
+                    ..Default::default()
+                },
             );
             let disabled = ResolvedTelemetry::disabled();
             for f in crate::telemetry_env::TelemetryField::ALL {
@@ -1854,15 +1863,37 @@ pub(crate) fn resolve_project_config_in_with_load(
     }
 }
 
-pub(crate) fn resolve_project_config_in_with_managed(
+struct ManagedInputs<'a> {
+    telemetry: Option<&'a ManagedTelemetryConfig>,
+    pii_policy: Option<&'a ManagedPiiPolicyConfig>,
+    access: Option<&'a ManagedAccessConfig>,
+    llm_egress: Result<Option<crate::llm_egress::LlmEgress>, String>,
+}
+
+impl Default for ManagedInputs<'_> {
+    fn default() -> Self {
+        Self {
+            telemetry: None,
+            pii_policy: None,
+            access: None,
+            llm_egress: Ok(None),
+        }
+    }
+}
+
+fn resolve_project_config_in_with_managed(
     data_dir: &Path,
     project_dir: &Path,
     user_config: &SpeedwaveUserConfig,
     project_name: &str,
-    managed_telemetry: Option<&ManagedTelemetryConfig>,
-    managed_pii_policy: Option<&ManagedPiiPolicyConfig>,
-    managed_access: Option<&ManagedAccessConfig>,
+    managed: ManagedInputs,
 ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+    let ManagedInputs {
+        telemetry: managed_telemetry,
+        pii_policy: managed_pii_policy,
+        access: managed_access,
+        llm_egress,
+    } = managed;
     let repo = load_repo_config_logged(project_dir);
 
     let mut env = defaults::base_env();
@@ -1986,6 +2017,7 @@ pub(crate) fn resolve_project_config_in_with_managed(
         pii_ner_enabled,
         git_repositories,
         access,
+        llm_egress,
     };
     (claude, integrations)
 }
@@ -2285,9 +2317,7 @@ mod tests {
             project_dir,
             user_config,
             project_name,
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         )
     }
 
@@ -3065,9 +3095,7 @@ mod tests {
             project_dir.path(),
             &SpeedwaveUserConfig::default(),
             "mcp-desc",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
 
         assert_eq!(
@@ -3854,9 +3882,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -3905,9 +3934,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -3956,9 +3986,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -4002,9 +4033,7 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         )
         .0;
         assert_eq!(
@@ -6276,9 +6305,7 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         let resolved = claude.pii_policy.unwrap();
         assert!(!resolved.rules.iter().any(|r| r.id == "API_KEY"));
@@ -6299,9 +6326,7 @@ mod tests {
             tmp.path(),
             &SpeedwaveUserConfig::default(),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         let resolved = claude.pii_policy.unwrap();
         assert!(resolved.rules.is_empty());
@@ -6365,9 +6390,10 @@ mod tests {
             dir,
             &config_with_read_only(dir, read_only),
             "p",
-            None,
-            None,
-            managed,
+            ManagedInputs {
+                access: managed,
+                ..Default::default()
+            },
         )
         .0
         .access
@@ -6422,22 +6448,56 @@ mod tests {
     }
 
     #[test]
-    fn mdm_read_only_loaded_from_the_managed_file_reaches_resolved_access() {
+    fn mdm_read_only_reaches_resolved_access() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("managed-config.json");
-        std::fs::write(&path, r#"{"access":{"read_only":true}}"#).unwrap();
-        let managed = crate::managed_config::load_managed_config_from(&path).unwrap();
+        let managed = crate::managed_config::ManagedConfig {
+            access: Some(ManagedAccessConfig { read_only: true }),
+            ..Default::default()
+        };
         let (claude, _) = resolve_project_config_in_with_load(
             tmp.path(),
             tmp.path(),
             &config_with_read_only(tmp.path(), false),
             "p",
-            Ok(managed),
+            Ok(Some(managed)),
         );
         assert_eq!(
             claude.access.default,
             speedwave_access_policy::AccessMode::ReadOnly
         );
+    }
+
+    #[test]
+    fn mdm_llm_egress_reaches_the_resolved_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let managed = crate::managed_config::ManagedConfig {
+            llm_egress: Some(
+                serde_json::from_str(r#"{"anthropic_base_url":"https://gw.example/a"}"#).unwrap(),
+            ),
+            ..Default::default()
+        };
+        let (claude, _) = resolve_project_config_in_with_load(
+            tmp.path(),
+            tmp.path(),
+            &SpeedwaveUserConfig::default(),
+            "p",
+            Ok(Some(managed)),
+        );
+        let egress = claude.llm_egress.unwrap().unwrap();
+        assert_eq!(egress.base_url(), "https://gw.example/a");
+    }
+
+    #[test]
+    fn an_unreadable_managed_file_makes_the_egress_policy_unusable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude, _) = resolve_project_config_in_with_load(
+            tmp.path(),
+            tmp.path(),
+            &SpeedwaveUserConfig::default(),
+            "p",
+            Err(anyhow::anyhow!("managed config is invalid")),
+        );
+        assert!(claude.llm_egress.is_err());
     }
 
     fn config_with_integrations(
@@ -6586,9 +6646,7 @@ mod tests {
             tmp.path(),
             &config_with_integrations(tmp.path(), integrations),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         assert_eq!(claude.access.default, Full);
         assert_eq!(claude.access.mode_of("slack"), ReadOnly);
@@ -6613,9 +6671,7 @@ mod tests {
             tmp.path(),
             &config_with_integrations(tmp.path(), integrations),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         assert_eq!(claude.access.mode_of("slack"), ReadOnly);
         assert_eq!(claude.access.mode_of("redmine"), Full);
@@ -6648,9 +6704,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            Some(&managed),
-            None,
+            ManagedInputs {
+                pii_policy: Some(&managed),
+                ..Default::default()
+            },
         );
         let resolved = claude.pii_policy.unwrap();
         assert_eq!(
@@ -6694,9 +6751,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            Some(&managed),
-            None,
+            ManagedInputs {
+                pii_policy: Some(&managed),
+                ..Default::default()
+            },
         );
         assert!(
             claude.pii_policy.is_err(),

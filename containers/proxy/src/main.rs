@@ -342,6 +342,7 @@ mod tests {
                 },
                 provider_kind: "local".to_string(),
                 provider_id: "local".to_string(),
+                headers: Default::default(),
             }],
             usage_path,
             ..Default::default()
@@ -932,6 +933,7 @@ mod tests {
             auth: Auth::Bare(BareAuth::Passthrough),
             provider_kind: "anthropic_oauth".to_string(),
             provider_id: "anthropic".to_string(),
+            headers: Default::default(),
         });
         let app = build_router(Arc::new(cfg));
 
@@ -986,6 +988,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn v1_messages_reaches_a_gateway_path_prefix_with_the_route_headers_and_the_login() {
+        use axum::response::IntoResponse;
+        let received = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let received_by_handler = received.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/api/ai-egress/anthropic/v1/messages",
+                axum::routing::post(move |headers: axum::http::HeaderMap| {
+                    let received = received_by_handler.clone();
+                    async move {
+                        *received.lock().await = Some(headers);
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            "{}",
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("proxy.json");
+        std::fs::write(
+            &config_path,
+            format!(
+                r#"{{"routes":[{{"prefix":"anthropic","base_url":"http://{addr}/api/ai-egress/anthropic","auth":"passthrough","provider_kind":"anthropic_oauth","provider_id":"anthropic","headers":{{"X-Auditor-Host-Token":"TOKEN_HOSTA","X-Auditor-Project":"acme"}}}}]}}"#
+            ),
+        )
+        .unwrap();
+        let mut cfg = Config::load_from(&config_path).unwrap();
+        cfg.usage_path = dir.path().join("usage.jsonl");
+        cfg.caller_token_file = None;
+        let app = build_router(Arc::new(cfg));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/messages")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer user-login")
+                    .body(Body::from(
+                        r#"{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let _ = resp.into_body().collect().await.unwrap();
+
+        let headers = received.lock().await.clone().unwrap();
+        assert_eq!(headers["x-auditor-host-token"], "TOKEN_HOSTA");
+        assert_eq!(headers["x-auditor-project"], "acme");
+        assert_eq!(headers["authorization"], "Bearer user-login");
+    }
+
+    #[tokio::test]
     async fn v1_messages_answers_a_routed_system_turn_with_the_rejection_token_and_never_calls_upstream(
     ) {
         use crate::router::{Auth, BareAuth, Route};
@@ -1000,6 +1063,7 @@ mod tests {
             auth: Auth::Bare(BareAuth::None),
             provider_kind: "openrouter".to_string(),
             provider_id: "my-or".to_string(),
+            headers: Default::default(),
         });
         cfg.audit_dir = Some(audit_dir.path().to_path_buf());
         let app = build_router(Arc::new(cfg));
@@ -1058,6 +1122,7 @@ mod tests {
             auth: Auth::Bare(BareAuth::Passthrough),
             provider_kind: "anthropic_oauth".to_string(),
             provider_id: "anthropic".to_string(),
+            headers: Default::default(),
         });
         let app = build_router(Arc::new(cfg));
 

@@ -24,6 +24,7 @@ mod gitlab_connection_test;
 mod host_mcp_process;
 mod http_client;
 mod http_debug_collator;
+mod llm_egress;
 mod log_file;
 mod log_sanitizer;
 mod log_ts;

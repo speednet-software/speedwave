@@ -121,9 +121,7 @@ fn view_of(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::api::config::{
-        IntegrationsConfig, ManagedSlackConfig, ProjectUserEntry,
-    };
+    use speedwave_runtime::api::config::{IntegrationsConfig, ProjectUserEntry};
     use speedwave_secret_store::{SecretName, SecretStore};
 
     fn user_config(own: Option<bool>) -> SpeedwaveUserConfig {
@@ -146,12 +144,10 @@ mod tests {
     }
 
     fn mdm(message_footer: bool) -> ManagedConfig {
-        ManagedConfig {
-            slack: Some(ManagedSlackConfig {
-                message_footer: Some(message_footer),
-            }),
-            ..Default::default()
-        }
+        serde_json::from_str(&format!(
+            r#"{{"slack":{{"message_footer":{message_footer}}}}}"#
+        ))
+        .unwrap()
     }
 
     fn written_body(data_dir: &Path) -> String {

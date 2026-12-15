@@ -1,6 +1,6 @@
 # Managed (MDM/org) Policy Config
 
-Speedwave supports organization-forced policy that a user cannot bypass. Today this drives OTLP telemetry (`telemetry`), the PII policy (`pii_policy`: `forced_policies` for policy ids) and the global read-only mode (`access`: `{"read_only": true}`) and the footer under agent messages in Slack (`slack`: `{"message_footer": true|false}`); the mechanism is general, reuse it for any future org policy rather than inventing a second channel.
+Speedwave supports organization-forced policy that a user cannot bypass. Today this drives OTLP telemetry (`telemetry`), the PII policy (`pii_policy`: `forced_policies` for policy ids) and the global read-only mode (`access`: `{"read_only": true}`), the footer under agent messages in Slack (`slack`: `{"message_footer": true|false}`) and the gateway for the Anthropic route (`llm_egress`); the mechanism is general, reuse it for any future org policy rather than inventing a second channel.
 
 ## Where the policy lives
 
@@ -9,7 +9,9 @@ An admin/MDM writes a system-level `managed-config.json` at an admin-only locati
 - macOS: `/Library/Application Support/Speedwave/managed-config.json`
 - Windows: `<ProgramData>\Speedwave\managed-config.json` — resolve ProgramData via `SHGetKnownFolderPath(FOLDERID_ProgramData)`, never the `%ProgramData%` env var (a user process can spoof it to hide the policy) and never a hardcoded `C:\ProgramData`.
 
-Path literals (`Speedwave`, `managed-config.json`) are consts in `consts.rs` (`MANAGED_CONFIG_VENDOR_DIR`, `MANAGED_CONFIG_FILE`); the loader is `managed_config::load_managed_config`. Reading is **fail-closed**: absent file → `None` (zero behavior change), malformed file OR an unresolvable ProgramData path → hard error. An org policy must never silently vanish on an admin typo or a spoofed env var.
+A release build reads only `managed-config.json` and ignores every other file. A debug build reads one file in the same directory, named after the instance of its data directory by the rule that names the CLI binary (`consts::managed_config_file_name`): `managed-config.json` for the default `~/.speedwave`, `managed-config-dev.json` for `make dev` (`~/.speedwave-dev`), `managed-config-test1.json` for `make dev DEV_INSTANCE=test1`, `managed-config-<basename>.json` for any other `SPEEDWAVE_DATA_DIR`. A debug instance with a suffix never reads `managed-config.json` or the file of another instance; its own file missing means no policy. `managed_config::BuildFlavour` carries the choice and `cfg!(debug_assertions)` is evaluated only in `BuildFlavour::current`; the loader takes the data dir as a parameter at the `_in` level, so tests run every flavour and instance without the real data dir.
+
+Path literals (`Speedwave`, `managed-config`) are in `consts.rs` (`MANAGED_CONFIG_VENDOR_DIR`, `MANAGED_CONFIG_FILE_STEM` behind `managed_config_file_name`); the loader is `managed_config::load_managed_config`. Reading is **fail-closed**: absent file → `None` (zero behavior change), malformed file OR an unresolvable ProgramData path → hard error. A malformed file, a malformed value, an unknown field inside a strict block or a spoofed env var never silently drops the policy; an unknown key at the top level or in `llm_egress` is the one exception and only warns (see "Unknown keys").
 
 ## Presence is the lock
 
@@ -23,7 +25,18 @@ There is no separate `locked` flag. Any field the MDM file sets is authoritative
 
 `slack.message_footer` forces the footer under agent messages in Slack on or off in every project, in both directions like `telemetry.enabled` (ADR-120). Presence is the lock: Desktop shows the checkbox disabled with "Set by your organization", and `message_footer::set_message_footer` refuses a change server-side. The rule is `message_footer::message_footer_state` (MDM, then the user's `slack_message_footer`, then on). Desktop writes the result to `message_footer.json` in the Slack token dir at every Slack sign-in, every toggle and every Desktop start (`slack_message_footer::write_effective_files_at_start`, every project where Slack is connected), so a changed MDM value reaches the file at the next Desktop start. A running container sees it after its secrets are restaged (every container start does; the start-up write does not restage). The key adds no mount and no `SecurityCheck` rule.
 
-`ManagedSlackConfig` has `deny_unknown_fields` like every MDM struct, and so has `ManagedConfig`: a Speedwave version that does not know `slack` rejects the whole file and does not start. An admin adds `slack` only after Speedwave is updated on all machines.
+## The `llm_egress` key (gateway for the Anthropic route)
+
+`llm_egress` sends the `anthropic` route of the project proxy through an organization gateway. Fields: `anthropic_base_url` (required), `headers` (map name to value, optional), `project_header` (name of the header that carries the project name, optional). The type and its rules are `llm_egress::LlmEgress`; `managed_config.rs` loads it, `resolve_project_config_in_with_load` puts it in `ResolvedClaudeConfig::llm_egress` (an `Err` when the managed file cannot be loaded: the render and the secret staging then refuse to write `proxy.json`), and `compose/proxy.rs::AnthropicEndpoint` renders it into the `anthropic` route of `proxy.json` (`base_url` and `headers`). Without the block the route is `https://api.anthropic.com` with no headers.
+
+- `anthropic_base_url` must be `https://`, without credentials, query or fragment; `http://` passes only in a debug build (`LlmEgress::require_https_unless`). A trailing `/` is dropped because the proxy joins `<base_url>/v1/messages`. A path prefix is kept.
+- Header names must be HTTP tokens and must not be `host`, `content-length`, `content-type`, `transfer-encoding`, `connection`, `keep-alive`, `te`, `trailer`, `upgrade`, `anthropic-version`, `authorization` or `x-api-key` (case-insensitive); `project_header` follows the same rules. A value with a control character is refused. Any violation is a load error and stops startup.
+- The user's login (`authorization` or `x-api-key`) is forwarded unchanged. The header values exist only in `proxy.json`, which only the proxy mounts; the `claude` container must never see them. `LlmEgress` has a `Debug` that prints header names only and is not `Serialize`; `log_sanitizer.rs` redacts the content of a `"headers":{...}` object. Do not log the value of a header, and do not return them over IPC.
+- The policy is read when the project config is resolved, so a changed file applies at the next project start.
+
+## Unknown keys
+
+The top level of the file and the `llm_egress` block ignore an unknown key and log a warning that names it (never the value). The blocks `telemetry`, `pii_policy`, `access` and `slack` keep `deny_unknown_fields` (`ManagedTelemetryConfig`, `ManagedPiiPolicyConfig`, `ManagedAccessConfig`, `ManagedSlackConfig`), and `ManagedConfig` itself does not. A misspelled block name at the top level therefore leaves that block unenforced; check the log after deploying a file.
 
 ## Enforcement is two layers (one load-bearing), gated by a boot check
 

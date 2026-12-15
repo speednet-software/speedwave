@@ -1,6 +1,6 @@
 # ADR-076: MDM-enforceable OTLP Telemetry
 
-**Status:** Accepted
+**Status:** Accepted (amended by [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md): unknown keys at the top level of the file are ignored with a warning)
 
 **Date:** 2026-07-04
 
