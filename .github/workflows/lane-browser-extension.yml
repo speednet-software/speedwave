@@ -1,0 +1,56 @@
+name: lane-browser-extension
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the extension or the protocol changed
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "merge_group" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$BASE_SHA...HEAD" -- browser-extension crates/browser-protocol .github/workflows/lane-browser-extension.yml .github/actions/setup-toolchain .node-version; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No change in browser-extension/, crates/browser-protocol/, .github/workflows/lane-browser-extension.yml, .github/actions/setup-toolchain or .node-version, skipping the extension check."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup toolchain (Node + npm cache)
+        if: steps.changes.outputs.run == 'true'
+        uses: ./.github/actions/setup-toolchain
+        with:
+          node-cache-dependency-path: browser-extension/package-lock.json
+
+      - name: Install the extension's dependencies
+        if: steps.changes.outputs.run == 'true'
+        working-directory: browser-extension
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck, test and build the extension
+        if: steps.changes.outputs.run == 'true'
+        working-directory: browser-extension
+        run: npm run check
+
+      - name: Upload the dev build
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ github.event_name == 'pull_request' && format('browser-extension-dev-pr-{0}', github.event.pull_request.number) || 'browser-extension-dev' }}
+          path: browser-extension/dist/dev
+          if-no-files-found: error
+          retention-days: 7
