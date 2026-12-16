@@ -2033,6 +2033,7 @@ test("Cancel on Chrome's debugging bar stops the session: tabs stay, debugger of
   assert.deepEqual(desktop.events[2], { kind: "stop", tab: null, origin: null, title: null, blocker: null });
   assert.equal(fake.attached.size, 0);
   assert.equal(session()?.halted, true);
+  assert.equal(session()?.stoppedBy, "chrome_bar");
   assert.deepEqual(
     session()?.tabs.map((t) => t.ref),
     ["t1", "t2"],
@@ -2068,6 +2069,7 @@ test("Stop and Resume in the panel detach and re-attach every tab through the at
   await waitFor(() => desktop.events.length === 3);
   assert.deepEqual(events(desktop, 2), [["stop", null]]);
   assert.equal(fake.attached.size, 0);
+  assert.equal(session()?.stoppedBy, "person");
   await controller.handlePanelRequest({ cmd: "stop" });
   await settle();
   assert.equal(desktop.events.length, 3);
@@ -2079,6 +2081,7 @@ test("Stop and Resume in the panel detach and re-attach every tab through the at
   assert.deepEqual(fake.attachCalls, [7, 8]);
   assert.ok(fake.attached.has(7) && fake.attached.has(8));
   assert.equal(session()?.halted, false);
+  assert.equal(session()?.stoppedBy, null);
   fake.snapshots.set(7, snapshotSample);
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
 });
@@ -2098,6 +2101,7 @@ test("ext.hello reports a stopped session as halted", async () => {
     tabs: [],
     offered: [],
     halted: true,
+    stoppedBy: "person",
     denied: [],
     consents: [],
     downloadBlocked: false,
@@ -3068,4 +3072,37 @@ test("a cold worker decides a download from the stored window: it answers asynch
   returned = controller.determiningFilename({ id: 9, url: "https://example.com/f.zip", referrer: "" }, suggest);
   assert.equal(returned, true);
   await waitFor(() => fake.cancelled.includes(9));
+});
+
+test("Remove in the panel takes one tab out of the session: debugger off, out of the group, not offered, tab.removed", async () => {
+  const desktop = await sessionWithTabs();
+  const groupId = fake.tabs.get(8)?.groupId ?? -1;
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "remove_tab", tabId: 7 }), { ok: true, detail: "removed" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
+  assert.ok(!fake.attached.has(7));
+  assert.ok(fake.attached.has(8));
+  assert.equal(fake.tabs.get(7)?.groupId, -1);
+  assert.equal(fake.tabs.get(8)?.groupId, groupId);
+  assert.deepEqual(
+    session()?.tabs.map((t) => t.ref),
+    ["t2"],
+  );
+  assert.deepEqual(session()?.offered, []);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), {
+    result: null,
+    error: "TAB_NOT_IN_SESSION",
+  });
+});
+
+test("Remove of the last tab ends the session and Remove of a tab outside the session is refused", async () => {
+  const desktop = await sessionWithTabs();
+  await assert.rejects(controller.handlePanelRequest({ cmd: "remove_tab", tabId: 99 }), /not in the session/);
+  await controller.handlePanelRequest({ cmd: "remove_tab", tabId: 7 });
+  await controller.handlePanelRequest({ cmd: "remove_tab", tabId: 8 });
+  await waitFor(() => desktop.closes.length === 1);
+  assert.deepEqual(desktop.closes, [{ session: "s1", reason: "tabs_closed" }]);
+  assert.equal(session(), null);
+  assert.equal(fake.attached.size, 0);
+  await assert.rejects(controller.handlePanelRequest({ cmd: "remove_tab", tabId: 7 }), /not in the session/);
 });

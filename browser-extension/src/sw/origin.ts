@@ -12,3 +12,11 @@ export function webOrigin(url: string): string | null {
   }
   return isOrigin(parsed.origin) ? parsed.origin : null;
 }
+
+export function hostOf(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}

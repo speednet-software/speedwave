@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { badgeText } from "../src/sw/badge.ts";
+import { badgeText, badgeTitle } from "../src/sw/badge.ts";
 import type { SessionState, SessionTab } from "../src/shared/types.ts";
 
 function tab(ref: string, paused: boolean): SessionTab {
@@ -9,7 +9,7 @@ function tab(ref: string, paused: boolean): SessionTab {
 
 function session(halted: boolean, tabs: SessionTab[], waiting = 0): SessionState {
   const consents = Array.from({ length: waiting }, (_, i) => ({ origin: `https://s${i}.example`, mode: "ask" as const }));
-  return { id: "s1", projectLabel: "p", level: "view", sites: { mode: "list", rules: [] }, groupId: 1, nextRef: 3, tabs, offered: [], halted, denied: [], consents, downloadBlocked: false, unsettledSites: [], sitesNotAdded: [] };
+  return { id: "s1", projectLabel: "p", level: "view", sites: { mode: "list", rules: [] }, groupId: 1, nextRef: 3, tabs, offered: [], halted, stoppedBy: halted ? "person" : null, denied: [], consents, downloadBlocked: false, unsettledSites: [], sitesNotAdded: [] };
 }
 
 test("the badge shows a stop before a waiting consent before a pause before a running operation", () => {
@@ -22,4 +22,15 @@ test("the badge shows a stop before a waiting consent before a pause before a ru
   assert.equal(badgeText(null, 1), "...");
   assert.equal(badgeText(session(false, [tab("t1", false), tab("t2", true)]), 1), "II");
   assert.equal(badgeText(session(true, [tab("t1", false)]), 1), "!");
+});
+
+test("the badge title says what waits: a paused session, the first site to approve, a paused tab, work in progress", () => {
+  assert.equal(badgeTitle(null, 0), "Speedwave");
+  assert.equal(badgeTitle(null, 1), "Speedwave: the agent is working");
+  assert.equal(badgeTitle(session(true, [tab("t1", false)], 1), 0), "Speedwave: p is paused");
+  assert.equal(badgeTitle(session(false, [tab("t1", false)], 1), 0), "Speedwave: approve s0.example");
+  assert.equal(badgeTitle(session(false, [tab("t1", false)], 3), 0), "Speedwave: approve s0.example and 2 more");
+  assert.equal(badgeTitle(session(false, [tab("t1", true)]), 0), "Speedwave: another extension paused the agent");
+  assert.equal(badgeTitle(session(false, [tab("t1", false)]), 1), "Speedwave: the agent is working in p");
+  assert.equal(badgeTitle(session(false, []), 0), "Speedwave: p");
 });

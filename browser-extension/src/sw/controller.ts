@@ -19,6 +19,7 @@ import {
   endSession,
   groupRemoved,
   openSession,
+  releaseTab,
   resumeSession,
   stopSession,
   tabClosed,
@@ -201,6 +202,9 @@ export function createController(deps: ControllerDeps): Controller {
           return { ok: true, detail: "pairing" };
         case "add_tab":
           return { ok: true, detail: await addTab(request.tabId, request.projectLabel, env) };
+        case "remove_tab":
+          await releaseTab(request.tabId, env);
+          return { ok: true, detail: "removed" };
         case "stop":
           await stopSession(env);
           frames.clear();
@@ -237,6 +241,9 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
     return false;
   }
   const cmd = (value as { cmd?: unknown }).cmd;
+  if (cmd === "remove_tab") {
+    return Number.isSafeInteger((value as { tabId?: unknown }).tabId);
+  }
   if (cmd === "add_tab") {
     const { tabId, projectLabel } = value as { tabId?: unknown; projectLabel?: unknown };
     return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");

@@ -36,6 +36,8 @@ export interface SessionTab {
   links: number[];
 }
 
+export type StopCause = "person" | "chrome_bar";
+
 export interface PendingConsent {
   origin: string;
   mode: "first_use" | "ask";
@@ -56,6 +58,7 @@ export interface SessionState {
   tabs: SessionTab[];
   offered: OfferedTab[];
   halted: boolean;
+  stoppedBy: StopCause | null;
   denied: string[];
   consents: PendingConsent[];
   downloadBlocked: boolean;
@@ -68,6 +71,7 @@ export type PanelRequest =
   | { cmd: "connect" }
   | { cmd: "pair" }
   | { cmd: "add_tab"; tabId: number; projectLabel?: string }
+  | { cmd: "remove_tab"; tabId: number }
   | { cmd: "stop" }
   | { cmd: "resume" }
   | { cmd: "end" }

@@ -3,8 +3,11 @@
   --fg: #1d1d1f;
   --muted: #6e6e73;
   --bg: #ffffff;
+  --surface: #f5f5f7;
   --line: #d2d2d7;
   --accent: #0a66c2;
+  --attention: #b26a00;
+  --attention-bg: #fff6e5;
   --error: #b3261e;
 }
 
@@ -13,8 +16,11 @@
     --fg: #f5f5f7;
     --muted: #a1a1a6;
     --bg: #1c1c1e;
+    --surface: #2c2c2e;
     --line: #3a3a3c;
     --accent: #5aa9ff;
+    --attention: #ffb340;
+    --attention-bg: #3a2c12;
     --error: #ff8a80;
   }
 }
@@ -27,17 +33,31 @@ body {
   background: var(--bg);
 }
 
+header {
+  margin-bottom: 16px;
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 h1 {
   font-size: 16px;
-  margin: 0 0 12px;
+  margin: 0;
 }
 
 h2 {
-  font-size: 13px;
-  margin: 20px 0 8px;
+  font-size: 12px;
+  margin: 0 0 8px;
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+section {
+  margin: 0 0 20px;
 }
 
 p {
@@ -47,16 +67,33 @@ p {
 button {
   font: inherit;
   padding: 6px 12px;
-  border: 1px solid var(--accent);
   border-radius: 6px;
+  cursor: pointer;
+}
+
+button.primary {
+  border: 1px solid var(--accent);
   background: var(--accent);
   color: #ffffff;
-  cursor: pointer;
+}
+
+button.secondary {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
 }
 
 button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.pill {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
 }
 
 .code {
@@ -69,19 +106,28 @@ button:disabled {
   color: var(--muted);
 }
 
+.small {
+  font-size: 12px;
+}
+
 .error {
   color: var(--error);
 }
 
-ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
+.flash {
+  color: var(--muted);
 }
 
-li {
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
+.attention h2 {
+  color: var(--attention);
+}
+
+.card {
+  border: 1px solid var(--attention);
+  background: var(--attention-bg);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 8px;
 }
 
 .consent-host {
@@ -90,16 +136,41 @@ li {
   overflow-wrap: anywhere;
 }
 
+ul {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+}
+
+li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
 .tab-title {
   overflow-wrap: anywhere;
 }
 
 .controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 12px 0 0;
 }
 
-li button {
-  margin-top: 4px;
+.footer {
+  margin: 0 0 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }

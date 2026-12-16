@@ -27,14 +27,14 @@ test("chrome.debugger is used only in src/sw/debugger.ts", () => {
   }
 });
 
-test("chrome.action is used only in src/sw/badge.ts and only to set the badge text", () => {
+test("chrome.action is used only in src/sw/badge.ts and only to set the badge text, its color and the title", () => {
   const users = files.filter(({ text }) => /\baction\s*\.\s*\w+/.test(text) && /chrome\s*\.\s*action\b/.test(text));
   assert.deepEqual(
     users.map((f) => f.path),
     ["src/sw/badge.ts"],
   );
   const calls = [...(users[0]?.text ?? "").matchAll(/chrome\s*\.\s*action\s*\.\s*(\w+)/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(calls)], ["setBadgeText"]);
+  assert.deepEqual([...new Set(calls)], ["setBadgeText", "setBadgeBackgroundColor", "setTitle"]);
 });
 
 test("chrome.tabs.create is used only by openTab in src/sw/browse.ts, for an inactive blank tab without an opener", () => {
@@ -150,18 +150,21 @@ test("the panel shows the session controls and never claims the agent is safe", 
     "Add this tab to ${",
     "No project in Speedwave Desktop has the browser integration on.",
     "The project in Speedwave Desktop changed.",
-    '"Stop"',
-    '"Resume"',
-    '"End"',
+    '"Pause agent"',
+    '"Resume agent"',
+    '"End session"',
+    '"Remove"',
     '"Add"',
     "Paused by another extension",
     "Add tabs to the Speedwave: ",
     "Check again",
-    "Sites waiting for your approval",
+    "Waiting for your decision",
     "Read the site name before you approve.",
     '"Allow"',
-    '"Deny"',
-    "Project: ${projectLabel}",
+    '"Allow and add to project"',
+    '"Deny for this session"',
+    "on the site list of ${projectLabel}",
+    "Cancel was pressed on Chrome's debugging bar",
     "A download started while the agent was working was cancelled. If you started it, start it again.",
   ]) {
     assert.ok(panel.includes(text), text);

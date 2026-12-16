@@ -16,7 +16,7 @@ import {
   setSession,
 } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
-import type { PendingConsent, SessionState, SessionTab } from "../shared/types.ts";
+import type { PendingConsent, SessionState, SessionTab, StopCause } from "../shared/types.ts";
 
 const GROUP_TITLE_PREFIX = "Speedwave: ";
 const GROUP_COLOR = "blue";
@@ -47,7 +47,7 @@ interface TargetSummary {
 
 type AddTabOutcome = "added" | "already_in_session" | "session_requested" | "queued_for_session";
 
-type Leave = "removed" | "detached" | "offered";
+type Leave = "removed" | "detached" | "offered" | "released";
 
 type Reattach = "attached" | "left" | "blocked" | "failed";
 
@@ -123,6 +123,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       tabs: [],
       offered: [],
       halted: false,
+      stoppedBy: null,
       denied: [],
       consents: [],
       downloadBlocked: false,
@@ -232,6 +233,17 @@ export function tabClosed(tabId: number, env: SessionEnv): Promise<void> {
   });
 }
 
+export function releaseTab(tabId: number, env: SessionEnv): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    const tab = session?.tabs.find((t) => t.tabId === tabId);
+    if (session === null || tab === undefined) {
+      throw new Error("This tab is not in the session");
+    }
+    await leave(session, tab, "released", env);
+  });
+}
+
 export function tabCreated(tabId: number, openerTabId: number | undefined): Promise<void> {
   return serialized(async () => {
     const session = await getSession();
@@ -301,7 +313,7 @@ export function stopSession(env: SessionEnv): Promise<void> {
       throw new Error("No session");
     }
     if (!session.halted) {
-      await halt(session, env);
+      await halt(session, env, "person");
     }
   });
 }
@@ -332,6 +344,7 @@ export function resumeSession(env: SessionEnv): Promise<void> {
       return;
     }
     session.halted = false;
+    session.stoppedBy = null;
     await setSession(session);
     await notify(env, session.id, event("resume", null));
     for (const tab of blocked) {
@@ -351,7 +364,7 @@ export function debuggerDetached(tabId: number, reason: string, env: SessionEnv)
       return;
     }
     if (reason === "canceled_by_user") {
-      await halt(session, env);
+      await halt(session, env, "chrome_bar");
       return;
     }
     const exists = (await liveTab(tabId)) !== null;
@@ -560,8 +573,9 @@ async function checkGroup(env: SessionEnv, sessionId: string, tabIds: number[]):
   }
 }
 
-async function halt(session: SessionState, env: SessionEnv): Promise<void> {
+async function halt(session: SessionState, env: SessionEnv, cause: StopCause): Promise<void> {
   session.halted = true;
+  session.stoppedBy = cause;
   for (const tab of session.tabs) {
     clearPause(tab);
   }
@@ -717,7 +731,7 @@ async function leave(session: SessionState, tab: SessionTab, how: Leave, env: Se
     await ungroup(tab.tabId);
     await notify(env, session.id, event("debugger.detached", tab.ref, { origin: tab.origin }));
   } else {
-    if (how === "offered") {
+    if (how === "offered" || how === "released") {
       await ungroup(tab.tabId);
     }
     await notify(env, session.id, event("tab.removed", tab.ref));

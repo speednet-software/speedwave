@@ -30,6 +30,7 @@ function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionStat
     tabs: [],
     offered: [],
     halted: false,
+    stoppedBy: null,
     denied: [],
     consents: [],
     downloadBlocked: false,
