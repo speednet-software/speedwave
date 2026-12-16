@@ -19,6 +19,7 @@ import {
   BrowserSitesMode,
 } from '../../models/browser';
 import { READ_ONLY_SECTION_ID } from '../../models/access';
+import { SECURITY_SECTION_ID } from '../../models/security-policy';
 import { BROWSER_SERVICE } from '../../models/integration';
 import { errorText } from '../../shared/error-text';
 import { ToggleComponent } from '../../shared/toggle.component';
@@ -39,8 +40,8 @@ const LEVELS: readonly { value: BrowserLevel; label: string; description: string
 ];
 
 const SITES_MODES: readonly { value: BrowserSitesMode; label: string }[] = [
-  { value: 'list', label: 'only from the list' },
-  { value: 'ask', label: 'ask about new sites' },
+  { value: 'list', label: 'Only sites on the list' },
+  { value: 'ask', label: 'Ask about new sites' },
 ];
 
 const NOT_COVERED: readonly string[] = [
@@ -99,7 +100,7 @@ const NOT_COVERED: readonly string[] = [
               Currently view only, from
               <a
                 [href]="'/settings#' + settingsSection"
-                (click)="openSettings($event)"
+                (click)="openSettings($event, settingsSection)"
                 class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
                 data-testid="browser-level-settings-link"
                 >read-only mode</a
@@ -108,11 +109,13 @@ const NOT_COVERED: readonly string[] = [
           }
         </fieldset>
 
-        <div
+        <details
           class="rounded border border-[var(--line)] p-3 text-[11.5px] leading-relaxed text-[var(--ink-dim)]"
           data-testid="browser-not-covered"
         >
-          <p class="text-[12px] text-[var(--ink)]">What these levels do not cover</p>
+          <summary class="cursor-pointer text-[12px] text-[var(--ink)]">
+            What these levels do not cover
+          </summary>
           <ul class="mt-1 list-disc space-y-1 pl-4">
             @for (item of notCovered; track item) {
               <li>{{ item }}</li>
@@ -123,7 +126,7 @@ const NOT_COVERED: readonly string[] = [
             without your personal accounts, and keep other integrations read-only while the agent
             works with sensitive pages.
           </p>
-        </div>
+        </details>
 
         <app-integration-access
           [project]="project()"
@@ -174,11 +177,14 @@ const NOT_COVERED: readonly string[] = [
                     [disabled]="busy() || (wildcard && !rule.build_urls)"
                     (changed)="onBuildUrls(rule, $event)"
                   />
-                  <span class="text-[11px] text-[var(--ink-mute)]">{{
-                    wildcard
-                      ? 'Only for an exact site address.'
-                      : 'The agent can send any text to this site in the page address.'
-                  }}</span>
+                  <span class="text-[11px] text-[var(--ink-mute)]">
+                    <span class="text-[var(--ink)]">Agent can type addresses</span>
+                    {{
+                      wildcard
+                        ? 'Only for an exact site address.'
+                        : 'The agent can send any text to this site in the page address.'
+                    }}
+                  </span>
                   <button
                     type="button"
                     class="pill accent ml-auto hover:bg-[var(--accent-soft)]"
@@ -232,7 +238,14 @@ const NOT_COVERED: readonly string[] = [
           </div>
           @if (current.pii_policy_active) {
             <p class="mt-1 text-[11px] text-[var(--ink-mute)]" data-testid="browser-screenshot-pii">
-              Screenshots are off while this project's PII policy is on.
+              Screenshots are off while this project's PII policy is on. Change it in
+              <a
+                [href]="'/settings#' + securitySection"
+                (click)="openSettings($event, securitySection)"
+                class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
+                data-testid="browser-screenshot-pii-link"
+                >Security settings</a
+              >.
             </p>
           }
         </div>
@@ -253,6 +266,7 @@ export class BrowserSettingsComponent {
   protected readonly notCovered = NOT_COVERED;
   protected readonly browserService = BROWSER_SERVICE;
   protected readonly settingsSection = READ_ONLY_SECTION_ID;
+  protected readonly securitySection = SECURITY_SECTION_ID;
   protected readonly view = signal<BrowserSettingsView | null>(null);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -274,9 +288,9 @@ export class BrowserSettingsComponent {
     });
   }
 
-  protected openSettings(event: Event): void {
+  protected openSettings(event: Event, section: string): void {
     event.preventDefault();
-    void this.router.navigate(['/settings'], { fragment: this.settingsSection });
+    void this.router.navigate(['/settings'], { fragment: section });
   }
 
   protected isWildcard(rule: BrowserSiteRule): boolean {
@@ -292,7 +306,7 @@ export class BrowserSettingsComponent {
     const current = this.view();
     if (!site || !current) return;
     const saved = await this.saveWith({
-      allowlist: [...current.settings.allowlist, { site, build_urls: false }],
+      allowlist: [...current.settings.allowlist, { site, build_urls: !site.startsWith('*.') }],
     });
     if (saved) this.draft.set('');
   }

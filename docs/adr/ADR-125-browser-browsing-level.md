@@ -37,6 +37,12 @@
 - **Fetch enabled for the whole session**: it would pause the person's own navigation and keep requests waiting on a service worker that can stop.
 - **Wildcards with `build_urls`**: a wildcard admits hosts reached by link, never a host the model names.
 
+## Amendment (2026-12-16): defaults that let a project start browsing (Epic RM-86955)
+
+A project whose browser settings were never saved now gets the level `browse` and the sites mode `ask` (`settings.rs::BrowserSettings::default`), and an exact site the person adds in Desktop gets `build_urls` on (`browser-settings.component.ts::addSite`; a wildcard still never takes it, `settings.rs::check_rule`). Point 2's "`build_urls`, off by default" holds only for a site approved in ask mode (`settings.rs::BrowserSettings::approve`) and a stored rule without the field. Reason: with `view`, `list` and the flag off, a first session could read only the tab the person added, and every step beyond that needed a trip to the settings first; the manual tests of RM-87402 showed that as the main obstacle to trying the integration.
+
+What does not change: every new site still asks in the panel before the agent opens it (point 6), the fixed denylist and the Public Suffix List rule still apply, read-only mode still forces `view` (`effective_level`), and a project whose settings cannot be read still gets the narrowest policy, `view` with no sites: `policy.rs::ProjectPolicy::default` no longer derives from the settings default, and `the_default_policy_is_view_with_no_sites_whatever_the_default_settings` pins it. Cost: a person who never opens the settings runs the agent at `browse`, where opening a page can change things on a site (the level's description in Desktop says so), and the flag lets the agent send any text to an added site in the address.
+
 [^1]: Chrome DevTools Protocol, `Fetch` domain (`Fetch.enable`, `Fetch.requestPaused`, `Fetch.continueRequest`, `Fetch.failRequest`): https://chromedevtools.github.io/devtools-protocol/tot/Fetch/
 
 [^2]: Public Suffix List: https://publicsuffix.org/

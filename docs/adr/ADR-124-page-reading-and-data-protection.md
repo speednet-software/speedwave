@@ -34,6 +34,10 @@
 - **The raw snapshot to Desktop, extraction in Rust**: it overflows the frame limits for large pages and moves field values out of the extension.
 - **`evalJs` for flexible reading**: it gives the page's own context, saved credentials included, to whatever the model writes.
 
+## Amendment (2026-12-16): the screenshot switch defaults to on (Epic RM-86955)
+
+Point 5's "absent means off" changes: a project whose browser settings have no `screenshot` field now allows screenshots (`settings.rs::BrowserSettings::default`, [ADR-125](ADR-125-browser-browsing-level.md) amendment of the same date). The PII rule is unchanged and still wins over the switch, so a project with any PII protection gets no screenshots; a repository `.speedwave.json` still cannot set the field. A person who turns the switch off keeps it off: the stored `false` wins over the default.
+
 [^1]: `chrome.debugger` attaches to a tab and sends Chrome DevTools Protocol commands: https://developer.chrome.com/docs/extensions/reference/api/debugger
 
 [^2]: Claude Code MCP documentation, output limits: a successful result with no image content longer than 50,000 characters is saved to a file: https://code.claude.com/docs/en/mcp

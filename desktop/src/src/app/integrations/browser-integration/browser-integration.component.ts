@@ -81,7 +81,7 @@ const UNPACKED_WARNING =
               />
               <button
                 type="submit"
-                class="btn"
+                class="mono shrink-0 whitespace-nowrap rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 [disabled]="busy() || code().length !== 6"
                 data-testid="browser-connect"
               >
@@ -103,7 +103,7 @@ const UNPACKED_WARNING =
             <div class="flex items-center gap-3">
               <button
                 type="button"
-                class="btn"
+                class="mono shrink-0 whitespace-nowrap rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 [disabled]="busy()"
                 data-testid="browser-pair"
                 (click)="onPair()"
@@ -134,7 +134,7 @@ const UNPACKED_WARNING =
                     @if (pairing.connected && !session) {
                       <button
                         type="button"
-                        class="btn ml-auto"
+                        class="ml-auto mono shrink-0 whitespace-nowrap rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                         [disabled]="busy() || !project()"
                         data-testid="browser-session-start"
                         (click)="onStartSession(pairing)"
@@ -142,16 +142,42 @@ const UNPACKED_WARNING =
                         Start session
                       </button>
                     }
-                    <button
-                      type="button"
-                      class="btn"
-                      [class.ml-auto]="!pairing.connected || session"
-                      [disabled]="busy()"
-                      data-testid="browser-disconnect"
-                      (click)="onDisconnect(pairing)"
-                    >
-                      Disconnect
-                    </button>
+                    @if (removing() === pairing.pairing_id) {
+                      <span
+                        class="text-[11px] text-[var(--ink-mute)]"
+                        [class.ml-auto]="!pairing.connected || session"
+                        data-testid="browser-remove-confirm-text"
+                        >The browser will need a new pairing code.</span
+                      >
+                      <button
+                        type="button"
+                        class="mono shrink-0 whitespace-nowrap rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                        [disabled]="busy()"
+                        data-testid="browser-remove-confirm"
+                        (click)="onRemovePairing(pairing)"
+                      >
+                        Remove
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-outline-accent shrink-0 whitespace-nowrap px-3 py-1 text-[11px]"
+                        data-testid="browser-remove-cancel"
+                        (click)="removing.set(null)"
+                      >
+                        Cancel
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="btn-outline-accent shrink-0 whitespace-nowrap px-3 py-1 text-[11px]"
+                        [class.ml-auto]="!pairing.connected || session"
+                        [disabled]="busy()"
+                        data-testid="browser-disconnect"
+                        (click)="removing.set(pairing.pairing_id)"
+                      >
+                        Remove pairing
+                      </button>
+                    }
                   </div>
                   @if (session) {
                     <div
@@ -169,14 +195,21 @@ const UNPACKED_WARNING =
                           >Stopped</span
                         >
                       }
+                      @if (session.tabs === 0 && !session.stopped) {
+                        <span
+                          class="text-[11px] text-[var(--ink-mute)]"
+                          data-testid="browser-session-hint"
+                          >Add tabs in the Speedwave panel in Chrome.</span
+                        >
+                      }
                       <button
                         type="button"
-                        class="btn ml-auto"
+                        class="ml-auto btn-outline-accent shrink-0 whitespace-nowrap px-3 py-1 text-[11px]"
                         [disabled]="busy()"
                         data-testid="browser-session-end"
                         (click)="onEndSession(session)"
                       >
-                        End
+                        End session
                       </button>
                     </div>
                   }
@@ -206,6 +239,7 @@ export class BrowserIntegrationComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly code = signal('');
+  protected readonly removing = signal<string | null>(null);
   protected readonly fallbackMarker = FALLBACK_MARKER;
   protected readonly unpackedWarning = UNPACKED_WARNING;
 
@@ -265,7 +299,8 @@ export class BrowserIntegrationComponent {
     if (this.error()) await this.refresh();
   }
 
-  protected async onDisconnect(pairing: BrowserPairing): Promise<void> {
+  protected async onRemovePairing(pairing: BrowserPairing): Promise<void> {
+    this.removing.set(null);
     await this.run(async () => {
       this.apply(
         await browserPairingRevoke<BrowserStatus>(this.tauri, { pairingId: pairing.pairing_id })

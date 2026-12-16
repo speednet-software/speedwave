@@ -1,5 +1,5 @@
 use speedwave_browser_protocol::{
-    denied, ErrorCode, Level, Origin, PageUrl, Site, SitesPolicy, MAX_SITE_RULES,
+    denied, ErrorCode, Level, Origin, PageUrl, Site, SitesMode, SitesPolicy, MAX_SITE_RULES,
 };
 use url::Url;
 
@@ -16,7 +16,13 @@ pub struct ProjectPolicy {
 
 impl Default for ProjectPolicy {
     fn default() -> Self {
-        Self::new(&BrowserSettings::default(), false)
+        let narrowest = BrowserSettings {
+            level: BrowserLevel::View,
+            sites: SitesMode::List,
+            allowlist: Vec::new(),
+            screenshot: false,
+        };
+        Self::new(&narrowest, false)
     }
 }
 
@@ -108,7 +114,6 @@ impl ProjectPolicy {
 mod tests {
     use super::*;
     use crate::settings::SiteRule;
-    use speedwave_browser_protocol::SitesMode;
 
     fn settings(level: BrowserLevel, mode: SitesMode, rules: &[(&str, bool)]) -> BrowserSettings {
         BrowserSettings {
@@ -141,7 +146,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_policy_is_view_with_no_sites() {
+    fn the_default_policy_is_view_with_no_sites_whatever_the_default_settings() {
+        assert_eq!(BrowserSettings::default().level, BrowserLevel::Browse);
         let policy = ProjectPolicy::default();
         assert_eq!(policy.level(), BrowserLevel::View);
         assert!(!policy.read_only());

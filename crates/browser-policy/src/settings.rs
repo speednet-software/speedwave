@@ -45,10 +45,10 @@ pub struct BrowserSettings {
 impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
-            level: BrowserLevel::View,
-            sites: SitesMode::List,
+            level: BrowserLevel::Browse,
+            sites: SitesMode::Ask,
             allowlist: Vec::new(),
-            screenshot: false,
+            screenshot: true,
         }
     }
 }
@@ -241,12 +241,12 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_view_list_no_rules_and_no_screenshots() {
+    fn the_defaults_are_browse_ask_no_rules_and_screenshots() {
         let settings = BrowserSettings::default();
-        assert_eq!(settings.level, BrowserLevel::View);
-        assert_eq!(settings.sites, SitesMode::List);
+        assert_eq!(settings.level, BrowserLevel::Browse);
+        assert_eq!(settings.sites, SitesMode::Ask);
         assert!(settings.allowlist.is_empty());
-        assert!(!settings.screenshot);
+        assert!(settings.screenshot);
         assert_eq!(settings.validate(), Ok(()));
     }
 
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(back, settings);
         assert_eq!(
             serde_json::to_string(&BrowserSettings::default()).unwrap_or_default(),
-            r#"{"level":"view","sites":"list","allowlist":[],"screenshot":false}"#
+            r#"{"level":"browse","sites":"ask","allowlist":[],"screenshot":true}"#
         );
     }
 
@@ -428,7 +428,10 @@ mod tests {
 
     #[test]
     fn an_approval_outside_ask_mode_or_over_the_limit_adds_nothing() {
-        let mut list = with_sites(&[]);
+        let mut list = BrowserSettings {
+            sites: SitesMode::List,
+            ..with_sites(&[])
+        };
         assert!(!list.approve(&origin("https://new.test")));
         assert!(list.allowlist.is_empty());
         let sites: Vec<String> = (0..MAX_SITE_RULES)

@@ -156,6 +156,16 @@ describe('BrowserIntegrationComponent', () => {
     expect(byTestId(root, 'browser-fallback')).toBeNull();
   });
 
+  it('shows Pair a browser as a filled button that keeps its label on one line', async () => {
+    const root = await render();
+    const pair = byTestId(root, 'browser-pair') as HTMLButtonElement;
+    expect(pair.textContent?.trim()).toBe('Pair a browser');
+    expect(pair.classList).toContain('bg-[var(--accent)]');
+    expect(pair.classList).toContain('whitespace-nowrap');
+    expect(pair.classList).toContain('shrink-0');
+    expect(pair.classList).not.toContain('btn');
+  });
+
   it('shows the fallback marker when the bridge runs on IPv4', async () => {
     current = status({ bridge_mode: 'ipv4_fallback' });
     const root = await render();
@@ -233,7 +243,7 @@ describe('BrowserIntegrationComponent', () => {
     expect(byTestId(root, 'browser-error')?.textContent).toContain('The code does not match.');
   });
 
-  it('disconnects a paired browser by its id', async () => {
+  it('removes a paired browser by its id only after the confirmation', async () => {
     current = status({
       pairings: [
         {
@@ -247,7 +257,22 @@ describe('BrowserIntegrationComponent', () => {
       ],
     });
     const root = await render();
+    const remove = byTestId(root, 'browser-disconnect');
+    expect(remove?.textContent?.trim()).toBe('Remove pairing');
+    remove?.click();
+    await settle();
+    expect(calls.some((c) => c.cmd === 'browser_pairing_revoke')).toBe(false);
+    expect(byTestId(root, 'browser-remove-confirm-text')?.textContent?.trim()).toBe(
+      'The browser will need a new pairing code.'
+    );
+    byTestId(root, 'browser-remove-cancel')?.click();
+    await settle();
+    expect(byTestId(root, 'browser-remove-confirm')).toBeNull();
+    expect(calls.some((c) => c.cmd === 'browser_pairing_revoke')).toBe(false);
+
     byTestId(root, 'browser-disconnect')?.click();
+    await settle();
+    byTestId(root, 'browser-remove-confirm')?.click();
     await settle();
     expect(calls).toContainEqual({ cmd: 'browser_pairing_revoke', args: { pairingId: 'p1' } });
     expect(root.querySelectorAll('[data-testid="browser-pairing"]').length).toBe(0);
@@ -354,6 +379,29 @@ describe('BrowserIntegrationComponent', () => {
     const root = await render();
     expect(byTestId(root, 'browser-session')).not.toBeNull();
     expect(byTestId(root, 'browser-session-stopped')).toBeNull();
+  });
+
+  it('tells where to add tabs only while a running session has none', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: false }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session-hint')?.textContent?.trim()).toBe(
+      'Add tabs in the Speedwave panel in Chrome.'
+    );
+    expect(byTestId(root, 'browser-session-end')?.textContent?.trim()).toBe('End session');
+  });
+
+  it('gives no tab hint for a stopped session', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: true }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session-hint')).toBeNull();
   });
 
   it('shows the project settings while the integration is on', async () => {

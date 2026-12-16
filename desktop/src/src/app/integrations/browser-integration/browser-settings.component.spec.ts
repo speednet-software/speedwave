@@ -179,8 +179,12 @@ describe('BrowserSettingsComponent', () => {
 
   it('lists what the levels do not cover, word for word', async () => {
     await render();
-    const field = el('browser-not-covered') as HTMLElement;
-    expect(field.textContent).toContain('What these levels do not cover');
+    const field = el('browser-not-covered') as HTMLDetailsElement;
+    expect(field.tagName).toBe('DETAILS');
+    expect(field.open).toBe(false);
+    expect(field.querySelector('summary')?.textContent?.trim()).toBe(
+      'What these levels do not cover'
+    );
     const items = Array.from(field.querySelectorAll('li')).map((li) =>
       li.textContent?.replace(/\s+/g, ' ').trim()
     );
@@ -193,8 +197,8 @@ describe('BrowserSettingsComponent', () => {
   it('switches the sites mode and explains the ask mode', async () => {
     await render();
     expect(el('browser-sites')?.textContent).toContain('Sites:');
-    expect(el('browser-sites')?.textContent).toContain('only from the list');
-    expect(el('browser-sites')?.textContent).toContain('ask about new sites');
+    expect(el('browser-sites')?.textContent).toContain('Only sites on the list');
+    expect(el('browser-sites')?.textContent).toContain('Ask about new sites');
     expect(el('browser-sites-ask-help')).toBeNull();
     await check('browser-sites-ask');
     expect(saved()).toEqual([settings({ sites: 'ask' })]);
@@ -212,22 +216,38 @@ describe('BrowserSettingsComponent', () => {
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: false }] })
+      settings({ allowlist: [{ site: 'https://example.com', build_urls: true }] })
+    );
+    expect(el('browser-site-row-https://example.com')?.textContent).toContain(
+      'Agent can type addresses'
     );
     expect(el('browser-site-row-https://example.com')?.textContent).toContain(
       'The agent can send any text to this site in the page address.'
     );
     expect((el('browser-site-input') as HTMLInputElement).value).toBe('');
 
-    await check('browser-site-build-urls-https://example.com');
+    await check('browser-site-build-urls-https://example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: true }] })
+      settings({ allowlist: [{ site: 'https://example.com', build_urls: false }] })
     );
 
     (el('browser-site-remove-https://example.com') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(settings());
     expect(el('browser-site-row-https://example.com')).toBeNull();
+  });
+
+  it('adds a wildcard without built addresses', async () => {
+    await render();
+    const input = el('browser-site-input') as HTMLInputElement;
+    input.value = '  *.example.com ';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (el('browser-site-add') as HTMLButtonElement).click();
+    await settle();
+    expect(saved().at(-1)).toEqual(
+      settings({ allowlist: [{ site: '*.example.com', build_urls: false }] })
+    );
   });
 
   it('lets the agent build addresses only for an exact site', async () => {
@@ -306,9 +326,11 @@ describe('BrowserSettingsComponent', () => {
     const toggle = el('browser-screenshot') as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     expect(toggle.disabled).toBe(true);
-    expect(el('browser-screenshot-pii')?.textContent?.trim()).toBe(
-      "Screenshots are off while this project's PII policy is on."
+    expect(el('browser-screenshot-pii')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      "Screenshots are off while this project's PII policy is on. Change it in Security settings."
     );
+    const link = el('browser-screenshot-pii-link') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('/settings#section-security');
   });
 
   it('has no screenshot PII line without a PII policy', async () => {

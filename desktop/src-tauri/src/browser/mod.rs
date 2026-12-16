@@ -728,7 +728,7 @@ mod tests {
         store_settings(&mut cfg, "proj", shots.clone(), None).unwrap();
         let view = settings_view(&cfg, "proj", None).unwrap();
         assert!(view.settings.screenshot);
-        assert_eq!(view.settings.level, BrowserLevel::View);
+        assert_eq!(view.settings.level, BrowserLevel::Browse);
 
         let mut guarded = settings_config(false, &["strict"]);
         store_settings(&mut guarded, "proj", shots, None).unwrap();
@@ -862,13 +862,13 @@ mod tests {
     }
 
     #[test]
-    fn the_screenshot_switch_is_off_by_default_and_a_pii_policy_wins() {
-        let off = entry(serde_json::json!({ "browser": { "enabled": true } }));
+    fn the_screenshot_switch_is_on_by_default_and_a_pii_policy_wins() {
+        let unset = entry(serde_json::json!({ "browser": { "enabled": true } }));
         let on = entry(serde_json::json!({ "browser": { "screenshot": true } }));
         let switched_off = entry(serde_json::json!({ "browser": { "screenshot": false } }));
         assert_eq!(
-            screenshot_access_of(&off, Ok(None)),
-            ScreenshotAccess::Disabled
+            screenshot_access_of(&unset, Ok(None)),
+            ScreenshotAccess::Enabled
         );
         assert_eq!(
             screenshot_access_of(&switched_off, Ok(None)),
@@ -901,7 +901,7 @@ mod tests {
             blocked
         );
         assert_eq!(
-            screenshot_access_of(&off, Err(anyhow::anyhow!("unreadable"))),
+            screenshot_access_of(&switched_off, Err(anyhow::anyhow!("unreadable"))),
             blocked
         );
     }
@@ -910,6 +910,15 @@ mod tests {
     fn a_repository_config_cannot_turn_screenshots_on() {
         let tmp = tempfile::tempdir().unwrap();
         write_config(tmp.path(), &[("alpha", true)], true);
+        let path = tmp.path().join("config.json");
+        let mut cfg = config::load_user_config_from(&path).unwrap();
+        let integrations = cfg.projects[0]
+            .integrations
+            .get_or_insert_with(Default::default);
+        let mut settings = integrations.browser_settings();
+        settings.screenshot = false;
+        integrations.set_browser_settings(settings);
+        config::save_user_config_to(&cfg, &path).unwrap();
         std::fs::write(
             tmp.path().join("alpha").join(".speedwave.json"),
             r#"{"integrations": {"browser": {"enabled": true, "screenshot": true}}}"#,
@@ -922,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn the_user_entry_turns_screenshots_on_for_its_own_project() {
+    fn the_user_entry_turns_screenshots_off_for_its_own_project() {
         let tmp = tempfile::tempdir().unwrap();
         write_config(tmp.path(), &[("alpha", true), ("beta", true)], true);
         let path = tmp.path().join("config.json");
@@ -931,14 +940,14 @@ mod tests {
             .integrations
             .get_or_insert_with(Default::default);
         let mut settings = integrations.browser_settings();
-        settings.screenshot = true;
+        settings.screenshot = false;
         integrations.set_browser_settings(settings);
         config::save_user_config_to(&cfg, &path).unwrap();
         let check = authorize_with(tmp.path(), || Ok(None));
         let alpha = check(bearer(tmp.path(), "alpha").as_str()).unwrap();
-        assert_eq!(alpha.screenshot, ScreenshotAccess::Enabled);
+        assert_eq!(alpha.screenshot, ScreenshotAccess::Disabled);
         let beta = check(bearer(tmp.path(), "beta").as_str()).unwrap();
-        assert_eq!(beta.screenshot, ScreenshotAccess::Disabled);
+        assert_eq!(beta.screenshot, ScreenshotAccess::Enabled);
         let forced = authorize_with(tmp.path(), || {
             Ok(Some(ManagedPiiPolicyConfig {
                 forced_policies: vec!["gdpr-art32".into()],

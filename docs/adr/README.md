@@ -126,8 +126,8 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-121](ADR-121-browser-mcp-endpoint-in-the-desktop-process.md)      | Browser MCP endpoint in the Desktop process: derived per-project bearer, logic in leaf crates, hub contract test            | Proposed                                                                           |
 | [ADR-122](ADR-122-browser-channel-and-pairing.md)                      | Browser channel and pairing: native messaging host, host-only `HostBridge`, ECDH with commit-then-reveal and a typed code   | Proposed                                                                           |
 | [ADR-123](ADR-123-browser-protocol-contract-between-repositories.md)   | Browser protocol contract between repositories: one crate, generated schema and fixtures, strict frames                     | Proposed (one-repository amendment 2026-12-15)                                     |
-| [ADR-124](ADR-124-page-reading-and-data-protection.md)                 | Page reading and data protection: `DOMSnapshot` text, masked screenshots, no `evalJs`, local journal without page content   | Proposed                                                                           |
-| [ADR-125](ADR-125-browser-browsing-level.md)                           | Browser browsing level (P2): links and start addresses only, site policy on both sides, PSL wildcards, ask mode             | Proposed                                                                           |
+| [ADR-124](ADR-124-page-reading-and-data-protection.md)                 | Page reading and data protection: `DOMSnapshot` text, masked screenshots, no `evalJs`, local journal without page content   | Proposed (screenshot default amendment 2026-12-16)                                 |
+| [ADR-125](ADR-125-browser-browsing-level.md)                           | Browser browsing level (P2): links and start addresses only, site policy on both sides, PSL wildcards, ask mode             | Proposed (defaults amendment 2026-12-16)                                           |
 
 ## Creating a New ADR
 
