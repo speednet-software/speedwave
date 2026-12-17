@@ -552,6 +552,10 @@ mod tests {
     use crate::ts_mirror::{rust_fields, serde_names, ts_interface_fields, ts_union_members};
     use speedwave_browser_policy::SitesMode;
 
+    fn managed(json: &str) -> ManagedConfig {
+        serde_json::from_str(json).unwrap()
+    }
+
     const TS: &str = include_str!("../../../src/src/app/models/browser.ts");
 
     fn sample() -> BrowserStatus {
@@ -682,10 +686,7 @@ mod tests {
         assert_eq!(project.effective_level, BrowserLevel::View);
         assert_eq!(project.read_only, Some(ReadOnlyCause::Project));
 
-        let mdm = ManagedConfig {
-            access: Some(config::ManagedAccessConfig { read_only: true }),
-            ..Default::default()
-        };
+        let mdm = managed(r#"{"access":{"read_only":true}}"#);
         let org = settings_view(&settings_config(false, &[]), "proj", Some(&mdm)).unwrap();
         assert_eq!(org.read_only, Some(ReadOnlyCause::Organization));
         assert_eq!(org.effective_level, BrowserLevel::View);
@@ -744,12 +745,7 @@ mod tests {
                 .browser_settings()
                 .screenshot
         );
-        let mdm = ManagedConfig {
-            pii_policy: Some(config::ManagedPiiPolicyConfig {
-                forced_policies: vec!["strict".into()],
-            }),
-            ..Default::default()
-        };
+        let mdm = managed(r#"{"pii_policy":{"forced_policies":["strict"]}}"#);
         let forced = settings_view(&cfg, "proj", Some(&mdm)).unwrap();
         assert!(forced.pii_policy_active);
         assert!(
@@ -1026,10 +1022,7 @@ mod tests {
 
         write_browser(tmp.path(), browser, false);
         let mdm = policy_of(tmp.path(), || {
-            Ok(Some(ManagedConfig {
-                access: Some(config::ManagedAccessConfig { read_only: true }),
-                ..Default::default()
-            }))
+            Ok(Some(managed(r#"{"access":{"read_only":true}}"#)))
         });
         assert_eq!(mdm("alpha").level(), BrowserLevel::View);
         let unreadable = policy_of(tmp.path(), || Err(anyhow::anyhow!("bad managed config")));
