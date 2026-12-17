@@ -7,11 +7,10 @@ use speedwave_browser_protocol::{denied, Origin, Site, SitesMode, SitesPolicy, M
 use crate::decide::{screenshot_access, ScreenshotAccess};
 
 /// What the agent may do in the browser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserLevel {
     /// Read the added tabs.
-    #[default]
     View,
     /// Also load pages on allowed sites.
     Browse,

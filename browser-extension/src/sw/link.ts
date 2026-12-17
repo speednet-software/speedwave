@@ -255,8 +255,6 @@ export class Link {
   }
 
   private async dispatch(frame: AnyFrame): Promise<void> {
-    // Before authentication `error PAIRING_REVOKED` and `bye revoked` carry no MAC: Desktop sends them for an
-    // unknown pairing_id, so the protocol v1 contract leaves them unauthenticated. Only pair.revoke needs auth.
     switch (frame.type) {
       case "error":
         return this.onError(frame.body.code);
