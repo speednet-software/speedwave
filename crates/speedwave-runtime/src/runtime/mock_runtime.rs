@@ -55,6 +55,10 @@ pub struct MockHandles {
     pub remove_network_calls: Arc<Mutex<Vec<String>>>,
     /// Recorded `network_exists` name args.
     pub network_exists_calls: Arc<Mutex<Vec<String>>>,
+    /// Recorded `remove_dead_ip_reservations` candidate network lists.
+    pub reservation_sweep_calls: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Order in which the compose up variants and the reservation sweep ran.
+    pub start_order: Arc<Mutex<Vec<&'static str>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +145,14 @@ impl MockHandles {
     pub fn probed_networks(&self) -> Vec<String> {
         self.network_exists_calls.lock().unwrap().clone()
     }
+    /// Candidate networks of every reservation sweep, in call order.
+    pub fn reservation_sweeps(&self) -> Vec<Vec<String>> {
+        self.reservation_sweep_calls.lock().unwrap().clone()
+    }
+    /// `sweep`, `up`, `recreate` and `up_service` in the order they ran.
+    pub fn start_events(&self) -> Vec<&'static str> {
+        self.start_order.lock().unwrap().clone()
+    }
 }
 
 /// Builder for a fully-configurable mock runtime.
@@ -190,6 +202,7 @@ pub struct MockRuntimeBuilder {
     remove_network_error: Option<String>,
     existing_networks: HashSet<String>,
     network_exists_error: Option<String>,
+    reservation_sweep_error: Option<String>,
     data_dir: Option<std::path::PathBuf>,
 }
 
@@ -270,6 +283,7 @@ impl MockRuntimeBuilder {
             remove_network_error: None,
             existing_networks: HashSet::new(),
             network_exists_error: None,
+            reservation_sweep_error: None,
             data_dir: None,
         }
     }
@@ -501,6 +515,11 @@ impl MockRuntimeBuilder {
         self.network_exists_error = Some(msg.to_string());
         self
     }
+    /// Makes every `remove_dead_ip_reservations` fail with `msg` (the call is still recorded).
+    pub fn with_reservation_sweep_error(mut self, msg: &str) -> Self {
+        self.reservation_sweep_error = Some(msg.to_string());
+        self
+    }
     /// Sets the path `prepare_build_context` returns.
     pub fn with_prepare_build_context_root(mut self, root: std::path::PathBuf) -> Self {
         self.prepare_build_context_root = Some(root);
@@ -564,6 +583,7 @@ impl MockRuntimeBuilder {
             remove_network_error: self.remove_network_error,
             existing_networks: Mutex::new(self.existing_networks),
             network_exists_error: self.network_exists_error,
+            reservation_sweep_error: self.reservation_sweep_error,
         };
         (
             LockedRuntime::new(Box::new(mock), self.engine_teardown_check)
@@ -619,10 +639,12 @@ struct MockRuntime {
     remove_network_error: Option<String>,
     existing_networks: Mutex<HashSet<String>>,
     network_exists_error: Option<String>,
+    reservation_sweep_error: Option<String>,
 }
 
 impl ContainerRuntime for MockRuntime {
     fn compose_up(&self, project: &str) -> anyhow::Result<()> {
+        self.handles.start_order.lock().unwrap().push("up");
         self.handles
             .up_calls
             .lock()
@@ -857,6 +879,7 @@ impl ContainerRuntime for MockRuntime {
     }
 
     fn compose_up_recreate(&self, project: &str) -> anyhow::Result<()> {
+        self.handles.start_order.lock().unwrap().push("recreate");
         self.handles
             .recreate_calls
             .lock()
@@ -870,6 +893,7 @@ impl ContainerRuntime for MockRuntime {
 
     fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
         super::validate_builtin_service_name(service)?;
+        self.handles.start_order.lock().unwrap().push("up_service");
         self.handles
             .up_service_calls
             .lock()
@@ -914,6 +938,22 @@ impl ContainerRuntime for MockRuntime {
         match &self.network_exists_error {
             Some(msg) => anyhow::bail!("{msg}"),
             None => Ok(self.existing_networks.lock().unwrap().contains(name)),
+        }
+    }
+
+    fn remove_dead_ip_reservations(
+        &self,
+        candidate_networks: &[String],
+    ) -> anyhow::Result<Vec<super::ip_reservations::Reservation>> {
+        self.handles.start_order.lock().unwrap().push("sweep");
+        self.handles
+            .reservation_sweep_calls
+            .lock()
+            .unwrap()
+            .push(candidate_networks.to_vec());
+        match &self.reservation_sweep_error {
+            Some(msg) => anyhow::bail!("{msg}"),
+            None => Ok(Vec::new()),
         }
     }
 

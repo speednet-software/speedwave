@@ -1,8 +1,8 @@
-# ADR-121: Browser MCP endpoint in the Desktop process
+# ADR-122: Browser MCP endpoint in the Desktop process
 
 > **Status:** Proposed
 > **Date:** 2026-12-10
-> **Context:** RM-87100, stage 1 of the browser integration (Epic RM-86955). The agent reads tabs the person added in Chrome through a Speedwave extension. This ADR records where the MCP tools of that integration run and how the hub reaches them. The channel to the extension is [ADR-122](ADR-122-browser-channel-and-pairing.md), the protocol contract [ADR-123](ADR-123-browser-protocol-contract-between-repositories.md), page reading and the journal [ADR-124](ADR-124-page-reading-and-data-protection.md).
+> **Context:** RM-87100, stage 1 of the browser integration (Epic RM-86955). The agent reads tabs the person added in Chrome through a Speedwave extension. This ADR records where the MCP tools of that integration run and how the hub reaches them. The channel to the extension is [ADR-123](ADR-123-browser-channel-and-pairing.md), the protocol contract [ADR-124](ADR-124-browser-protocol-contract-between-repositories.md), page reading and the journal [ADR-125](ADR-125-page-reading-and-data-protection.md).
 
 ## Context
 
@@ -17,11 +17,11 @@
 2. **The hub authenticates with a bearer derived per project.** The bearer is `derive_token("bearer", project, "browser")`, the same derivation as every built-in worker bearer (ADR-116); it is not stored. The endpoint compares `Authorization: Bearer` in constant time against the bearer of each project with the integration enabled and answers `401` without a match. The renderer stages the value as `browser-auth-token` in the `mcp-hub/secrets` slot (`compose/browser.rs::hub_bearer_file`).
 3. **The hub sees the endpoint as one more worker.** When `Feature::Browser` is on, the project's `integrations.browser` resolves to enabled and the endpoint lock names a live PID, the renderer adds `WORKER_BROWSER_URL=http://host.docker.internal:<container-facing port>` to `mcp-hub` and appends `browser` to `ENABLED_SERVICES` of `mcp-hub` and `claude` (`crates/speedwave-runtime/src/compose/browser.rs::apply_browser_wiring`). No hub code changes: discovery, the read-only gate (ADR-108), PII tokenization and the audit line run on the browser tools as on any worker.
 4. **The integration logic lives in leaf crates without network, windows or file IO; Desktop holds thin adapters.**
-   - `crates/browser-protocol` (`speedwave-browser-protocol`): frames, versions, pairing and authentication crypto ([ADR-123](ADR-123-browser-protocol-contract-between-repositories.md)).
+   - `crates/browser-protocol` (`speedwave-browser-protocol`): frames, versions, pairing and authentication crypto ([ADR-124](ADR-124-browser-protocol-contract-between-repositories.md)).
    - `crates/browser-policy` (`speedwave-browser-policy`): the tool catalogue (`tools_list`), the session of tabs the person added, `decide` and the teaching texts.
-   - `crates/browser-journal` (`speedwave-browser-journal`): the journal record and its one-line encoding ([ADR-124](ADR-124-page-reading-and-data-protection.md)).
+   - `crates/browser-journal` (`speedwave-browser-journal`): the journal record and its one-line encoding ([ADR-125](ADR-125-page-reading-and-data-protection.md)).
 
-   Desktop supplies the endpoint, the browser bridge ([ADR-122](ADR-122-browser-channel-and-pairing.md)), the pairing window and the journal writer. A move of the integration out of Desktop later takes the crates unchanged and rewrites the adapters.
+   Desktop supplies the endpoint, the browser bridge ([ADR-123](ADR-123-browser-channel-and-pairing.md)), the pairing window and the journal writer. A move of the integration out of Desktop later takes the crates unchanged and rewrites the adapters.
 
 5. **Deviation from the TypeScript worker rule, with a condition.** The browser endpoint is the one built-in integration without a TypeScript worker. The condition is the hub contract test: `crates/browser-policy/tests/contract.rs::the_hub_contract_file_is_current` writes the full `tools/list` result to `mcp-servers/hub/src/contracts/browser-tools.json` and fails on drift (`SPEEDWAVE_REGENERATE=1` rewrites it), `the_hub_error_samples_are_current` does the same for samples of the error results (`browser-error-results.json`), and `mcp-servers/hub/src/browser-contract.test.ts` pushes both through the real hub code: tool discovery (`mergeToolWithMeta`, `validateMergeResult`), the read-only gate and the `buildTeachingMessage` shape, so a catalogue or an error the hub would misread fails in CI. `.claude/rules/mcp-servers.md` names the exception.
 6. **P1 is the read-only level.** Stage 1 has one level, `Level::View` (P1): `listTabs`, `readPage` and `screenshot`, all declared with `readOnlyHint: true`[^3]. The hub's read-only mode admits tools with that annotation, so a project in read-only mode keeps P1 and nothing more; the hub code does not change.

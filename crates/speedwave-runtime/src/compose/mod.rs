@@ -47,7 +47,7 @@ pub use llm::{
 
 pub(crate) use networks::{
     compose_egress_less_networks_in, egress_less_network_name, egress_less_network_names,
-    legacy_compose_network_name,
+    legacy_compose_network_name, project_network_candidates,
 };
 use plugins::apply_plugins_from_verified;
 pub(crate) use plugins::ApplyPluginsCtx;
@@ -4562,6 +4562,68 @@ services:
                 .map(|v| format!("{v}"))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn a_gateway_header_value_reaches_only_the_proxy_config_slot() {
+        const HEADER_VALUE: &str = "SENTINEL-gateway-header-0008";
+        let data_dir = tempfile::tempdir().unwrap();
+        plant_secrets(data_dir.path());
+        let integrations = all_enabled_integrations();
+        let config = ResolvedClaudeConfig {
+            llm_egress: Ok(Some(
+                serde_json::from_str(&format!(
+                    r#"{{"anthropic_base_url":"https://gw.example/anthropic","headers":{{"X-Gateway-Token":"{HEADER_VALUE}"}},"project_header":"X-Project"}}"#
+                ))
+                .unwrap(),
+            )),
+            ..api_key_config()
+        };
+
+        let yaml = render_secrets_project(data_dir.path(), &config, &integrations);
+        let payload = collect_payload(data_dir.path(), SECRETS_PROJECT, &config, &integrations);
+
+        assert!(!yaml.contains(HEADER_VALUE));
+        let proxy_config =
+            payload_file_text(&payload, "proxy", "config", SECRETS_PROJECT, "proxy.json").unwrap();
+        assert!(proxy_config.contains(HEADER_VALUE));
+        let slots_with_value: Vec<String> = payload
+            .slots
+            .iter()
+            .filter(|slot| {
+                slot.files
+                    .iter()
+                    .any(|f| String::from_utf8_lossy(&f.content).contains(HEADER_VALUE))
+            })
+            .map(|slot| slot.slot.vm_dir(SECRETS_PROJECT))
+            .collect();
+        let proxy_slot = crate::secrets_tmpfs::layout::Slot::new("proxy", "config")
+            .unwrap()
+            .vm_dir(SECRETS_PROJECT);
+        assert_eq!(slots_with_value, [proxy_slot]);
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn staging_refuses_a_project_whose_egress_policy_is_unusable() {
+        let data_dir = tempfile::tempdir().unwrap();
+        plant_secrets(data_dir.path());
+        let config = ResolvedClaudeConfig {
+            llm_egress: Err("organization policy configuration is unreadable".to_string()),
+            ..api_key_config()
+        };
+
+        let result = secret_payload::collect_project_payload_in(
+            data_dir.path(),
+            SECRETS_PROJECT,
+            &config,
+            &all_enabled_integrations(),
+            &[],
+            TEST_CALLER_TOKEN,
+        );
+
+        assert!(result.is_err());
     }
 
     #[test]

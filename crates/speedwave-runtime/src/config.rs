@@ -151,6 +151,29 @@ impl LlmConfig {
         self.is_v2_shaped() && self.active.is_none()
     }
 
+    pub(crate) fn restrict_to_anthropic(&mut self) {
+        if self.schema_version.is_none() && is_local_provider(self.provider.as_deref()) {
+            migrate_llm(self, AnthropicEvidence::None);
+        }
+        self.providers.retain(|p| p.kind.is_anthropic());
+        if self.active_provider().is_none() {
+            self.active = None;
+        }
+        self.proxy_enabled = None;
+        if self
+            .provider
+            .as_deref()
+            .is_some_and(|p| p != ANTHROPIC_PROVIDER_ID)
+        {
+            self.provider = None;
+            self.model = None;
+            self.base_url = None;
+            self.context_tokens = None;
+            self.has_api_key = false;
+            self.has_custom_headers = false;
+        }
+    }
+
     /// Selects an Anthropic provider active, adding an `anthropic` OAuth entry if none exists
     /// (mirrors the entry's own model, ADR-073; foreign shapes cleared). Returns true if changed.
     pub fn set_active_to_anthropic(&mut self) -> bool {
@@ -1773,6 +1796,7 @@ pub struct ResolvedClaudeConfig {
     pub git_repositories: GitRepositoryLists,
     /// Composed access policy.
     pub access: speedwave_access_policy::AccessPolicy,
+    pub(crate) llm_egress: Result<Option<crate::llm_egress::LlmEgress>, String>,
 }
 
 impl Default for ResolvedClaudeConfig {
@@ -1786,6 +1810,7 @@ impl Default for ResolvedClaudeConfig {
             pii_ner_enabled: false,
             git_repositories: GitRepositoryLists::default(),
             access: speedwave_access_policy::AccessPolicy::default(),
+            llm_egress: Ok(None),
         }
     }
 }
@@ -1854,18 +1879,22 @@ pub(crate) fn resolve_project_config_in_with_load(
 ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
     match managed_load {
         Ok(managed) => {
-            let (managed_telemetry, managed_pii_policy, managed_access) = match managed {
-                Some(m) => (m.telemetry, m.pii_policy, m.access),
-                None => (None, None, None),
+            let (managed_telemetry, managed_pii_policy, managed_access, llm_egress) = match managed
+            {
+                Some(m) => (m.telemetry, m.pii_policy, m.access, m.llm_egress),
+                None => (None, None, None, None),
             };
             resolve_project_config_in_with_managed(
                 data_dir,
                 project_dir,
                 user_config,
                 project_name,
-                managed_telemetry.as_ref(),
-                managed_pii_policy.as_ref(),
-                managed_access.as_ref(),
+                ManagedInputs {
+                    telemetry: managed_telemetry.as_ref(),
+                    pii_policy: managed_pii_policy.as_ref(),
+                    access: managed_access.as_ref(),
+                    llm_egress: Ok(llm_egress),
+                },
             )
         }
         Err(e) => {
@@ -1874,9 +1903,12 @@ pub(crate) fn resolve_project_config_in_with_load(
                 project_dir,
                 user_config,
                 project_name,
-                None,
-                None,
-                None,
+                ManagedInputs {
+                    llm_egress: Err(format!(
+                        "organization policy configuration is unreadable: {e}"
+                    )),
+                    ..Default::default()
+                },
             );
             let disabled = ResolvedTelemetry::disabled();
             for f in crate::telemetry_env::TelemetryField::ALL {
@@ -1896,15 +1928,37 @@ pub(crate) fn resolve_project_config_in_with_load(
     }
 }
 
-pub(crate) fn resolve_project_config_in_with_managed(
+struct ManagedInputs<'a> {
+    telemetry: Option<&'a ManagedTelemetryConfig>,
+    pii_policy: Option<&'a ManagedPiiPolicyConfig>,
+    access: Option<&'a ManagedAccessConfig>,
+    llm_egress: Result<Option<crate::llm_egress::LlmEgress>, String>,
+}
+
+impl Default for ManagedInputs<'_> {
+    fn default() -> Self {
+        Self {
+            telemetry: None,
+            pii_policy: None,
+            access: None,
+            llm_egress: Ok(None),
+        }
+    }
+}
+
+fn resolve_project_config_in_with_managed(
     data_dir: &Path,
     project_dir: &Path,
     user_config: &SpeedwaveUserConfig,
     project_name: &str,
-    managed_telemetry: Option<&ManagedTelemetryConfig>,
-    managed_pii_policy: Option<&ManagedPiiPolicyConfig>,
-    managed_access: Option<&ManagedAccessConfig>,
+    managed: ManagedInputs,
 ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+    let ManagedInputs {
+        telemetry: managed_telemetry,
+        pii_policy: managed_pii_policy,
+        access: managed_access,
+        llm_egress,
+    } = managed;
     let repo = load_repo_config_logged(project_dir);
 
     let mut env = defaults::base_env();
@@ -1977,6 +2031,9 @@ pub(crate) fn resolve_project_config_in_with_managed(
     apply_repo_model_suggestion(&mut llm, repo_model_suggestion);
 
     llm.sync_has_api_key_from_disk_in(data_dir, project_name);
+    if matches!(llm_egress, Ok(Some(_))) {
+        llm.restrict_to_anthropic();
+    }
 
     let mut flags: Vec<String> = defaults::DEFAULT_FLAGS
         .iter()
@@ -2030,6 +2087,7 @@ pub(crate) fn resolve_project_config_in_with_managed(
         pii_ner_enabled,
         git_repositories,
         access,
+        llm_egress,
     };
     (claude, integrations)
 }
@@ -2333,9 +2391,7 @@ mod tests {
             project_dir,
             user_config,
             project_name,
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         )
     }
 
@@ -3114,9 +3170,7 @@ mod tests {
             project_dir.path(),
             &SpeedwaveUserConfig::default(),
             "mcp-desc",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
 
         assert_eq!(
@@ -3903,9 +3957,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -3954,9 +4009,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -4005,9 +4061,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            Some(&managed),
-            None,
-            None,
+            ManagedInputs {
+                telemetry: Some(&managed),
+                ..Default::default()
+            },
         )
         .0;
         assert_eq!(
@@ -4051,9 +4108,7 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         )
         .0;
         assert_eq!(
@@ -6523,9 +6578,7 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         let resolved = claude.pii_policy.unwrap();
         assert!(!resolved.rules.iter().any(|r| r.id == "API_KEY"));
@@ -6546,9 +6599,7 @@ mod tests {
             tmp.path(),
             &SpeedwaveUserConfig::default(),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         let resolved = claude.pii_policy.unwrap();
         assert!(resolved.rules.is_empty());
@@ -6612,9 +6663,10 @@ mod tests {
             dir,
             &config_with_read_only(dir, read_only),
             "p",
-            None,
-            None,
-            managed,
+            ManagedInputs {
+                access: managed,
+                ..Default::default()
+            },
         )
         .0
         .access
@@ -6669,22 +6721,249 @@ mod tests {
     }
 
     #[test]
-    fn mdm_read_only_loaded_from_the_managed_file_reaches_resolved_access() {
+    fn mdm_read_only_reaches_resolved_access() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("managed-config.json");
-        std::fs::write(&path, r#"{"access":{"read_only":true}}"#).unwrap();
-        let managed = crate::managed_config::load_managed_config_from(&path).unwrap();
+        let managed = crate::managed_config::ManagedConfig {
+            access: Some(ManagedAccessConfig { read_only: true }),
+            ..Default::default()
+        };
         let (claude, _) = resolve_project_config_in_with_load(
             tmp.path(),
             tmp.path(),
             &config_with_read_only(tmp.path(), false),
             "p",
-            Ok(managed),
+            Ok(Some(managed)),
         );
         assert_eq!(
             claude.access.default,
             speedwave_access_policy::AccessMode::ReadOnly
         );
+    }
+
+    #[test]
+    fn mdm_llm_egress_reaches_the_resolved_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let managed = crate::managed_config::ManagedConfig {
+            llm_egress: Some(
+                serde_json::from_str(r#"{"anthropic_base_url":"https://gw.example/a"}"#).unwrap(),
+            ),
+            ..Default::default()
+        };
+        let (claude, _) = resolve_project_config_in_with_load(
+            tmp.path(),
+            tmp.path(),
+            &SpeedwaveUserConfig::default(),
+            "p",
+            Ok(Some(managed)),
+        );
+        let egress = claude.llm_egress.unwrap().unwrap();
+        assert_eq!(egress.base_url(), "https://gw.example/a");
+    }
+
+    #[test]
+    fn an_unreadable_managed_file_makes_the_egress_policy_unusable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude, _) = resolve_project_config_in_with_load(
+            tmp.path(),
+            tmp.path(),
+            &SpeedwaveUserConfig::default(),
+            "p",
+            Err(anyhow::anyhow!("managed config is invalid")),
+        );
+        assert!(claude.llm_egress.is_err());
+    }
+
+    fn llm_provider(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {
+        LlmProviderEntry {
+            id: id.to_string(),
+            kind,
+            base_url: (kind == LlmProviderKind::Local).then(|| "http://localhost:1234".to_string()),
+            model: (!kind.is_anthropic()).then(|| "some-model".to_string()),
+            has_api_key: false,
+            context_tokens: None,
+            has_custom_headers: false,
+        }
+    }
+
+    fn llm_with_active(providers: Vec<LlmProviderEntry>, active: Option<&str>) -> LlmConfig {
+        LlmConfig {
+            schema_version: Some(LLM_SCHEMA_VERSION),
+            providers,
+            active: active.map(|id| LlmActive {
+                provider_id: id.to_string(),
+                model: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn resolved_llm(dir: &Path, stored: LlmConfig, policy: bool) -> ResolvedClaudeConfig {
+        let mut user_config = config_with_read_only(dir, false);
+        user_config.projects[0].claude = Some(ClaudeOverrides {
+            env: None,
+            settings: None,
+            llm: Some(stored),
+        });
+        let managed = crate::managed_config::ManagedConfig {
+            llm_egress: policy.then(|| {
+                serde_json::from_str(r#"{"anthropic_base_url":"https://gw.example/a"}"#).unwrap()
+            }),
+            ..Default::default()
+        };
+        resolve_project_config_in_with_load(dir, dir, &user_config, "p", Ok(Some(managed))).0
+    }
+
+    fn provider_ids(llm: &LlmConfig) -> Vec<&str> {
+        llm.providers.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn under_the_egress_policy_an_active_anthropic_subscription_stays_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = llm_with_active(
+            vec![
+                llm_provider("anthropic", LlmProviderKind::AnthropicOauth),
+                llm_provider("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("anthropic"),
+        );
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert_eq!(provider_ids(&llm), vec!["anthropic"]);
+        assert_eq!(
+            llm.active_provider().map(|p| p.kind),
+            Some(LlmProviderKind::AnthropicOauth)
+        );
+    }
+
+    #[test]
+    fn under_the_egress_policy_an_active_anthropic_api_key_stays_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = llm_with_active(
+            vec![llm_provider("anthropic", LlmProviderKind::AnthropicApiKey)],
+            Some("anthropic"),
+        );
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert_eq!(
+            llm.active_provider().map(|p| p.kind),
+            Some(LlmProviderKind::AnthropicApiKey)
+        );
+    }
+
+    #[test]
+    fn under_the_egress_policy_an_active_openrouter_leaves_no_active_provider() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = llm_with_active(
+            vec![
+                llm_provider("anthropic", LlmProviderKind::AnthropicOauth),
+                llm_provider("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("openrouter"),
+        );
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert_eq!(provider_ids(&llm), vec!["anthropic"]);
+        assert!(llm.active.is_none());
+        assert!(llm.is_unconfigured());
+        assert!(llm.is_logged_out());
+    }
+
+    #[test]
+    fn under_the_egress_policy_an_active_local_provider_with_headers_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut local = llm_provider("local", LlmProviderKind::Local);
+        local.has_custom_headers = true;
+        let stored = llm_with_active(vec![local], Some("local"));
+        let resolved = resolved_llm(tmp.path(), stored, true);
+        assert!(resolved.llm.providers.is_empty());
+        assert!(resolved.llm.is_unconfigured());
+        assert!(!resolved
+            .flags
+            .iter()
+            .any(|f| f == "--exclude-dynamic-system-prompt-sections"));
+    }
+
+    #[test]
+    fn under_the_egress_policy_a_disabled_proxy_is_enabled_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stored = llm_with_active(
+            vec![llm_provider("anthropic", LlmProviderKind::AnthropicOauth)],
+            Some("anthropic"),
+        );
+        stored.proxy_enabled = Some(false);
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert!(llm.proxy_enabled.unwrap_or(true));
+    }
+
+    #[test]
+    fn under_the_egress_policy_a_logged_out_project_stays_logged_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = llm_with_active(
+            vec![
+                llm_provider("anthropic", LlmProviderKind::AnthropicOauth),
+                llm_provider("local", LlmProviderKind::Local),
+            ],
+            None,
+        );
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert_eq!(provider_ids(&llm), vec!["anthropic"]);
+        assert!(llm.is_logged_out());
+    }
+
+    #[test]
+    fn under_the_egress_policy_a_repo_model_suggestion_does_not_bring_back_a_provider() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".speedwave.json"),
+            r#"{"claude":{"llm":{"model":"vendor/some-model"}}}"#,
+        )
+        .unwrap();
+        let mut openrouter = llm_provider("openrouter", LlmProviderKind::OpenRouter);
+        openrouter.model = None;
+        let stored = llm_with_active(vec![openrouter], Some("openrouter"));
+        let llm = resolved_llm(tmp.path(), stored, true).llm;
+        assert!(llm.providers.is_empty());
+        assert!(llm.is_unconfigured());
+    }
+
+    #[test]
+    fn without_the_egress_policy_every_provider_and_a_disabled_proxy_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stored = llm_with_active(
+            vec![
+                llm_provider("anthropic", LlmProviderKind::AnthropicOauth),
+                llm_provider("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("openrouter"),
+        );
+        stored.proxy_enabled = Some(false);
+        let llm = resolved_llm(tmp.path(), stored, false).llm;
+        assert_eq!(provider_ids(&llm), vec!["anthropic", "openrouter"]);
+        assert_eq!(
+            llm.active_provider().map(|p| p.kind),
+            Some(LlmProviderKind::OpenRouter)
+        );
+        assert_eq!(llm.proxy_enabled, Some(false));
+    }
+
+    #[test]
+    fn restricting_a_flat_local_config_clears_its_legacy_fields() {
+        let mut llm = LlmConfig {
+            provider: Some("local".to_string()),
+            model: Some("m".to_string()),
+            base_url: Some("http://localhost:1234".to_string()),
+            has_api_key: true,
+            has_custom_headers: true,
+            context_tokens: Some(1000),
+            ..Default::default()
+        };
+        llm.restrict_to_anthropic();
+        assert_eq!(llm.provider, None);
+        assert_eq!(llm.model, None);
+        assert_eq!(llm.base_url, None);
+        assert!(!llm.has_api_key);
+        assert!(!llm.has_custom_headers);
+        assert_eq!(llm.context_tokens, None);
+        migrate_llm(&mut llm, AnthropicEvidence::Oauth);
+        assert!(llm.is_unconfigured());
     }
 
     fn config_with_integrations(
@@ -6834,9 +7113,7 @@ mod tests {
             tmp.path(),
             &config_with_integrations(tmp.path(), integrations),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         assert_eq!(claude.access.default, Full);
         assert_eq!(claude.access.mode_of("slack"), ReadOnly);
@@ -6861,9 +7138,7 @@ mod tests {
             tmp.path(),
             &config_with_integrations(tmp.path(), integrations),
             "p",
-            None,
-            None,
-            None,
+            ManagedInputs::default(),
         );
         assert_eq!(claude.access.mode_of("slack"), ReadOnly);
         assert_eq!(claude.access.mode_of("redmine"), Full);
@@ -6896,9 +7171,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            Some(&managed),
-            None,
+            ManagedInputs {
+                pii_policy: Some(&managed),
+                ..Default::default()
+            },
         );
         let resolved = claude.pii_policy.unwrap();
         assert_eq!(
@@ -6942,9 +7218,10 @@ mod tests {
             tmp.path(),
             &user_config,
             "p",
-            None,
-            Some(&managed),
-            None,
+            ManagedInputs {
+                pii_policy: Some(&managed),
+                ..Default::default()
+            },
         );
         assert!(
             claude.pii_policy.is_err(),

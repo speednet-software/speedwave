@@ -95,6 +95,22 @@ impl LimaRuntime {
         super::parse_version(version_output)
     }
 
+    fn run_root_sh(&self, command: &str) -> anyhow::Result<String> {
+        self.runner.run_bounded(
+            "limactl",
+            &[
+                "shell",
+                consts::lima_vm_name(),
+                "--",
+                "sudo",
+                "sh",
+                "-c",
+                command,
+            ],
+            consts::CONTAINER_EXEC_PROBE_TIMEOUT,
+        )
+    }
+
     fn cleanup_stale_cni(&self, targets: &super::CniTargets) -> anyhow::Result<()> {
         let vm = consts::lima_vm_name();
         let cmd = super::cni_cleanup_command(targets);
@@ -626,6 +642,18 @@ impl ContainerRuntime for LimaRuntime {
     fn network_exists(&self, name: &str) -> anyhow::Result<bool> {
         self.require_running()?;
         super::networks::network_exists_with(name, &|args| self.network_command(args))
+    }
+
+    fn remove_dead_ip_reservations(
+        &self,
+        candidate_networks: &[String],
+    ) -> anyhow::Result<Vec<super::ip_reservations::Reservation>> {
+        self.require_running()?;
+        super::ip_reservations::remove_dead_with(
+            candidate_networks,
+            &|args| self.network_command(args),
+            &|script| self.run_root_sh(script),
+        )
     }
 
     fn compose_validate(&self, project: &str) -> anyhow::Result<()> {
@@ -3855,6 +3883,36 @@ mod tests {
         assert!(calls
             .iter()
             .all(|(_, t)| *t == consts::CONTAINER_EXEC_PROBE_TIMEOUT));
+    }
+
+    #[test]
+    fn remove_dead_ip_reservations_lists_through_sudo_sh_bounded() {
+        use crate::runtime::networks::tests::BRIDGED_INSPECT;
+        let (rt, calls) = network_script(&[Ok(BRIDGED_INSPECT), Ok("")]);
+        let removed = rt
+            .remove_dead_ip_reservations(&["acme_speedwave_acme_network_office".to_string()])
+            .unwrap();
+        assert!(removed.is_empty());
+        let calls = calls.lock().unwrap();
+        let listing = format!(
+            "limactl shell {} -- sudo sh -c echo ",
+            consts::lima_vm_name()
+        );
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.starts_with(&listing), "{}", calls[1].0);
+        assert!(calls
+            .iter()
+            .all(|(_, t)| *t == consts::CONTAINER_EXEC_PROBE_TIMEOUT));
+    }
+
+    #[test]
+    fn remove_dead_ip_reservations_fails_when_the_vm_is_stopped() {
+        let runner = MockRunner::new().with_response(&vm_status_key(), "Stopped");
+        let rt = LimaRuntime::with_runner(Box::new(runner));
+        let err = rt
+            .remove_dead_ip_reservations(&["acme_speedwave_acme_network_office".to_string()])
+            .unwrap_err();
+        assert!(err.to_string().contains("is not running"), "{err}");
     }
 
     #[test]

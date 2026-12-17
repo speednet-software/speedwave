@@ -149,6 +149,7 @@ impl LockedRuntime {
                 );
                 return Err(anyhow::Error::new(super::NetworkMigrationPending));
             }
+            self.release_dead_ip_reservations(project);
             let result = self.inner.compose_up_service(project, service);
             if service == crate::consts::CLAUDE_COMPOSE_SERVICE {
                 crate::slash::invalidate_cache(project);
@@ -332,6 +333,7 @@ impl LockedRuntime {
         self.refuse_during_engine_teardown()?;
         self.stage_secrets_when_enabled(project, rotation)?;
         let legacy = self.isolate_egress_less_networks(project)?;
+        self.release_dead_ip_reservations(project);
         if legacy.is_empty() {
             return up();
         }
@@ -420,6 +422,20 @@ impl LockedRuntime {
         Ok(legacy)
     }
 
+    fn release_dead_ip_reservations(&self, project: &str) {
+        let candidates = crate::compose::project_network_candidates(project);
+        match self.inner.remove_dead_ip_reservations(&candidates) {
+            Ok(removed) => {
+                if let Some(warning) = super::ip_reservations::removal_warning(project, &removed) {
+                    log::warn!("{warning}");
+                }
+            }
+            Err(e) => log::warn!(
+                "could not remove dead CNI IP reservations of project {project}, starting anyway: {e:#}"
+            ),
+        }
+    }
+
     fn data_dir(&self) -> &std::path::Path {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(dir) = &self.data_dir_override {
@@ -483,6 +499,42 @@ mod tests {
         }
         assert!(handles.up_projects().is_empty());
         assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn dead_reservations_are_swept_before_every_compose_up_variant() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        rt.compose_up("acme").unwrap();
+        rt.compose_up_recreate("acme").unwrap();
+        rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+        assert_eq!(
+            handles.start_events(),
+            vec!["sweep", "up", "sweep", "recreate", "sweep", "up_service"]
+        );
+    }
+
+    #[test]
+    fn a_failing_reservation_sweep_does_not_stop_any_compose_up_variant() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_reservation_sweep_error("containerd unreachable")
+            .build();
+        rt.compose_up("acme").unwrap();
+        rt.compose_up_recreate("acme").unwrap();
+        rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+        assert_eq!(handles.up_projects(), vec!["acme"]);
+        assert!(handles.was_recreated());
+        assert_eq!(handles.up_service_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_compose_up_refused_during_engine_teardown_sweeps_nothing() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_engine_teardown_check(|| true)
+            .build();
+        assert!(rt.compose_up("acme").is_err());
+        assert!(handles.reservation_sweeps().is_empty());
     }
 
     fn staged_runtime(

@@ -1,13 +1,13 @@
-# ADR-123: Browser protocol contract between repositories
+# ADR-124: Browser protocol contract between repositories
 
 > **Status:** Proposed
 > **Date:** 2026-12-10
-> **Context:** RM-87100 (Epic RM-86955). Desktop (this repository) and the Speedwave browser extension (the GitLab project `speedwave/browser-extension`) exchange frames through the channel of [ADR-122](ADR-122-browser-channel-and-pairing.md). The two ship on different schedules: the extension through the Chrome Web Store, Desktop through its own releases. This ADR records where the protocol is defined, how the other repository follows it and how versions stay compatible.
+> **Context:** RM-87100 (Epic RM-86955). Desktop (this repository) and the Speedwave browser extension (the GitLab project `speedwave/browser-extension`) exchange frames through the channel of [ADR-123](ADR-123-browser-channel-and-pairing.md). The two ship on different schedules: the extension through the Chrome Web Store, Desktop through its own releases. This ADR records where the protocol is defined, how the other repository follows it and how versions stay compatible.
 
 ## Context
 
 - The extension and Desktop update independently. A Chrome Web Store item updates on its own schedule, and a rollback republishes the previous code under a higher version number[^1], so an extension version number says nothing reliable about what the code speaks.
-- A frame carries a MAC over its fields ([ADR-122](ADR-122-browser-channel-and-pairing.md) item 10). JSON has no canonical serialisation, so a MAC over re-serialised JSON breaks on a key order or whitespace difference between two implementations.
+- A frame carries a MAC over its fields ([ADR-123](ADR-123-browser-channel-and-pairing.md) item 10). JSON has no canonical serialisation, so a MAC over re-serialised JSON breaks on a key order or whitespace difference between two implementations.
 - JSON objects with duplicate names are interoperable only by convention; parsers differ on which value wins[^2]. A frame two parsers read differently is a frame two checks can disagree on.
 
 ## Decision
@@ -23,7 +23,7 @@
 
 ## Consequences
 
-- RM-86955 ticket 05 also says that Desktop does not open a session at a level whose enforcement the extension did not announce in `capabilities`. Stage 1 (P1) has one level, `Level::View`, which every extension that speaks v1 enforces, so v1 announces no level and `session.open` always carries `view`. The check is deferred to the issue that adds a second level (P2, RM-87102): that issue adds the capability string the extension announces and the refusal in Desktop. Done in RM-87102: the extension announces `level.browse` (`CAPABILITY_LEVEL_BROWSE`) and Desktop opens a session at `browse` only on a link that announced it ([ADR-125](ADR-125-browser-browsing-level.md) point 9).
+- RM-86955 ticket 05 also says that Desktop does not open a session at a level whose enforcement the extension did not announce in `capabilities`. Stage 1 (P1) has one level, `Level::View`, which every extension that speaks v1 enforces, so v1 announces no level and `session.open` always carries `view`. The check is deferred to the issue that adds a second level (P2, RM-87102): that issue adds the capability string the extension announces and the refusal in Desktop. Done in RM-87102: the extension announces `level.browse` (`CAPABILITY_LEVEL_BROWSE`) and Desktop opens a session at `browse` only on a link that announced it ([ADR-126](ADR-126-browser-browsing-level.md) point 9).
 - A field added to a body is a protocol change: a new version or, for optional behaviour, a capability. This is slower than "ignore unknown fields" and is the price of one reading of every frame on both sides.
 - The extension repository depends on this crate through committed files, not through a package. Updating the copy and its hashes is a manual step in the extension repository.
 

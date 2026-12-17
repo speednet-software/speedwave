@@ -24,6 +24,8 @@ mod gitlab_connection_test;
 mod host_mcp_process;
 mod http_client;
 mod http_debug_collator;
+mod llm_egress;
+mod llm_policy;
 mod log_file;
 mod log_sanitizer;
 mod log_ts;
@@ -240,6 +242,13 @@ pub mod api {
     /// Items of `http_debug_collator` that other crates use.
     pub mod http_debug_collator {
         pub use crate::http_debug_collator::Collator;
+    }
+    /// Items of `llm_policy` that other crates use.
+    pub mod llm_policy {
+        pub use crate::llm_policy::{
+            ensure_llm_update_allowed, ensure_provider_allowed, keep_stored_non_anthropic,
+            restrict_llm, restrict_user_config,
+        };
     }
     /// Items of `log_file` that other crates use.
     pub mod log_file {

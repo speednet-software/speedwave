@@ -39,6 +39,8 @@ pub(crate) struct LlmConfigResponse {
     pub(crate) llm: speedwave_runtime::api::config::LlmConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) default_base_url: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) managed_by_policy: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -626,6 +628,7 @@ mod tests {
                 ..Default::default()
             },
             default_base_url: Some("http://host.docker.internal:11434".to_string()),
+            managed_by_policy: false,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["provider"], "ollama");
@@ -647,6 +650,7 @@ mod tests {
         let resp = LlmConfigResponse {
             llm: speedwave_runtime::api::config::LlmConfig::default(),
             default_base_url: None,
+            managed_by_policy: false,
         };
         let json = serde_json::to_string(&resp).unwrap();
         assert!(

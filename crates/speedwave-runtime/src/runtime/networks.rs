@@ -20,6 +20,8 @@ struct NativeNetwork {
 #[derive(Debug, Deserialize)]
 struct CniConfList {
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     plugins: Vec<CniPlugin>,
 }
 
@@ -54,6 +56,15 @@ pub(crate) fn network_exists_with(
     nerdctl: &dyn Fn(&[&str]) -> anyhow::Result<String>,
 ) -> anyhow::Result<bool> {
     Ok(inspect_network(name, nerdctl)?.is_some())
+}
+
+pub(super) fn cni_network_name_with(
+    name: &str,
+    nerdctl: &dyn Fn(&[&str]) -> anyhow::Result<String>,
+) -> anyhow::Result<Option<String>> {
+    Ok(inspect_network(name, nerdctl)?
+        .map(|network| network.cni.name)
+        .filter(|cni_name| !cni_name.is_empty()))
 }
 
 pub(crate) fn ensure_internal_network_with(

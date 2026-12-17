@@ -62,9 +62,9 @@ There are two plugin types: an **MCP service plugin** has a `service_id` and a r
 - [ADR-051](ADR-051-plugin-signature-runtime-verification.md) — plugin signature as a runtime invariant
 - [ADR-060](ADR-060-host-side-oauth-refresh-worker.md), [ADR-063](ADR-063-host-bridge-generic.md) — host-side workers/bridges reserved in `BUILT_IN_SERVICE_IDS`
 
-## Amendment (2026-12-10): the browser integration is built in (RM-87100, proposed with ADR-121)
+## Amendment (2026-12-10): the browser integration is built in (RM-87100, proposed with ADR-122)
 
-The browser integration ([ADR-121](ADR-121-browser-mcp-endpoint-in-the-desktop-process.md)) is a built-in integration, not a plugin: it has no manifest, no signature, no container and no `plugin-state/`, and Desktop serves its tools. `browser` joins `consts::BUILT_IN_SERVICE_IDS`, so a plugin with the slug or service id `browser` is refused at install and at render. The reason is the lock directory: a plugin's host bridge is named after its slug, so a plugin `browser` with a `host_bridge` block would write into `<data_dir>/browser-bridge/`, the lock directory of the browser bridge ([ADR-122](ADR-122-browser-channel-and-pairing.md)).
+The browser integration ([ADR-122](ADR-122-browser-mcp-endpoint-in-the-desktop-process.md)) is a built-in integration, not a plugin: it has no manifest, no signature, no container and no `plugin-state/`, and Desktop serves its tools. `browser` joins `consts::BUILT_IN_SERVICE_IDS`, so a plugin with the slug or service id `browser` is refused at install and at render. The reason is the lock directory: a plugin's host bridge is named after its slug, so a plugin `browser` with a `host_bridge` block would write into `<data_dir>/browser-bridge/`, the lock directory of the browser bridge ([ADR-123](ADR-123-browser-channel-and-pairing.md)).
 
 [^1]: RFC 8032, Edwards-Curve Digital Signature Algorithm (EdDSA), specifies Ed25519: https://datatracker.ietf.org/doc/html/rfc8032
 

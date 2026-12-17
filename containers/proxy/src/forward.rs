@@ -396,6 +396,9 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
     for (name, value) in &out_headers {
         req = req.header(name, value);
     }
+    for (name, value) in route.headers.iter() {
+        req = req.header(name, value);
+    }
 
     let start = std::time::Instant::now();
     let upstream = match req.send().await {
@@ -1053,6 +1056,7 @@ mod tests {
             auth: Auth::Bare(BareAuth::None),
             provider_kind: provider_kind.to_string(),
             provider_id: prefix.to_string(),
+            headers: Default::default(),
         }
     }
 

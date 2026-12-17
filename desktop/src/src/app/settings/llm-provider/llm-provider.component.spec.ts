@@ -4379,4 +4379,52 @@ describe('LlmProviderComponent', () => {
       expect(saveInvoked).toBe(true);
     });
   });
+
+  describe('managed by organization policy', () => {
+    async function renderWithConfig(config: Record<string, unknown>): Promise<HTMLElement> {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'get_llm_config' ? config : handler?.(cmd, args);
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      return fixture.nativeElement;
+    }
+
+    const managedConfig = {
+      provider: 'anthropic',
+      model: null,
+      base_url: null,
+      default_base_url: null,
+      providers: [{ id: 'anthropic', kind: 'anthropic_oauth' }],
+      active: null,
+      managed_by_policy: true,
+    };
+
+    it('shows the notice and only the anthropic card with its auth method switch', async () => {
+      const el = await renderWithConfig(managedConfig);
+
+      expect(
+        el.querySelector('[data-testid="settings-llm-managed-notice"]')?.textContent
+      ).toContain(
+        "Managed by your organization. Model traffic goes through your organization's gateway."
+      );
+      expect(el.querySelector('[data-testid="settings-llm-provider-anthropic"]')).toBeTruthy();
+      expect(el.querySelector('[data-testid="settings-auth-method-oauth"]')).toBeTruthy();
+      expect(el.querySelector('[data-testid="settings-auth-method-api-key"]')).toBeTruthy();
+      expect(el.querySelector('[data-testid="settings-llm-provider-local"]')).toBeNull();
+      expect(el.querySelector('[data-testid="settings-llm-extra-openrouter"]')).toBeNull();
+    });
+
+    it('shows no notice and keeps every card without the policy field', async () => {
+      const unmanagedConfig = Object.fromEntries(
+        Object.entries(managedConfig).filter(([key]) => key !== 'managed_by_policy')
+      );
+      const el = await renderWithConfig(unmanagedConfig);
+
+      expect(el.querySelector('[data-testid="settings-llm-managed-notice"]')).toBeNull();
+      expect(el.querySelector('[data-testid="settings-llm-provider-local"]')).toBeTruthy();
+      expect(el.querySelector('[data-testid="settings-llm-extra-openrouter"]')).toBeTruthy();
+    });
+  });
 });

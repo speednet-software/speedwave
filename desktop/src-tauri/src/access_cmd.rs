@@ -126,7 +126,7 @@ fn view_of(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::api::config::{ManagedAccessConfig, ProjectUserEntry};
+    use speedwave_runtime::api::config::ProjectUserEntry;
 
     fn user_config(read_only: bool) -> SpeedwaveUserConfig {
         SpeedwaveUserConfig {
@@ -145,10 +145,7 @@ mod tests {
     }
 
     fn mdm() -> ManagedConfig {
-        ManagedConfig {
-            access: Some(ManagedAccessConfig { read_only: true }),
-            ..Default::default()
-        }
+        serde_json::from_str(r#"{"access":{"read_only":true}}"#).unwrap()
     }
 
     #[test]

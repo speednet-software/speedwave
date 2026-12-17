@@ -58,7 +58,8 @@ runs:
 
         # Extract only the node binary
         if [ "$PLATFORM" = "win" ]; then
-          unzip -q /tmp/nodejs-archive "node-v${NODE_VERSION}-${PLATFORM}-${ARCH}/node.exe" -d /tmp/nodejs-extract
+          mv /tmp/nodejs-archive /tmp/nodejs-archive.zip
+          pwsh -NoProfile -Command "Expand-Archive -Path '$(cygpath -w /tmp/nodejs-archive.zip)' -DestinationPath '$(cygpath -w /tmp/nodejs-extract)'"
           cp "/tmp/nodejs-extract/node-v${NODE_VERSION}-${PLATFORM}-${ARCH}/node.exe" desktop/src-tauri/nodejs/node.exe
         else
           tar -xzf /tmp/nodejs-archive --strip-components=2 -C desktop/src-tauri/nodejs/bin/ \
@@ -68,7 +69,6 @@ runs:
 
         # Extract LICENSE for compliance (MIT)
         if [ "$PLATFORM" = "win" ]; then
-          unzip -q /tmp/nodejs-archive "node-v${NODE_VERSION}-${PLATFORM}-${ARCH}/LICENSE" -d /tmp/nodejs-extract 2>/dev/null || true
           if [ -f "/tmp/nodejs-extract/node-v${NODE_VERSION}-${PLATFORM}-${ARCH}/LICENSE" ]; then
             cp "/tmp/nodejs-extract/node-v${NODE_VERSION}-${PLATFORM}-${ARCH}/LICENSE" \
               desktop/src-tauri/THIRD-PARTY-LICENSES/nodejs-LICENSE
@@ -82,7 +82,7 @@ runs:
         fi
 
         # Clean up
-        rm -f /tmp/nodejs-archive /tmp/SHASUMS256.txt /tmp/LICENSE
+        rm -f /tmp/nodejs-archive /tmp/nodejs-archive.zip /tmp/SHASUMS256.txt /tmp/LICENSE
         rm -rf /tmp/nodejs-extract
 
         echo "Node.js v${NODE_VERSION} (${PLATFORM}-${ARCH}) bundled successfully"

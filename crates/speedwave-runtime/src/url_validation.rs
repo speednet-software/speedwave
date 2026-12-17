@@ -65,7 +65,7 @@ pub fn is_private_on_premise(url: &url::Url, policy: PrivatePolicy) -> bool {
     is_on_premise_allowed(ip)
 }
 
-fn parse_http_url_no_creds(url: &str) -> Result<url::Url, String> {
+pub(crate) fn parse_http_url_no_creds(url: &str) -> Result<url::Url, String> {
     if url.contains('\\') {
         return Err("URL must not contain backslashes".to_string());
     }

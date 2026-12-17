@@ -123,7 +123,10 @@ fn get_model_hint_in(data_dir: &Path, project: &str) -> Option<String> {
 fn picker_wire_ids(registry: &SharedChatSessions, project_name: &str) -> Vec<String> {
     config::load_user_config()
         .map_err(|e| e.to_string())
-        .and_then(|cfg| crate::model_picker::picker_for(&cfg, registry, project_name))
+        .and_then(|mut cfg| {
+            crate::llm_cmd::restrict_to_llm_policy(&mut cfg)?;
+            crate::model_picker::picker_for(&cfg, registry, project_name)
+        })
         .ok()
         .flatten()
         .map(|picker| picker.rows.into_iter().map(|r| r.wire_id).collect())

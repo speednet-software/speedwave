@@ -17,6 +17,10 @@
     },
     "desktop/e2e": {
       "entry": ["specs/**/*.spec.ts!", "wdio.conf.ts!"],
+      // false positive: the WebdriverIO plugin marks the specs as test entries, which --production drops with every helper they import
+      "webdriver-io": false,
+      // false positive: wdio.conf.ts names the runner and the reporter, which only the disabled WebdriverIO plugin reads
+      "ignoreDependencies": ["@wdio/local-runner", "@wdio/spec-reporter"],
     },
     "mcp-servers/*": {
       "project": ["**/*.ts!", "!**/test-helpers.ts", "!**/*-test-helpers.ts", "!**/test-setup.ts"],

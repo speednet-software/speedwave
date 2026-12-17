@@ -73,6 +73,7 @@ export interface LlmConfigResponse {
   providers?: LlmProviderEntry[];
   active?: LlmActive | null;
   proxy_enabled?: boolean | null;
+  managed_by_policy?: boolean;
 }
 
 /**
