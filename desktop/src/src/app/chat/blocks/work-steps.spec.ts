@@ -222,6 +222,11 @@ describe('syncTarget', () => {
     expect(findGroup(after as GroupTarget, finished, [], false)?.stepCount).toBe(1);
   });
 
+  it('returns null for a live group whose blocks are still live after streaming ended', () => {
+    const previous = [entry(10, [thinking(), text()])];
+    expect(syncTarget(target(0, 0, null), previous, [thinking()], false)).toBeNull();
+  });
+
   it('returns null when the group is gone', () => {
     expect(syncTarget(target(0, 0, 'a'), [entry(10, [tool('b')])], [], false)).toBeNull();
     expect(syncTarget(target(0, 0, null), [], [], false)).toBeNull();

@@ -81,11 +81,8 @@ export function findGroup(
   liveBlocks: readonly MessageBlock[],
   streaming: boolean
 ): WorkStepsGroup | null {
-  const messages = entries.map((e) => ({
-    timestamp: e.timestamp,
-    blocks: e.blocks,
-    streaming: false,
-  }));
+  const messages: { timestamp: number; blocks: readonly MessageBlock[]; streaming: boolean }[] =
+    entries.map((e) => ({ timestamp: e.timestamp, blocks: e.blocks, streaming: false }));
   if (streaming) messages.push({ timestamp: LIVE_TIMESTAMP, blocks: liveBlocks, streaming });
   for (const m of messages) {
     for (const segment of segmentBlocks(m.timestamp, m.blocks, m.streaming)) {
@@ -96,7 +93,7 @@ export function findGroup(
 }
 
 /**
- * Follows a target to its group, or null.
+ * Follows a target to its group.
  * @param target - The current target.
  * @param entries - Finished chat entries.
  * @param liveBlocks - Blocks of the message being streamed.
@@ -108,7 +105,7 @@ export function syncTarget(
   liveBlocks: readonly MessageBlock[],
   streaming: boolean
 ): GroupTarget | null {
-  const settled = settleLive(target, entries, streaming);
+  const settled = settleLive(target, entries, liveBlocks, streaming);
   if (!settled) return null;
   const group = findGroup(settled, entries, liveBlocks, streaming);
   if (!group) return null;
@@ -154,9 +151,11 @@ function isTarget(group: WorkStepsGroup, target: GroupTarget): boolean {
 function settleLive(
   target: GroupTarget,
   entries: readonly ChatMessage[],
+  liveBlocks: readonly MessageBlock[],
   streaming: boolean
 ): GroupTarget | null {
   if (streaming || target.toolId !== null || target.timestamp !== LIVE_TIMESTAMP) return target;
+  if (liveBlocks.length > 0) return null;
   const finished = entries.filter((e) => e.role === 'assistant').pop();
   return finished ? { ...target, timestamp: finished.timestamp } : null;
 }
