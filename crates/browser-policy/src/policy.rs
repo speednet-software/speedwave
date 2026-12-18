@@ -196,7 +196,7 @@ impl ProjectPolicy {
         }
     }
 
-    /// The sensitive pages and the show-actions switch the extension gets.
+    /// The sensitive pages the extension gets.
     pub fn session_pages(&self) -> SessionPagesBody {
         SessionPagesBody {
             sensitive_pages: self

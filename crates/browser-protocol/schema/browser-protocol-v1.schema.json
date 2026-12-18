@@ -1438,7 +1438,7 @@
           ]
         },
         "frame_origins": {
-          "description": "Origins of the frames read besides the page, only in an act session.",
+          "description": "Frame origins read.",
           "items": {
             "$ref": "#/$defs/Origin"
           },
@@ -1620,7 +1620,7 @@
           "type": "array"
         },
         "show_actions": {
-          "description": "Whether the extension shows the actions it carries out.",
+          "description": "Show-actions switch.",
           "type": "boolean"
         }
       },

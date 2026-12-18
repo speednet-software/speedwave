@@ -229,7 +229,7 @@ pub struct SessionPagesBody {
     /// Sensitive pages.
     #[schemars(length(max = MAX_SESSION_SENSITIVE_PAGES))]
     pub sensitive_pages: Vec<PagePattern>,
-    /// Whether the extension shows the actions it carries out.
+    /// Show-actions switch.
     pub show_actions: bool,
 }
 
@@ -302,7 +302,7 @@ pub struct ReadPageOutput {
     /// Frames left out.
     #[schemars(length(max = MAX_SKIPPED_FRAMES))]
     pub skipped_frames: Vec<SkippedFrame>,
-    /// Origins of the frames read besides the page, only in an act session.
+    /// Frame origins read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = MAX_FRAME_ORIGINS))]
     pub frame_origins: Vec<Origin>,
