@@ -20,6 +20,7 @@ import type { KeyStore } from "./keystore.ts";
 import { disconnectCause, type NativePort } from "./native.ts";
 import { FrameReader, FrameWriter } from "./frames.ts";
 import {
+  CAPABILITY_LEVEL_ACT,
   CAPABILITY_LEVEL_BROWSE,
   failure,
   LABEL_MAX_LENGTH,
@@ -387,7 +388,7 @@ export class Link {
       protocol_max: LOCAL_RANGE.max,
       ext_version: this.deps.extVersion,
       channel: this.deps.channel,
-      capabilities: [CAPABILITY_LEVEL_BROWSE],
+      capabilities: [CAPABILITY_LEVEL_BROWSE, CAPABILITY_LEVEL_ACT],
       ext_install_id: await getOrCreateInstallId(),
       pairing_id: pairingId,
       browser: this.deps.browser,
