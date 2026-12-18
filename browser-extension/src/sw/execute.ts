@@ -1,6 +1,6 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
-import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
+import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_OCCURRENCES, type CdpTarget } from "./debugger.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
@@ -291,14 +291,28 @@ async function typeText(run: Execution, target: ActionTarget, text: string): Pro
     await sendCommand(keyboard, "Input.insertText", { text }, deadline.left());
     return null;
   }
-  const before = await valueLength(target, deadline);
+  const took = await insertionCheck(target, text, deadline);
   await sendCommand(keyboard, "Input.insertText", { text }, deadline.left());
   await sleep(INSERT_SETTLE_MS);
-  if ((await valueLength(target, deadline)) !== before) {
-    return null;
+  if (!(await took())) {
+    await typeKeys(run, target, text);
   }
-  await typeKeys(run, target, text);
   return null;
+}
+
+async function insertionCheck(target: ActionTarget, text: string, deadline: Deadline): Promise<() => Promise<boolean>> {
+  const before = await axValue(target, deadline);
+  if (before !== null) {
+    return async () => {
+      const after = await axValue(target, deadline);
+      if (after === null) {
+        throw new Stop("NOT_ACTIONABLE");
+      }
+      return after !== before;
+    };
+  }
+  const shown = await occurrences(target, text, deadline);
+  return async () => (await occurrences(target, text, deadline)) > shown;
 }
 
 async function typeKeys(run: Execution, target: ActionTarget, text: string): Promise<void> {
@@ -337,8 +351,8 @@ async function onlyFocus(run: Execution, target: ActionTarget | null): Promise<b
   return hits.length === 1 && hit !== undefined && hit.node === target.node && hit.session.sessionId === target.session.sessionId;
 }
 
-async function valueLength(target: ActionTarget, deadline: Deadline): Promise<number> {
-  return [...(stringField(field(await axNode(target, deadline), "value"), "value") ?? "")].length;
+async function axValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
+  return stringField(field(await axNode(target, deadline), "value"), "value");
 }
 
 async function axNode(target: ActionTarget, deadline: Deadline): Promise<unknown> {
@@ -380,6 +394,20 @@ function sameSet(selected: string[] | null, wanted: string[]): boolean {
 }
 
 async function selectInWorld(target: ActionTarget, values: string[], deadline: Deadline): Promise<void> {
+  if ((await callInWorld(target, SELECT_OPTIONS, values, deadline)) !== true) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+}
+
+async function occurrences(target: ActionTarget, text: string, deadline: Deadline): Promise<number> {
+  const count = await callInWorld(target, TEXT_OCCURRENCES, text, deadline);
+  if (typeof count !== "number") {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  return count;
+}
+
+async function callInWorld(target: ActionTarget, functionDeclaration: string, argument: string | string[], deadline: Deadline): Promise<unknown> {
   const session = target.session;
   const world = await sendCommand(
     session,
@@ -400,12 +428,10 @@ async function selectInWorld(target: ActionTarget, values: string[], deadline: D
     const answer = await sendCommand(
       session,
       "Runtime.callFunctionOn",
-      { objectId, functionDeclaration: SELECT_OPTIONS, arguments: [{ value: values }], returnByValue: true },
+      { objectId, functionDeclaration, arguments: [{ value: argument }], returnByValue: true },
       deadline.left(),
     );
-    if (field(field(answer, "result"), "value") !== true) {
-      throw new Stop("NOT_ACTIONABLE");
-    }
+    return field(field(answer, "result"), "value");
   } finally {
     await sendCommand(session, "Runtime.releaseObject", { objectId }).catch(() => undefined);
   }

@@ -5,7 +5,7 @@ import { actionDigest } from "../src/sw/action-digest.ts";
 import { base64urlDecode } from "../src/sw/bytes.ts";
 import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
-import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_OPTIONS, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
+import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_OPTIONS, TEXT_OCCURRENCES, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
 import { FrameSessions } from "../src/sw/frame-sessions.ts";
 import { PageWatch } from "../src/sw/page-watch.ts";
 import { serialized } from "../src/sw/session.ts";
@@ -423,6 +423,100 @@ test("typing into an element that does not take inserted text sends keys, one ch
     error: "NOT_ACTIONABLE",
   });
   assert.ok(!inputs().some((c) => c.method === "Input.dispatchKeyEvent"));
+});
+
+function keyEvents(): unknown[][] {
+  return inputs()
+    .filter((c) => c.method.startsWith("Input."))
+    .map((c) => [c.method, c.params["type"] ?? null, c.params["text"] ?? null]);
+}
+
+async function gridcell(desktop: FakeDesktop, value: string | undefined): Promise<void> {
+  page(["DIV", { role: "gridcell", "aria-label": "C10", tabindex: "0", $id: 50 }, "12"]);
+  stage.ax = { 50: { role: "gridcell", name: "C10", ...(value === undefined ? {} : { value }) } };
+  assert.equal(await readPage(desktop), "[12](#e1)");
+}
+
+function pageTextAfterInsert(occurrences: { before: number; after: number }): void {
+  let inserted = false;
+  fake.cdp.set("Input.insertText", () => {
+    inserted = true;
+    return {};
+  });
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 9 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "obj-2" } }));
+  fake.cdp.set("Runtime.callFunctionOn", () => ({
+    result: { type: "number", value: inserted ? occurrences.after : occurrences.before },
+  }));
+}
+
+test("typing into an element whose accessibility value changed after the insert sends no keys", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  fake.cdp.set("Input.insertText", () => {
+    stage.ax[50] = { role: "gridcell", name: "C10", value: "1242" };
+    return {};
+  });
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })))["error"], null);
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Runtime.callFunctionOn"));
+});
+
+test("typing into an element without an accessibility value checks the text in the isolated world and sends no keys when it is there", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, undefined);
+  pageTextAfterInsert({ before: 0, after: 1 });
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })))["error"], null);
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
+  const calls = fake.cdpCalls.filter((c) => c.method === "Runtime.callFunctionOn");
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.deepEqual(call.params, {
+      objectId: "obj-2",
+      functionDeclaration: TEXT_OCCURRENCES,
+      arguments: [{ value: "42" }],
+      returnByValue: true,
+    });
+  }
+  assert.doesNotMatch(JSON.stringify(desktop.received), /"42"/);
+});
+
+test("typing into an element without an accessibility value sends keys when the inserted text is not there", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, undefined);
+  pageTextAfterInsert({ before: 1, after: 1 });
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })))["error"], null);
+  assert.deepEqual(keyEvents(), [
+    ["Input.insertText", null, "42"],
+    ["Input.dispatchKeyEvent", "keyDown", "4"],
+    ["Input.dispatchKeyEvent", "keyUp", null],
+    ["Input.dispatchKeyEvent", "keyDown", "2"],
+    ["Input.dispatchKeyEvent", "keyUp", null],
+  ]);
+});
+
+test("typing is refused before any input when neither the accessibility value nor the page text can be read", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, undefined);
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })), {
+    result: null,
+    error: "NOT_ACTIONABLE",
+  });
+  assert.deepEqual(keyEvents(), []);
+});
+
+test("typing is refused without keys when the accessibility value is gone after the insert", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  fake.cdp.set("Input.insertText", () => {
+    stage.ax[50] = { role: "gridcell", name: "C10" };
+    return {};
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })), {
+    result: null,
+    error: "NOT_ACTIONABLE",
+  });
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
 });
 
 test("typing is refused when the field does not take the focus", async () => {

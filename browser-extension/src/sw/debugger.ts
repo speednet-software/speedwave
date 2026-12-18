@@ -79,6 +79,10 @@ export const SELECT_OPTIONS = `function (values) {
   this.dispatchEvent(new Event("change", { bubbles: true }));
   return true;
 }`;
+export const TEXT_OCCURRENCES = `function (text) {
+  return (this.textContent ?? "").split(text).length - 1;
+}`;
+const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_OCCURRENCES];
 export const CDP_COMMAND_TIMEOUT_MS = 20_000;
 const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
 const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;
@@ -225,7 +229,7 @@ function checkParams(method: CdpMethod, params: Record<string, unknown>): void {
       }
       return;
     case "Runtime.callFunctionOn":
-      if (params["functionDeclaration"] !== SELECT_OPTIONS || typeof params["objectId"] !== "string") {
+      if (!WORLD_FUNCTIONS.includes(String(params["functionDeclaration"])) || typeof params["objectId"] !== "string") {
         refuse("runs only the extension's own function on a resolved node");
       }
       return;
