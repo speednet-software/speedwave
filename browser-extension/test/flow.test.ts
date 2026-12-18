@@ -22,6 +22,7 @@ import {
   type SessionPolicy,
 } from "./support/fake-desktop.ts";
 import { RecordingCanvas, FAKE_JPEG } from "./support/fake-canvas.ts";
+import { domSnapshot } from "./support/dom.ts";
 import { sameHmacKey } from "./support/keys.ts";
 
 const EXTENSION_ORIGIN = "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/";
@@ -3011,11 +3012,16 @@ test("scroll sends one mouse wheel of 80 % of the viewport at its centre and ans
   }
 });
 
-test("an act session runs the browse ops and keeps a tab that moves to an allowed site, as a browse session does", async () => {
+async function actSession(showActions = true): Promise<FakeDesktop> {
   fake.local.data.set("confirmed_origins", ["https://example.com", "https://docs.example.org"]);
   const desktop = await browseSession({ level: "act", sites: BROWSE.sites });
-  desktop.send("session.pages", { sensitive_pages: [], show_actions: true }, { session: "s1" });
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: showActions }, { session: "s1" });
   await waitFor(() => session()?.sensitivePages !== null);
+  return desktop;
+}
+
+test("an act session runs the browse ops and keeps a tab that moves to an allowed site, as a browse session does", async () => {
+  const desktop = await actSession();
   fake.cdp.set("Page.getLayoutMetrics", () => metrics());
   assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" })), {
     result: { tab: "t1", origin: "https://example.com" },
@@ -3178,4 +3184,54 @@ test("Remove of the last tab ends the session and Remove of a tab outside the se
   assert.equal(session(), null);
   assert.equal(fake.attached.size, 0);
   await assert.rejects(controller.handlePanelRequest({ cmd: "remove_tab", tabId: 7 }), /not in the session/);
+});
+
+const ACT_PAGE = domSnapshot({
+  url: "https://example.com/page",
+  body: [
+    ["A", { href: "/doc?key=HREF-SECRET-3", $id: 101 }, "Docs"],
+    ["INPUT", { type: "password", "aria-label": "Password", $id: 43, $value: "hunter2" }],
+    ["BUTTON", { $id: 31 }, "Save changes"],
+  ],
+});
+
+test("read_page in an act session numbers links, buttons and fields, keeps them for the tab and reports the frame origins it read", async () => {
+  const desktop = await actSession();
+  fake.snapshots.set(7, ACT_PAGE);
+  fake.frameTargets.set(7, [childFrame("S1", "https://docs.example.org/embed")]);
+  fake.sessionSnapshots.set(
+    "S1",
+    domSnapshot({ url: "https://docs.example.org/embed", frameId: "F2", body: [["BUTTON", { $id: 5 }, "Embedded"]] }),
+  );
+  const read = (await result(desktop, desktop.call("s1", "read_page", "t1")))["result"] as Record<string, unknown>;
+  assert.equal(read["text"], "[Docs](#e1) field [Password](#e2) [Save changes](#e3)\n[Frame 1: https://docs.example.org]\n[Embedded](#e4)");
+  assert.deepEqual(read["frame_origins"], ["https://docs.example.org"]);
+  const tab = session()?.tabs[0];
+  assert.deepEqual(tab?.elements, [
+    { ref: 1, frame: null, node: 101, link: true },
+    { ref: 2, frame: null, node: 43, link: false },
+    { ref: 3, frame: null, node: 31, link: false },
+    { ref: 4, frame: "T-S1", node: 5, link: false },
+  ]);
+  assert.deepEqual(tab?.links, []);
+  assert.deepEqual(tab?.passwordFields, [":43"]);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /hunter2|HREF-SECRET/);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "navigate", "t1", null, { link: "e3" })), { result: null, error: "STALE_REF" });
+  assert.deepEqual(await follow(desktop, "e1"), { result: { tab: "t1", origin: "https://example.com" }, error: null });
+  assert.equal(fake.tabs.get(7)?.url, "https://example.com/doc?key=HREF-SECRET-3");
+});
+
+test("read_page in a browse session keeps the stage 1 shape: no frame origins and backend node references", async () => {
+  fake.local.data.set("confirmed_origins", ["https://example.com", "https://docs.example.org"]);
+  const desktop = await browseSession();
+  fake.snapshots.set(7, ACT_PAGE);
+  fake.frameTargets.set(7, [childFrame("S1", "https://docs.example.org/embed")]);
+  fake.sessionSnapshots.set(
+    "S1",
+    domSnapshot({ url: "https://docs.example.org/embed", frameId: "F2", body: [["BUTTON", { $id: 5 }, "Embedded"]] }),
+  );
+  const read = (await result(desktop, desktop.call("s1", "read_page", "t1")))["result"] as Record<string, unknown>;
+  assert.equal(read["text"], "[Docs](#e101)Save changes\n[Frame 1: https://docs.example.org]\nEmbedded");
+  assert.ok(!("frame_origins" in read));
+  assert.deepEqual(session()?.tabs[0]?.elements, []);
 });

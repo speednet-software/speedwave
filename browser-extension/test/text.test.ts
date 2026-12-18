@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { SECRET_MARKER } from "../src/sw/secrets.ts";
+import { ElementBook } from "../src/sw/elements.ts";
 import { extractPage, mainDocumentOrigin, type FrameCapture } from "../src/sw/text.ts";
+import { domSnapshot } from "./support/dom.ts";
 import { ADVERSARIAL_BUDGET_MS, ADVERSARIAL_TEXTS, elapsedMs } from "./support/adversarial.ts";
 
 function fixture(name: string): unknown {
@@ -46,6 +48,8 @@ test("the main document gives headings, list items and links with element refere
     text: PAGE_TEXT,
     skippedFrames: PAGE_SKIPPED,
     links: [101, 103],
+    frameOrigins: [],
+    passwords: [],
   });
 });
 
@@ -93,6 +97,8 @@ test("child sessions are read by their own document origin, with references that
       { origin: null, reason: "unavailable" },
     ],
     links: [101, 103],
+    frameOrigins: [],
+    passwords: [],
   });
 });
 
@@ -110,6 +116,8 @@ test("the RM-87100 sample keeps its text, now with the heading marked and the fr
     text: "# Visible heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text",
     skippedFrames: [{ origin: "https://ads.other.example", reason: "origin_not_allowed" }],
     links: [],
+    frameOrigins: [],
+    passwords: [":13"],
   });
 });
 
@@ -143,7 +151,7 @@ for (const [name, text] of ADVERSARIAL_TEXTS) {
 
 test("a main snapshot of an unexpected shape throws; a child one counts as unavailable", () => {
   assert.throws(() => extractPage([tab({ documents: "x" })], new Set()));
-  assert.deepEqual(extractPage([tab({ strings: [], documents: [] })], new Set()), { origin: null, text: "", skippedFrames: [], links: [] });
+  assert.deepEqual(extractPage([tab({ strings: [], documents: [] })], new Set()), { origin: null, text: "", skippedFrames: [], links: [], frameOrigins: [], passwords: [] });
   const withBadChild = extractPage([tab(textSnapshot("x")), { snapshot: { documents: 1 }, url: "https://a.example/" }], new Set());
   assert.deepEqual(withBadChild.skippedFrames, [{ origin: "https://a.example", reason: "unavailable" }]);
 });
@@ -255,4 +263,100 @@ test("only ASCII whitespace collapses; a no-break space stays as it is", () => {
   assert.equal(textOf(["BODY", ["P", "  x  "]]), " x ");
   assert.equal(textOf(["BODY", ["PRE", "a  b\n c"]]), "a  b\nc");
   assert.equal(textOf(["BODY", ["P", ["A", "go   on"]]]), "[go   on](#e3)");
+});
+
+const FORM = domSnapshot({
+  url: "https://jira.example.com/browse/X-1",
+  body: [
+    ["H1", {}, "Issue X-1"],
+    ["A", { href: "/browse/X-2", $id: 11 }, "Next issue"],
+    ["LABEL", { for: "c" }, "Comment"],
+    ["TEXTAREA", { id: "c", $id: 40, $value: "SECRET-DRAFT" }],
+    ["LABEL", {}, "Summary ", ["INPUT", { type: "text", $id: 41, $value: "SECRET-SUMMARY" }]],
+    ["INPUT", { type: "search", placeholder: "Search issues", $id: 42 }],
+    ["INPUT", { type: "password", "aria-label": "Password", $id: 43, $value: "hunter2-SECRET" }],
+    ["INPUT", { type: "hidden", name: "csrf", $id: 44, $value: "SECRET-CSRF", $hidden: true }],
+    ["SELECT", { "aria-label": "Status", $id: 22 }, ["OPTION", {}, "Open"], ["OPTION", { $selected: true }, "Code Review"]],
+    ["BUTTON", { $id: 31 }, "Save changes"],
+    ["INPUT", { type: "submit", value: "Send", $id: 32 }],
+    ["DIV", { role: "button", "aria-label": "Close", $id: 33 }],
+    ["DIV", { contenteditable: "true", $id: 34 }, "Draft text"],
+    ["BUTTON", { $id: 35, $hidden: true }, "Hidden button"],
+  ],
+});
+
+test("at the act level links, buttons and fields get element references, fields by their label and never their value", () => {
+  const book = new ElementBook([], 1);
+  const extract = extractPage([tab(FORM)], new Set(), () => false, book);
+  assert.equal(
+    extract.text,
+    [
+      "# Issue X-1",
+      "[Next issue](#e1)Comment field [Comment](#e2) Summary field [Summary](#e3) field [Search issues](#e4) field [Password](#e5) field [Status](#e6) (options: Open | Code Review) [Save changes](#e7) [Send](#e8)",
+      "[Close](#e9)",
+      "[Draft text](#e10)",
+    ].join("\n"),
+  );
+  assert.doesNotMatch(extract.text, /SECRET|hunter2|csrf|Hidden button/);
+  assert.deepEqual(
+    book.entries.map((e) => [e.ref, e.node, e.link]),
+    [
+      [1, 11, true],
+      [2, 40, false],
+      [3, 41, false],
+      [4, 42, false],
+      [5, 43, false],
+      [6, 22, false],
+      [7, 31, false],
+      [8, 32, false],
+      [9, 33, false],
+      [10, 34, false],
+    ],
+  );
+  assert.equal(book.next, 11);
+  assert.deepEqual(extract.links, []);
+  assert.deepEqual(extract.passwords, [":43"]);
+});
+
+test("a later read keeps the reference of a node it saw before and numbers new nodes after the last one", () => {
+  const first = new ElementBook([], 1);
+  extractPage([tab(FORM)], new Set(), () => false, first);
+  const changed = domSnapshot({
+    url: "https://jira.example.com/browse/X-1",
+    body: [["BUTTON", { $id: 77 }, "New button"], ["BUTTON", { $id: 31 }, "Save changes"]],
+  });
+  const second = new ElementBook(first.entries, first.next);
+  const text = extractPage([tab(changed)], new Set(), () => false, second).text;
+  assert.equal(text, "[New button](#e11)[Save changes](#e7)");
+  assert.deepEqual(second.entries.map((e) => e.ref), [11, 7]);
+});
+
+test("at the act level elements of a child frame session get plain references bound to the frame, and its origin is reported", () => {
+  const child = domSnapshot({
+    url: "https://euc-excel.officeapps.live.com/x",
+    frameId: "F2",
+    body: [["INPUT", { type: "text", "aria-label": "Name Box", $id: 3 }]],
+  });
+  const book = new ElementBook([], 1);
+  const extract = extractPage(
+    [tab(FORM), { snapshot: child, url: "https://euc-excel.officeapps.live.com/x", frame: "T-EXCEL" }],
+    new Set(),
+    (origin) => origin === "https://euc-excel.officeapps.live.com",
+    book,
+  );
+  assert.match(extract.text, /\[Frame 1: https:\/\/euc-excel\.officeapps\.live\.com\]\nfield \[Name Box\]\(#e11\)$/);
+  assert.deepEqual(book.entries.at(-1), { ref: 11, frame: "T-EXCEL", node: 3, link: false });
+  assert.deepEqual(extract.frameOrigins, ["https://euc-excel.officeapps.live.com"]);
+});
+
+test("a read takes frames of at most 64 other origins and lists a frame of a further origin as not allowed", () => {
+  const frames = Array.from({ length: 65 }, (_, i) => ({
+    snapshot: domSnapshot({ url: `https://f${i}.example/`, frameId: `F${i}`, body: [["P", {}, `frame ${i}`]] }),
+    url: `https://f${i}.example/`,
+    frame: `T${i}`,
+  }));
+  const extract = extractPage([tab(FORM), ...frames], new Set(), () => true, new ElementBook([], 1));
+  assert.equal(extract.frameOrigins.length, 64);
+  assert.doesNotMatch(extract.text, /frame 64/);
+  assert.deepEqual(extract.skippedFrames, [{ origin: "https://f64.example", reason: "origin_not_allowed" }]);
 });

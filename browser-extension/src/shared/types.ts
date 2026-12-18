@@ -34,6 +34,16 @@ export interface SessionTab {
   heldOrigin: string | null;
   openedByAgent: boolean;
   links: number[];
+  elements: ElementRef[];
+  nextElement: number;
+  passwordFields: string[];
+}
+
+export interface ElementRef {
+  ref: number;
+  frame: string | null;
+  node: number;
+  link: boolean;
 }
 
 export type StopCause = "person" | "chrome_bar";

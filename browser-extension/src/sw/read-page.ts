@@ -6,12 +6,13 @@ import {
   SNAPSHOT_PARAMS,
   type CdpTarget,
 } from "./debugger.ts";
+import { ElementBook } from "./elements.ts";
 import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
 import { documentUrls } from "./snapshot.ts";
 import { failure, MAX_SKIPPED_FRAMES, type ErrorCode, type OpResult } from "./protocol.ts";
 import { extractPage, type FrameCapture, type PageExtract } from "./text.ts";
-import type { SessionTab } from "../shared/types.ts";
+import type { ElementRef, SessionTab } from "../shared/types.ts";
 
 async function childCaptures(
   tabId: number,
@@ -23,13 +24,13 @@ async function childCaptures(
       const target: CdpTarget = { tabId, sessionId: child.sessionId };
       try {
         const snapshot = await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, timeoutMs);
-        return { capture: { snapshot, url: child.url }, target };
+        return { capture: { snapshot, url: child.url, frame: child.targetId }, target };
       } catch (error) {
         if (cdpErrorCode(error) === CDP_SESSION_NOT_FOUND) {
           frames.drop(tabId, child.sessionId);
           return null;
         }
-        return { capture: { snapshot: null, url: child.url }, target: null };
+        return { capture: { snapshot: null, url: child.url, frame: child.targetId }, target: null };
       }
     }),
   );
@@ -45,7 +46,14 @@ async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Pr
 
 export interface PageRead {
   read: OpResult;
+  page: ReadMarks | null;
+}
+
+export interface ReadMarks {
   links: number[];
+  elements: ElementRef[];
+  nextElement: number;
+  passwords: string[];
 }
 
 export async function readPage(
@@ -55,6 +63,7 @@ export async function readPage(
   allowsFrame: (origin: string) => boolean,
   isProtected: (url: string) => boolean,
   timeoutMs: number | undefined,
+  act: boolean,
 ): Promise<PageRead> {
   const tabTarget: CdpTarget = { tabId: tab.tabId };
   let snapshot: unknown;
@@ -75,9 +84,10 @@ export async function readPage(
   }
   const targets = [tabTarget, ...children.flatMap((c) => (c.target === null ? [] : [c.target]))];
   const ads = await adFrames(targets, timeoutMs);
+  const book = act ? new ElementBook(tab.elements, tab.nextElement) : null;
   let page: PageExtract;
   try {
-    page = extractPage([{ snapshot, url: null }, ...children.map((c) => c.capture)], ads, allowsFrame);
+    page = extractPage([{ snapshot, url: null }, ...children.map((c) => c.capture)], ads, allowsFrame, book);
   } catch {
     return unread("INTERNAL");
   }
@@ -91,10 +101,17 @@ export async function readPage(
     text: part.text,
     cursor: part.cursor,
     skipped_frames: page.skippedFrames.slice(0, MAX_SKIPPED_FRAMES),
+    ...(act && page.frameOrigins.length > 0 ? { frame_origins: page.frameOrigins } : {}),
   };
-  return { read: { result, error: null }, links: page.links };
+  const marks: ReadMarks = {
+    links: page.links,
+    elements: book?.entries ?? [],
+    nextElement: book?.next ?? tab.nextElement,
+    passwords: page.passwords,
+  };
+  return { read: { result, error: null }, page: marks };
 }
 
 function unread(code: ErrorCode): PageRead {
-  return { read: failure(code), links: [] };
+  return { read: failure(code), page: null };
 }

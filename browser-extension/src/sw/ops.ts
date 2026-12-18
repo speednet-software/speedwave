@@ -8,7 +8,7 @@ import { failure, type Bodies, type ErrorCode, type Op, type OpResult, type TabI
 import { protectedPage } from "./pages.ts";
 import { readPage } from "./read-page.ts";
 import { screenshot } from "./screenshot.ts";
-import { confirmRead, currentRefusal, describeTab, recordLinks, refusal, serialized, type SessionEnv } from "./session.ts";
+import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getConfirmedOrigins, getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
@@ -121,8 +121,8 @@ async function readTab(call: TabCall): Promise<OpResult> {
   const isProtected = (url: string): boolean => protectedPage(url, sensitivePages) !== null;
   const page =
     body.op === "screenshot"
-      ? { read: await screenshot(tab, context.canvas, isProtected, context.timeoutMs), links: null }
-      : await readPage(tab, body.cursor, context.frames, await framesAllowedBy(session), isProtected, context.timeoutMs);
+      ? { read: await screenshot(tab, context.canvas, isProtected, context.timeoutMs), page: null }
+      : await readPage(tab, body.cursor, context.frames, await framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act");
   const read = page.read;
   if (read.error !== null) {
     return failure((await currentRefusal(session.id, tab.ref)) ?? read.error);
@@ -134,8 +134,8 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (refused !== null) {
     return failure(refused);
   }
-  if (page.links !== null) {
-    await recordLinks(session.id, tab.ref, page.links);
+  if (page.page !== null) {
+    await recordRead(session.id, tab.ref, page.page);
   }
   return read;
 }

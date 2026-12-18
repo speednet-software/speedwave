@@ -1,4 +1,5 @@
 import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS } from "./debugger.ts";
+import { elementOf } from "./elements.ts";
 import type { ErrorCode } from "./protocol.ts";
 import { asSnapshot, attributeValue, numbers, stringAt, type Snapshot } from "./snapshot.ts";
 import { field } from "./unknown.ts";
@@ -7,8 +8,8 @@ import type { SessionTab } from "../shared/types.ts";
 export type LinkTarget = { url: string; error: null } | { url: null; error: ErrorCode };
 
 export async function resolveLink(tab: SessionTab, link: string, timeoutMs: number): Promise<LinkTarget> {
-  const id = Number(link.slice(1));
-  if (!tab.links.includes(id)) {
+  const id = linkNode(tab, link);
+  if (id === null) {
     return { url: null, error: "STALE_REF" };
   }
   let snapshot: Snapshot;
@@ -19,6 +20,15 @@ export async function resolveLink(tab: SessionTab, link: string, timeoutMs: numb
   }
   const url = linkUrl(snapshot, id);
   return url === null ? { url: null, error: "STALE_REF" } : { url, error: null };
+}
+
+function linkNode(tab: SessionTab, link: string): number | null {
+  const element = elementOf(tab, link);
+  if (element !== null) {
+    return element.link ? element.node : null;
+  }
+  const id = Number(link.slice(1));
+  return tab.links.includes(id) ? id : null;
 }
 
 export function linkUrl(snapshot: Snapshot, backendNodeId: number): string | null {
