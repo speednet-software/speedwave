@@ -1,7 +1,9 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
 import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, type CdpTarget } from "./debugger.ts";
-import { isFocused, type ActionTarget, type Gathered } from "./action-target.ts";
+import type { ActionTarget, Gathered } from "./action-target.ts";
+import { focusedNodes } from "./focus.ts";
+import type { FrameSessions } from "./frame-sessions.ts";
 import { selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
@@ -29,6 +31,7 @@ interface Execution {
   watch: PageWatch;
   browse: BrowseContext;
   allowsFrame(origin: string): boolean;
+  frames: FrameSessions;
   highlighted: ActionTarget | null;
   check(): Promise<Gathered | ErrorCode>;
 }
@@ -270,7 +273,7 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
 
 async function typeText(run: Execution, target: ActionTarget, text: string): Promise<null> {
   const deadline = run.browse.deadline;
-  await focus(target, deadline);
+  await focus(run, target);
   const keyboard: CdpTarget = { tabId: run.tab.tabId };
   if (target.tag === "INPUT" || target.tag === "TEXTAREA") {
     await sendCommand(keyboard, "Input.insertText", { text }, deadline.left());
@@ -293,7 +296,7 @@ async function typeKeys(run: Execution, target: ActionTarget, text: string): Pro
   const deadline = run.browse.deadline;
   const keyboard: CdpTarget = { tabId: run.tab.tabId };
   for (const character of text) {
-    if (!(await focusedOn(target, deadline))) {
+    if (!(await onlyFocus(run, target))) {
       throw new Stop("TARGET_CHANGED");
     }
     await sendCommand(
@@ -306,15 +309,20 @@ async function typeKeys(run: Execution, target: ActionTarget, text: string): Pro
   }
 }
 
-async function focus(target: ActionTarget, deadline: Deadline): Promise<void> {
-  await sendCommand(target.session, "DOM.focus", { backendNodeId: target.node }, deadline.left());
-  if (!(await focusedOn(target, deadline))) {
+async function focus(run: Execution, target: ActionTarget): Promise<void> {
+  await sendCommand(target.session, "DOM.focus", { backendNodeId: target.node }, run.browse.deadline.left());
+  if (!(await onlyFocus(run, target))) {
     throw new Stop("NOT_ACTIONABLE");
   }
 }
 
-async function focusedOn(target: ActionTarget, deadline: Deadline): Promise<boolean> {
-  return isFocused(await axNode(target, deadline));
+async function onlyFocus(run: Execution, target: ActionTarget | null): Promise<boolean> {
+  const hits = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
+  if (target === null) {
+    return hits.length === 0;
+  }
+  const [hit] = hits;
+  return hits.length === 1 && hit !== undefined && hit.node === target.node && hit.session.sessionId === target.session.sessionId;
 }
 
 async function valueLength(target: ActionTarget, deadline: Deadline): Promise<number> {
@@ -341,7 +349,7 @@ async function select(run: Execution, target: ActionTarget, values: string[], tr
   const labels = wanted.flatMap((o) => (o === undefined ? [] : [o.label]));
   const [only] = labels;
   if (labels.length === 1 && only !== undefined && only !== "" && !CONTROL.test(only)) {
-    await focus(target, deadline);
+    await focus(run, target);
     await typeKeys(run, target, only);
   }
   let selected = await selectedLabels(target, deadline.left());
@@ -393,7 +401,7 @@ async function selectInWorld(target: ActionTarget, values: string[], deadline: D
 
 async function pressKey(run: Execution, target: ActionTarget | null, key: Key): Promise<null> {
   const deadline = run.browse.deadline;
-  if (target !== null && !(await focusedOn(target, deadline))) {
+  if (!(await onlyFocus(run, target))) {
     throw new Stop("TARGET_CHANGED");
   }
   const keyboard: CdpTarget = { tabId: run.tab.tabId };

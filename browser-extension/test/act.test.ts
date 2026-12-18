@@ -652,3 +652,30 @@ test("Enter, Backspace and Delete with no focused element are NOT_ACTIONABLE, an
   assert.equal(arrow.error, null);
   assert.deepEqual(inputs(), []);
 });
+
+test("typing and a key press need the only focus of the tab, in every session, on the target", async () => {
+  const desktop = await actSession();
+  page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40 }]);
+  stage.ax = { 40: { role: "textbox", name: "Comment" } };
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: "https://docs.example.org/embed", parent: null }]);
+  fake.sessionSnapshots.set("S1", domSnapshot({ url: "https://docs.example.org/embed", frameId: "F2", body: [["P", {}, "Embedded"]] }));
+  await readPage(desktop);
+  let frameFocus = false;
+  const mainTree = fake.cdp.get("Accessibility.getFullAXTree");
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId === "S1"
+      ? { nodes: frameFocus ? [{ backendDOMNodeId: 9, role: { value: "textbox" }, properties: [{ name: "focused", value: { value: true } }] }] : [] }
+      : (mainTree?.(call) ?? { nodes: [] }),
+  );
+  const typing = await prepare(desktop, { type: { element: "e1", text: "x" } });
+  frameFocus = true;
+  assert.deepEqual(await commit(desktop, typing), { result: null, error: "NOT_ACTIONABLE" });
+  stage.focused = 40;
+  const key = await prepare(desktop, { press_key: { key: "ArrowDown" } }, "p2");
+  assert.equal(key.error, null);
+  assert.deepEqual(await commit(desktop, key), { result: null, error: "TARGET_CHANGED" });
+  assert.deepEqual(inputs(), []);
+  frameFocus = false;
+  assert.equal((await commit(desktop, await prepare(desktop, { press_key: { key: "ArrowDown" } }, "p3")))["error"], null);
+  assert.equal(inputs().length, 2);
+});

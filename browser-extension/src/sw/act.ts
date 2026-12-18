@@ -207,6 +207,7 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
       watch: context.watch,
       browse: { env: context.env, navigation: context.navigation, deadline },
       allowsFrame: gatherFrom.allowsFrame,
+      frames: context.frames,
       highlighted: entry.target,
       check,
     });
