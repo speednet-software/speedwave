@@ -626,3 +626,29 @@ test("pressKey with the focus in a frame of an origin the project does not allow
   assert.equal((await prepare(desktop, { press_key: { key: "Enter" } })).error, "FRAME_OUT_OF_SCOPE");
   assert.deepEqual(inputs(), []);
 });
+
+test("pressKey takes a focused node the AX tree marks ignored, so Enter in a password form stays a user step", async () => {
+  const desktop = await actSession();
+  page(["FORM", { action: "/login", method: "post" }, ["INPUT", { type: "password", $id: 61 }]]);
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId === undefined
+      ? { nodes: [{ backendDOMNodeId: 61, ignored: true, role: { value: "none" }, properties: [{ name: "focused", value: { value: true } }] }] }
+      : { nodes: [] },
+  );
+  const report = await prepare(desktop, { press_key: { key: "Enter" } });
+  assert.equal(report.report?.user_step, "password");
+});
+
+test("Enter, Backspace and Delete with no focused element are NOT_ACTIONABLE, an arrow key goes", async () => {
+  const desktop = await savePage();
+  for (const [key, id] of [
+    ["Enter", "p1"],
+    ["Backspace", "p2"],
+    ["Delete", "p3"],
+  ] as const) {
+    assert.equal((await prepare(desktop, { press_key: { key } }, id)).error, "NOT_ACTIONABLE", key);
+  }
+  const arrow = await prepare(desktop, { press_key: { key: "ArrowDown" } }, "p4");
+  assert.equal(arrow.error, null);
+  assert.deepEqual(inputs(), []);
+});

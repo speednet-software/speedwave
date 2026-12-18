@@ -1,8 +1,9 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
 import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, type CdpTarget } from "./debugger.ts";
-import { isFocused, selectedLabels, type ActionTarget, type Gathered, type OpenDialog } from "./gather.ts";
-import type { PageWatch, Tracker } from "./page-watch.ts";
+import { isFocused, type ActionTarget, type Gathered } from "./action-target.ts";
+import { selectedLabels } from "./gather.ts";
+import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
   failure,
   MAX_OPTION_CHARS,

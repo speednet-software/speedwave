@@ -53,7 +53,7 @@ npm run check       # all of the above, what the browser-extension lane of CI ru
 - `dist/store`: `public/manifest.json` copied verbatim, `channel` "store" in `ext.hello`.
 - `dist/dev`: the same manifest plus the `key` field from `keys/dev-key.pub.b64`, `channel` "dev".
 
-The static checks in `test/static.test.ts` and `test/build.test.ts` fail the build on network APIs, remote code, HTML sinks, `chrome.tabs.update`, `chrome.tabs.create` outside `openTab` (only for an inactive blank tab without an opener), `chrome.windows.create`, `chrome.scripting`, `chrome.debugger` outside `src/sw/debugger.ts`, any CDP method or event outside the allowlists, `pierce`, `getDocument`, `textValue`, `inputValue` outside `src/sw/gather.ts`, and `DOM.*`, `Accessibility.*`, `Overlay.*` and `Runtime.*` outside `src/sw/debugger.ts`, `src/sw/gather.ts` and `src/sw/execute.ts`.
+The static checks in `test/static.test.ts` and `test/build.test.ts` fail the build on network APIs, remote code, HTML sinks, `chrome.tabs.update`, `chrome.tabs.create` outside `openTab` (only for an inactive blank tab without an opener), `chrome.windows.create`, `chrome.scripting`, `chrome.debugger` outside `src/sw/debugger.ts`, any CDP method or event outside the allowlists, `pierce`, `getDocument`, `textValue`, `inputValue` outside `src/sw/gather.ts`, and `DOM.*`, `Accessibility.*`, `Overlay.*` and `Runtime.*` outside `src/sw/debugger.ts`, `src/sw/execute.ts`, `src/sw/focus.ts` and `src/sw/gather.ts`.
 
 ## Installing the dev build (Load unpacked)
 

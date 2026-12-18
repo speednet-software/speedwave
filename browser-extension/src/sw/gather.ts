@@ -1,21 +1,18 @@
+import type { ActionTarget, Gathered, SelectOption } from "./action-target.ts";
 import { basisDigest } from "./basis.ts";
-import { classify, type Classification, type FormContext, type FormField, type TargetNode } from "./classify.ts";
+import { classify, type FormContext, type FormField, type TargetNode } from "./classify.ts";
 import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { DocView } from "./doc-view.ts";
 import { elementOf, fieldKey } from "./elements.ts";
+import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
+import type { OpenDialog } from "./page-watch.ts";
 import { resolveLink } from "./links.ts";
 import { webOrigin } from "./origin.ts";
-import type { ActionArgs, DialogKind, ErrorCode } from "./protocol.ts";
+import type { ActionArgs, ErrorCode } from "./protocol.ts";
 import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 import type { SessionTab } from "../shared/types.ts";
-
-export interface OpenDialog {
-  sessionId: string | null;
-  type: DialogKind;
-  message: string;
-}
 
 export interface GatherContext {
   tab: SessionTab;
@@ -24,34 +21,6 @@ export interface GatherContext {
   allowsFrame(origin: string): boolean;
   dialog: OpenDialog | null;
   timeoutMs(): number;
-}
-
-interface SelectOption {
-  label: string;
-  value: string;
-  selected: boolean;
-}
-
-export interface ActionTarget {
-  session: CdpTarget;
-  node: number;
-  tag: string;
-  inputType: string | null;
-  subtree: ReadonlySet<number>;
-  frameId: string;
-  options: SelectOption[];
-}
-
-export interface Gathered {
-  classification: Classification;
-  topOrigin: string;
-  frameOrigin: string;
-  destinationOrigin: string | null;
-  basis: Uint8Array;
-  target: ActionTarget | null;
-  destinationUrl: string | null;
-  historyEntry: number | null;
-  passwords: string[];
 }
 
 interface Located {
@@ -88,6 +57,7 @@ const NAMING_ATTRIBUTES = ["id", "name", "class", "data-testid", "data-test-id",
 const MAX_TARGET_TEXT = 1_000;
 const MAX_NEARBY_TEXT = 1_000;
 const DOCUMENT_NODE = 9;
+const EDITING_KEYS: ReadonlySet<string> = new Set(["Enter", "Backspace", "Delete"]);
 
 export async function gather(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {
   try {
@@ -136,6 +106,9 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     located = await locate(elementArgument(action), page, topOrigin, context, passwords);
   } else if ("press_key" in action) {
     located = await focused(page, topOrigin, context, passwords);
+    if (located === null && EDITING_KEYS.has(action.press_key.key)) {
+      throw new Refusal("NOT_ACTIONABLE");
+    }
   }
   let destinationUrl: string | null = null;
   let historyEntry: number | null = null;
@@ -266,18 +239,13 @@ async function frameSession(frame: string, context: GatherContext): Promise<CdpT
 
 async function focused(page: Snapshot, topOrigin: string, context: GatherContext, passwords: string[]): Promise<Located | null> {
   await context.frames.arm(context.tab.tabId, context.timeoutMs());
-  const children = context.frames.list(context.tab.tabId);
-  for (const child of children) {
-    const session: CdpTarget = { tabId: context.tab.tabId, sessionId: child.sessionId };
-    const node = await focusedNode(session, context);
-    if (node !== null) {
-      const snapshot = await capture(session, context);
-      return describeFocused(snapshot, session, child.targetId, node, topOrigin, context, passwords);
-    }
+  const hits = await focusedNodes(context.tab.tabId, context.frames, context.timeoutMs);
+  const hit = hits.find((h) => h.frame !== null) ?? hits[0];
+  if (hit === undefined) {
+    return null;
   }
-  const tabTarget: CdpTarget = { tabId: context.tab.tabId };
-  const node = await focusedNode(tabTarget, context);
-  return node === null ? null : describeFocused(page, tabTarget, null, node, topOrigin, context, passwords);
+  const snapshot = hit.frame === null ? page : await capture(hit.session, context);
+  return describeFocused(snapshot, hit.session, hit.frame, hit.node, topOrigin, context, passwords);
 }
 
 async function describeFocused(
@@ -294,29 +262,6 @@ async function describeFocused(
     return null;
   }
   return describe(snapshot, session, frame, node, topOrigin, context, passwords);
-}
-
-async function focusedNode(session: CdpTarget, context: GatherContext): Promise<number | null> {
-  const tree = await sendCommand(session, "Accessibility.getFullAXTree", {}, context.timeoutMs());
-  const nodes = field(tree, "nodes");
-  if (!Array.isArray(nodes)) {
-    return null;
-  }
-  for (const node of nodes) {
-    const role = stringField(field(node, "role"), "value");
-    const id = numberField(node, "backendDOMNodeId");
-    if (id !== null && role !== "RootWebArea" && field(node, "ignored") !== true && isFocused(node)) {
-      return id;
-    }
-  }
-  return null;
-}
-
-export function isFocused(axNode: unknown): boolean {
-  const properties = field(axNode, "properties");
-  return (
-    Array.isArray(properties) && properties.some((p) => stringField(p, "name") === "focused" && field(field(p, "value"), "value") === true)
-  );
 }
 
 async function describe(

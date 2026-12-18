@@ -1,4 +1,10 @@
-import type { OpenDialog } from "./gather.ts";
+import type { DialogKind } from "./protocol.ts";
+
+export interface OpenDialog {
+  sessionId: string | null;
+  type: DialogKind;
+  message: string;
+}
 
 export interface Tracker {
   readonly dialog: Promise<OpenDialog>;

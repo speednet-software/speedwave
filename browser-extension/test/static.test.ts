@@ -142,7 +142,7 @@ test("sendCommand checks the allowlist, the level and the parameters before it c
 });
 
 test("the DOM, accessibility, overlay and runtime domains are named only by the act modules, form values are read only to classify, and nothing pierces", () => {
-  const actModules = ["src/sw/debugger.ts", "src/sw/execute.ts", "src/sw/gather.ts"];
+  const actModules = ["src/sw/debugger.ts", "src/sw/execute.ts", "src/sw/focus.ts", "src/sw/gather.ts"];
   const banned: [string, RegExp, readonly string[]][] = [
     ["pierce", /pierce/i, []],
     ["getDocument", /getDocument/, []],
