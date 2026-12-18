@@ -210,3 +210,15 @@ test("the panel shows the session controls and never claims the agent is safe", 
     assert.doesNotMatch(text, /\bsafe|\bsecure|\bprotects?\b/i);
   }
 });
+
+test("each vocabulary list names a term once", () => {
+  const source = readFileSync(join(ROOT, "src/sw/vocabulary.ts"), "utf8");
+  for (const [, name, body] of source.matchAll(/^const (\w+) = \[([\s\S]*?)\];/gm)) {
+    const terms = [...(body ?? "").matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+    assert.deepEqual(
+      terms.filter((term, i) => terms.indexOf(term) !== i),
+      [],
+      `${name}`,
+    );
+  }
+});

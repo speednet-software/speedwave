@@ -8,6 +8,7 @@ import { selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
   failure,
+  hasControlCharacter,
   MAX_OPTION_CHARS,
   MAX_OPTIONS,
   type ActionArgs,
@@ -58,7 +59,6 @@ const WAIT_POLL_MS = 250;
 const HIGHLIGHT = { r: 10, g: 102, b: 194, a: 0.25 };
 const OUTLINE = { r: 10, g: 102, b: 194, a: 0.9 };
 const MARKER_SIZE = 12;
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const KEY_CODES: Record<Key, { code: string; keyCode: number }> = {
   ArrowUp: { code: "ArrowUp", keyCode: 38 },
   ArrowDown: { code: "ArrowDown", keyCode: 40 },
@@ -302,7 +302,7 @@ async function typeText(run: Execution, target: ActionTarget, text: string): Pro
 }
 
 async function typeKeys(run: Execution, target: ActionTarget, text: string): Promise<void> {
-  if (CONTROL.test(text)) {
+  if (hasControlCharacter(text)) {
     throw new Stop("NOT_ACTIONABLE");
   }
   const deadline = run.browse.deadline;
@@ -360,7 +360,7 @@ async function select(run: Execution, target: ActionTarget, values: string[], tr
   }
   const labels = wanted.flatMap((o) => (o === undefined ? [] : [o.label]));
   const [only] = labels;
-  if (labels.length === 1 && only !== undefined && only !== "" && !CONTROL.test(only)) {
+  if (labels.length === 1 && only !== undefined && only !== "" && !hasControlCharacter(only)) {
     await focus(run, target);
     await typeKeys(run, target, only);
   }

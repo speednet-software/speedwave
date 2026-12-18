@@ -27,7 +27,6 @@ const PAY = [
   "top up",
   "topping up",
   "upgrad*",
-  "book now",
   "booking",
   "reserv*",
   "deposit*",

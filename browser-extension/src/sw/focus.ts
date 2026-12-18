@@ -1,9 +1,8 @@
-import { isFocused } from "./action-target.ts";
 import { sendCommand, type CdpTarget } from "./debugger.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 
-export interface FocusHit {
+interface FocusHit {
   session: CdpTarget;
   frame: string | null;
   node: number;
@@ -25,4 +24,11 @@ export async function focusedNodes(tabId: number, frames: FrameSessions, timeout
     }
   }
   return hits;
+}
+
+function isFocused(axNode: unknown): boolean {
+  const properties = field(axNode, "properties");
+  return (
+    Array.isArray(properties) && properties.some((p) => stringField(p, "name") === "focused" && field(field(p, "value"), "value") === true)
+  );
 }

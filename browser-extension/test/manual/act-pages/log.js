@@ -12,6 +12,8 @@
     if (!(target instanceof Element)) return target === window ? "window" : "document";
     return target.getAttribute("data-name") || target.id || target.tagName.toLowerCase();
   };
+  const isTextEntry = (target) =>
+    target instanceof Element && (target.matches("input, textarea") || target.closest("[contenteditable]") !== null);
   const record = (event) => {
     const entry = {
       t: Math.round(performance.now()),
@@ -25,7 +27,7 @@
       entry.x = Math.round(event.clientX);
       entry.y = Math.round(event.clientY);
     }
-    if ("key" in event) entry.key = event.key;
+    if ("key" in event && !isTextEntry(event.target)) entry.key = event.key;
     events.push(entry);
     out.textContent += JSON.stringify(entry) + "\n";
   };
