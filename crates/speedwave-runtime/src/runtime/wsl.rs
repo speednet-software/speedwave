@@ -48,6 +48,8 @@ const WSL_NO_DISTRIBUTIONS_MESSAGE: &str = "has no installed distributions";
 #[cfg(any(target_os = "windows", test))]
 const ROOT_SCRIPT_FILE_PREFIX: &str = "/run/speedwave-vm-exec";
 
+const UNC_SEPARATORS: [char; 2] = ['\\', '/'];
+
 #[cfg(any(target_os = "windows", test))]
 fn lists_no_distributions(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
@@ -284,9 +286,8 @@ impl WslRuntime {
     }
 }
 
-/// The parts of a WSL UNC path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WslUncInfo {
+pub(crate) struct WslUncInfo {
     pub(crate) distro: String,
     pub(crate) rest: String,
 }
@@ -314,27 +315,35 @@ pub(crate) fn is_root_path(p: &Path) -> bool {
 
 fn strip_unc_prefix(s: &str) -> Option<&str> {
     let bytes = s.as_bytes();
+    let separator = |i: usize| matches!(bytes.get(i), Some(b'\\' | b'/'));
     if bytes.len() >= 8
-        && &bytes[0..4] == br"\\?\"
+        && separator(0)
+        && separator(1)
+        && bytes[2] == b'?'
+        && separator(3)
         && bytes[4].eq_ignore_ascii_case(&b'U')
         && bytes[5].eq_ignore_ascii_case(&b'N')
         && bytes[6].eq_ignore_ascii_case(&b'C')
-        && bytes[7] == b'\\'
+        && separator(7)
     {
         return Some(&s[8..]);
     }
-    s.strip_prefix(r"\\")
+    (separator(0) && separator(1)).then(|| &s[2..])
 }
 
 fn is_wsl_server(server: &str) -> bool {
     server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")
 }
 
-/// The parts of `s` when it is a WSL UNC path.
-pub fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
+/// Whether `path` is a WSL UNC path.
+pub fn is_wsl_unc(path: &Path) -> bool {
+    is_wsl_unc_path(&path.to_string_lossy()).is_some()
+}
+
+pub(crate) fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
     let after_double_backslash = strip_unc_prefix(s)?;
 
-    let mut parts = after_double_backslash.splitn(3, '\\');
+    let mut parts = after_double_backslash.splitn(3, UNC_SEPARATORS);
     let server = parts.next()?;
     let distro = parts.next()?;
 
@@ -359,7 +368,7 @@ pub fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
 fn looks_like_wsl_unc_prefix(s: &str) -> bool {
     match strip_unc_prefix(s) {
         Some(rest) => {
-            let server = rest.split('\\').next().unwrap_or("");
+            let server = rest.split(UNC_SEPARATORS).next().unwrap_or("");
             is_wsl_server(server)
         }
         None => false,
@@ -2163,6 +2172,36 @@ mod tests {
             !info.is_runtime_distro(),
             "Unicode distro must never collide with Speedwave"
         );
+    }
+
+    #[test]
+    fn a_wsl_unc_path_with_forward_or_mixed_slashes_is_one() {
+        for path in [
+            "//wsl.localhost/Ubuntu/home/ola/demo",
+            "//wsl$/Ubuntu/home",
+            r"\\WSL.LOCALHOST/Ubuntu/home",
+            "//?/UNC/wsl.localhost/Ubuntu/home",
+            r"\\?\unc/wsl$/Ubuntu",
+        ] {
+            let info = is_wsl_unc_path(path).unwrap();
+            assert_eq!(info.distro, "Ubuntu", "{path}");
+            assert!(is_wsl_unc(Path::new(path)), "{path}");
+        }
+        assert_eq!(
+            is_wsl_unc_path("//wsl.localhost/Ubuntu/home/ola/")
+                .unwrap()
+                .rest,
+            "home/ola"
+        );
+        for path in [
+            "//fileserver/share/x",
+            "/wsl.localhost/Ubuntu",
+            "C:/wsl.localhost/Ubuntu",
+            "//wsl.localhost.evil.com/Ubuntu/x",
+            "//wsl.localhost//x",
+        ] {
+            assert!(!is_wsl_unc(Path::new(path)), "{path}");
+        }
     }
 
     #[test]

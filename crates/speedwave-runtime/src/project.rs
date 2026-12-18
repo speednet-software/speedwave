@@ -149,7 +149,7 @@ fn add_project_with_validated_dir(
         if p.dir == canonical_str {
             return true;
         }
-        if crate::runtime::wsl::is_wsl_unc_path(&p.dir).is_some() {
+        if crate::runtime::wsl::is_wsl_unc(Path::new(&p.dir)) {
             return false;
         }
         std::fs::canonicalize(&p.dir)
@@ -790,6 +790,61 @@ mod tests {
         let result =
             add_project_with_data_dir("fresh", &canonical_new.to_string_lossy(), &data_dir);
         assert!(result.is_ok(), "UNC entry must not false-match: {result:?}");
+    }
+
+    #[test]
+    fn a_wsl_unc_dir_with_forward_slashes_is_classified_like_the_backslash_form() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        for dir in [
+            r"\\wsl.localhost\Ubuntu\home\luke\foo",
+            "//wsl.localhost/Ubuntu/home/luke/foo",
+            "//wsl$/Ubuntu/home/luke/foo",
+        ] {
+            let err = add_project_with_data_dir("myproject", dir, &data_dir)
+                .unwrap_err()
+                .to_string();
+            if !Path::new(dir).is_absolute() {
+                continue;
+            }
+            assert!(err.contains("Copy-Item"), "{dir}: {err}");
+        }
+        let root = format!("//wsl.localhost/{}/", crate::consts::wsl_distro_name());
+        let err = add_project_with_data_dir("myproject", &root, &data_dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("WSL distribution root"), "{err}");
+    }
+
+    #[test]
+    fn a_stored_wsl_unc_dir_with_forward_slashes_does_not_false_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let new_dir = tmp.path().join("fresh-project");
+        std::fs::create_dir_all(&new_dir).unwrap();
+        let canonical_new = std::fs::canonicalize(&new_dir).unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let config = SpeedwaveUserConfig {
+            projects: vec![config::ProjectUserEntry {
+                name: "unc-project".to_string(),
+                dir: "//wsl.localhost/Speedwave/home/user/repo".to_string(),
+                claude: None,
+                integrations: None,
+                plugin_settings: None,
+                policy: None,
+                effort_pin: None,
+                read_only: false,
+            }],
+            active_project: None,
+            selected_ide: None,
+            ui: None,
+            telemetry: None,
+        };
+        save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        let result =
+            add_project_with_data_dir("fresh", &canonical_new.to_string_lossy(), &data_dir);
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[cfg(unix)]

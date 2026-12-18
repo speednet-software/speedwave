@@ -7,7 +7,7 @@ use speedwave_browser_policy::{
     check_resolved, check_staging, upload_total, FileFacts, ProjectFile, UploadRefusal,
 };
 use speedwave_browser_protocol::{UploadFile, MAX_UPLOAD_BYTES};
-use speedwave_runtime::api::runtime::is_wsl_unc_path;
+use speedwave_runtime::api::runtime::is_wsl_unc;
 
 const UPLOADS_DIR: &str = "uploads";
 const STAGED_NAME_HEX: usize = 32;
@@ -40,11 +40,8 @@ pub(super) fn stage(
         .first()
         .map(|f| f.as_str().to_string())
         .unwrap_or_default();
-    if is_wsl_unc(project_dir) {
-        return Err((UploadRefusal::Unsupported, first));
-    }
-    let root =
-        std::fs::canonicalize(project_dir).map_err(|_| (UploadRefusal::Missing, first.clone()))?;
+    let root = project_root(project_dir, |dir| std::fs::canonicalize(dir))
+        .map_err(|r| (r, first.clone()))?;
     let opened = files
         .iter()
         .map(|file| open_checked(&root, file).map_err(|r| (r, file.as_str().to_string())))
@@ -88,8 +85,18 @@ pub(super) fn clear_project(uploads: &Path, project: &str) {
     remove(&uploads.join(project));
 }
 
-fn is_wsl_unc(dir: &Path) -> bool {
-    is_wsl_unc_path(&dir.to_string_lossy().replace('/', "\\")).is_some()
+fn project_root(
+    project_dir: &Path,
+    canonicalize: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
+) -> Result<PathBuf, UploadRefusal> {
+    if is_wsl_unc(project_dir) {
+        return Err(UploadRefusal::Unsupported);
+    }
+    let root = canonicalize(project_dir).map_err(|_| UploadRefusal::Missing)?;
+    if is_wsl_unc(&root) {
+        return Err(UploadRefusal::Unsupported);
+    }
+    Ok(root)
 }
 
 fn open_checked(root: &Path, file: &ProjectFile) -> Result<Opened, UploadRefusal> {
@@ -315,6 +322,27 @@ mod tests {
             .unwrap();
         assert_eq!(write_staged(&upload), Err(UploadRefusal::StagingFull));
         assert!(!Path::new(&upload[0].file.path).exists());
+    }
+
+    #[test]
+    fn a_project_dir_that_resolves_into_wsl_is_not_uploaded_from() {
+        let mapped = Path::new("Z:\\demo");
+        for resolved in [
+            "\\\\?\\UNC\\wsl$\\Ubuntu\\home\\ola\\demo",
+            "\\\\wsl.localhost\\Ubuntu\\home",
+        ] {
+            assert_eq!(
+                project_root(mapped, |_| Ok(PathBuf::from(resolved))),
+                Err(UploadRefusal::Unsupported),
+                "{resolved}"
+            );
+        }
+        assert_eq!(
+            project_root(mapped, |_| Err(std::io::ErrorKind::NotFound.into())),
+            Err(UploadRefusal::Missing)
+        );
+        let local = PathBuf::from("/Users/ola/demo");
+        assert_eq!(project_root(mapped, |_| Ok(local.clone())), Ok(local));
     }
 
     #[test]
