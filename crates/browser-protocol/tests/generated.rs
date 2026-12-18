@@ -1695,6 +1695,14 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             json!([{"path": "\\\\wsl.localhost\\Ubuntu\\home\\a\\x.txt", "bytes": 1}]),
         ),
         (
+            "upload from a network path with forward slashes",
+            json!([{"path": "//fileserver/share/x.txt", "bytes": 1}]),
+        ),
+        (
+            "upload from a network path with mixed slashes",
+            json!([{"path": "/\\fileserver\\share\\x.txt", "bytes": 1}]),
+        ),
+        (
             "upload over the byte limit in total",
             json!([{"path": "/a", "bytes": half}, {"path": "/b", "bytes": MAX_UPLOAD_BYTES - half + 1}]),
         ),

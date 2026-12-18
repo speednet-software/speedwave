@@ -449,11 +449,7 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const LINK_REF_PATTERN = /^e[1-9][0-9]{0,15}$/;
 const PAGE_URL_FORBIDDEN = /[\x00-\x20\x7f]/;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
-
-export function hasControlCharacter(text: string): boolean {
-  return CONTROL_CHARACTER.test(text);
-}
-const ABSOLUTE_PATH = /^(\/|[A-Za-z]:[\\/])/;
+const ABSOLUTE_PATH = /^(\/(?![\\/])|[A-Za-z]:[\\/])/;
 const SITE_PORT = /^[1-9][0-9]{0,4}$/;
 const PAGE_PATTERN_PATH = /^[!-"$->@-~]*$/;
 const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
@@ -465,6 +461,10 @@ export const LABEL_MAX_LENGTH = 64;
 export const TITLE_MAX_LENGTH = 512;
 export const BROWSER_BRAND_PATTERN = /^[A-Za-z0-9 ._-]{1,64}$/;
 export const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
+
+export function hasControlCharacter(text: string): boolean {
+  return CONTROL_CHARACTER.test(text);
+}
 
 export function truncateTitle(title: string): string {
   return Array.from(title.toWellFormed()).slice(0, TITLE_MAX_LENGTH).join("");

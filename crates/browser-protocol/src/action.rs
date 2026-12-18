@@ -314,7 +314,8 @@ fn is_absolute(path: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'/' | b'\\');
-    path.starts_with('/') || drive
+    let rooted = bytes.first() == Some(&b'/') && !matches!(bytes.get(1), Some(b'/' | b'\\'));
+    rooted || drive
 }
 
 #[cfg(test)]
