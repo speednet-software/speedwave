@@ -1791,6 +1791,77 @@ describe('ChatComponent', () => {
       expect(drawer()).not.toBeNull();
     });
 
+    const thinking = { type: 'thinking' as const, content: 'hm', collapsed: true };
+
+    function setLive(blocks: unknown[], streaming: boolean): void {
+      chatState.isStreaming = streaming;
+      chatState._setState({ currentBlocks: blocks as never });
+      chatState.activeStore()['notifyChange']();
+      fixture.detectChanges();
+    }
+
+    async function openLiveThinkingGroup(): Promise<void> {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      setLive([thinking], true);
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      fixture.detectChanges();
+    }
+
+    it('keeps the drawer on a thinking-led group when its first tool call arrives and when the turn finishes', async () => {
+      await openLiveThinkingGroup();
+      expect(drawer()).not.toBeNull();
+
+      setLive([thinking, finishedTurn.blocks[0]], true);
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-tool-block')).toHaveLength(1);
+
+      chatState._setState({
+        messages: [
+          {
+            role: 'assistant',
+            timestamp: 9,
+            blocks: [thinking, finishedTurn.blocks[0], { type: 'text', content: 'done' }],
+          },
+        ],
+      });
+      setLive([], false);
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-tool-block')).toHaveLength(1);
+    });
+
+    it('keeps the drawer on a thinking-only group when the turn finishes', async () => {
+      await openLiveThinkingGroup();
+
+      chatState._setState({
+        messages: [
+          {
+            role: 'assistant',
+            timestamp: 9,
+            blocks: [thinking, { type: 'text', content: 'done' }],
+          },
+        ],
+      });
+      setLive([], false);
+
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-thinking-block')).toHaveLength(1);
+    });
+
+    it('does not reopen the drawer on the next turn once its group is gone', async () => {
+      await openLiveThinkingGroup();
+      chatState._setState({ messages: [] });
+      setLive([], false);
+      expect(drawer()).toBeNull();
+
+      setLive([thinking], true);
+
+      expect(drawer()).toBeNull();
+    });
+
     it('closes the drawer on Escape without stopping a streaming turn', async () => {
       const stop = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
       await openDrawer();

@@ -151,7 +151,7 @@ export class ChatMessageComponent {
       const { group } = segment;
       return {
         kind: 'steps',
-        trackId: `steps:${group.key}`,
+        trackId: `steps:${group.firstIndex}`,
         group,
         currentLabel: this.currentStepLabel(group),
         stepsLabel: `${group.stepCount} ${group.stepCount === 1 ? 'step' : 'steps'}`,

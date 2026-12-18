@@ -95,7 +95,6 @@ export class WorkStepsDrawerComponent {
   private readonly viewContainerRef = inject(ViewContainerRef);
   private readonly injector = inject(Injector);
   private overlayRef: OverlayRef | null = null;
-  private scrolledKey: string | null = null;
   private scrolledCount = 0;
 
   /** Wires the overlay and scroll effects. */
@@ -107,10 +106,8 @@ export class WorkStepsDrawerComponent {
     effect(() => {
       const group = this.group();
       if (group === null) return;
-      const { key, stepCount } = group;
-      untracked(() =>
-        afterNextRender(() => this.scrollTo(key, stepCount), { injector: this.injector })
-      );
+      const { stepCount } = group;
+      untracked(() => afterNextRender(() => this.scrollTo(stepCount), { injector: this.injector }));
     });
     inject(DestroyRef).onDestroy(() => this.closeOverlay());
   }
@@ -145,17 +142,16 @@ export class WorkStepsDrawerComponent {
     if (this.overlayRef === null) return;
     this.overlayRef.dispose();
     this.overlayRef = null;
-    this.scrolledKey = null;
+    this.scrolledCount = 0;
   }
 
-  private scrollTo(key: string, stepCount: number): void {
+  private scrollTo(stepCount: number): void {
     const body = this.overlayRef?.overlayElement.querySelector<HTMLElement>(
       '[data-testid="work-steps-drawer-body"]'
     );
     if (!body) return;
-    const opening = this.scrolledKey !== key;
+    const opening = this.scrolledCount === 0;
     if (!opening && stepCount <= this.scrolledCount) return;
-    this.scrolledKey = key;
     this.scrolledCount = stepCount;
     const failed = opening && this.focusError() ? body.querySelector('[data-first-error]') : null;
     if (failed) failed.scrollIntoView?.({ block: 'center' });

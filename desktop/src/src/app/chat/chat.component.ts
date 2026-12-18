@@ -38,7 +38,7 @@ import { SessionStatsComponent } from './session-stats/session-stats.component';
 import { MemoryPanelComponent } from './memory-panel/memory-panel.component';
 import { TaskPlanPanelComponent } from './task-plan/task-plan-panel.component';
 import { WorkStepsDrawerComponent } from './work-steps-drawer/work-steps-drawer.component';
-import { findGroup, type WorkStepsGroup } from './blocks/work-steps';
+import { findGroup, syncTarget, type GroupTarget, type WorkStepsGroup } from './blocks/work-steps';
 import { AgentPanelComponent } from './agents/agent-panel.component';
 import { ConversationsSidebarComponent } from './conversations-sidebar/conversations-sidebar.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
@@ -78,13 +78,13 @@ export class ChatComponent implements OnInit, OnDestroy {
   projectMemory = '';
   memoryError = '';
   readonly gitBranch = signal<string | null>(null);
-  private readonly workStepsKey = signal<string | null>(null);
+  private readonly workStepsTarget = signal<GroupTarget | null>(null);
   protected readonly workStepsFocusError = signal(false);
   protected readonly workStepsGroup = computed(() => {
-    const key = this.workStepsKey();
-    if (key === null) return null;
+    const target = this.workStepsTarget();
+    if (target === null) return null;
     return findGroup(
-      key,
+      target,
       this.chat.messagesFromState(),
       this.chat.currentBlocksFromState(),
       this.chat.isStreamingFromState()
@@ -178,6 +178,18 @@ export class ChatComponent implements OnInit, OnDestroy {
       void this.chat.activeTabId();
       void this.projectState.activeProject();
       untracked(() => this.closeWorkSteps());
+    });
+
+    effect(() => {
+      const target = this.workStepsTarget();
+      if (target === null) return;
+      const entries = this.chat.messagesFromState();
+      const live = this.chat.currentBlocksFromState();
+      const streaming = this.chat.isStreamingFromState();
+      untracked(() => {
+        const next = syncTarget(target, entries, live, streaming);
+        if (next !== target) this.workStepsTarget.set(next);
+      });
     });
 
     effect(() => {
@@ -531,11 +543,15 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   protected openWorkSteps(group: WorkStepsGroup): void {
     this.workStepsFocusError.set(group.errorCount > 0);
-    this.workStepsKey.set(group.key);
+    this.workStepsTarget.set({
+      timestamp: group.timestamp,
+      firstIndex: group.firstIndex,
+      toolId: group.toolId,
+    });
   }
 
   protected closeWorkSteps(): void {
-    this.workStepsKey.set(null);
+    this.workStepsTarget.set(null);
   }
 
   /** Flips the memory signal; data load is driven by the constructor effect. */

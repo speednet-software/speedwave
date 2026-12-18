@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import type { ChatMessage, MessageBlock, ToolUseBlock } from '../../models/chat';
-import { findGroup, isFailedStep, segmentBlocks, type WorkStepsGroup } from './work-steps';
+import {
+  findGroup,
+  isFailedStep,
+  segmentBlocks,
+  syncTarget,
+  type GroupTarget,
+  type WorkStepsGroup,
+} from './work-steps';
 
 type Segment = ReturnType<typeof segmentBlocks>[number];
 
@@ -119,34 +126,25 @@ describe('segmentBlocks', () => {
     expect(groups(segments).map((g) => g.running)).toEqual([false, false]);
   });
 
-  it('keys a group by the tool_id of its first tool call', () => {
-    const [first, second] = groups(
-      segmentBlocks(7, [thinking(), tool('a'), tool('b'), text(), tool('c')], false)
+  it('identifies a group by its message timestamp, first index and first tool_id', () => {
+    const [first, second, third] = groups(
+      segmentBlocks(
+        7,
+        [thinking(), tool('a'), tool('b'), text(), tool('c'), text(), thinking()],
+        false
+      )
     );
-    expect(first.key).toBe('a');
-    expect(second.key).toBe('c');
+    expect([first.timestamp, first.firstIndex, first.toolId]).toEqual([7, 0, 'a']);
+    expect([second.timestamp, second.firstIndex, second.toolId]).toEqual([7, 4, 'c']);
+    expect([third.timestamp, third.firstIndex, third.toolId]).toEqual([7, 6, null]);
   });
 
-  it('keys a group without a tool call by timestamp and first index', () => {
-    const [group] = groups(segmentBlocks(7, [text(), thinking()], false));
-    expect(group.key).toBe('7:1');
-  });
-
-  it('keeps the key of a group when blocks are appended to it', () => {
-    const before = groups(segmentBlocks(1, [text(), tool('a')], true))[0];
-    const after = groups(segmentBlocks(1, [text(), tool('a'), thinking(), tool('b')], true))[0];
-    expect(after.key).toBe(before.key);
-    expect(after.stepCount).toBe(3);
-  });
-
-  it('keeps the key of a group when blocks before it are removed', () => {
-    const ask: MessageBlock = {
-      type: 'ask_user',
-      question: { tool_id: 'q', questions: [], current_index: 0, answers: [] },
-    };
-    const before = groups(segmentBlocks(1, [ask, tool('a')], true))[0];
-    const after = groups(segmentBlocks(2, [tool('a')], false))[0];
-    expect(after.key).toBe(before.key);
+  it('keeps firstIndex and timestamp when blocks are appended to a group', () => {
+    const before = groups(segmentBlocks(1, [text(), thinking()], true))[0];
+    const after = groups(segmentBlocks(1, [text(), thinking(), tool('a')], true))[0];
+    expect(after.firstIndex).toBe(before.firstIndex);
+    expect(after.stepCount).toBe(2);
+    expect(after.toolId).toBe('a');
   });
 });
 
@@ -165,31 +163,67 @@ describe('isFailedStep', () => {
   });
 });
 
+const entry = (timestamp: number, blocks: MessageBlock[]): ChatMessage => ({
+  role: 'assistant',
+  blocks,
+  timestamp,
+});
+
+const target = (timestamp: number, firstIndex: number, toolId: string | null): GroupTarget => ({
+  timestamp,
+  firstIndex,
+  toolId,
+});
+
 describe('findGroup', () => {
-  const entry = (timestamp: number, blocks: MessageBlock[]): ChatMessage => ({
-    role: 'assistant',
-    blocks,
-    timestamp,
-  });
-
-  it('finds a group of a finished entry by its key', () => {
+  it('finds a group of a finished entry by tool_id', () => {
     const entries = [entry(10, [tool('a')]), entry(20, [text(), tool('b'), tool('c')])];
-    expect(findGroup('b', entries, [], false)?.stepCount).toBe(2);
+    expect(findGroup(target(0, 0, 'b'), entries, [], false)?.stepCount).toBe(2);
   });
 
-  it('returns null for a key that names no group', () => {
-    expect(findGroup('zzz', [entry(10, [tool('a')])], [], false)).toBeNull();
+  it('finds a group without a tool call by timestamp and first index', () => {
+    const entries = [entry(10, [thinking()]), entry(20, [text(), thinking(), thinking()])];
+    expect(findGroup(target(20, 1, null), entries, [], false)?.stepCount).toBe(2);
   });
 
-  it('finds a live group, running, while the message streams', () => {
-    const group = findGroup('a', [], [tool('a', 'running')], true);
-    expect(group?.running).toBe(true);
+  it('returns null for a target that names no group', () => {
+    expect(findGroup(target(0, 0, 'zzz'), [entry(10, [tool('a')])], [], false)).toBeNull();
+    expect(findGroup(target(99, 0, null), [entry(10, [thinking()])], [], false)).toBeNull();
   });
 
-  it('finds the same group live and once the turn has finished', () => {
-    const live = findGroup('a', [], [tool('a', 'running')], true);
-    const done = findGroup('a', [entry(10, [tool('a'), tool('b')])], [], false);
-    expect(live?.key).toBe(done?.key);
-    expect(done?.running).toBe(false);
+  it('finds the live group, running, while the message streams', () => {
+    expect(findGroup(target(0, 0, null), [], [thinking()], true)?.running).toBe(true);
+    expect(findGroup(target(0, 0, 'a'), [], [tool('a', 'running')], true)?.running).toBe(true);
+  });
+});
+
+describe('syncTarget', () => {
+  it('adopts the tool_id once the group has a tool call', () => {
+    const live = [thinking(), tool('a', 'running')];
+    expect(syncTarget(target(0, 0, null), [], live, true)).toEqual(target(0, 0, 'a'));
+  });
+
+  it('keeps the same target object while nothing changes', () => {
+    const current = target(0, 0, null);
+    expect(syncTarget(current, [], [thinking()], true)).toBe(current);
+  });
+
+  it('keeps a thinking-led group after the first tool call arrives and after the turn finishes', () => {
+    const adopted = syncTarget(target(0, 0, null), [], [thinking(), tool('a')], true);
+    const finished = [entry(10, [thinking(), tool('a'), text()])];
+    const after = syncTarget(adopted as GroupTarget, finished, [], false);
+    expect(findGroup(after as GroupTarget, finished, [], false)?.stepCount).toBe(2);
+  });
+
+  it('moves a thinking-only live group onto the entry the turn became', () => {
+    const finished = [entry(5, [thinking()]), entry(10, [thinking(), text()])];
+    const after = syncTarget(target(0, 0, null), finished, [], false);
+    expect(after).toEqual(target(10, 0, null));
+    expect(findGroup(after as GroupTarget, finished, [], false)?.stepCount).toBe(1);
+  });
+
+  it('returns null when the group is gone', () => {
+    expect(syncTarget(target(0, 0, 'a'), [entry(10, [tool('b')])], [], false)).toBeNull();
+    expect(syncTarget(target(0, 0, null), [], [], false)).toBeNull();
   });
 });

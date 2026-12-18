@@ -186,8 +186,8 @@ describe('ChatMessageComponent', () => {
   });
 
   it('emits the group when the pill is clicked', () => {
-    const opened: string[] = [];
-    component.stepsOpened.subscribe((g) => opened.push(g.key));
+    const opened: (string | null)[] = [];
+    component.stepsOpened.subscribe((g) => opened.push(g.toolId));
     const el = render([{ type: 'text', content: 'a' }, tool('t1', 'Read', '{}')]);
 
     pills(el)[0].click();
