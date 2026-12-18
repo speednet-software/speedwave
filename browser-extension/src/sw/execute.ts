@@ -1,6 +1,6 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
-import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, type CdpTarget } from "./debugger.ts";
+import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
@@ -18,8 +18,8 @@ import {
 } from "./protocol.ts";
 import { redactSecrets } from "./secrets.ts";
 import { confirmRead, currentRefusal, describeTab, event, notify } from "./session.ts";
+import { childCaptures } from "./read-page.ts";
 import { extractPage } from "./text.ts";
-import { asSnapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 import type { SessionTab } from "../shared/types.ts";
 
@@ -458,15 +458,14 @@ async function navigates(run: Execution): Promise<boolean> {
 async function textAppears(run: Execution, text: string): Promise<boolean> {
   const wanted = text.toLowerCase();
   const until = Date.now() + WAIT_LIMIT_MS;
+  const tabTarget: CdpTarget = { tabId: run.tab.tabId };
   for (;;) {
-    const snapshot = asSnapshot(
-      await sendCommand({ tabId: run.tab.tabId }, "DOMSnapshot.captureSnapshot", { computedStyles: [] }, run.browse.deadline.left()),
-    );
-    if (
-      extractPage([{ snapshot, url: null }], new Set(), run.allowsFrame)
-        .text.toLowerCase()
-        .includes(wanted)
-    ) {
+    const deadline = run.browse.deadline;
+    await run.frames.arm(run.tab.tabId, deadline.left());
+    const snapshot = await sendCommand(tabTarget, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, deadline.left());
+    const children = await childCaptures(run.tab.tabId, run.frames, deadline.left());
+    const captures = [{ snapshot, url: null }, ...children.map((c) => c.capture)];
+    if (extractPage(captures, new Set(), run.allowsFrame).text.toLowerCase().includes(wanted)) {
       return true;
     }
     if (Date.now() + WAIT_POLL_MS > until) {

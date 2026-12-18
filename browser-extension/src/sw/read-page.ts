@@ -14,7 +14,7 @@ import { failure, MAX_SKIPPED_FRAMES, type ErrorCode, type OpResult } from "./pr
 import { extractPage, type FrameCapture, type PageExtract } from "./text.ts";
 import type { ElementRef, SessionTab } from "../shared/types.ts";
 
-async function childCaptures(
+export async function childCaptures(
   tabId: number,
   frames: FrameSessions,
   timeoutMs: number | undefined,

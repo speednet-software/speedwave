@@ -162,7 +162,7 @@ async function readPage(desktop: FakeDesktop): Promise<string> {
 }
 
 async function result(desktop: FakeDesktop, id: string): Promise<Record<string, unknown>> {
-  await waitFor(() => desktop.results.has(id));
+  await waitFor(() => desktop.results.has(id), 15_000);
   return desktop.results.get(id) ?? {};
 }
 
@@ -687,4 +687,19 @@ test("typing and a key press need the only focus of the tab, in every session, o
   frameFocus = false;
   assert.equal((await commit(desktop, await prepare(desktop, { press_key: { key: "ArrowDown" } }, "p3")))["error"], null);
   assert.equal(inputs().length, 2);
+});
+
+test("wait for a text finds it in a frame session of an allowed origin, not in one of another origin", async () => {
+  const desktop = await savePage();
+  fake.frameTargets.set(7, [
+    { sessionId: "S1", targetId: "T-S1", type: "iframe", url: "https://docs.example.org/embed", parent: null },
+    { sessionId: "S2", targetId: "T-S2", type: "iframe", url: "https://evil.example/x", parent: null },
+  ]);
+  fake.sessionSnapshots.set("S1", domSnapshot({ url: "https://docs.example.org/embed", frameId: "F1", body: [["P", {}, "Saved in frame"]] }));
+  fake.sessionSnapshots.set("S2", domSnapshot({ url: "https://evil.example/x", frameId: "F2", body: [["P", {}, "Evil marker"]] }));
+  const inFrame = await prepare(desktop, { wait: { ms: null, text: "saved in frame", navigation: null } });
+  assert.deepEqual(await commit(desktop, inFrame), { result: { tab: "t1", met: true }, error: null });
+  fake.frameTargets.set(7, [{ sessionId: "S2", targetId: "T-S2", type: "iframe", url: "https://evil.example/x", parent: null }]);
+  const elsewhere = commit(desktop, await prepare(desktop, { wait: { ms: null, text: "Evil marker", navigation: null } }, "p2"));
+  assert.deepEqual(await elsewhere, { result: { tab: "t1", met: false }, error: null });
 });
