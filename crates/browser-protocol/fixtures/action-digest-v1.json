@@ -72,9 +72,9 @@
       "name": "upload"
     },
     {
-      "action_digest": "5Pju94WImWxy0lOe477519Z6FK8hNVtjeUQJ9JTi_Jg",
-      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"upload\":{\"element\":\"e50\",\"files\":[{\"path\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\a\\\\p\\\\x.txt\",\"bytes\":10485759},{\"path\":\"d:/p/y.txt\",\"bytes\":1}]}},\"ttl_ms\":600000}",
-      "name": "upload at the byte limit from a network path"
+      "action_digest": "56xTMwWOWix_TwPKwqK19SyevPkocK8mqu8XnzUj4Qg",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"upload\":{\"element\":\"e50\",\"files\":[{\"path\":\"C:\\\\Users\\\\a\\\\p\\\\x.txt\",\"bytes\":10485759},{\"path\":\"d:/p/y.txt\",\"bytes\":1}]}},\"ttl_ms\":600000}",
+      "name": "upload at the byte limit"
     },
     {
       "action_digest": "TeoXmBRO0jdECq26PnV9cWkeWfMowWghgJ48tdjYKpU",

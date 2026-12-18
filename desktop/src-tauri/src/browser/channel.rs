@@ -683,10 +683,10 @@ impl Channel {
                 sessions, links, ..
             } = &mut *state;
             let open = sessions.get_mut(pairing).ok_or(ErrorCode::NoSession)?;
-            let link = links
-                .get(pairing)
-                .filter(|link| link.level == Level::Act)
-                .ok_or(ErrorCode::UpdateExtension)?;
+            let link = links.get(pairing).ok_or(ErrorCode::BrowserNotConnected)?;
+            if link.level != Level::Act {
+                return Err(ErrorCode::UpdateExtension);
+            }
             let session = open.session.id().clone();
             let dropped = open.consents.stop();
             send_cancels(link, &session, dropped);
@@ -906,14 +906,15 @@ impl Channel {
         let result = match (body.error, body.result) {
             (Some(code), _) => return Err(failed(code)),
             (None, Some(OpOutput::ListTabs(list))) if op == Op::ListTabs => {
-                let state = self.lock();
+                let mut state = self.lock();
                 let Some(open) = state
                     .sessions
-                    .values()
+                    .values_mut()
                     .find(|o| o.session.project() == project)
                 else {
                     return Err(failed(ErrorCode::NoSession));
                 };
+                open.session.read_titles(&list.tabs);
                 success_result(list_tabs_output(
                     &list.tabs,
                     &open.session,
@@ -979,144 +980,45 @@ impl Channel {
     ) -> Result<CallDone, CallFailed> {
         let project = caller.project.as_str();
         let answer_deadline = self.call_time.answer_deadline(started);
-        let deadline = self.call_time.deadline(started);
         let tab = call.tab.clone();
         let refused = |denial: Denial, origin: Option<Origin>| (denial, Some(tab.clone()), origin);
         let named_file = match &call.action {
             PlannedAction::Upload { files, .. } => files.first().map_or("", ProjectFile::as_str),
             PlannedAction::Ready(_) => "",
         };
-        let mut staged = Vec::new();
-        let action = match &call.action {
-            PlannedAction::Ready(action) => action.clone(),
-            PlannedAction::Upload { element, files } => {
-                staged = (self.stage_upload)(project, files)
-                    .map_err(|(refusal, received)| refused(refusal.denial(&received), None))?;
-                let planned = staged.iter().map(|s| s.file.clone()).collect();
-                upload_action(element.clone(), planned)
-                    .map_err(|refusal| refused(refusal.denial(named_file), None))?
-            }
-        };
-        let prepare_id =
-            PrepareId::new(new_id('p')).map_err(|_| refused(failure(ErrorCode::Internal), None))?;
-        let prepare = OpPrepareBody {
-            prepare_id,
-            tab: tab.clone(),
-            action,
-            ttl_ms: MAX_PREPARE_TTL_MS,
-        };
+        let (prepare, staged) = self
+            .planned(project, &call, named_file)
+            .map_err(|denial| refused(denial, None))?;
         let (tx, session) = self
             .act_link(project)
             .map_err(|code| refused(failure(code), None))?;
-        let (reply, answer) = oneshot::channel();
-        let sent = tx.send(LinkCommand::Prepare {
-            body: prepare.clone(),
-            session: session.clone(),
-            reply,
-        });
-        if sent.is_err() {
-            return Err(refused(failure(ErrorCode::BrowserNotConnected), None));
-        }
-        let prepare_wait =
-            OP_TIMEOUT.min(answer_deadline.saturating_duration_since(Instant::now()));
-        let prepared = match tokio::time::timeout(prepare_wait, answer).await {
-            Err(_) => return Err(refused(failure(ErrorCode::Timeout), None)),
-            Ok(Err(_)) => return Err(refused(failure(ErrorCode::BrowserNotConnected), None)),
-            Ok(Ok(prepared)) => prepared,
-        };
-        let report = match (prepared.report, prepared.error) {
-            (_, Some(code)) => return Err(refused(failure(code), None)),
-            (Some(report), None) if prepared.prepare_id == prepare.prepare_id => report,
-            _ => return Err(refused(failure(ErrorCode::Internal), None)),
-        };
+        let report = self
+            .prepared(project, &tx, &session, &prepare, answer_deadline)
+            .await
+            .map_err(|denial| refused(denial, None))?;
         let origin = Some(report.top_origin.clone());
-        let (source, consent) = loop {
-            match self.decide_action(caller, &prepare, &report, &session) {
-                Ok(Step::Commit(source, consent)) => break (source, consent),
-                Ok(Step::Wait(consent)) => {
-                    let answered = self
-                        .await_answer(project, &session, &consent, answer_deadline)
-                        .await;
-                    if let Err(denial) = answered {
-                        if denial.code == ErrorCode::UserDenied {
-                            self.drop_action(project, &session, &prepare);
-                            self.journal_project(
-                                project,
-                                decided(
-                                    &prepare,
-                                    &report,
-                                    Some(consent),
-                                    Some(DecisionSource::Denied),
-                                ),
-                            );
-                        }
-                        return Err(refused(denial, origin));
-                    }
-                }
-                Err(denial) => return Err(refused(denial, origin)),
-            }
-        };
-        if let Err(code) = self.still_acting(project, &session) {
-            self.drop_action(project, &session, &prepare);
-            return Err(refused(failure(code), origin));
-        }
-        let nonce = match content_nonce() {
-            Ok(nonce) => nonce,
-            Err(code) => {
-                self.drop_action(project, &session, &prepare);
-                return Err(refused(failure(code), origin));
-            }
-        };
-        if let Err(refusal) = upload::write_staged(&staged) {
-            self.drop_action(project, &session, &prepare);
-            return Err(refused(refusal.denial(named_file), origin));
-        }
+        let (source, consent) = self
+            .decision(caller, &session, &prepare, &report, answer_deadline)
+            .await
+            .map_err(|denial| refused(denial, origin.clone()))?;
         let record = decided(&prepare, &report, consent, source);
-        if self.journal.project(project, record).is_err() {
-            self.drop_action(project, &session, &prepare);
-            return Err(refused(failure(ErrorCode::AuditUnavailable), origin));
-        }
-        let (reply, answer) = oneshot::channel();
-        let sent = tx.send(LinkCommand::Commit {
-            body: OpCommitBody {
-                prepare_id: prepare.prepare_id.clone(),
-                action_digest: report.action_digest,
-            },
-            session,
-            reply,
-        });
-        if sent.is_err() {
-            return Err(refused(failure(ErrorCode::BrowserNotConnected), origin));
-        }
-        let commit_wait = deadline
-            .saturating_duration_since(Instant::now())
-            .max(MIN_COMMIT_WAIT);
-        let body = match tokio::time::timeout(commit_wait, answer).await {
-            Err(_) => return Err(refused(action_unconfirmed(), origin)),
-            Ok(Err(_)) => return Err(refused(action_unconfirmed(), origin)),
-            Ok(Ok(body)) => body,
-        };
-        let output = match (body.error, body.result) {
-            (Some(code), _) => return Err(refused(failure(code), origin)),
-            (None, Some(output)) => output,
-            (None, None) => return Err(refused(failure(ErrorCode::Internal), origin)),
-        };
+        let nonce = self
+            .ready_to_commit(project, &session, &prepare, record, &staged, named_file)
+            .map_err(|denial| refused(denial, origin.clone()))?;
+        let output = self
+            .commit(
+                &tx,
+                session,
+                &prepare,
+                &report,
+                self.call_time.deadline(started),
+            )
+            .await
+            .map_err(|denial| refused(denial, origin.clone()))?;
         let value = act_output(&call, &prepare.action, &output, &nonce)
             .ok_or_else(|| refused(failure(ErrorCode::Internal), origin.clone()))?;
-        let reached = match &output {
-            OpOutput::Tab(out) => Some((&out.tab, &out.origin)),
-            OpOutput::Action(out) if out.effect == ActionEffect::Navigated => {
-                Some((&out.tab, &out.origin))
-            }
-            _ => None,
-        };
-        if let Some((reached_tab, reached_origin)) = reached {
-            self.arrive(project, Op::Navigate, reached_tab, reached_origin)
-                .map_err(|code| refused(failure(code), Some(reached_origin.clone())))?;
-        }
-        if let OpOutput::ClosedTab(closed) = &output {
-            self.drop_tab(project, &closed.tab);
-        }
+        self.follow_output(project, &output)
+            .map_err(|(code, reached)| refused(failure(code), Some(reached)))?;
         let origin = match &output {
             OpOutput::Action(out) => Some(out.origin.clone()),
             OpOutput::Tab(out) => Some(out.origin.clone()),
@@ -1127,6 +1029,185 @@ impl Channel {
             tab: Some(tab),
             origin,
         })
+    }
+
+    fn planned(
+        &self,
+        project: &str,
+        call: &ActCall,
+        named_file: &str,
+    ) -> Result<(OpPrepareBody, Vec<StagedUpload>), Denial> {
+        let mut staged = Vec::new();
+        let action = match &call.action {
+            PlannedAction::Ready(action) => action.clone(),
+            PlannedAction::Upload { element, files } => {
+                staged = (self.stage_upload)(project, files)
+                    .map_err(|(refusal, received)| refusal.denial(&received))?;
+                let planned = staged.iter().map(|s| s.file.clone()).collect();
+                upload_action(element.clone(), planned)
+                    .map_err(|refusal| refusal.denial(named_file))?
+            }
+        };
+        let prepare_id = PrepareId::new(new_id('p')).map_err(|_| failure(ErrorCode::Internal))?;
+        let prepare = OpPrepareBody {
+            prepare_id,
+            tab: call.tab.clone(),
+            action,
+            ttl_ms: MAX_PREPARE_TTL_MS,
+        };
+        Ok((prepare, staged))
+    }
+
+    async fn prepared(
+        &self,
+        project: &str,
+        tx: &mpsc::UnboundedSender<LinkCommand>,
+        session: &SessionId,
+        prepare: &OpPrepareBody,
+        answer_deadline: Instant,
+    ) -> Result<PreparedReport, Denial> {
+        let (reply, answer) = oneshot::channel();
+        let sent = tx.send(LinkCommand::Prepare {
+            body: prepare.clone(),
+            session: session.clone(),
+            reply,
+        });
+        if sent.is_err() {
+            return Err(failure(ErrorCode::BrowserNotConnected));
+        }
+        let prepare_wait =
+            OP_TIMEOUT.min(answer_deadline.saturating_duration_since(Instant::now()));
+        let prepared = match tokio::time::timeout(prepare_wait, answer).await {
+            Err(_) => {
+                self.cancel_prepared(project, session, &prepare.prepare_id);
+                return Err(failure(ErrorCode::Timeout));
+            }
+            Ok(Err(_)) => return Err(failure(ErrorCode::BrowserNotConnected)),
+            Ok(Ok(prepared)) => prepared,
+        };
+        match (prepared.report, prepared.error) {
+            (_, Some(code)) => Err(failure(code)),
+            (Some(report), None) if prepared.prepare_id == prepare.prepare_id => Ok(report),
+            _ => Err(failure(ErrorCode::Internal)),
+        }
+    }
+
+    async fn decision(
+        &self,
+        caller: &Caller,
+        session: &SessionId,
+        prepare: &OpPrepareBody,
+        report: &PreparedReport,
+        answer_deadline: Instant,
+    ) -> Result<(Option<DecisionSource>, Option<ConsentId>), Denial> {
+        let project = caller.project.as_str();
+        loop {
+            match self.decide_action(caller, prepare, report, session)? {
+                Step::Commit(source, consent) => return Ok((source, consent)),
+                Step::Wait(consent) => {
+                    let answered = self
+                        .await_answer(project, session, &consent, answer_deadline)
+                        .await;
+                    if let Err(denial) = answered {
+                        if denial.code == ErrorCode::UserDenied {
+                            self.drop_action(project, session, prepare);
+                            self.journal_project(
+                                project,
+                                decided(
+                                    prepare,
+                                    report,
+                                    Some(consent),
+                                    Some(DecisionSource::Denied),
+                                ),
+                            );
+                        }
+                        return Err(denial);
+                    }
+                }
+            }
+        }
+    }
+
+    fn ready_to_commit(
+        &self,
+        project: &str,
+        session: &SessionId,
+        prepare: &OpPrepareBody,
+        record: Event,
+        staged: &[StagedUpload],
+        named_file: &str,
+    ) -> Result<ContentNonce, Denial> {
+        let ready = self
+            .still_acting(project, session)
+            .map_err(failure)
+            .and_then(|()| content_nonce().map_err(failure))
+            .and_then(|nonce| {
+                upload::write_staged(staged)
+                    .map(|()| nonce)
+                    .map_err(|refusal| refusal.denial(named_file))
+            })
+            .and_then(|nonce| {
+                self.journal
+                    .project(project, record)
+                    .map(|_| nonce)
+                    .map_err(|_| failure(ErrorCode::AuditUnavailable))
+            });
+        if ready.is_err() {
+            self.drop_action(project, session, prepare);
+        }
+        ready
+    }
+
+    async fn commit(
+        &self,
+        tx: &mpsc::UnboundedSender<LinkCommand>,
+        session: SessionId,
+        prepare: &OpPrepareBody,
+        report: &PreparedReport,
+        deadline: Instant,
+    ) -> Result<OpOutput, Denial> {
+        let (reply, answer) = oneshot::channel();
+        let sent = tx.send(LinkCommand::Commit {
+            body: OpCommitBody {
+                prepare_id: prepare.prepare_id.clone(),
+                action_digest: report.action_digest,
+            },
+            session,
+            reply,
+        });
+        if sent.is_err() {
+            return Err(failure(ErrorCode::BrowserNotConnected));
+        }
+        let commit_wait = deadline
+            .saturating_duration_since(Instant::now())
+            .max(MIN_COMMIT_WAIT);
+        let body = match tokio::time::timeout(commit_wait, answer).await {
+            Err(_) | Ok(Err(_)) => return Err(action_unconfirmed()),
+            Ok(Ok(body)) => body,
+        };
+        match (body.error, body.result) {
+            (Some(code), _) => Err(failure(code)),
+            (None, Some(output)) => Ok(output),
+            (None, None) => Err(failure(ErrorCode::Internal)),
+        }
+    }
+
+    fn follow_output(&self, project: &str, output: &OpOutput) -> Result<(), (ErrorCode, Origin)> {
+        let reached = match output {
+            OpOutput::Tab(out) => Some((&out.tab, &out.origin)),
+            OpOutput::Action(out) if out.effect == ActionEffect::Navigated => {
+                Some((&out.tab, &out.origin))
+            }
+            _ => None,
+        };
+        if let Some((reached_tab, reached_origin)) = reached {
+            self.arrive(project, Op::Navigate, reached_tab, reached_origin)
+                .map_err(|code| (code, reached_origin.clone()))?;
+        }
+        if let OpOutput::ClosedTab(closed) = output {
+            self.drop_tab(project, &closed.tab);
+        }
+        Ok(())
     }
 
     fn act_link(
@@ -1223,22 +1304,27 @@ impl Channel {
                                 Err(failure(code))
                             }
                             ActionVerdict::Pending(consent) => Ok(Step::Wait(consent)),
-                            ActionVerdict::Ask(ask) => {
-                                let consent = ConsentId::new(new_id('k'))
-                                    .map_err(|_| failure(ErrorCode::Internal))?;
-                                if !open
-                                    .consents
-                                    .request(&prepare.tab, consent.clone(), ask, now)
+                            ActionVerdict::Ask(ask) => match ConsentId::new(new_id('k')) {
+                                Ok(consent)
+                                    if open.consents.request(
+                                        &prepare.tab,
+                                        consent.clone(),
+                                        ask,
+                                        now,
+                                    ) =>
                                 {
-                                    return Err(failure(ErrorCode::Internal));
+                                    asked = true;
+                                    journal.push(Event::ConsentPending {
+                                        tab: prepare.tab.clone(),
+                                        consent: consent.clone(),
+                                    });
+                                    Ok(Step::Wait(consent))
                                 }
-                                asked = true;
-                                journal.push(Event::ConsentPending {
-                                    tab: prepare.tab.clone(),
-                                    consent: consent.clone(),
-                                });
-                                Ok(Step::Wait(consent))
-                            }
+                                _ => {
+                                    cancel.extend(open.consents.invalidate_tab(&prepare.tab));
+                                    Err(failure(ErrorCode::Internal))
+                                }
+                            },
                         }
                     }
                 }
@@ -1301,6 +1387,16 @@ impl Channel {
             if left.is_zero() || tokio::time::timeout(left, notified).await.is_err() {
                 return Err(action_pending());
             }
+        }
+    }
+
+    fn cancel_prepared(&self, project: &str, session: &SessionId, prepare_id: &PrepareId) {
+        let mut state = self.lock();
+        let Some((pairing, _)) = session_of(&mut state, project, session) else {
+            return;
+        };
+        if let Some(link) = state.links.get(&pairing) {
+            send_cancels(link, session, vec![prepare_id.clone()]);
         }
     }
 
@@ -3308,6 +3404,7 @@ pub(super) mod tests {
         kind: ActionKind,
         user_step: Option<UserStep>,
         output: Option<OpOutput>,
+        silent_prepare: bool,
         silent_commit: bool,
     }
 
@@ -3316,6 +3413,7 @@ pub(super) mod tests {
             kind,
             user_step: None,
             output: None,
+            silent_prepare: false,
             silent_commit: false,
         }
     }
@@ -3412,11 +3510,16 @@ pub(super) mod tests {
     ) {
         let origin = Origin::new(ACT_SITE).unwrap();
         let mut unanswered = Vec::new();
+        let mut unanswered_prepares = Vec::new();
         while let Some(command) = rx.recv().await {
             match command {
                 LinkCommand::Prepare { body, reply, .. } => {
                     seen.lock().unwrap().push("op.prepare".into());
                     prepares.lock().unwrap().push(body.clone());
+                    if script.silent_prepare {
+                        unanswered_prepares.push(reply);
+                        continue;
+                    }
                     let basis = speedwave_browser_protocol::Digest::new([3; 32]);
                     let _ = reply.send(OpPreparedBody {
                         prepare_id: body.prepare_id.clone(),
@@ -3650,6 +3753,29 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_prepare_without_a_report_is_cancelled_in_the_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            act_policy(ConsentMode::Relaxed, false, &[]),
+            Script {
+                silent_prepare: true,
+                ..script(ActionKind::Interact)
+            },
+        );
+        let result = a.call("click", click_args()).await.unwrap();
+        assert_eq!(text(&result), refusal(ErrorCode::Timeout));
+        for _ in 0..100 {
+            if a.count("op.cancel") > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(a.count("op.cancel"), 1);
+        assert_eq!(a.count("op.commit"), 0);
+    }
+
+    #[tokio::test]
     async fn a_commit_without_a_result_says_the_action_may_have_run() {
         let tmp = tempfile::tempdir().unwrap();
         let a = acting(
@@ -3817,6 +3943,11 @@ pub(super) mod tests {
         assert_eq!(
             b.channel.stop_session(&pairing(9)),
             Err(ErrorCode::NoSession)
+        );
+        b.channel.detach_link(&pairing(1), 1);
+        assert_eq!(
+            b.channel.stop_session(&pairing(1)),
+            Err(ErrorCode::BrowserNotConnected)
         );
     }
 

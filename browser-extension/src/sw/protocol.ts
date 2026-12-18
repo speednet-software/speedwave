@@ -299,7 +299,7 @@ export interface ClosedTabResult {
   tab: string;
 }
 
-export interface ActionResult {
+interface ActionResult {
   tab: string;
   origin: string;
   effect: ActionEffect;
@@ -307,7 +307,7 @@ export interface ActionResult {
   dialog: DialogKind | null;
 }
 
-export interface WaitResult {
+interface WaitResult {
   tab: string;
   met: boolean;
 }
@@ -338,7 +338,7 @@ export type ActionArgs =
   | { navigate: { url: string | null; link: string | null; history: HistoryStep | null } }
   | { close_tab: Record<string, never> };
 
-export interface PreparedReport {
+interface PreparedReport {
   kind: ActionKind;
   user_step: UserStep | null;
   top_origin: string;
@@ -449,7 +449,11 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const LINK_REF_PATTERN = /^e[1-9][0-9]{0,15}$/;
 const PAGE_URL_FORBIDDEN = /[\x00-\x20\x7f]/;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
-const ABSOLUTE_PATH = /^(\/|\\\\|[A-Za-z]:[\\/])/;
+
+export function hasControlCharacter(text: string): boolean {
+  return CONTROL_CHARACTER.test(text);
+}
+const ABSOLUTE_PATH = /^(\/|[A-Za-z]:[\\/])/;
 const SITE_PORT = /^[1-9][0-9]{0,4}$/;
 const PAGE_PATTERN_PATH = /^[!-"$->@-~]*$/;
 const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
@@ -762,7 +766,7 @@ const eventBody: Check = (value, path) => {
 const hostPath: Check = (value, path) => {
   strIn(1, MAX_HOST_PATH_CHARS)(value, path);
   const text = value as string;
-  if (!ABSOLUTE_PATH.test(text) || CONTROL_CHARACTER.test(text) || text.split(/[\\/]/).includes("..")) {
+  if (!ABSOLUTE_PATH.test(text) || hasControlCharacter(text) || text.split(/[\\/]/).includes("..")) {
     badFrame(`${path} must be an absolute path without control characters or parent segments`);
   }
 };

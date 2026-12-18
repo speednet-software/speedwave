@@ -314,7 +314,7 @@ fn is_absolute(path: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'/' | b'\\');
-    path.starts_with('/') || path.starts_with("\\\\") || drive
+    path.starts_with('/') || drive
 }
 
 #[cfg(test)]
@@ -533,7 +533,6 @@ mod tests {
             "/Users/a/p/raport.pdf",
             "C:\\Users\\a\\p\\raport.pdf",
             "d:/a/p/raport.pdf",
-            "\\\\wsl.localhost\\Ubuntu\\home\\a\\p\\x.txt",
             "/a/..b/c..",
         ] {
             assert!(upload(&[(path, 1)]), "{path}");
@@ -546,6 +545,8 @@ mod tests {
             "C:\\a\\..\\b",
             "C:raport.pdf",
             "/a/b/..",
+            "\\\\wsl.localhost\\Ubuntu\\home\\a\\p\\x.txt",
+            "\\\\?\\C:\\a\\x.txt",
         ] {
             assert!(!upload(&[(path, 1)]), "{path}");
         }

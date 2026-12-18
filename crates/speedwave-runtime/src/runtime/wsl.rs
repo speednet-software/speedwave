@@ -284,8 +284,9 @@ impl WslRuntime {
     }
 }
 
+/// The parts of a WSL UNC path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WslUncInfo {
+pub struct WslUncInfo {
     pub(crate) distro: String,
     pub(crate) rest: String,
 }
@@ -329,7 +330,8 @@ fn is_wsl_server(server: &str) -> bool {
     server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")
 }
 
-pub(crate) fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
+/// The parts of `s` when it is a WSL UNC path.
+pub fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
     let after_double_backslash = strip_unc_prefix(s)?;
 
     let mut parts = after_double_backslash.splitn(3, '\\');

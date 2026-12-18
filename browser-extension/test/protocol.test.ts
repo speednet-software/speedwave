@@ -594,7 +594,7 @@ test("op.prepare carries exactly one known action with its own arguments", async
     { dialog_respond: { accept: true, prompt_text: "" } },
     { upload: { element: "e1", files: [{ path: "C:\\a\\b.pdf", bytes: 0 }] } },
     { upload: { element: "e1", files: [{ path: "d:/a/..b/c..", bytes: MAX_UPLOAD_BYTES }] } },
-    { upload: { element: "e1", files: [{ path: "\\\\wsl.localhost\\Ubuntu\\a", bytes: 1 }, { path: "/b", bytes: MAX_UPLOAD_BYTES - 1 }] } },
+    { upload: { element: "e1", files: [{ path: "C:\\a", bytes: 1 }, { path: "/b", bytes: MAX_UPLOAD_BYTES - 1 }] } },
     { navigate: { url: null, link: null, history: "reload" } },
     { close_tab: {} },
   ]) {
@@ -624,6 +624,8 @@ test("op.prepare carries exactly one known action with its own arguments", async
     { upload: { element: "e1", files: [{ path: "/Users/a/p/../../b/.ssh/id_rsa", bytes: 1 }] } },
     { upload: { element: "e1", files: [{ path: "C:\\a\\..\\b", bytes: 1 }] } },
     { upload: { element: "e1", files: [{ path: "C:raport.pdf", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "\\\\wsl.localhost\\Ubuntu\\a", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "\\\\?\\C:\\a", bytes: 1 }] } },
     { upload: { element: "e1", files: [{ path: "/a", bytes: MAX_UPLOAD_BYTES + 1 }] } },
     { upload: { element: "e1", files: [{ path: "/a", bytes: 1 }, { path: "/b", bytes: MAX_UPLOAD_BYTES }] } },
     { upload: { element: "e1", files: [{ path: "/a", bytes: 2 ** 53 }] } },

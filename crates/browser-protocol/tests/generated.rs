@@ -228,12 +228,12 @@ fn prepares() -> Vec<(&'static str, OpPrepareBody)> {
             })),
         ),
         (
-            "upload at the byte limit from a network path",
+            "upload at the byte limit",
             prepare(ActionArgs::Upload(UploadArgs {
                 element: element("e50"),
                 files: vec![
                     UploadFile {
-                        path: "\\\\wsl.localhost\\Ubuntu\\home\\a\\p\\x.txt".into(),
+                        path: "C:\\Users\\a\\p\\x.txt".into(),
                         bytes: MAX_UPLOAD_BYTES - 1,
                     },
                     UploadFile {
@@ -1690,6 +1690,10 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
     let half = MAX_UPLOAD_BYTES / 2;
     for (name, files) in [
         ("upload without files", json!([])),
+        (
+            "upload from a network path",
+            json!([{"path": "\\\\wsl.localhost\\Ubuntu\\home\\a\\x.txt", "bytes": 1}]),
+        ),
         (
             "upload over the byte limit in total",
             json!([{"path": "/a", "bytes": half}, {"path": "/b", "bytes": MAX_UPLOAD_BYTES - half + 1}]),

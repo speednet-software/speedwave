@@ -252,14 +252,22 @@ pub fn browser_session_stop(pairing_id: String) -> Result<BrowserStatus, String>
     let id = parse_pairing(&pairing_id)?;
     let guard = service();
     let running = guard.as_ref().ok_or(NOT_RUNNING)?;
-    running.channel.stop_session(&id).map_err(|code| match code {
+    running.channel.stop_session(&id).map_err(stop_refusal)?;
+    log::info!("browser session stopped from Desktop");
+    Ok(status_of(&guard))
+}
+
+fn stop_refusal(code: ErrorCode) -> String {
+    match code {
         ErrorCode::UpdateExtension => {
             "Update the Speedwave extension to stop the agent from Speedwave Desktop. Stop it in the Speedwave panel in Chrome."
         }
+        ErrorCode::BrowserNotConnected => {
+            "This browser is not connected to Speedwave Desktop. Stop the agent once it connects again, here or in the Speedwave panel in Chrome."
+        }
         _ => "This browser has no Speedwave session.",
-    })?;
-    log::info!("browser session stopped from Desktop");
-    Ok(status_of(&guard))
+    }
+    .to_string()
 }
 
 #[tauri::command]
@@ -629,6 +637,18 @@ mod tests {
 
     fn managed(json: &str) -> ManagedConfig {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_stop_names_why_it_did_not_reach_the_browser() {
+        assert!(stop_refusal(ErrorCode::BrowserNotConnected).contains("not connected"));
+        assert!(
+            stop_refusal(ErrorCode::UpdateExtension).starts_with("Update the Speedwave extension")
+        );
+        assert_eq!(
+            stop_refusal(ErrorCode::NoSession),
+            "This browser has no Speedwave session."
+        );
     }
 
     const TS: &str = include_str!("../../../src/src/app/models/browser.ts");

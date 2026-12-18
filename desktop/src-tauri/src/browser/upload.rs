@@ -7,10 +7,10 @@ use speedwave_browser_policy::{
     check_resolved, check_staging, upload_total, FileFacts, ProjectFile, UploadRefusal,
 };
 use speedwave_browser_protocol::{UploadFile, MAX_UPLOAD_BYTES};
+use speedwave_runtime::api::runtime::is_wsl_unc_path;
 
 const UPLOADS_DIR: &str = "uploads";
 const STAGED_NAME_HEX: usize = 32;
-const WSL_UNC_PREFIXES: &[&str] = &["\\\\wsl$\\", "\\\\wsl.localhost\\"];
 
 type Refused = (UploadRefusal, String);
 
@@ -89,10 +89,7 @@ pub(super) fn clear_project(uploads: &Path, project: &str) {
 }
 
 fn is_wsl_unc(dir: &Path) -> bool {
-    let text = dir.to_string_lossy().to_ascii_lowercase();
-    WSL_UNC_PREFIXES
-        .iter()
-        .any(|prefix| text.starts_with(prefix))
+    is_wsl_unc_path(&dir.to_string_lossy().replace('/', "\\")).is_some()
 }
 
 fn open_checked(root: &Path, file: &ProjectFile) -> Result<Opened, UploadRefusal> {
@@ -324,10 +321,27 @@ mod tests {
     fn a_project_inside_wsl_is_not_uploaded_from() {
         let p = project();
         let file = ProjectFile::new("a.txt").unwrap();
-        let wsl = Path::new("\\\\wsl.localhost\\Ubuntu\\home\\ola\\demo");
-        assert_eq!(
-            stage(&p.browser, "demo", wsl, &[file]).err().unwrap().0,
-            UploadRefusal::Unsupported
-        );
+        for wsl in [
+            "\\\\wsl.localhost\\Ubuntu\\home\\ola\\demo",
+            "\\\\wsl$\\Ubuntu\\home\\ola\\demo",
+            "\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\ola\\demo",
+            "\\\\?\\unc\\WSL$\\Ubuntu\\home",
+            "//wsl.localhost/Ubuntu/home/ola/demo",
+            "\\\\WSL.LOCALHOST/Ubuntu/home",
+        ] {
+            assert_eq!(
+                stage(
+                    &p.browser,
+                    "demo",
+                    Path::new(wsl),
+                    std::slice::from_ref(&file)
+                )
+                .err()
+                .unwrap()
+                .0,
+                UploadRefusal::Unsupported,
+                "{wsl}"
+            );
+        }
     }
 }

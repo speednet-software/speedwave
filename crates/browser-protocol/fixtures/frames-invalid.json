@@ -764,6 +764,16 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"body\":\"{\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"bytes\\\":1,\\\"path\\\":\\\"\\\\\\\\\\\\\\\\wsl.localhost\\\\\\\\Ubuntu\\\\\\\\home\\\\\\\\a\\\\\\\\x.txt\\\"}]}},\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"Cnfk2RvZFQdxZerAJhJ7nIu6JPSqGGG4I7j2fiJC7U4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload from a network path",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"body\":\"{\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"bytes\\\":5242880,\\\"path\\\":\\\"/a\\\"},{\\\"bytes\\\":5242881,\\\"path\\\":\\\"/b\\\"}]}},\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"4BYOUDP-uO5KmUrj9x1x2tH10yC_nymU8uH5UmTYLzg\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
     ],
     "key": "k_d2e",
