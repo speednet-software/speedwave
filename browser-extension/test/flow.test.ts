@@ -3011,6 +3011,23 @@ test("scroll sends one mouse wheel of 80 % of the viewport at its centre and ans
   }
 });
 
+test("an act session runs the browse ops and keeps a tab that moves to an allowed site, as a browse session does", async () => {
+  fake.local.data.set("confirmed_origins", ["https://example.com", "https://docs.example.org"]);
+  const desktop = await browseSession({ level: "act", sites: BROWSE.sites });
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: true }, { session: "s1" });
+  await waitFor(() => session()?.sensitivePages !== null);
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" })), {
+    result: { tab: "t1", origin: "https://example.com" },
+    error: null,
+  });
+  assert.deepEqual(await open(desktop, "https://docs.example.org/guide"), {
+    result: { tab: "t1", origin: "https://docs.example.org" },
+    error: null,
+  });
+  assert.equal(session()?.tabs[0]?.origin, "https://docs.example.org");
+});
+
 test("a view session answers BROWSE_DISABLED to every P2 op without touching Chrome", async () => {
   const desktop = await sessionWithTabs();
   fake.cdpCalls.length = 0;

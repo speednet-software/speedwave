@@ -698,7 +698,7 @@ async function checkOrigin(
 }
 
 function keeps(session: SessionState, origin: string): boolean {
-  return session.level === "browse" && allows(session.sites, origin);
+  return session.level !== "view" && allows(session.sites, origin);
 }
 
 async function moveTab(session: SessionState, tab: SessionTab, origin: string, env: SessionEnv): Promise<void> {

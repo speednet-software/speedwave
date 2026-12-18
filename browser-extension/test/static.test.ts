@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BROWSE_CDP_METHODS, CDP_EVENTS, CDP_METHODS, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
+import { ACT_CDP_METHODS, BROWSE_CDP_METHODS, CDP_EVENTS, CDP_METHODS, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
 import { FORBIDDEN, ROOT, sourceFiles } from "./support/source.ts";
 
 const files = sourceFiles();
@@ -76,7 +76,38 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Input.dispatchMouseEvent",
     ],
   );
-  assert.deepEqual([...CDP_METHODS], [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS]);
+  assert.deepEqual(
+    [...ACT_CDP_METHODS],
+    [
+      "Page.bringToFront",
+      "Page.handleJavaScriptDialog",
+      "Page.getNavigationHistory",
+      "Page.navigateToHistoryEntry",
+      "Page.reload",
+      "Page.createIsolatedWorld",
+      "DOM.enable",
+      "DOM.disable",
+      "DOM.scrollIntoViewIfNeeded",
+      "DOM.getContentQuads",
+      "DOM.getNodeForLocation",
+      "DOM.focus",
+      "DOM.setFileInputFiles",
+      "DOM.resolveNode",
+      "Overlay.enable",
+      "Overlay.disable",
+      "Overlay.highlightNode",
+      "Overlay.highlightRect",
+      "Overlay.hideHighlight",
+      "Emulation.setFocusEmulationEnabled",
+      "Input.dispatchKeyEvent",
+      "Input.insertText",
+      "Accessibility.getPartialAXTree",
+      "Accessibility.getFullAXTree",
+      "Runtime.callFunctionOn",
+      "Runtime.releaseObject",
+    ],
+  );
+  assert.deepEqual([...CDP_METHODS], [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS, ...ACT_CDP_METHODS]);
   assert.deepEqual(
     [...CDP_EVENTS],
     [
@@ -85,6 +116,8 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Fetch.requestPaused",
       "Page.frameNavigated",
       "Page.downloadWillBegin",
+      "Page.javascriptDialogOpening",
+      "Page.javascriptDialogClosed",
     ],
   );
   const named = new Set<string>();
@@ -96,31 +129,35 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
   assert.deepEqual([...named].sort(), [...CDP_METHODS, ...CDP_EVENTS].sort());
 });
 
-test("sendCommand checks the allowlist and the browse level before it calls chrome.debugger", () => {
+test("sendCommand checks the allowlist, the level and the parameters before it calls chrome.debugger", () => {
   const source = files.find((f) => f.path === "src/sw/debugger.ts")?.text ?? "";
   const start = source.indexOf("export async function sendCommand(");
   const body = source.slice(start, source.indexOf("\n}\n", start));
   const call = body.indexOf("chrome.debugger.sendCommand");
   assert.ok(call > 0);
-  assert.ok(body.indexOf("CDP_METHODS") > 0 && body.indexOf("CDP_METHODS") < call);
-  assert.ok(body.indexOf("needsBrowseLevel(method)") > 0 && body.indexOf("needsBrowseLevel(method)") < call);
-  assert.ok(body.indexOf('level !== "browse"') > 0 && body.indexOf('level !== "browse"') < call);
+  for (const check of ["CDP_METHODS", "neededLevel(method, params)", "reaches(", "checkParams(method, params)"]) {
+    assert.ok(body.indexOf(check) > 0 && body.indexOf(check) < call, check);
+  }
   assert.equal(source.match(/chrome\.debugger\.sendCommand/g)?.length, 1);
 });
 
-test("the source reads no DOM, accessibility or runtime domain, no form values and never pierces", () => {
-  const banned: [string, RegExp][] = [
-    ["pierce", /pierce/i],
-    ["DOM domain", /\bDOM\.[A-Za-z]/],
-    ["getDocument", /getDocument/],
-    ["inputValue", /inputValue/],
-    ["textValue", /textValue/],
-    ["Accessibility domain", /\bAccessibility\./],
-    ["Runtime domain", /\bRuntime\.[a-z]/],
+test("the DOM, accessibility, overlay and runtime domains are named only by the act modules, form values are read only to classify, and nothing pierces", () => {
+  const actModules = ["src/sw/debugger.ts", "src/sw/execute.ts", "src/sw/gather.ts"];
+  const banned: [string, RegExp, readonly string[]][] = [
+    ["pierce", /pierce/i, []],
+    ["getDocument", /getDocument/, []],
+    ["textValue", /textValue/, []],
+    ["inputValue", /inputValue/, ["src/sw/gather.ts"]],
+    ["DOM domain", /\bDOM\.[A-Za-z]/, actModules],
+    ["Accessibility domain", /\bAccessibility\./, actModules],
+    ["Overlay domain", /\bOverlay\./, actModules],
+    ["Runtime domain", /\bRuntime\.[a-z]/, actModules],
   ];
   for (const { path, text } of files) {
-    for (const [name, pattern] of banned) {
-      assert.doesNotMatch(text, pattern, `${name} in ${path}`);
+    for (const [name, pattern, allowed] of banned) {
+      if (!allowed.includes(path)) {
+        assert.doesNotMatch(text, pattern, `${name} in ${path}`);
+      }
     }
   }
 });

@@ -69,7 +69,7 @@ export async function runOp(
     return listTabs(session, context.timeoutMs);
   }
   const handler = TAB_OPS[body.op];
-  if (handler.browse && session.level !== "browse") {
+  if (handler.browse && session.level === "view") {
     return failure("BROWSE_DISABLED");
   }
   const tab = session.tabs.find((t) => t.ref === body.tab);
