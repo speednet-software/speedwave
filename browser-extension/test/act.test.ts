@@ -1,0 +1,628 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { actionDigest } from "../src/sw/action-digest.ts";
+import { base64urlDecode } from "../src/sw/bytes.ts";
+import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
+import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
+import { ACT_CDP_METHODS, SELECT_OPTIONS, type CdpMethod } from "../src/sw/debugger.ts";
+import { serialized } from "../src/sw/session.ts";
+import type { Bodies } from "../src/sw/protocol.ts";
+import type { LinkStatus, SessionState } from "../src/shared/types.ts";
+import { domSnapshot, type DomNode } from "./support/dom.ts";
+import { RecordingCanvas } from "./support/fake-canvas.ts";
+import { installFakeChrome, MemoryKeyStore, waitFor, type CdpCall, type FakeChrome } from "./support/fake-chrome.ts";
+import { FakeDesktop } from "./support/fake-desktop.ts";
+
+const EXTENSION_ORIGIN = "chrome-extension://idfhaokoogcmdgjaippibfcflfaoafda/";
+const PAGE_URL = "https://example.com/page";
+const SITES = { mode: "list", rules: ["https://example.com", "*.example.org"] } as const;
+
+let fake: FakeChrome;
+let keyStore: MemoryKeyStore;
+let controller: Controller;
+let now = 1_000_000;
+
+interface Ax {
+  role: string;
+  name: string;
+  value?: string;
+}
+
+interface Stage {
+  ax: Record<number, Ax>;
+  focused: number | null;
+  hit: (() => number) | null;
+  aimed: number;
+  onRelease: ((call: CdpCall) => Promise<unknown>) | null;
+}
+
+let stage: Stage;
+
+function testController(extra: Partial<ControllerDeps> = {}): Controller {
+  return createController({
+    channel: "dev",
+    browser: { brand: "Google Chrome", major: 159 },
+    keyStore,
+    randomBytes,
+    generateKeyPair: generateEcdhKeyPair,
+    canvas: new RecordingCanvas(),
+    now: () => now,
+    ...extra,
+  });
+}
+
+beforeEach(() => {
+  fake = installFakeChrome();
+  keyStore = new MemoryKeyStore();
+  now = 1_000_000;
+  controller = testController();
+  fake.onRemoved.addListener((tabId) => void controller.tabRemoved(tabId));
+  fake.onUpdated.addListener((tabId, change) => void controller.tabUpdated(tabId, change));
+  fake.onCreated.addListener((tab) => void controller.tabCreated(tab.id, tab.openerTabId));
+  stage = { ax: {}, focused: null, hit: null, aimed: -1, onRelease: null };
+  installPage();
+});
+
+afterEach(async () => {
+  while (controller.link !== null && !controller.link.isClosed) {
+    await controller.link.close();
+  }
+  fake.failPendingCommands();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await serialized(async () => undefined);
+});
+
+function status(): LinkStatus {
+  return (fake.session.data.get("link") as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
+}
+
+function session(): SessionState | null {
+  return (fake.session.data.get("session") as SessionState | undefined) ?? null;
+}
+
+function latestDesktop(options: Partial<ConstructorParameters<typeof FakeDesktop>[1]> = {}): FakeDesktop {
+  const connection = fake.nativeConnections.at(-1);
+  assert.ok(connection !== undefined);
+  const desktop = new FakeDesktop(connection.hostEnd, { extensionOrigin: EXTENSION_ORIGIN, ...options });
+  desktop.hello();
+  return desktop;
+}
+
+async function actSession(options: { showActions?: boolean; pages?: boolean } = {}): Promise<FakeDesktop> {
+  await controller.start();
+  latestDesktop();
+  await waitFor(() => status().state === "unpaired");
+  await controller.handlePanelRequest({ cmd: "pair" });
+  const desktop = latestDesktop({ pairingWindowOpen: true });
+  await waitFor(() => status().state === "code");
+  assert.ok(desktop.confirm(status().code ?? ""));
+  await waitFor(() => status().state === "ready" && fake.session.data.has("active_project"));
+  fake.local.data.set("confirmed_origins", ["https://example.com", "https://docs.example.org"]);
+  fake.addTab({ id: 7, active: true, url: PAGE_URL, title: "Example page" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave", null, { level: "act", sites: SITES });
+  await waitFor(() => desktop.events.length === 1);
+  if (options.pages !== false) {
+    desktop.send("session.pages", { sensitive_pages: [], show_actions: options.showActions ?? true }, { session: "s1" });
+    await waitFor(() => session()?.sensitivePages !== null);
+  }
+  return desktop;
+}
+
+function installPage(): void {
+  for (const method of ACT_CDP_METHODS) {
+    fake.cdp.set(method, () => ({}));
+  }
+  const axNode = (id: number): Record<string, unknown> => {
+    const facts = stage.ax[id] ?? { role: "generic", name: "" };
+    return {
+      nodeId: String(id),
+      ignored: false,
+      backendDOMNodeId: id,
+      role: { type: "role", value: facts.role },
+      name: { type: "computedString", value: facts.name },
+      ...(facts.value === undefined ? {} : { value: { type: "string", value: facts.value } }),
+      properties: stage.focused === id ? [{ name: "focused", value: { type: "boolean", value: true } }] : [],
+    };
+  };
+  fake.cdp.set("Accessibility.getPartialAXTree", (call) => ({ nodes: [axNode(Number(call.params["backendNodeId"]))] }));
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId === undefined && stage.focused !== null ? { nodes: [axNode(stage.focused)] } : { nodes: [] },
+  );
+  fake.cdp.set("DOM.focus", (call) => {
+    stage.focused = Number(call.params["backendNodeId"]);
+    return {};
+  });
+  fake.cdp.set("DOM.getContentQuads", (call) => {
+    stage.aimed = Number(call.params["backendNodeId"]);
+    return { quads: [[0, 0, 20, 0, 20, 10, 0, 10]] };
+  });
+  fake.cdp.set("Page.getLayoutMetrics", () => ({ cssLayoutViewport: { clientWidth: 100, clientHeight: 50 } }));
+  fake.cdp.set("DOM.getNodeForLocation", () => ({ backendNodeId: stage.hit === null ? stage.aimed : stage.hit(), frameId: "main" }));
+  fake.cdp.set("Input.dispatchMouseEvent", (call) =>
+    call.params["type"] === "mouseReleased" && stage.onRelease !== null ? stage.onRelease(call) : {},
+  );
+  fake.cdp.set("Page.getNavigationHistory", () => ({
+    currentIndex: 1,
+    entries: [
+      { id: 11, url: "https://example.com/previous", title: "", transitionType: "link" },
+      { id: 12, url: PAGE_URL, title: "", transitionType: "link" },
+    ],
+  }));
+}
+
+function page(...body: DomNode[]): void {
+  fake.snapshots.set(7, domSnapshot({ url: PAGE_URL, body }));
+}
+
+async function readPage(desktop: FakeDesktop): Promise<string> {
+  const read = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  return String((read["result"] as Record<string, unknown>)["text"]);
+}
+
+async function result(desktop: FakeDesktop, id: string): Promise<Record<string, unknown>> {
+  await waitFor(() => desktop.results.has(id));
+  return desktop.results.get(id) ?? {};
+}
+
+async function prepared(desktop: FakeDesktop, id: string): Promise<Bodies["op.prepared"]> {
+  await waitFor(() => desktop.prepared.has(id));
+  return desktop.prepared.get(id) as unknown as Bodies["op.prepared"];
+}
+
+async function prepare(
+  desktop: FakeDesktop,
+  action: Record<string, unknown>,
+  prepareId = "p1",
+  ttl = 60_000,
+): Promise<Bodies["op.prepared"]> {
+  return prepared(desktop, desktop.prepare("s1", "t1", action, prepareId, ttl));
+}
+
+async function commit(desktop: FakeDesktop, report: Bodies["op.prepared"]): Promise<Record<string, unknown>> {
+  return result(desktop, desktop.commit("s1", report.prepare_id, report.report?.action_digest ?? ""));
+}
+
+function inputs(): CdpCall[] {
+  return fake.cdpCalls.filter(
+    (c) => c.method.startsWith("Input.") || c.method === "DOM.setFileInputFiles" || c.method === "Runtime.callFunctionOn",
+  );
+}
+
+function methods(from: number): string[] {
+  return fake.cdpCalls.slice(from).map((c) => c.method);
+}
+
+const SAVE_PAGE: DomNode[] = [
+  ["BUTTON", { $id: 31 }, "Save changes"],
+  ["BUTTON", { $id: 32 }, "Cancel"],
+];
+
+async function savePage(options: { showActions?: boolean } = {}): Promise<FakeDesktop> {
+  const desktop = await actSession(options);
+  page(...SAVE_PAGE);
+  stage.ax = { 31: { role: "button", name: "Save changes" }, 32: { role: "button", name: "Cancel" } };
+  assert.equal(await readPage(desktop), "[Save changes](#e1)[Cancel](#e2)");
+  return desktop;
+}
+
+const CLICK_SAVE = { click: { element: "e1", button: "left", click_count: 1 } };
+
+test("op.prepare classifies a click and binds the report to the action digest of the prepare Desktop sent", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  assert.equal(report.error, null);
+  assert.deepEqual(
+    { ...report.report, basis_digest: "", action_digest: "" },
+    {
+      kind: "submit",
+      user_step: null,
+      top_origin: "https://example.com",
+      frame_origin: "https://example.com",
+      destination_origin: null,
+      basis_digest: "",
+      action_digest: "",
+    },
+  );
+  const body: Bodies["op.prepare"] = { prepare_id: "p1", tab: "t1", action: CLICK_SAVE as Bodies["op.prepare"]["action"], ttl_ms: 60_000 };
+  const basis = base64urlDecode(report.report?.basis_digest ?? "") ?? new Uint8Array();
+  const digest = Buffer.from(await actionDigest("s1", body, basis)).toString("base64url");
+  assert.equal(report.report?.action_digest, digest);
+  assert.deepEqual(inputs(), []);
+});
+
+test("a commit without a prepare, with another digest or after the prepare expired sends no input event", async () => {
+  const desktop = await savePage();
+  const from = fake.cdpCalls.length;
+  assert.deepEqual(await result(desktop, desktop.commit("s1", "never", Buffer.alloc(32).toString("base64url"))), {
+    result: null,
+    error: "NOT_PREPARED",
+  });
+  const report = await prepare(desktop, CLICK_SAVE);
+  assert.deepEqual(await result(desktop, desktop.commit("s1", "p1", Buffer.alloc(32, 1).toString("base64url"))), {
+    result: null,
+    error: "NOT_PREPARED",
+  });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "NOT_PREPARED" }, "a refused commit consumes the prepare");
+  const late = await prepare(desktop, CLICK_SAVE, "p2", 1_000);
+  now += 1_001;
+  assert.deepEqual(await commit(desktop, late), { result: null, error: "PREPARE_EXPIRED" });
+  const other = await prepare(desktop, CLICK_SAVE, "p3");
+  assert.deepEqual(
+    await result(
+      desktop,
+      desktop.send("op.commit", { prepare_id: "p3", action_digest: other.report?.action_digest }, { session: "s2" }).id,
+    ),
+    {
+      result: null,
+      error: "NOT_PREPARED",
+    },
+  );
+  assert.deepEqual(inputs(), []);
+  assert.ok(!methods(from).some((m) => m.startsWith("Overlay.") || m === "Page.bringToFront"));
+});
+
+test("a click goes as press and release at the measured point, checked on the target before each, with the tab in front and the target outlined", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  const from = fake.cdpCalls.length;
+  const events = desktop.events.length;
+  assert.deepEqual(await commit(desktop, report), {
+    result: { tab: "t1", origin: "https://example.com", effect: "none", selected: null, dialog: null },
+    error: null,
+  });
+  const calls = methods(from);
+  assert.ok(calls.indexOf("Page.bringToFront") < calls.indexOf("Overlay.highlightNode"));
+  const outline = fake.cdpCalls.find((c) => c.method === "Overlay.highlightNode");
+  assert.equal((outline?.params["highlightConfig"] as Record<string, unknown>)["showInfo"], false);
+  assert.deepEqual(fake.cdpCalls.find((c) => c.method === "Overlay.highlightRect")?.params, {
+    x: 4,
+    y: -1,
+    width: 12,
+    height: 12,
+    color: { r: 10, g: 102, b: 194, a: 0.9 },
+    outlineColor: { r: 10, g: 102, b: 194, a: 0.9 },
+  });
+  const tail = calls.slice(calls.indexOf("Overlay.hideHighlight"));
+  assert.deepEqual(
+    tail.filter((m) => ["DOM.getContentQuads", "DOM.getNodeForLocation", "Input.dispatchMouseEvent"].includes(m)),
+    ["DOM.getContentQuads", "DOM.getNodeForLocation", "Input.dispatchMouseEvent", "DOM.getNodeForLocation", "Input.dispatchMouseEvent"],
+  );
+  assert.deepEqual(
+    inputs().map((c) => c.params),
+    [
+      { type: "mousePressed", x: 10, y: 5, button: "left", clickCount: 1 },
+      { type: "mouseReleased", x: 10, y: 5, button: "left", clickCount: 1 },
+    ],
+  );
+  assert.deepEqual(desktop.events.slice(events), [{ kind: "action.started", tab: "t1", origin: null, title: null, blocker: null }]);
+  assert.ok(!calls.includes("Emulation.setFocusEmulationEnabled"));
+});
+
+test("a double right click presses and releases twice with rising click counts", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, { click: { element: "e1", button: "right", click_count: 2 } });
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => [c.params["type"], c.params["button"], c.params["clickCount"]]),
+    [
+      ["mousePressed", "right", 1],
+      ["mouseReleased", "right", 1],
+      ["mousePressed", "right", 2],
+      ["mouseReleased", "right", 2],
+    ],
+  );
+});
+
+test("with show_actions off the action runs in the background with focus emulation and no outline", async () => {
+  const desktop = await savePage({ showActions: false });
+  const report = await prepare(desktop, CLICK_SAVE);
+  const from = fake.cdpCalls.length;
+  assert.equal((await commit(desktop, report))["error"], null);
+  const emulation = fake.cdpCalls.slice(from).filter((c) => c.method === "Emulation.setFocusEmulationEnabled");
+  assert.deepEqual(
+    emulation.map((c) => c.params),
+    [{ enabled: true }, { enabled: false }],
+  );
+  assert.ok(!methods(from).some((m) => m.startsWith("Overlay.") || m === "Page.bringToFront" || m === "DOM.enable"));
+});
+
+test("a label swapped in the same place between prepare and commit is TARGET_CHANGED and nothing is pressed", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  page(["BUTTON", { $id: 31 }, "Delete project"], ["BUTTON", { $id: 32 }, "Cancel"]);
+  stage.ax[31] = { role: "button", name: "Delete project" };
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "TARGET_CHANGED" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("another element under the point before the press, or after it, stops the click before the next event", async () => {
+  const desktop = await savePage();
+  stage.hit = () => 32;
+  assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE)), { result: null, error: "TARGET_CHANGED" });
+  assert.deepEqual(inputs(), []);
+  let checks = 0;
+  stage.hit = () => (++checks === 1 ? 31 : 32);
+  assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE, "p2")), { result: null, error: "TARGET_CHANGED" });
+  assert.deepEqual(
+    inputs().map((c) => c.params["type"]),
+    ["mousePressed"],
+  );
+});
+
+test("another action on the tab drops the actions prepared there, and a level below act drops every one", async () => {
+  const desktop = await savePage();
+  const first = await prepare(desktop, CLICK_SAVE, "p1");
+  const second = await prepare(desktop, { click: { element: "e2", button: "left", click_count: 1 } }, "p2");
+  assert.equal((await commit(desktop, second))["error"], null);
+  assert.deepEqual(await commit(desktop, first), { result: null, error: "NOT_PREPARED" });
+  const third = await prepare(desktop, CLICK_SAVE, "p3");
+  desktop.policy("s1", { level: "browse", sites: SITES });
+  await waitFor(() => session()?.level === "browse");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(await commit(desktop, third), { result: null, error: "NOT_PREPARED" });
+  assert.deepEqual((await prepare(desktop, CLICK_SAVE, "p4")).error, "ACTION_BLOCKED_BY_POLICY");
+});
+
+test("an act session refuses to prepare before its first session.pages frame, and a stale or unknown reference is STALE_REF", async () => {
+  const desktop = await actSession({ pages: false });
+  assert.equal((await prepare(desktop, CLICK_SAVE)).error, "SESSION_BUSY");
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: true }, { session: "s1" });
+  await waitFor(() => session()?.sensitivePages !== null);
+  page(...SAVE_PAGE);
+  assert.equal((await prepare(desktop, CLICK_SAVE, "p2")).error, "STALE_REF");
+  await readPage(desktop);
+  page(["BUTTON", { $id: 99 }, "Other"]);
+  assert.equal((await prepare(desktop, CLICK_SAVE, "p3")).error, "STALE_REF");
+});
+
+test("typing focuses the field, checks the focus and inserts the text; the agent never sees the field's value", async () => {
+  const desktop = await actSession();
+  page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40, $value: "earlier draft" }]);
+  stage.ax = { 40: { role: "textbox", name: "Comment" } };
+  assert.equal(await readPage(desktop), "Comment field [Comment](#e1)");
+  const report = await prepare(desktop, { type: { element: "e1", text: "Gotowe, PR #12" } });
+  assert.equal(report.report?.kind, "input");
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => [c.method, c.params]),
+    [["Input.insertText", { text: "Gotowe, PR #12" }]],
+  );
+  assert.ok(fake.cdpCalls.findIndex((c) => c.method === "DOM.focus") < fake.cdpCalls.findIndex((c) => c.method === "Input.insertText"));
+  assert.doesNotMatch(JSON.stringify(desktop.received), /earlier draft|Gotowe/);
+});
+
+test("typing into an element that does not take inserted text sends keys, one checked key at a time, and refuses control characters", async () => {
+  const desktop = await actSession();
+  page(["DIV", { role: "gridcell", "aria-label": "C10", tabindex: "0", $id: 50 }, "12"]);
+  stage.ax = { 50: { role: "gridcell", name: "C10", value: "12" } };
+  assert.equal(await readPage(desktop), "[12](#e1)");
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => [c.method, c.params["type"] ?? null, c.params["text"] ?? null]),
+    [
+      ["Input.insertText", null, "42"],
+      ["Input.dispatchKeyEvent", "keyDown", "4"],
+      ["Input.dispatchKeyEvent", "keyUp", null],
+      ["Input.dispatchKeyEvent", "keyDown", "2"],
+      ["Input.dispatchKeyEvent", "keyUp", null],
+    ],
+  );
+  fake.cdpCalls.length = 0;
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "a\nb" } }, "p2")), {
+    result: null,
+    error: "NOT_ACTIONABLE",
+  });
+  assert.ok(!inputs().some((c) => c.method === "Input.dispatchKeyEvent"));
+});
+
+test("typing is refused when the field does not take the focus", async () => {
+  const desktop = await actSession();
+  page(["INPUT", { type: "text", "aria-label": "Title", $id: 41 }]);
+  stage.ax = { 41: { role: "textbox", name: "Title" } };
+  await readPage(desktop);
+  fake.cdp.set("DOM.focus", () => ({}));
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x" } })), {
+    result: null,
+    error: "NOT_ACTIONABLE",
+  });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a field that was a password field is a user step after it turned into a text field, and its commit sends nothing", async () => {
+  const desktop = await actSession();
+  page(["INPUT", { type: "password", "aria-label": "Password", $id: 43 }], ["BUTTON", { $id: 44 }, "Show password"]);
+  stage.ax = { 43: { role: "textbox", name: "Password" } };
+  await readPage(desktop);
+  page(["INPUT", { type: "text", "aria-label": "Password", $id: 43, $value: "hunter2" }]);
+  const report = await prepare(desktop, { type: { element: "e1", text: "x" } });
+  assert.equal(report.report?.user_step, "password");
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "USER_STEP" });
+  assert.deepEqual(inputs(), []);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /hunter2/);
+});
+
+test("pressKey classifies Enter by the focused field and sends Enter with its text, other keys as raw keys", async () => {
+  const desktop = await actSession();
+  page(["FORM", { action: "/search", method: "post" }, ["INPUT", { type: "text", name: "q", "aria-label": "Note", $id: 60 }]]);
+  stage.ax = { 60: { role: "textbox", name: "Note" } };
+  stage.focused = 60;
+  const enter = await prepare(desktop, { press_key: { key: "Enter" } });
+  assert.equal(enter.report?.kind, "submit");
+  assert.equal(enter.report?.destination_origin, "https://example.com");
+  assert.equal((await commit(desktop, enter))["error"], null);
+  const arrow = await prepare(desktop, { press_key: { key: "ArrowDown" } }, "p2");
+  assert.equal(arrow.report?.kind, "interact");
+  assert.equal((await commit(desktop, arrow))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => c.params),
+    [
+      { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" },
+      { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
+      { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
+      { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
+    ],
+  );
+});
+
+test("select types the option label first and falls back to the extension's function in an isolated world", async () => {
+  const desktop = await actSession();
+  const select = (selected: boolean): DomNode => [
+    "SELECT",
+    { "aria-label": "Status", $id: 22 },
+    ["OPTION", { value: "open", $selected: !selected }, "Open"],
+    ["OPTION", { value: "review", $selected: selected }, "Code Review"],
+  ];
+  page(select(false));
+  await readPage(desktop);
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 9 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "obj-1" } }));
+  fake.cdp.set("Runtime.callFunctionOn", () => {
+    page(select(true));
+    return { result: { type: "boolean", value: true } };
+  });
+  const report = await prepare(desktop, { select: { element: "e1", values: ["Code Review"] } });
+  assert.deepEqual(await commit(desktop, report), {
+    result: { tab: "t1", origin: "https://example.com", effect: "none", selected: ["Code Review"], dialog: null },
+    error: null,
+  });
+  const keys = inputs().filter((c) => c.method === "Input.dispatchKeyEvent" && c.params["type"] === "keyDown");
+  assert.equal(keys.map((c) => c.params["text"]).join(""), "Code Review");
+  const call = fake.cdpCalls.find((c) => c.method === "Runtime.callFunctionOn");
+  assert.deepEqual(call?.params, {
+    objectId: "obj-1",
+    functionDeclaration: SELECT_OPTIONS,
+    arguments: [{ value: ["Code Review"] }],
+    returnByValue: true,
+  });
+  assert.ok(fake.cdpCalls.some((c) => c.method === "Runtime.releaseObject" && c.params["objectId"] === "obj-1"));
+  assert.deepEqual((await prepare(desktop, { select: { element: "e1", values: ["Missing"] } }, "p2")).error, null);
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { select: { element: "e1", values: ["Missing"] } }, "p3")), {
+    result: null,
+    error: "NOT_ACTIONABLE",
+  });
+});
+
+test("upload gives the file input the paths Desktop resolved", async () => {
+  const desktop = await actSession();
+  page(["INPUT", { type: "file", "aria-label": "Attachment", $id: 70 }]);
+  await readPage(desktop);
+  const files = [{ path: "/Users/k/project/docs/raport.pdf", bytes: 52_311 }];
+  const report = await prepare(desktop, { upload: { element: "e1", files } });
+  assert.equal(report.report?.kind, "upload");
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => [c.method, c.params]),
+    [["DOM.setFileInputFiles", { files: ["/Users/k/project/docs/raport.pdf"], backendNodeId: 70 }]],
+  );
+});
+
+test("a click that opens a page dialog answers at once with the dialog, other actions wait for it, and dialogRespond answers it", async () => {
+  const desktop = await savePage();
+  let release: () => void = () => undefined;
+  stage.onRelease = () => {
+    setImmediate(() =>
+      fake.onEvent.fire({ tabId: 7 }, "Page.javascriptDialogOpening", { url: PAGE_URL, message: "Delete the row?", type: "confirm" }),
+    );
+    return new Promise((resolve) => {
+      release = () => resolve({});
+    });
+  };
+  assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE)), {
+    result: { tab: "t1", origin: "https://example.com", effect: "dialog", selected: null, dialog: "confirm" },
+    error: null,
+  });
+  assert.equal((await prepare(desktop, CLICK_SAVE, "p2")).error, "DIALOG_OPEN");
+  const answer = await prepare(desktop, { dialog_respond: { accept: true, prompt_text: null } }, "p3");
+  assert.equal(answer.report?.kind, "delete");
+  fake.cdp.set("Page.handleJavaScriptDialog", () => {
+    release();
+    return {};
+  });
+  assert.deepEqual(await commit(desktop, answer), {
+    result: { tab: "t1", origin: "https://example.com", effect: "none", selected: null, dialog: "confirm" },
+    error: null,
+  });
+  assert.deepEqual(fake.cdpCalls.find((c) => c.method === "Page.handleJavaScriptDialog")?.params, { accept: true });
+  assert.doesNotMatch(JSON.stringify(desktop.received), /Delete the row/);
+});
+
+test("wait for a time, for a text or for a navigation answers whether it came", async () => {
+  const desktop = await savePage();
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { wait: { ms: 5, text: null, navigation: null } })), {
+    result: { tab: "t1", met: true },
+    error: null,
+  });
+  const text = await prepare(desktop, { wait: { ms: null, text: "save CHANGES", navigation: null } }, "p2");
+  assert.equal(text.report?.kind, "read");
+  assert.deepEqual(await commit(desktop, text), { result: { tab: "t1", met: true }, error: null });
+  const navigation = await prepare(desktop, { wait: { ms: null, text: null, navigation: true } }, "p3");
+  const done = commit(desktop, navigation);
+  await waitFor(() => fake.cdpCalls.some((c) => c.method === "Page.enable"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  fake.onEvent.fire({ tabId: 7 }, "Page.frameNavigated", { frame: { id: "main", url: PAGE_URL } });
+  assert.deepEqual(await done, { result: { tab: "t1", met: true }, error: null });
+  assert.deepEqual(inputs(), []);
+});
+
+test("navigate back steps to the previous history entry under the navigation guard", async () => {
+  const desktop = await savePage();
+  fake.cdp.set("Page.navigateToHistoryEntry", (call) => {
+    assert.equal(call.params["entryId"], 11);
+    const tab = fake.tabs.get(7);
+    if (tab !== undefined) {
+      tab.url = "https://example.com/previous";
+    }
+    setImmediate(() =>
+      fake.onEvent.fire({ tabId: 7 }, "Page.frameNavigated", { frame: { id: "main", url: "https://example.com/previous" } }),
+    );
+    return {};
+  });
+  const report = await prepare(desktop, { navigate: { url: null, link: null, history: "back" } });
+  assert.equal(report.report?.destination_origin, "https://example.com");
+  assert.deepEqual(await commit(desktop, report), { result: { tab: "t1", origin: "https://example.com" }, error: null });
+  const order = fake.cdpCalls.map((c) => c.method);
+  assert.ok(order.indexOf("Fetch.enable") < order.indexOf("Page.navigateToHistoryEntry"));
+  assert.ok(order.lastIndexOf("Fetch.disable") > order.indexOf("Page.navigateToHistoryEntry"));
+});
+
+test("closeTab closes a tab the person added once committed", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, { close_tab: {} });
+  assert.deepEqual(await commit(desktop, report), { result: { tab: "t1" }, error: null });
+  assert.ok(!fake.tabs.has(7));
+});
+
+test("an element in a frame session of an allowed origin is clicked in that session", async () => {
+  const desktop = await actSession();
+  page(["P", {}, "Host"]);
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: "https://docs.example.org/embed", parent: null }]);
+  fake.sessionSnapshots.set(
+    "S1",
+    domSnapshot({ url: "https://docs.example.org/embed", frameId: "F2", body: [["BUTTON", { $id: 5 }, "Embedded"]] }),
+  );
+  stage.ax = { 5: { role: "button", name: "Embedded" } };
+  assert.equal(await readPage(desktop), "Host\n[Frame 1: https://docs.example.org]\n[Embedded](#e1)");
+  const report = await prepare(desktop, CLICK_SAVE);
+  assert.equal(report.report?.frame_origin, "https://docs.example.org");
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => c.sessionId),
+    ["S1", "S1"],
+  );
+});
+
+test("pressKey with the focus in a frame of an origin the project does not allow is FRAME_OUT_OF_SCOPE", async () => {
+  const desktop = await actSession();
+  page(["P", {}, "Host"]);
+  fake.frameTargets.set(7, [{ sessionId: "S9", targetId: "T-S9", type: "iframe", url: "https://evil.example/x", parent: null }]);
+  fake.sessionSnapshots.set("S9", domSnapshot({ url: "https://evil.example/x", frameId: "F9", body: [["INPUT", { type: "text", $id: 8 }]] }));
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId === "S9"
+      ? { nodes: [{ backendDOMNodeId: 8, role: { value: "textbox" }, properties: [{ name: "focused", value: { value: true } }] }] }
+      : { nodes: [] },
+  );
+  assert.equal((await prepare(desktop, { press_key: { key: "Enter" } })).error, "FRAME_OUT_OF_SCOPE");
+  assert.deepEqual(inputs(), []);
+});

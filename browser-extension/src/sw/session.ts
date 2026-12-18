@@ -490,6 +490,17 @@ export function recordRead(sessionId: string, ref: string, marks: ReadMarks): Pr
   });
 }
 
+export function recordPasswords(sessionId: string, ref: string, passwords: readonly string[]): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    const tab = session?.tabs.find((t) => t.ref === ref);
+    if (session?.id === sessionId && tab !== undefined && passwords.some((p) => !tab.passwordFields.includes(p))) {
+      tab.passwordFields = withPasswords(tab.passwordFields, passwords);
+      await setSession(session);
+    }
+  });
+}
+
 export async function currentRefusal(sessionId: string, ref: string | null): Promise<ErrorCode | null> {
   const session = await serialized(getSession);
   return session?.id === sessionId ? refusal(session, ref) : null;

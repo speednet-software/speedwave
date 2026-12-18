@@ -473,7 +473,7 @@ const WORDS = {
 
 export type Vocabulary = keyof typeof WORDS;
 
-export function normalise(text: string): string {
+function normalise(text: string): string {
   return text
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")

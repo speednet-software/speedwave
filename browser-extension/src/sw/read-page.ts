@@ -44,7 +44,7 @@ async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Pr
   return new Set(trees.flatMap(adFrameIds));
 }
 
-export interface PageRead {
+interface PageRead {
   read: OpResult;
   page: ReadMarks | null;
 }

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { basisDigest, type BasisInput } from "../src/sw/basis.ts";
+import { basisDigest } from "../src/sw/basis.ts";
 import { bytesToHex } from "../src/sw/bytes.ts";
 import type { FormField } from "../src/sw/classify.ts";
+
+type BasisInput = Parameters<typeof basisDigest>[0];
 
 function field(id: number, value: string, extra: Partial<FormField> = {}): FormField {
   return {

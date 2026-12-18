@@ -73,16 +73,20 @@ export class DocView {
   }
 
   fallbackLabel(index: number, name: string): string {
-    return (
-      this.firstOf(index, ["aria-label", "title", "value", "alt"]) ??
-      this.attribute(index, "role") ??
-      name.toLowerCase()
-    );
+    return this.firstOf(index, ["aria-label", "title", "value", "alt"]) ?? this.attribute(index, "role") ?? name.toLowerCase();
   }
 
   fieldLabel(index: number, name: string): string {
     const labelledBy = this.attribute(index, "aria-labelledby");
-    const byIds = labelledBy === null ? "" : this.short(labelledBy.split(/\s+/).map((id) => this.textOf(this.idIndex().get(id))).join(" "));
+    const byIds =
+      labelledBy === null
+        ? ""
+        : this.short(
+            labelledBy
+              .split(/\s+/)
+              .map((id) => this.textOf(this.idIndex().get(id)))
+              .join(" "),
+          );
     const id = this.attribute(index, "id");
     const forId = id === null ? undefined : this.labelIndex().get(id);
     return (
@@ -154,7 +158,6 @@ export class DocView {
     return text.replace(SPACES, " ").trim().slice(0, MAX_LABEL_CHARS);
   }
 
-
   private textOf(index: number | undefined): string {
     if (index === undefined) {
       return "";
@@ -175,7 +178,6 @@ export class DocView {
   private enclosingLabel(index: number): number | undefined {
     return this.ancestor(index, (at) => this.nameOf(at) === "LABEL") ?? undefined;
   }
-
 
   private childLists(): number[][] {
     if (this.children === null) {

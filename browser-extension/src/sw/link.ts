@@ -64,6 +64,9 @@ export interface LinkHandlers {
   onSessionPages(session: string, body: Bodies["session.pages"]): Promise<void>;
   onSessionClose(session: string | null, body: Bodies["session.close"]): Promise<void>;
   onOpCall(session: string | null, body: Bodies["op.call"]): Promise<OpResult>;
+  onOpPrepare(session: string, body: Bodies["op.prepare"]): Promise<Bodies["op.prepared"]>;
+  onOpCommit(session: string, body: Bodies["op.commit"]): Promise<OpResult>;
+  onOpCancel(session: string, body: Bodies["op.cancel"]): void;
   onDesktopError(code: ErrorCode): Promise<void>;
   onClosed(): Promise<void>;
 }
@@ -325,6 +328,28 @@ export class Link {
           this.queueOpCall(frame.envelope, frame.body);
           return;
         }
+        if (frame.type === "op.prepare" && frame.envelope.session !== null) {
+          const session = frame.envelope.session;
+          const body = frame.body;
+          this.queueAct(frame.envelope, async (address) => {
+            const prepared = await this.deps.handlers.onOpPrepare(session, body);
+            await this.sendOr("op.prepared", prepared, { prepare_id: body.prepare_id, report: null, error: "INTERNAL" }, address);
+          });
+          return;
+        }
+        if (frame.type === "op.commit" && frame.envelope.session !== null) {
+          const session = frame.envelope.session;
+          const body = frame.body;
+          this.queueAct(frame.envelope, async (address) => {
+            const result = await this.deps.handlers.onOpCommit(session, body);
+            await this.sendOr("op.result", result, failure("INTERNAL"), address);
+          });
+          return;
+        }
+        if (frame.type === "op.cancel" && frame.envelope.session !== null) {
+          this.deps.handlers.onOpCancel(frame.envelope.session, frame.body);
+          return;
+        }
         if (frame.type === "pair.revoke") {
           return this.onRevoke(frame.body.pairing_id);
         }
@@ -554,6 +579,32 @@ export class Link {
 
   private queueOpCall(call: Envelope, body: Bodies["op.call"]): void {
     this.ops = this.ops.then(() => this.answerOpCall(call, body)).catch((error: unknown) => this.failWith(error));
+  }
+
+  private queueAct(call: Envelope, answer: (address: { re: string; session: string | null }) => Promise<void>): void {
+    this.ops = this.ops
+      .then(async () => {
+        if (this.phase !== "closed") {
+          await answer({ re: call.id, session: call.session });
+        }
+      })
+      .catch((error: unknown) => this.failWith(error));
+  }
+
+  private async sendOr<T extends FrameType>(
+    type: T,
+    body: Bodies[T],
+    fallback: Bodies[T],
+    address: { re: string; session: string | null },
+  ): Promise<void> {
+    try {
+      await this.send(type, body, address);
+    } catch (error) {
+      if (!(error instanceof ProtocolError)) {
+        throw error;
+      }
+      await this.send(type, fallback, address);
+    }
   }
 
   private async answerOpCall(call: Envelope, body: Bodies["op.call"]): Promise<void> {

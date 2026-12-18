@@ -1,3 +1,4 @@
+import { cancelAction, commitAction, forgetPrepared, prepareAction, type ActContext } from "./act.ts";
 import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { decideConsent } from "./consent.ts";
@@ -9,6 +10,7 @@ import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
 import { mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
 import { runOp } from "./ops.ts";
+import { PageWatch } from "./page-watch.ts";
 import { isOrigin, type Channel, type ErrorCode } from "./protocol.ts";
 import {
   abandonSession,
@@ -80,11 +82,17 @@ export function createController(deps: ControllerDeps): Controller {
   const clock = deps.clock ?? timerClock;
   const frames = new FrameSessions(deps.cdpTimeoutMs);
   const navigation: NavigationEnv = { clock, now: deps.now ?? Date.now };
+  const watch = new PageWatch();
   onCdpEvent((tabId, event) => {
     if (event.kind === "paused") {
       void requestPaused(tabId, event, navigation);
     } else if (event.kind === "main_frame_navigated") {
       mainFrameNavigated(tabId);
+      watch.navigated(tabId);
+    } else if (event.kind === "dialog_opened") {
+      watch.dialogOpened(tabId, { sessionId: event.sessionId, type: event.type, message: event.message });
+    } else if (event.kind === "dialog_closed") {
+      watch.dialogClosed(tabId);
     } else if (event.kind === "download") {
       downloadAnnounced(tabId, event.url, navigation.now());
     } else {
@@ -98,6 +106,7 @@ export function createController(deps: ControllerDeps): Controller {
     },
     clock,
   };
+  const act: ActContext = { frames, navigation, watch, env };
 
   let opening: Promise<Link> | null = null;
 
@@ -144,18 +153,28 @@ export function createController(deps: ControllerDeps): Controller {
           const failure = await openSession(id, body, env).catch((): ErrorCode => "TAB_UNAVAILABLE");
           await setLinkStatus({ ...(await getLinkStatus()), error: failure });
         },
-        onSessionPolicy: (id, body) => updatePolicy(id, body, env),
+        onSessionPolicy: async (id, body) => {
+          await updatePolicy(id, body, env);
+          if (body.level !== "act") {
+            forgetPrepared();
+          }
+        },
         onSessionPages: (id, body) => updatePages(id, body),
         onSessionClose: async (id) => {
           await closeSession(id);
           frames.clear();
+          forgetPrepared();
         },
         onOpCall: (session, body) => trackOp(() => runOp(session, body, env, context)),
+        onOpPrepare: (session, body) => trackOp(() => prepareAction(session, body, act)),
+        onOpCommit: (session, body) => commitAction(session, body, act),
+        onOpCancel: (session, body) => cancelAction(session, body),
         onDesktopError: () => clearPendingTabs(),
         onClosed: async () => {
           await forgetActiveProject();
           await abandonSession();
           frames.clear();
+          forgetPrepared();
           await scheduleReconnect(current);
         },
       },
@@ -210,6 +229,7 @@ export function createController(deps: ControllerDeps): Controller {
         case "stop":
           await stopSession(env);
           frames.clear();
+          forgetPrepared();
           return { ok: true, detail: "stopped" };
         case "resume":
           await resumeSession(env);
@@ -217,6 +237,7 @@ export function createController(deps: ControllerDeps): Controller {
         case "end":
           await endSession(env);
           frames.clear();
+          forgetPrepared();
           return { ok: true, detail: "ended" };
         case "consent":
           await decideConsent(request.origin, request.allow, env);
@@ -225,9 +246,15 @@ export function createController(deps: ControllerDeps): Controller {
     },
     tabRemoved: async (tabId) => {
       frames.forget(tabId);
+      watch.forget(tabId);
       await tabClosed(tabId, env);
     },
-    tabCreated: (tabId, openerTabId) => tabCreated(tabId, openerTabId),
+    tabCreated: (tabId, openerTabId) => {
+      if (openerTabId !== undefined) {
+        watch.tabOpened(openerTabId);
+      }
+      return tabCreated(tabId, openerTabId);
+    },
     tabUpdated: (tabId, change) => tabUpdated(tabId, change, env),
     groupRemoved: (groupId) => groupRemoved(groupId, env),
     debuggerDetached: async (tabId, reason) => {

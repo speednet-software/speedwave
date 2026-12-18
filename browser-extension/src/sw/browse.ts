@@ -2,7 +2,7 @@ import { checkTarget } from "./consent.ts";
 import type { Deadline } from "./deadline.ts";
 import { attachTab, CdpTimeout, detachTab, sendCommand } from "./debugger.ts";
 import { resolveLink } from "./links.ts";
-import { navigateTab, type NavigationEnv } from "./navigation.ts";
+import { navigateTab, stepHistory, type NavigationEnv } from "./navigation.ts";
 import { failure, type Bodies, type ErrorCode, type OpResult } from "./protocol.ts";
 import {
   adoptAgentTab,
@@ -32,7 +32,16 @@ export async function navigate(sessionId: string, tab: SessionTab, body: Bodies[
   if (target.error !== null) {
     return failure(target.error);
   }
-  const reached = await follow(tab.tabId, target.url, context);
+  return goTo(sessionId, tab, { url: target.url }, context);
+}
+
+export async function goTo(
+  sessionId: string,
+  tab: SessionTab,
+  to: { url: string } | { entry: number | null },
+  context: BrowseContext,
+): Promise<OpResult> {
+  const reached = await follow(tab.tabId, to, context);
   if (reached.error !== null) {
     return failure((await currentRefusal(sessionId, tab.ref)) ?? reached.error);
   }
@@ -120,7 +129,7 @@ async function openIn(
   } catch {
     return { error: "TAB_UNAVAILABLE" };
   }
-  const reached = await follow(tabId, url, context);
+  const reached = await follow(tabId, { url }, context);
   if (reached.error !== null) {
     return { error: reached.error };
   }
@@ -128,13 +137,16 @@ async function openIn(
   return ref === null ? { error: "NO_SESSION" } : { ref, origin: reached.origin, error: null };
 }
 
-async function follow(tabId: number, url: string, context: BrowseContext): Promise<Reached> {
-  const refused = await checkTarget(url);
+async function follow(tabId: number, to: { url: string } | { entry: number | null }, context: BrowseContext): Promise<Reached> {
+  const refused = "url" in to ? await checkTarget(to.url) : null;
   if (refused !== null) {
     return unreached(refused);
   }
   try {
-    const failed = await navigateTab(tabId, url, context.deadline, context.navigation);
+    const failed =
+      "url" in to
+        ? await navigateTab(tabId, to.url, context.deadline, context.navigation)
+        : await stepHistory(tabId, to.entry, context.deadline, context.navigation);
     if (failed !== null) {
       return unreached(failed);
     }

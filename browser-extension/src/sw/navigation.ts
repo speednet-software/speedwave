@@ -29,7 +29,27 @@ const DOCUMENT_STAGES = {
 };
 const running = new Map<number, Navigation>();
 
-export async function navigateTab(tabId: number, url: string, deadline: Deadline, env: NavigationEnv): Promise<ErrorCode | null> {
+export function navigateTab(tabId: number, url: string, deadline: Deadline, env: NavigationEnv): Promise<ErrorCode | null> {
+  return guardedNavigation(tabId, deadline, env, () => sendCommand({ tabId }, "Page.navigate", { url }, deadline.left()));
+}
+
+export function stepHistory(tabId: number, entry: number | null, deadline: Deadline, env: NavigationEnv): Promise<ErrorCode | null> {
+  return guardedNavigation(tabId, deadline, env, async () => {
+    if (entry === null) {
+      await sendCommand({ tabId }, "Page.reload", {}, deadline.left());
+    } else {
+      await sendCommand({ tabId }, "Page.navigateToHistoryEntry", { entryId: entry }, deadline.left());
+    }
+    return { loaderId: "history" };
+  });
+}
+
+async function guardedNavigation(
+  tabId: number,
+  deadline: Deadline,
+  env: NavigationEnv,
+  start: () => Promise<unknown>,
+): Promise<ErrorCode | null> {
   await sendCommand({ tabId }, "Page.enable", {}, deadline.left());
   const mainFrame = await mainFrameId(tabId, deadline.left());
   let committed = (): void => undefined;
@@ -41,7 +61,7 @@ export async function navigateTab(tabId: number, url: string, deadline: Deadline
   try {
     await setAgentNavigation(tabId, env.now() + MARK_VALID_MS);
     await sendCommand({ tabId }, "Fetch.enable", DOCUMENT_STAGES, deadline.left());
-    const answer = await sendCommand({ tabId }, "Page.navigate", { url }, deadline.left());
+    const answer = await start();
     if ((stringField(answer, "errorText") ?? "") !== "") {
       return navigation.refusal ?? "NAVIGATION_FAILED";
     }

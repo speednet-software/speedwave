@@ -127,6 +127,7 @@ export class FakeDesktop {
   readonly received: WireEnvelope[] = [];
   readonly events: Record<string, unknown>[] = [];
   readonly results = new Map<string, Record<string, unknown>>();
+  readonly prepared = new Map<string, Record<string, unknown>>();
   readonly pairings = new Map<string, PairingRecord>();
   readonly errors: string[] = [];
   readonly closes: { session: string | null; reason: string }[] = [];
@@ -269,6 +270,14 @@ export class FakeDesktop {
     return this.send("op.call", body, { session }).id;
   }
 
+  prepare(session: string, tab: string, action: Record<string, unknown>, prepareId = "p1", ttlMs = 60_000): string {
+    return this.send("op.prepare", { prepare_id: prepareId, tab, action, ttl_ms: ttlMs }, { session }).id;
+  }
+
+  commit(session: string, prepareId: string, actionDigest: string): string {
+    return this.send("op.commit", { prepare_id: prepareId, action_digest: actionDigest }, { session }).id;
+  }
+
   private verifyInbound(env: WireEnvelope): void {
     if (this.keyE2D === null) {
       if (env.seq !== null || env.mac !== null) {
@@ -335,6 +344,9 @@ export class FakeDesktop {
         return;
       case "op.result":
         this.results.set(env.re ?? "", body);
+        return;
+      case "op.prepared":
+        this.prepared.set(env.re ?? "", body);
         return;
       case "error":
         this.errors.push(String(body["code"]));

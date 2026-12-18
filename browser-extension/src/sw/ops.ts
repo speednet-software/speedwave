@@ -1,3 +1,4 @@
+import { invalidateTab } from "./act.ts";
 import { closeTab, navigate, openTab, scroll, type BrowseContext } from "./browse.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
@@ -95,6 +96,7 @@ async function listTabs(session: SessionState, timeoutMs: number | undefined): P
 
 async function runBrowseOp(call: TabCall, readsPage: boolean, run: BrowseHandler): Promise<OpResult> {
   const { navigation } = call.context;
+  invalidateTab(call.session.id, call.tab.ref);
   await openDownloadWindow(navigation.now());
   try {
     const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);

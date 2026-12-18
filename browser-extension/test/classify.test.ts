@@ -3,12 +3,13 @@ import { test } from "node:test";
 import {
   classify,
   type Classification,
-  type ClassifyInput,
   type FormContext,
   type FormField,
   type TargetNode,
 } from "../src/sw/classify.ts";
 import type { ActionArgs } from "../src/sw/protocol.ts";
+
+type ClassifyInput = Parameters<typeof classify>[0];
 
 type Expected = "pay" | "grant" | "delete" | "submit" | "interact" | "show_password" | "captcha";
 

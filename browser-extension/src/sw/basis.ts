@@ -6,7 +6,7 @@ import { parseUrl } from "./origin.ts";
 const LABEL_BASIS = "speedwave-browser-basis-v1";
 const LENGTH_ONLY = Uint8Array.of(2);
 
-export interface BasisInput {
+interface BasisInput {
   classification: Classification;
   topOrigin: string;
   frameOrigin: string;

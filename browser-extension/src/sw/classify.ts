@@ -33,7 +33,7 @@ export interface FormContext {
   fields: FormField[];
 }
 
-export interface ClassifyInput {
+interface ClassifyInput {
   action: ActionArgs;
   pageUrl: string;
   frameUrl: string;
