@@ -16,7 +16,7 @@ use serde::Serialize;
 use speedwave_access_policy::AccessMode;
 use speedwave_browser_journal::{Event, RevokedBy};
 use speedwave_browser_policy::{
-    effective_level, read_only_cause, screenshot_access, BrowserLevel, BrowserSettings,
+    read_only_cause, screenshot_access, BrowserLevel, BrowserSettings, OrganizationLimits,
     ProjectPolicy, ReadOnlyCause, ScreenshotAccess,
 };
 use speedwave_browser_protocol::{ErrorCode, Origin, PairingId};
@@ -60,6 +60,7 @@ pub(crate) struct BrowserSettingsView {
     effective_level: BrowserLevel,
     read_only: Option<ReadOnlyCause>,
     pii_policy_active: bool,
+    organization: OrganizationLimits,
 }
 
 struct BrowserService {
@@ -349,11 +350,15 @@ fn settings_view(
         global.enabled,
         integrations.access_of("browser") == AccessMode::ReadOnly,
     );
+    let organization = organization_limits(managed);
     Ok(BrowserSettingsView {
-        effective_level: effective_level(settings.level, read_only.is_some()),
+        effective_level: ProjectPolicy::new(&settings, read_only.is_some())
+            .limited(&organization)
+            .level(),
         settings,
         read_only,
         pii_policy_active,
+        organization,
     })
 }
 
@@ -369,11 +374,16 @@ fn store_settings(
     let entry = user_config
         .find_project_mut(project)
         .ok_or_else(|| format!("project '{project}' not found in config"))?;
-    entry
-        .integrations
-        .get_or_insert_with(Default::default)
-        .set_browser_settings(settings);
+    let integrations = entry.integrations.get_or_insert_with(Default::default);
+    organization_limits(managed)
+        .check_change(&integrations.browser_settings(), &settings)
+        .map_err(|e| e.to_string())?;
+    integrations.set_browser_settings(settings);
     Ok(())
+}
+
+fn organization_limits(managed: Option<&ManagedConfig>) -> OrganizationLimits {
+    managed.and_then(|m| m.browser.clone()).unwrap_or_default()
 }
 
 fn project_pii_protection_active(
@@ -424,7 +434,8 @@ fn policy_of(data_dir: &Path, managed: ManagedConfigOf) -> PolicyOf {
                 settings_view(&cfg, project, managed.as_ref())
             });
         match view {
-            Ok(view) => ProjectPolicy::new(&view.settings, view.read_only.is_some()),
+            Ok(view) => ProjectPolicy::new(&view.settings, view.read_only.is_some())
+                .limited(&view.organization),
             Err(_) => {
                 log::warn!("browser settings could not be read, the project gets the view level");
                 ProjectPolicy::default()
@@ -550,7 +561,7 @@ fn now_rfc3339() -> String {
 mod tests {
     use super::*;
     use crate::ts_mirror::{rust_fields, serde_names, ts_interface_fields, ts_union_members};
-    use speedwave_browser_policy::SitesMode;
+    use speedwave_browser_policy::{ConsentMode, SitesMode};
 
     fn managed(json: &str) -> ManagedConfig {
         serde_json::from_str(json).unwrap()
@@ -601,6 +612,7 @@ mod tests {
             effective_level: BrowserLevel::View,
             read_only: Some(ReadOnlyCause::Organization),
             pii_policy_active: false,
+            organization: OrganizationLimits::default(),
         }
     }
 
@@ -639,6 +651,10 @@ mod tests {
         assert_eq!(
             rust_fields(&view.settings.allowlist[0]),
             ts_interface_fields(TS, "BrowserSiteRule")
+        );
+        assert_eq!(
+            rust_fields(&view.organization),
+            ts_interface_fields(TS, "BrowserOrganizationLimits")
         );
         assert_eq!(
             serde_names(&[BrowserLevel::View, BrowserLevel::Browse, BrowserLevel::Act]),
@@ -776,6 +792,42 @@ mod tests {
             "the detector alone blocks screenshots"
         );
         assert!(!view.settings.screenshot);
+    }
+
+    #[test]
+    fn the_organization_locks_show_in_the_view_and_refuse_a_loosening_write() {
+        let mdm = managed(r#"{"browser":{"max_level":"view","relaxed":false}}"#);
+        let mut cfg = settings_config(false, &[]);
+        let view = settings_view(&cfg, "proj", Some(&mdm)).unwrap();
+        assert_eq!(view.settings.level, BrowserLevel::Browse, "stored");
+        assert_eq!(view.effective_level, BrowserLevel::View);
+        assert_eq!(view.organization.max_level, BrowserLevel::View);
+        assert!(!view.organization.relaxed);
+        assert!(view.organization.trusted_sites);
+        assert_eq!(
+            settings_view(&cfg, "proj", None).unwrap().organization,
+            OrganizationLimits::default()
+        );
+
+        let same = view.settings.clone();
+        store_settings(&mut cfg, "proj", same.clone(), Some(&mdm)).unwrap();
+        let act = BrowserSettings {
+            level: BrowserLevel::Act,
+            ..same.clone()
+        };
+        let err = store_settings(&mut cfg, "proj", act, Some(&mdm)).unwrap_err();
+        assert!(err.contains("organization"), "{err}");
+        let relaxed = BrowserSettings {
+            consent: ConsentMode::Relaxed,
+            ..same.clone()
+        };
+        assert!(store_settings(&mut cfg, "proj", relaxed.clone(), Some(&mdm)).is_err());
+        store_settings(&mut cfg, "proj", relaxed, None).unwrap();
+        let view_only = BrowserSettings {
+            level: BrowserLevel::View,
+            ..same
+        };
+        store_settings(&mut cfg, "proj", view_only, Some(&mdm)).unwrap();
     }
 
     #[test]
@@ -1038,6 +1090,40 @@ mod tests {
         assert_eq!(unreadable("alpha"), ProjectPolicy::default());
         std::fs::write(tmp.path().join("config.json"), "{not json").unwrap();
         assert_eq!(read("alpha"), ProjectPolicy::default());
+    }
+
+    #[test]
+    fn the_organization_caps_the_policy_and_leaves_the_stored_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_browser(
+            tmp.path(),
+            serde_json::json!({
+                "enabled": true,
+                "level": "act",
+                "consent": "relaxed",
+                "allowlist": [{ "site": "https://jira.example.com", "trusted": true }],
+            }),
+            false,
+        );
+        let open = policy_of(tmp.path(), || Ok(None))("alpha");
+        assert_eq!(open.level(), BrowserLevel::Act);
+        let capped = policy_of(tmp.path(), || {
+            Ok(Some(managed(
+                r#"{"browser":{"max_level":"browse","relaxed":false,"trusted_sites":false,"sensitive_pages":["*.bank.example/admin/*"]}}"#,
+            )))
+        })("alpha");
+        assert_eq!(capped.level(), BrowserLevel::Browse);
+        assert_eq!(capped.consent(), ConsentMode::Careful);
+        assert!(!capped.trusts(&origin("https://jira.example.com")));
+        assert_eq!(capped.sensitive_pages().len(), 1);
+        let cfg = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
+        let stored = cfg
+            .find_project("alpha")
+            .and_then(|e| e.integrations.as_ref())
+            .unwrap()
+            .browser_settings();
+        assert_eq!(stored.level, BrowserLevel::Act);
+        assert_eq!(stored.consent, ConsentMode::Relaxed);
     }
 
     fn stored_sites(data_dir: &Path) -> Vec<String> {

@@ -1,6 +1,6 @@
 # ADR-076: MDM-enforceable OTLP Telemetry
 
-**Status:** Accepted (amended by [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md): unknown keys at the top level of the file are ignored with a warning)
+**Status:** Accepted (amended by [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md): unknown keys at the top level of the file are ignored with a warning; amended on 2026-12-18 by the `browser` key, see "The `browser` key")
 
 **Date:** 2026-07-04
 
@@ -38,6 +38,12 @@ A **fail-closed boot check is the single detection point**, mirroring the plugin
 ### Privacy and secrets
 
 The privacy gates that send conversation/code content (`OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_RAW_API_BODIES`) default off and require an explicit user confirmation to enable; MDM can force any of them off (or on, for compliance audit).[^5] `OTEL_LOG_TOOL_CONTENT` is intentionally not modelled: it only takes effect with the traces/spans beta, out of scope here — the effective tool-content gate for a metrics+logs export is `OTEL_LOG_TOOL_DETAILS`.[^1] The auth-headers secret rides `OTEL_EXPORTER_OTLP_HEADERS`; its value is masked in the UI, never returned to the frontend (only a `has_headers` boolean), and redacted from logs/diagnostics by a dedicated sanitizer rule.
+
+### The `browser` key
+
+Amendment of 2026-12-18 (RM-87441, RM-87476). The `browser` block limits the browser integration in every project: `max_level` (`view`, `browse`, `act`; the highest level a project gets), `relaxed` (only `false`: the relaxed consent mode is off), `trusted_sites` (only `false`: no site is trusted, every action asks as on any other site) and `sensitive_pages` (host and path patterns of the same shape and limits as the project's own list, added to every project's list). The block only tightens. `relaxed: true` or `trusted_sites: true` is a load error, because the file has no way to grant what a project did not choose and a `true` would otherwise read as an editable default; an unknown field in the block is a load error too (`deny_unknown_fields`), like `access` and `slack`. The type and its rules are `speedwave_browser_policy::OrganizationLimits`, read through `ManagedConfig::browser`.
+
+The limits apply when the policy is used, not to the stored settings: Desktop builds a project's browser policy with `ProjectPolicy::new(...).limited(&limits)`, so a stored `act`, `relaxed` or trusted site above the limits stays in `config.json`, applies clamped, and applies again unchanged once the policy is removed. A settings write that moves a locked field past the limits (a level above `max_level`, `relaxed`, a newly trusted site) is refused server-side; a write that keeps the stored value of such a field, or tightens it, is accepted, so the person can still change the other settings. Desktop returns the limits with the settings, disables the levels above `max_level` and says the organization set them.
 
 ## Consequences
 

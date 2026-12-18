@@ -25,15 +25,23 @@ import { errorText } from '../../shared/error-text';
 import { ToggleComponent } from '../../shared/toggle.component';
 import { IntegrationAccessComponent } from '../../shared/integration-access/integration-access.component';
 
+const LEVEL_ORDER: readonly BrowserLevel[] = ['view', 'browse', 'act'];
+
+const LEVEL_LABELS: Readonly<Record<BrowserLevel, string>> = {
+  view: 'View only',
+  browse: 'Browse',
+  act: 'Browse and act',
+};
+
 const LEVELS: readonly { value: BrowserLevel; label: string; description: string }[] = [
   {
     value: 'view',
-    label: 'View only',
+    label: LEVEL_LABELS.view,
     description: 'Reads the tabs you add. Does not load pages or send input.',
   },
   {
     value: 'browse',
-    label: 'Browse',
+    label: LEVEL_LABELS.browse,
     description:
       'Also opens pages, follows links and scrolls on the sites allowed for this project. Opening a page can change things on that site: it can mark a message as read, record a visit under your name, or use up a one-time link.',
   },
@@ -75,7 +83,7 @@ const NOT_COVERED: readonly string[] = [
                 class="mt-1"
                 [value]="level.value"
                 [checked]="current.settings.level === level.value"
-                [disabled]="busy()"
+                [disabled]="busy() || aboveOrganization(level.value)"
                 [attr.data-testid]="'browser-level-' + level.value"
                 (change)="saveWith({ level: level.value })"
               />
@@ -90,6 +98,11 @@ const NOT_COVERED: readonly string[] = [
                 }}</span>
               </span>
             </label>
+          }
+          @if (levelsCapped()) {
+            <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-org">
+              Your organization allows at most {{ levelLabel(current.organization.max_level) }}.
+            </p>
           }
           @if (current.read_only === 'organization') {
             <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-status">
@@ -291,6 +304,19 @@ export class BrowserSettingsComponent {
   protected openSettings(event: Event, section: string): void {
     event.preventDefault();
     void this.router.navigate(['/settings'], { fragment: section });
+  }
+
+  protected aboveOrganization(level: BrowserLevel): boolean {
+    const cap = this.view()?.organization.max_level ?? 'act';
+    return LEVEL_ORDER.indexOf(level) > LEVEL_ORDER.indexOf(cap);
+  }
+
+  protected levelsCapped(): boolean {
+    return this.levels.some((level) => this.aboveOrganization(level.value));
+  }
+
+  protected levelLabel(level: BrowserLevel): string {
+    return LEVEL_LABELS[level];
   }
 
   protected isWildcard(rule: BrowserSiteRule): boolean {

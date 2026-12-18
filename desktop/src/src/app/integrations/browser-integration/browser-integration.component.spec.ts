@@ -34,6 +34,7 @@ const SETTINGS: BrowserSettingsView = {
   effective_level: 'view',
   read_only: 'project',
   pii_policy_active: true,
+  organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
 };
 
 function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {

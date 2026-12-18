@@ -109,6 +109,12 @@ pub enum InvalidSettings {
     InvalidSensitivePage(String),
     /// A sensitive page listed twice.
     DuplicateSensitivePage(String),
+    /// A level above the organization's highest.
+    LevelAboveOrganization(BrowserLevel),
+    /// Relaxed consent the organization does not allow.
+    RelaxedLockedByOrganization,
+    /// A trusted site the organization does not allow.
+    TrustedLockedByOrganization(String),
 }
 
 impl fmt::Display for InvalidSettings {
@@ -158,6 +164,22 @@ impl fmt::Display for InvalidSettings {
             Self::DuplicateSensitivePage(page) => {
                 write!(f, "\"{page}\" is on the sensitive pages list twice.")
             }
+            Self::LevelAboveOrganization(level) => write!(
+                f,
+                "Your organization allows the agent at most the {} level.",
+                level_label(*level)
+            ),
+            Self::RelaxedLockedByOrganization => {
+                write!(
+                    f,
+                    "Your organization does not allow the relaxed consent mode."
+                )
+            }
+            Self::TrustedLockedByOrganization(site) => write!(
+                f,
+                "Your organization does not allow trusted sites, so \"{site}\" cannot be \
+                 trusted."
+            ),
         }
     }
 }
@@ -181,7 +203,7 @@ impl BrowserSettings {
         {
             return Err(InvalidSettings::DuplicateSite(rule.site.clone()));
         }
-        self.check_sensitive_pages()
+        check_sensitive_pages(&self.sensitive_pages)
     }
 
     /// Adds an origin the person approved in ask mode.
@@ -214,21 +236,6 @@ impl BrowserSettings {
     pub fn under_pii_policy(mut self, active: bool) -> Self {
         self.screenshot = screenshot_access(self.screenshot, active) == ScreenshotAccess::Enabled;
         self
-    }
-
-    fn check_sensitive_pages(&self) -> Result<(), InvalidSettings> {
-        if self.sensitive_pages.len() > MAX_SENSITIVE_PAGES {
-            return Err(InvalidSettings::TooManySensitivePages(
-                self.sensitive_pages.len(),
-            ));
-        }
-        let mut seen = HashSet::new();
-        match self.sensitive_pages.iter().find(|page| !seen.insert(*page)) {
-            Some(page) => Err(InvalidSettings::DuplicateSensitivePage(
-                page.as_str().to_string(),
-            )),
-            None => Ok(()),
-        }
     }
 }
 
@@ -314,6 +321,14 @@ pub fn effective_level(level: BrowserLevel, read_only: bool) -> BrowserLevel {
     }
 }
 
+fn level_label(level: BrowserLevel) -> &'static str {
+    match level {
+        BrowserLevel::View => "View only",
+        BrowserLevel::Browse => "Browse",
+        BrowserLevel::Act => "Browse and act",
+    }
+}
+
 pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
     let named = |make: fn(String) -> InvalidSettings| make(rule.site.clone());
     let site = Site::new(rule.site.as_str()).map_err(|_| named(InvalidSettings::InvalidSite))?;
@@ -335,6 +350,19 @@ pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
     match Origin::new(host) {
         Ok(origin) if !denied(&origin) => Ok(site),
         _ => Err(named(InvalidSettings::DeniedSite)),
+    }
+}
+
+pub(crate) fn check_sensitive_pages(pages: &[SensitivePage]) -> Result<(), InvalidSettings> {
+    if pages.len() > MAX_SENSITIVE_PAGES {
+        return Err(InvalidSettings::TooManySensitivePages(pages.len()));
+    }
+    let mut seen = HashSet::new();
+    match pages.iter().find(|page| !seen.insert(*page)) {
+        Some(page) => Err(InvalidSettings::DuplicateSensitivePage(
+            page.as_str().to_string(),
+        )),
+        None => Ok(()),
     }
 }
 

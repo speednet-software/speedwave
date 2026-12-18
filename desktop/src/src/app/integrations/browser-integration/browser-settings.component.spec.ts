@@ -38,6 +38,7 @@ function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView
     effective_level: base.level,
     read_only: null,
     pii_policy_active: false,
+    organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
     ...overrides,
   };
 }
@@ -172,6 +173,34 @@ describe('BrowserSettingsComponent', () => {
       'Currently view only, set by your organization.'
     );
     expect(el('browser-level-settings-link')).toBeNull();
+  });
+
+  it('disables the levels above the organization limit and says so', async () => {
+    current = view({
+      settings: settings({ level: 'browse' }),
+      effective_level: 'view',
+      organization: { max_level: 'view', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+    });
+    await render();
+    expect((el('browser-level-browse') as HTMLInputElement).disabled).toBe(true);
+    expect((el('browser-level-view') as HTMLInputElement).disabled).toBe(false);
+    expect(el('browser-level-org')?.textContent?.trim()).toBe(
+      'Your organization allows at most View only.'
+    );
+  });
+
+  it('has no organization line when the organization allows every offered level', async () => {
+    current = view({
+      organization: {
+        max_level: 'browse',
+        relaxed: true,
+        trusted_sites: true,
+        sensitive_pages: [],
+      },
+    });
+    await render();
+    expect((el('browser-level-browse') as HTMLInputElement).disabled).toBe(false);
+    expect(el('browser-level-org')).toBeNull();
   });
 
   it('shows the always read-only switch of the browser integration', async () => {

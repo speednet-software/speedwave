@@ -1,11 +1,12 @@
+use serde::{Deserialize, Deserializer, Serialize};
 use speedwave_browser_protocol::{
     denied, ErrorCode, Level, Origin, PageUrl, Site, SitesMode, SitesPolicy, MAX_SITE_RULES,
 };
 use url::Url;
 
 use crate::settings::{
-    check_rule, effective_level, BrowserLevel, BrowserSettings, ConsentMode, SensitivePage,
-    MAX_SENSITIVE_PAGES,
+    check_rule, check_sensitive_pages, effective_level, BrowserLevel, BrowserSettings, ConsentMode,
+    InvalidSettings, SensitivePage, MAX_SENSITIVE_PAGES,
 };
 
 /// The browser policy of one project.
@@ -22,7 +23,7 @@ pub struct ProjectPolicy {
 }
 
 /// What the organization allows at most.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OrganizationLimits {
     /// Highest level.
     pub max_level: BrowserLevel,
@@ -43,6 +44,15 @@ impl Default for OrganizationLimits {
             sensitive_pages: Vec::new(),
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyFile {
+    max_level: Option<BrowserLevel>,
+    relaxed: Option<bool>,
+    trusted_sites: Option<bool>,
+    sensitive_pages: Option<Vec<SensitivePage>>,
 }
 
 impl Default for ProjectPolicy {
@@ -189,6 +199,74 @@ impl ProjectPolicy {
     }
 }
 
+impl OrganizationLimits {
+    /// Refuses a change that moves a locked field past these limits.
+    pub fn check_change(
+        &self,
+        stored: &BrowserSettings,
+        next: &BrowserSettings,
+    ) -> Result<(), InvalidSettings> {
+        if next.level > self.max_level && next.level != stored.level {
+            return Err(InvalidSettings::LevelAboveOrganization(self.max_level));
+        }
+        if !self.relaxed
+            && next.consent == ConsentMode::Relaxed
+            && stored.consent != ConsentMode::Relaxed
+        {
+            return Err(InvalidSettings::RelaxedLockedByOrganization);
+        }
+        let trusted_before = |site: &str| {
+            stored
+                .allowlist
+                .iter()
+                .any(|rule| rule.trusted && rule.site == site)
+        };
+        match next
+            .allowlist
+            .iter()
+            .find(|rule| !self.trusted_sites && rule.trusted && !trusted_before(&rule.site))
+        {
+            Some(rule) => Err(InvalidSettings::TrustedLockedByOrganization(
+                rule.site.clone(),
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OrganizationLimits {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        PolicyFile::deserialize(deserializer)?
+            .limits()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl PolicyFile {
+    fn limits(self) -> Result<OrganizationLimits, String> {
+        if self.relaxed == Some(true) {
+            return Err(
+                "relaxed can only be false, omit it to leave the consent mode to the project"
+                    .into(),
+            );
+        }
+        if self.trusted_sites == Some(true) {
+            return Err(
+                "trusted_sites can only be false, omit it to leave trusted sites to the project"
+                    .into(),
+            );
+        }
+        let sensitive_pages = self.sensitive_pages.unwrap_or_default();
+        check_sensitive_pages(&sensitive_pages).map_err(|e| e.to_string())?;
+        Ok(OrganizationLimits {
+            max_level: self.max_level.unwrap_or(BrowserLevel::Act),
+            relaxed: self.relaxed.is_none(),
+            trusted_sites: self.trusted_sites.is_none(),
+            sensitive_pages,
+        })
+    }
+}
+
 pub(crate) fn is_start_address(url: &PageUrl) -> bool {
     Url::parse(url.as_str()).is_ok_and(|parsed| is_start_url(&parsed))
 }
@@ -321,6 +399,132 @@ mod tests {
             BrowserLevel::View,
             "a cap never raises the level"
         );
+    }
+
+    fn file(json: &str) -> Result<OrganizationLimits, String> {
+        serde_json::from_str(json).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn the_organization_policy_file_only_tightens() {
+        assert_eq!(file("{}"), Ok(OrganizationLimits::default()));
+        assert_eq!(
+            file(
+                r#"{"max_level":"browse","relaxed":false,"trusted_sites":false,"sensitive_pages":["*.bank.example/admin/*"]}"#
+            ),
+            Ok(OrganizationLimits {
+                max_level: BrowserLevel::Browse,
+                relaxed: false,
+                trusted_sites: false,
+                sensitive_pages: vec![page("*.bank.example/admin/*")],
+            })
+        );
+        assert_eq!(
+            file(r#"{"max_level":"act"}"#),
+            Ok(OrganizationLimits::default())
+        );
+        for (json, says) in [
+            (r#"{"relaxed":true}"#, "relaxed can only be false"),
+            (
+                r#"{"trusted_sites":true}"#,
+                "trusted_sites can only be false",
+            ),
+            (r#"{"max_level":"all"}"#, "unknown variant"),
+            (r#"{"maxlevel":"view"}"#, "unknown field"),
+            (
+                r#"{"sensitive_pages":["https://a.example/x"]}"#,
+                "is not a page pattern",
+            ),
+            (
+                r#"{"sensitive_pages":["a.example/x","a.example/x"]}"#,
+                "twice",
+            ),
+        ] {
+            let err = file(json).err().unwrap_or_default();
+            assert!(err.contains(says), "{json}: {err}");
+        }
+        let many: Vec<String> = (0..=MAX_SENSITIVE_PAGES)
+            .map(|i| format!("s{i}.example/admin"))
+            .collect();
+        let json = serde_json::json!({ "sensitive_pages": many }).to_string();
+        assert!(file(&json).err().unwrap_or_default().contains("at most"));
+    }
+
+    fn strict() -> OrganizationLimits {
+        OrganizationLimits {
+            max_level: BrowserLevel::Browse,
+            relaxed: false,
+            trusted_sites: false,
+            sensitive_pages: vec![page("*.bank.example/admin/*")],
+        }
+    }
+
+    #[test]
+    fn a_write_cannot_move_a_locked_field_past_the_organization() {
+        let stored = act(ConsentMode::Careful, &[], &[]);
+        let browse = BrowserSettings {
+            level: BrowserLevel::Browse,
+            ..stored.clone()
+        };
+        let limits = strict();
+        assert_eq!(limits.check_change(&browse, &browse), Ok(()));
+        assert_eq!(
+            limits.check_change(&browse, &stored),
+            Err(InvalidSettings::LevelAboveOrganization(
+                BrowserLevel::Browse
+            ))
+        );
+        let relaxed = BrowserSettings {
+            consent: ConsentMode::Relaxed,
+            ..browse.clone()
+        };
+        assert_eq!(
+            limits.check_change(&browse, &relaxed),
+            Err(InvalidSettings::RelaxedLockedByOrganization)
+        );
+        let trusting = BrowserSettings {
+            level: BrowserLevel::Browse,
+            ..act(ConsentMode::Careful, &["https://jira.example.com"], &[])
+        };
+        let err = limits.check_change(&browse, &trusting).err();
+        assert_eq!(
+            err,
+            Some(InvalidSettings::TrustedLockedByOrganization(
+                "https://jira.example.com".into()
+            ))
+        );
+        let shown = err.map(|e| e.to_string()).unwrap_or_default();
+        assert!(shown.contains("organization"), "{shown}");
+        assert_eq!(
+            OrganizationLimits::default().check_change(&browse, &trusting),
+            Ok(())
+        );
+        assert_eq!(
+            OrganizationLimits::default().check_change(&browse, &relaxed),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_stored_value_past_the_organization_stays_and_applies_clamped() {
+        let stored = act(ConsentMode::Relaxed, &["https://jira.example.com"], &[]);
+        let limits = strict();
+        let other_site = BrowserSettings {
+            sites: SitesMode::Ask,
+            ..stored.clone()
+        };
+        assert_eq!(limits.check_change(&stored, &other_site), Ok(()));
+        let tighter = BrowserSettings {
+            level: BrowserLevel::View,
+            consent: ConsentMode::Careful,
+            allowlist: vec![],
+            ..stored.clone()
+        };
+        assert_eq!(limits.check_change(&stored, &tighter), Ok(()));
+        let policy = ProjectPolicy::new(&other_site, false).limited(&limits);
+        assert_eq!(policy.level(), BrowserLevel::Browse);
+        assert_eq!(policy.consent(), ConsentMode::Careful);
+        assert!(!policy.trusts(&origin("https://jira.example.com")));
     }
 
     #[test]

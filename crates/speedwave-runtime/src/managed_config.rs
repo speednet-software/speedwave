@@ -3,6 +3,7 @@ use crate::config::{
 };
 use crate::llm_egress::LlmEgress;
 use serde::de::IgnoredAny;
+use speedwave_browser_policy::OrganizationLimits;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,8 @@ pub struct ManagedConfig {
     pub access: Option<ManagedAccessConfig>,
     /// MDM-forced Slack settings.
     pub slack: Option<ManagedSlackConfig>,
+    /// MDM limits of the browser integration.
+    pub browser: Option<OrganizationLimits>,
     pub(crate) llm_egress: Option<LlmEgress>,
 }
 
@@ -188,6 +191,7 @@ fn read_policy(
 )]
 mod tests {
     use super::*;
+    use speedwave_browser_policy::BrowserLevel;
 
     #[test]
     fn absent_file_returns_none() {
@@ -444,6 +448,30 @@ mod tests {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("\"foo_sentinel_key\""), "{warnings:?}");
         assert_eq!(egress_url(&c), "https://gw.example/a");
+    }
+
+    #[test]
+    fn the_browser_key_is_read_and_only_tightens() {
+        let (c, warnings) = policy_from_release_file(
+            r#"{"browser":{"max_level":"browse","relaxed":false,"trusted_sites":false,"sensitive_pages":["*.bank.example/admin/*"]}}"#,
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let limits = c.browser.unwrap();
+        assert_eq!(limits.max_level, BrowserLevel::Browse);
+        assert!(!limits.relaxed);
+        assert!(!limits.trusted_sites);
+        assert_eq!(limits.sensitive_pages.len(), 1);
+        let (c, _) = policy_from_release_file(r#"{"telemetry":{"enabled":false}}"#).unwrap();
+        assert!(c.browser.is_none());
+        for body in [
+            r#"{"browser":{"relaxed":true}}"#,
+            r#"{"browser":{"trusted_sites":true}}"#,
+            r#"{"browser":{"max_levl":"view"}}"#,
+        ] {
+            let err = policy_from_release_file(body).err().unwrap().to_string();
+            assert!(err.contains("is invalid"), "{body}: {err}");
+        }
     }
 
     const ALL_POLICY_FILES: [&str; 3] = [

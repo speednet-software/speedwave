@@ -68,10 +68,19 @@ export interface BrowserSettings {
   show_actions: boolean;
 }
 
+/** What the organization allows at most. */
+export interface BrowserOrganizationLimits {
+  max_level: BrowserLevel;
+  relaxed: boolean;
+  trusted_sites: boolean;
+  sensitive_pages: string[];
+}
+
 /** Browser settings with the level that applies. */
 export interface BrowserSettingsView {
   settings: BrowserSettings;
   effective_level: BrowserLevel;
   read_only: BrowserReadOnlyCause | null;
   pii_policy_active: boolean;
+  organization: BrowserOrganizationLimits;
 }
