@@ -666,7 +666,7 @@ mod tests {
                 if let LinkCommand::OpCall { reply, .. } = command {
                     let _ = reply.send(OpResultBody {
                         result: None,
-                        error: Some(speedwave_browser_protocol::ErrorCode::DialogOpen),
+                        error: Some(speedwave_browser_protocol::ErrorCode::Internal),
                     });
                 }
             }

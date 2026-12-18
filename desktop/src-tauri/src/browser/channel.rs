@@ -1003,7 +1003,7 @@ impl Channel {
             .map_err(|denial| refused(denial, origin.clone()))?;
         let record = decided(&prepare, &report, consent, source);
         let nonce = self
-            .ready_to_commit(project, &session, &prepare, record, &staged, named_file)
+            .stage_uploads_and_journal(project, &session, &prepare, record, &staged, named_file)
             .map_err(|denial| refused(denial, origin.clone()))?;
         let output = self
             .commit(
@@ -1085,10 +1085,14 @@ impl Channel {
             Ok(Err(_)) => return Err(failure(ErrorCode::BrowserNotConnected)),
             Ok(Ok(prepared)) => prepared,
         };
+        if prepared.prepare_id != prepare.prepare_id {
+            self.cancel_prepared(project, session, &prepare.prepare_id);
+            return Err(failure(ErrorCode::Internal));
+        }
         match (prepared.report, prepared.error) {
             (_, Some(code)) => Err(failure(code)),
-            (Some(report), None) if prepared.prepare_id == prepare.prepare_id => Ok(report),
-            _ => Err(failure(ErrorCode::Internal)),
+            (Some(report), None) => Ok(report),
+            (None, None) => Err(failure(ErrorCode::Internal)),
         }
     }
 
@@ -1128,7 +1132,7 @@ impl Channel {
         }
     }
 
-    fn ready_to_commit(
+    fn stage_uploads_and_journal(
         &self,
         project: &str,
         session: &SessionId,
@@ -1391,26 +1395,32 @@ impl Channel {
     }
 
     fn cancel_prepared(&self, project: &str, session: &SessionId, prepare_id: &PrepareId) {
-        let mut state = self.lock();
-        let Some((pairing, _)) = session_of(&mut state, project, session) else {
-            return;
-        };
-        if let Some(link) = state.links.get(&pairing) {
-            send_cancels(link, session, vec![prepare_id.clone()]);
-        }
+        self.cancel(project, session, |_| vec![prepare_id.clone()]);
     }
 
     fn drop_action(&self, project: &str, session: &SessionId, prepare: &OpPrepareBody) {
+        self.cancel(project, session, |open| {
+            let mut dropped = open.consents.invalidate_tab(&prepare.tab);
+            if !dropped.contains(&prepare.prepare_id) {
+                dropped.push(prepare.prepare_id.clone());
+            }
+            dropped
+        });
+    }
+
+    fn cancel(
+        &self,
+        project: &str,
+        session: &SessionId,
+        prepared: impl FnOnce(&mut OpenSession) -> Vec<PrepareId>,
+    ) {
         let mut state = self.lock();
         let Some((pairing, open)) = session_of(&mut state, project, session) else {
             return;
         };
-        let mut dropped = open.consents.invalidate_tab(&prepare.tab);
-        if !dropped.contains(&prepare.prepare_id) {
-            dropped.push(prepare.prepare_id.clone());
-        }
+        let ids = prepared(open);
         if let Some(link) = state.links.get(&pairing) {
-            send_cancels(link, session, dropped);
+            send_cancels(link, session, ids);
         }
     }
 
@@ -2236,8 +2246,10 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         let unknown = text(&channel.call(&demo(), "clickElement", &json!({})).await);
         assert!(
-            unknown
-                .contains("listTabs, readPage, screenshot, navigate, openTab, closeTab and scroll"),
+            unknown.contains(
+                "listTabs, readPage, screenshot, navigate, openTab, closeTab, scroll, click, type, \
+                 select, pressKey, hover, wait, dialogRespond and upload"
+            ),
             "{unknown}"
         );
         let missing = text(&channel.call(&demo(), "readPage", &json!({})).await);
@@ -3398,6 +3410,7 @@ pub(super) mod tests {
         seen: Shared<Vec<String>>,
         requests: mpsc::UnboundedReceiver<ConsentRequestBody>,
         prepares: Shared<Vec<OpPrepareBody>>,
+        cancelled: Shared<Vec<PrepareId>>,
     }
 
     struct Script {
@@ -3406,6 +3419,7 @@ pub(super) mod tests {
         output: Option<OpOutput>,
         silent_prepare: bool,
         silent_commit: bool,
+        reply_id: Option<PrepareId>,
     }
 
     fn script(kind: ActionKind) -> Script {
@@ -3415,6 +3429,7 @@ pub(super) mod tests {
             output: None,
             silent_prepare: false,
             silent_commit: false,
+            reply_id: None,
         }
     }
 
@@ -3479,13 +3494,17 @@ pub(super) mod tests {
         );
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let prepares = Arc::new(StdMutex::new(Vec::new()));
+        let cancelled = Arc::new(StdMutex::new(Vec::new()));
         let (requests_tx, requests) = mpsc::unbounded_channel();
         tokio::spawn(extension(
             rx,
             session.clone(),
             script,
-            Arc::clone(&seen),
-            Arc::clone(&prepares),
+            Recorded {
+                seen: Arc::clone(&seen),
+                prepares: Arc::clone(&prepares),
+                cancelled: Arc::clone(&cancelled),
+            },
             requests_tx,
         ));
         Acting {
@@ -3497,17 +3516,28 @@ pub(super) mod tests {
             seen,
             requests,
             prepares,
+            cancelled,
         }
+    }
+
+    struct Recorded {
+        seen: Shared<Vec<String>>,
+        prepares: Shared<Vec<OpPrepareBody>>,
+        cancelled: Shared<Vec<PrepareId>>,
     }
 
     async fn extension(
         mut rx: mpsc::UnboundedReceiver<LinkCommand>,
         session: SessionId,
         script: Script,
-        seen: Shared<Vec<String>>,
-        prepares: Shared<Vec<OpPrepareBody>>,
+        recorded: Recorded,
         requests: mpsc::UnboundedSender<ConsentRequestBody>,
     ) {
+        let Recorded {
+            seen,
+            prepares,
+            cancelled,
+        } = recorded;
         let origin = Origin::new(ACT_SITE).unwrap();
         let mut unanswered = Vec::new();
         let mut unanswered_prepares = Vec::new();
@@ -3522,7 +3552,10 @@ pub(super) mod tests {
                     }
                     let basis = speedwave_browser_protocol::Digest::new([3; 32]);
                     let _ = reply.send(OpPreparedBody {
-                        prepare_id: body.prepare_id.clone(),
+                        prepare_id: script
+                            .reply_id
+                            .clone()
+                            .unwrap_or_else(|| body.prepare_id.clone()),
                         report: Some(PreparedReport {
                             kind: script.kind,
                             user_step: script.user_step,
@@ -3557,8 +3590,12 @@ pub(super) mod tests {
                 }
                 LinkCommand::Send { body, .. } => {
                     seen.lock().unwrap().push(body.frame_type().as_str().into());
-                    if let Body::ConsentRequest(request) = body {
-                        let _ = requests.send(request);
+                    match body {
+                        Body::ConsentRequest(request) => {
+                            let _ = requests.send(request);
+                        }
+                        Body::OpCancel(cancel) => cancelled.lock().unwrap().push(cancel.prepare_id),
+                        _ => {}
                     }
                 }
                 LinkCommand::OpCall { reply, .. } => {
@@ -3862,6 +3899,24 @@ pub(super) mod tests {
         let request = a.requests.recv().await.unwrap();
         a.answer(&request, ConsentAnswer::Deny);
         assert_eq!(text(&call.await.unwrap()), refusal(ErrorCode::UserDenied));
+    }
+
+    #[tokio::test]
+    async fn a_preparation_answered_under_another_id_is_cancelled_under_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            act_policy(ConsentMode::Careful, false, &[]),
+            Script {
+                reply_id: Some(PrepareId::new("p-other").unwrap()),
+                ..script(ActionKind::Interact)
+            },
+        );
+        let result = a.call("click", click_args()).await.unwrap();
+        assert_eq!(text(&result), refusal(ErrorCode::Internal));
+        assert_eq!(a.seen(), ["op.prepare", "op.cancel"]);
+        let sent = a.prepares.lock().unwrap()[0].prepare_id.clone();
+        assert_eq!(*a.cancelled.lock().unwrap(), [sent]);
     }
 
     #[tokio::test]
