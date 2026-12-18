@@ -1,0 +1,8 @@
+{
+  "extName": {
+    "message": "Speedwave"
+  },
+  "extDescription": {
+    "message": "Pozwala agentowi Speedwave czytać karty dodane do jego grupy kart, po sparowaniu ze Speedwave Desktop."
+  }
+}

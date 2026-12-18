@@ -268,6 +268,14 @@ describe('IntegrationAccessComponent', () => {
     expect(el('integration-access-help')?.textContent).not.toContain('git push');
   });
 
+  it('says what read-only leaves of the Speedwave browser integration', async () => {
+    await create('browser');
+
+    expect(el('integration-access-help')?.textContent?.trim()).toBe(
+      'Read-only limits the agent to reading the tabs you add to the Speedwave tab group. It cannot open pages, follow links, scroll, click or type.'
+    );
+  });
+
   it('does not mention git push for a service without git', async () => {
     await create('slack');
 

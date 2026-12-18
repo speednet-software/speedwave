@@ -26,6 +26,7 @@ SIGN_TARGETS=(
   "$SRC_TAURI/mail-cli:$APPLE_EVENTS_ENTITLEMENTS"
   "$SRC_TAURI/notes-cli:$APPLE_EVENTS_ENTITLEMENTS"
   "$SRC_TAURI/audio-capture-cli:$AUDIO_CAPTURE_ENTITLEMENTS"
+  "$SRC_TAURI/browser-host/speedwave-browser-host:"
   "$SRC_TAURI/lima/bin/limactl:$VIRTUALIZATION_ENTITLEMENTS"
   "$SRC_TAURI/nodejs/bin/node:$NODE_ENTITLEMENTS"
 )

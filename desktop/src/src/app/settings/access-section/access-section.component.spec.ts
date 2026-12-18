@@ -5,6 +5,8 @@ import { AccessSectionComponent } from './access-section.component';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
+import { FeatureFlagsService } from '../../services/feature-flags.service';
+import { FakeFeatureFlagsService } from '../../testing/fake-feature-flags.service';
 import { createDeferred } from '../../testing/deferred';
 import type { AccessSettingsView } from '../../models/access';
 
@@ -21,6 +23,7 @@ describe('AccessSectionComponent', () => {
   let calls: { cmd: string; args?: Record<string, unknown> }[];
   let responses: Record<string, () => Promise<unknown>>;
   let errors: string[];
+  let flags: FakeFeatureFlagsService;
 
   const el = (id: string): HTMLElement | null =>
     fixture.nativeElement.querySelector(`[data-testid="${id}"]`);
@@ -62,10 +65,12 @@ describe('AccessSectionComponent', () => {
     projectState = {
       requestRestartFor: vi.fn(),
     };
+    flags = new FakeFeatureFlagsService();
     TestBed.configureTestingModule({
       imports: [AccessSectionComponent],
       providers: [
         { provide: TauriService, useValue: tauri },
+        { provide: FeatureFlagsService, useValue: flags },
         { provide: ProjectStateService, useValue: projectState },
       ],
     });
@@ -218,5 +223,26 @@ describe('AccessSectionComponent', () => {
     pending.resolve(view({ read_only: true }));
     await settle();
     expect(toggle().disabled).toBe(false);
+  });
+
+  it('says nothing about the browser while the browser flag is off', async () => {
+    await create();
+
+    expect(el('read-only-intro-browser')).toBeNull();
+    expect(el('read-only-help-browser')).toBeNull();
+  });
+
+  it('says what read-only leaves of the browser while the browser flag is on', async () => {
+    flags.setFlag('browser', true);
+    await create();
+
+    expect(el('read-only-intro-browser')?.textContent?.trim()).toBe(
+      'In your browser it can read only the tabs you add yourself.'
+    );
+    const entry = el('read-only-help-browser');
+    expect(entry?.querySelector('dt')?.textContent?.trim()).toBe('Browser');
+    expect(entry?.querySelector('dd')?.textContent?.trim()).toBe(
+      'The agent reads the tabs you add to the Speedwave tab group. It cannot open pages, follow links, scroll, click or type.'
+    );
   });
 });

@@ -7,6 +7,7 @@ use crate::{build, bundle};
 use std::path::{Path, PathBuf};
 
 mod addressing;
+mod browser;
 mod llm;
 mod networks;
 mod pii_ner;
@@ -28,10 +29,11 @@ pub(crate) use addressing::host_gateway_ip;
 pub use addressing::{
     container_facing_port, container_facing_port_for, host_addressing, host_bind_address,
     host_bind_port_for_container_facing, invalidate_host_addressing_cache, mirror_relay_port,
-    HostAddressing, HostAddressingComputer,
+    HostAddressing, HostAddressingComputer, HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use addressing::{pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing};
+pub use browser::{browser_endpoint_bearer, browser_url_state};
 
 pub(crate) use quoting::harden_env_scalar_quoting;
 
@@ -384,6 +386,9 @@ fn render_compose_in(
 
     yaml = apply_integrations_filter(&yaml, integrations, &network_name, &plugin_manifests)?;
 
+    let browser_port = browser::wired_endpoint_port_in(data_dir, integrations);
+    yaml = browser::apply_browser_wiring(&yaml, browser_port)?;
+
     yaml = apply_credentials_digests_in(data_dir, &yaml, project_name, &plugin_manifests)?;
 
     yaml = harden_env_scalar_quoting(&yaml)?;
@@ -392,6 +397,9 @@ fn render_compose_in(
 
     for w in host_worker_warnings(data_dir, project_name, &yaml) {
         log::warn!("{w}");
+    }
+    if integrations.browser && browser_port.is_none() {
+        log::warn!("{}", browser::unserved_warning(project_name));
     }
 
     Ok(yaml)
@@ -1050,7 +1058,7 @@ mod tests {
     use crate::config::LlmConfig;
     use strum::IntoEnumIterator;
 
-    const SECURITY_RULE_COUNT: usize = 63;
+    const SECURITY_RULE_COUNT: usize = 64;
 
     fn test_bundle_manifest() -> bundle::BundleManifest {
         bundle::BundleManifest {
@@ -4342,6 +4350,218 @@ services:
         for value in &planted.values {
             assert!(!yaml.contains(value), "compose.yml carries {value}");
         }
+    }
+
+    const BROWSER_ENDPOINT_PORT: u16 = 54323;
+    const BROWSER_BRIDGE_PORT: u16 = 45999;
+    const BROWSER_BRIDGE_TOKEN: &str = "SENTINEL-browser-bridge-token-0008";
+
+    fn browser_integrations() -> ResolvedIntegrationsConfig {
+        ResolvedIntegrationsConfig {
+            browser: true,
+            ..all_enabled_integrations()
+        }
+    }
+
+    fn write_browser_endpoint_lock(data_dir: &Path, pid: u32) {
+        use crate::host_mcp_process::lock::{self, LockFile, LockService};
+        lock::write(
+            &data_dir
+                .join(speedwave_browser_protocol::BROWSER_SUBDIR)
+                .join(consts::BROWSER_MCP_LOCK_FILE),
+            &LockFile::new(
+                LockService::BrowserMcp,
+                pid,
+                BROWSER_ENDPOINT_PORT,
+                String::new(),
+            ),
+        )
+        .unwrap();
+    }
+
+    fn write_browser_bridge_lock(data_dir: &Path) {
+        let dir = data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR);
+        speedwave_fs::ensure_owner_only_dir(&dir).unwrap();
+        speedwave_fs::write_restricted_file(
+            &dir.join(format!("{BROWSER_BRIDGE_PORT}.lock")),
+            &serde_json::json!({
+                "addr": "::1",
+                "port": BROWSER_BRIDGE_PORT,
+                "token": BROWSER_BRIDGE_TOKEN,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn hub_env(yaml: &str, name: &str) -> Option<String> {
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).unwrap();
+        workers::service_env_value(&doc, "mcp-hub", name)
+    }
+
+    fn hub_lists_browser(yaml: &str) -> bool {
+        hub_env(yaml, "ENABLED_SERVICES")
+            .unwrap_or_default()
+            .split(',')
+            .any(|id| id == "browser")
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn the_browser_is_wired_only_with_the_integration_on_and_a_live_endpoint() {
+        let data_dir = tempfile::tempdir().unwrap();
+        plant_secrets(data_dir.path());
+        let config = api_key_config();
+
+        let no_endpoint = render_secrets_project(data_dir.path(), &config, &browser_integrations());
+        assert!(!no_endpoint.contains("WORKER_BROWSER_URL"));
+        assert!(!hub_lists_browser(&no_endpoint));
+
+        write_browser_endpoint_lock(data_dir.path(), 999_999_999);
+        let dead = render_secrets_project(data_dir.path(), &config, &browser_integrations());
+        assert!(!dead.contains("WORKER_BROWSER_URL"));
+
+        write_browser_endpoint_lock(data_dir.path(), std::process::id());
+        let off = render_secrets_project(data_dir.path(), &config, &all_enabled_integrations());
+        assert!(!off.contains("WORKER_BROWSER_URL"));
+        assert!(!hub_lists_browser(&off));
+
+        let wired = render_secrets_project(data_dir.path(), &config, &browser_integrations());
+        assert_eq!(
+            hub_env(&wired, "WORKER_BROWSER_URL"),
+            Some(format!(
+                "http://{}:{BROWSER_ENDPOINT_PORT}",
+                consts::HOST_GATEWAY_ALIAS
+            ))
+        );
+        assert!(hub_lists_browser(&wired));
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&wired).unwrap();
+        assert!(doc["services"]["mcp-hub"]["extra_hosts"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|h| h
+                .as_str()
+                .is_some_and(|h| h.starts_with(consts::HOST_GATEWAY_ALIAS))));
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn the_hub_gets_the_derived_browser_bearer_only_while_the_browser_is_wired() {
+        let data_dir = tempfile::tempdir().unwrap();
+        plant_secrets(data_dir.path());
+        let config = api_key_config();
+        let bearer = |payload: &crate::secrets_tmpfs::layout::ProjectPayload| {
+            payload_file_text(
+                payload,
+                "mcp-hub",
+                "secrets",
+                SECRETS_PROJECT,
+                "browser-auth-token",
+            )
+        };
+
+        let unwired = collect_payload(
+            data_dir.path(),
+            SECRETS_PROJECT,
+            &config,
+            &browser_integrations(),
+        );
+        assert_eq!(bearer(&unwired), None);
+
+        write_browser_endpoint_lock(data_dir.path(), std::process::id());
+        let wired = collect_payload(
+            data_dir.path(),
+            SECRETS_PROJECT,
+            &config,
+            &browser_integrations(),
+        );
+        let store = speedwave_secret_store::SecretStore::open(data_dir.path()).unwrap();
+        let expected = store
+            .derive_token("bearer", SECRETS_PROJECT, "browser")
+            .unwrap();
+        assert_eq!(bearer(&wired).as_deref(), Some(expected.as_str()));
+
+        let off = collect_payload(
+            data_dir.path(),
+            SECRETS_PROJECT,
+            &config,
+            &all_enabled_integrations(),
+        );
+        assert_eq!(bearer(&off), None);
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn nothing_of_the_browser_bridge_reaches_a_rendered_output() {
+        let data_dir = tempfile::tempdir().unwrap();
+        plant_secrets(data_dir.path());
+        write_browser_bridge_lock(data_dir.path());
+        write_browser_endpoint_lock(data_dir.path(), std::process::id());
+        let config = api_key_config();
+
+        let yaml = render_secrets_project(data_dir.path(), &config, &browser_integrations());
+        assert!(yaml.contains("WORKER_BROWSER_URL="));
+        let payload = collect_payload(
+            data_dir.path(),
+            SECRETS_PROJECT,
+            &config,
+            &browser_integrations(),
+        );
+
+        let port = BROWSER_BRIDGE_PORT.to_string();
+        for forbidden in [BROWSER_BRIDGE_TOKEN, port.as_str(), "browser-bridge"] {
+            assert!(!yaml.contains(forbidden), "compose.yml carries {forbidden}");
+        }
+        for slot in &payload.slots {
+            for file in &slot.files {
+                let text = String::from_utf8_lossy(&file.content);
+                assert!(
+                    !text.contains(BROWSER_BRIDGE_TOKEN) && !text.contains("browser-bridge"),
+                    "slot file {} carries the browser bridge",
+                    file.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn a_render_with_the_browser_wired_passes_the_security_check() {
+        let data_dir = tempfile::tempdir().unwrap();
+        write_browser_endpoint_lock(data_dir.path(), std::process::id());
+        let config = ResolvedClaudeConfig {
+            env: crate::defaults::base_env(),
+            flags: default_flags(),
+            llm: configured_anthropic_llm(),
+            ..Default::default()
+        };
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            "test-project",
+            tmp_project_dir(),
+            &config,
+            &browser_integrations(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+        assert!(yaml.contains("WORKER_BROWSER_URL="));
+        let violations = SecurityCheck::run_with_data_dir(
+            &yaml,
+            "test-project",
+            &[],
+            &SecurityExpectedPaths::from_raw(tmp_project_dir()),
+            data_dir.path(),
+        );
+        assert!(
+            violations.is_empty(),
+            "{:?}",
+            violations
+                .iter()
+                .map(|v| format!("{v}"))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

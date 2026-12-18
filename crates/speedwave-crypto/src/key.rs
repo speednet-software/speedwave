@@ -16,16 +16,10 @@ impl Key {
 
     /// Decodes 64 hex chars into a key.
     pub fn from_hex(s: &str) -> Result<Self, CryptoError> {
-        let trimmed = s.trim();
-        if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(CryptoError::Encoding);
-        }
-        let mut bytes = [0u8; 32];
-        for (i, chunk) in trimmed.as_bytes().chunks(2).enumerate() {
-            let pair = std::str::from_utf8(chunk).map_err(|_| CryptoError::Encoding)?;
-            bytes[i] = u8::from_str_radix(pair, 16).map_err(|_| CryptoError::Encoding)?;
-        }
-        Ok(Self(bytes))
+        hex::decode(s.trim())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or(CryptoError::Encoding)
     }
 
     /// Public key identifier: the first 4 bytes of SHA-256 over the key as 8 lowercase hex chars.

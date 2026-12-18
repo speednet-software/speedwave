@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::net::{SocketAddr, TcpStream as StdTcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream as StdTcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -24,6 +24,13 @@ use speedwave_runtime::api::consts;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_IN_FLIGHT_HANDSHAKES: usize = 16;
+const HOST_ONLY_LOCK_ADDR_KEY: &str = "addr";
+#[cfg(windows)]
+const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 10047;
+#[cfg(target_os = "macos")]
+const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 47;
+#[cfg(not(any(windows, target_os = "macos")))]
+const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 97;
 
 #[derive(Clone, Debug)]
 pub enum AuthScheme {
@@ -71,8 +78,15 @@ pub type LockBodyBuilder =
     Arc<dyn Fn(LockBodyContext<'_>) -> serde_json::Value + Send + Sync + 'static>;
 
 pub struct LockBodyContext<'a> {
+    pub addr: IpAddr,
     pub port: u16,
     pub auth_token: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindMode {
+    Ipv6,
+    Ipv4Fallback,
 }
 
 pub struct HostBridgeConfig {
@@ -86,6 +100,7 @@ pub struct HostBridgeConfig {
     pub watchdog_interval: Duration,
     pub stale_probe_timeout: Duration,
     pub container_facing_lock: bool,
+    pub host_only: bool,
 }
 
 impl HostBridgeConfig {
@@ -101,6 +116,7 @@ impl HostBridgeConfig {
             watchdog_interval: Duration::from_secs(5),
             stale_probe_timeout: Duration::from_millis(200),
             container_facing_lock: false,
+            host_only: false,
         }
     }
 }
@@ -116,6 +132,7 @@ pub struct HostBridgeConfigBuilder {
     watchdog_interval: Duration,
     stale_probe_timeout: Duration,
     container_facing_lock: bool,
+    host_only: bool,
 }
 
 impl HostBridgeConfigBuilder {
@@ -151,6 +168,11 @@ impl HostBridgeConfigBuilder {
         self
     }
 
+    pub fn host_only(mut self, v: bool) -> Self {
+        self.host_only = v;
+        self
+    }
+
     pub fn lock_body<F>(mut self, f: F) -> Self
     where
         F: Fn(LockBodyContext<'_>) -> serde_json::Value + Send + Sync + 'static,
@@ -175,6 +197,10 @@ impl HostBridgeConfigBuilder {
         let lock_body = self
             .lock_body
             .ok_or_else(|| anyhow::anyhow!("lock_body not set"))?;
+
+        if self.host_only && self.container_facing_lock {
+            anyhow::bail!("a host_only bridge cannot have a container_facing_lock");
+        }
 
         match &mode {
             ConnectionMode::Endpoint => {
@@ -222,6 +248,7 @@ impl HostBridgeConfigBuilder {
             watchdog_interval: self.watchdog_interval,
             stale_probe_timeout: self.stale_probe_timeout,
             container_facing_lock: self.container_facing_lock,
+            host_only: self.host_only,
         })
     }
 }
@@ -334,6 +361,8 @@ pub struct HostBridge {
     auth_state: Arc<Mutex<AuthState>>,
     lock_file_path: Arc<Mutex<PathBuf>>,
     tcp_port: u16,
+    bind_ip: IpAddr,
+    bind_mode: Option<BindMode>,
     tcp_listener: Option<std::net::TcpListener>,
     handshake_timeout: Duration,
     shutdown_tx: Option<broadcast::Sender<()>>,
@@ -356,8 +385,16 @@ impl HostBridge {
         config: HostBridgeConfig,
         opts: HostBridgeNewOptions,
     ) -> anyhow::Result<Self> {
-        let listener = bind_with_retry(&config.name, opts.preferred_port)?;
-        let port = listener.local_addr()?.port();
+        let (listener, bind_mode) = if config.host_only {
+            let (listener, mode) = bind_host_only(&config.name, |ip| {
+                std::net::TcpListener::bind((ip, opts.preferred_port.unwrap_or(0)))
+            })?;
+            (listener, Some(mode))
+        } else {
+            (bind_with_retry(&config.name, opts.preferred_port)?, None)
+        };
+        let local_addr = listener.local_addr()?;
+        let port = local_addr.port();
         let token = load_or_create_persistent_token(opts.persistent_token_path.as_deref())?;
 
         let data_dir = consts::data_dir();
@@ -368,6 +405,8 @@ impl HostBridge {
             auth_state: Arc::new(Mutex::new(AuthState::new(token))),
             lock_file_path: Arc::new(Mutex::new(lock_file_path)),
             tcp_port: port,
+            bind_ip: local_addr.ip(),
+            bind_mode,
             tcp_listener: Some(listener),
             handshake_timeout: HANDSHAKE_TIMEOUT,
             shutdown_tx: None,
@@ -379,6 +418,14 @@ impl HostBridge {
 
     pub fn port(&self) -> u16 {
         self.tcp_port
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        SocketAddr::new(self.bind_ip, self.tcp_port)
+    }
+
+    pub fn bind_mode(&self) -> Option<BindMode> {
+        self.bind_mode
     }
 
     pub fn lock_file_path(&self) -> PathBuf {
@@ -430,12 +477,16 @@ impl HostBridge {
             .ok_or_else(|| anyhow::anyhow!("lock file path has no parent"))?
             .to_path_buf();
         ensure_lock_dir(&lock_dir)?;
-        cleanup_stale_lock_files(
-            &lock_dir,
-            self.config.stale_probe_timeout,
-            self.config.container_facing_lock,
-        );
-        crate::mirror_relay::ensure_relay_for_port(self.tcp_port);
+        if self.config.host_only {
+            cleanup_stale_host_only_lock_files(&lock_dir, self.config.stale_probe_timeout);
+        } else {
+            cleanup_stale_lock_files(
+                &lock_dir,
+                self.config.stale_probe_timeout,
+                self.config.container_facing_lock,
+            );
+            crate::mirror_relay::ensure_relay_for_port(self.tcp_port);
+        }
 
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let config_arc = Arc::new(self.config.clone_without_callbacks());
@@ -501,7 +552,8 @@ impl HostBridge {
         }
 
         let token = self.auth_token();
-        if let Err(e) = write_lock_body(&current_lock_path, &lock_body_cb, self.tcp_port, &token) {
+        let lock_addr = self.local_addr();
+        if let Err(e) = write_lock_body(&current_lock_path, &lock_body_cb, lock_addr, &token) {
             let _ = shutdown_tx.send(());
             let _ = accept_handle.join();
             return Err(e).context("write lock file failed; bridge rolled back");
@@ -513,6 +565,7 @@ impl HostBridge {
         let watchdog_port = self.tcp_port;
         let watchdog_interval = self.config.watchdog_interval;
         let container_facing_lock = self.config.container_facing_lock;
+        let host_only = self.config.host_only;
         let mut watchdog_shutdown = shutdown_tx.subscribe();
         let watchdog_handle = std::thread::Builder::new()
             .name(format!("host_bridge::{}::watchdog", self.config.name))
@@ -542,7 +595,7 @@ impl HostBridge {
                                     if let Err(e) = write_lock_body(
                                         &current,
                                         &watchdog_body_cb,
-                                        watchdog_port,
+                                        lock_addr,
                                         &watchdog_token,
                                     ) {
                                         log::warn!(
@@ -551,13 +604,13 @@ impl HostBridge {
                                         );
                                     }
                                 }
-                                if last_relay_ensure.elapsed() >= relay_reensure_every {
+                                if !host_only && last_relay_ensure.elapsed() >= relay_reensure_every {
                                     last_relay_ensure = std::time::Instant::now();
                                     crate::mirror_relay::ensure_relay_for_port(watchdog_port);
                                     if container_facing_lock {
                                         relocate_lock_on_addressing_change(
                                             &watchdog_path,
-                                            watchdog_port,
+                                            lock_addr,
                                             &watchdog_body_cb,
                                             &watchdog_token,
                                         );
@@ -585,7 +638,9 @@ impl HostBridge {
         if let Some(h) = self.watchdog_thread.take() {
             let _ = h.join();
         }
-        crate::mirror_relay::remove_relay_for_port(self.tcp_port);
+        if !self.config.host_only {
+            crate::mirror_relay::remove_relay_for_port(self.tcp_port);
+        }
         match std::fs::remove_file(self.lock_file_path()) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -598,11 +653,12 @@ impl HostBridge {
 fn write_lock_body(
     path: &Path,
     body_cb: &LockBodyBuilder,
-    port: u16,
+    addr: SocketAddr,
     token: &str,
 ) -> anyhow::Result<()> {
     let body = (body_cb)(LockBodyContext {
-        port,
+        addr: addr.ip(),
+        port: addr.port(),
         auth_token: token,
     });
     write_lock_file_atomic(path, &body)
@@ -623,7 +679,7 @@ fn lock_file_name(port: u16, container_facing: bool) -> String {
 
 fn relocate_lock_on_addressing_change(
     lock_path: &Arc<Mutex<PathBuf>>,
-    port: u16,
+    addr: SocketAddr,
     body_cb: &LockBodyBuilder,
     token: &str,
 ) {
@@ -637,12 +693,13 @@ fn relocate_lock_on_addressing_change(
     let Some(dir) = current.parent() else {
         return;
     };
-    let facing = speedwave_runtime::api::compose::container_facing_port_for(port, &addressing);
+    let facing =
+        speedwave_runtime::api::compose::container_facing_port_for(addr.port(), &addressing);
     let expected = dir.join(lock_file_stem_name(facing));
     if expected == current {
         return;
     }
-    if let Err(e) = write_lock_body(&expected, body_cb, port, token) {
+    if let Err(e) = write_lock_body(&expected, body_cb, addr, token) {
         log::warn!(
             target: "host_bridge",
             "watchdog failed to relocate lock to {expected:?}: {e}"
@@ -667,6 +724,36 @@ fn relocate_lock_on_addressing_change(
         target: "host_bridge",
         "watchdog moved lock {current:?} -> {expected:?} after addressing change"
     );
+}
+
+fn bind_host_only(
+    name: &str,
+    bind: impl Fn(IpAddr) -> std::io::Result<std::net::TcpListener>,
+) -> anyhow::Result<(std::net::TcpListener, BindMode)> {
+    use speedwave_runtime::api::compose::{HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6};
+    match bind(HOST_ONLY_BIND_IPV6) {
+        Ok(listener) => Ok((listener, BindMode::Ipv6)),
+        Err(e) if ipv6_unavailable(&e) => {
+            log::warn!(
+                target: "host_bridge",
+                "bridge {name} could not bind {HOST_ONLY_BIND_IPV6} ({e}), listening on {HOST_ONLY_BIND_IPV4_FALLBACK} instead"
+            );
+            let listener = bind(HOST_ONLY_BIND_IPV4_FALLBACK).with_context(|| {
+                format!(
+                    "HostBridge '{name}': bind on {HOST_ONLY_BIND_IPV6} and {HOST_ONLY_BIND_IPV4_FALLBACK} failed"
+                )
+            })?;
+            Ok((listener, BindMode::Ipv4Fallback))
+        }
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "HostBridge '{name}': bind on {HOST_ONLY_BIND_IPV6} failed"
+        ))),
+    }
+}
+
+fn ipv6_unavailable(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::AddrNotAvailable
+        || e.raw_os_error() == Some(ADDRESS_FAMILY_NOT_SUPPORTED)
 }
 
 pub(crate) fn bind_with_retry(
@@ -760,6 +847,7 @@ impl HostBridgeConfig {
             watchdog_interval: self.watchdog_interval,
             stale_probe_timeout: self.stale_probe_timeout,
             container_facing_lock: self.container_facing_lock,
+            host_only: self.host_only,
         }
     }
 }
@@ -1562,6 +1650,32 @@ fn cleanup_stale_lock_files(dir: &Path, probe_timeout: Duration, container_facin
             let _ = std::fs::remove_file(&path);
         }
     }
+}
+
+fn cleanup_stale_host_only_lock_files(dir: &Path, probe_timeout: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|x| x.to_str()) != Some("lock") {
+            continue;
+        }
+        let live = lock_listen_addr(&path)
+            .is_some_and(|addr| StdTcpStream::connect_timeout(&addr, probe_timeout).is_ok());
+        if !live {
+            log::debug!(target: "host_bridge", "removing stale host-only lock {path:?}");
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn lock_listen_addr(path: &Path) -> Option<SocketAddr> {
+    let port = path.file_stem()?.to_str()?.parse::<u16>().ok()?;
+    let body: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let ip: IpAddr = body.get(HOST_ONLY_LOCK_ADDR_KEY)?.as_str()?.parse().ok()?;
+    ip.is_loopback().then_some(SocketAddr::new(ip, port))
 }
 
 #[cfg(test)]
@@ -2504,13 +2618,14 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn lock_body_builder_called_with_correct_context() {
-        let captured: Arc<Mutex<Option<(u16, String)>>> = Arc::new(Mutex::new(None));
+        let captured: Arc<Mutex<Option<(IpAddr, u16, String)>>> = Arc::new(Mutex::new(None));
         let captured_clone = captured.clone();
         let cfg = HostBridgeConfig::builder("ide")
             .endpoint(AuthScheme::Header("h"))
             .origin_policy(OriginPolicy::RejectIfPresent)
             .lock_body(move |ctx| {
-                *captured_clone.lock().unwrap() = Some((ctx.port, ctx.auth_token.to_string()));
+                *captured_clone.lock().unwrap() =
+                    Some((ctx.addr, ctx.port, ctx.auth_token.to_string()));
                 serde_json::json!({})
             })
             .build()
@@ -2520,7 +2635,8 @@ mod tests {
         bridge.start_endpoint(handler).unwrap();
         let cap = captured.lock().unwrap().clone();
         assert!(cap.is_some());
-        let (port, token) = cap.unwrap();
+        let (addr, port, token) = cap.unwrap();
+        assert_eq!(addr, bridge.local_addr().ip());
         assert_eq!(port, bridge.port());
         assert_eq!(token, bridge.auth_token());
         bridge.stop().unwrap();
@@ -3368,7 +3484,12 @@ mod tests {
         let lock_path = Arc::new(Mutex::new(current.clone()));
         let body_cb: LockBodyBuilder = Arc::new(|_| serde_json::json!({}));
 
-        relocate_lock_on_addressing_change(&lock_path, 60123, &body_cb, "tok");
+        relocate_lock_on_addressing_change(
+            &lock_path,
+            SocketAddr::from(([127, 0, 0, 1], 60123)),
+            &body_cb,
+            "tok",
+        );
 
         assert_eq!(
             *lock_path.lock().unwrap(),
@@ -3388,7 +3509,12 @@ mod tests {
         let lock_path = Arc::new(Mutex::new(raw.clone()));
         let body_cb: LockBodyBuilder = Arc::new(|_| serde_json::json!({}));
 
-        relocate_lock_on_addressing_change(&lock_path, 60123, &body_cb, "tok");
+        relocate_lock_on_addressing_change(
+            &lock_path,
+            SocketAddr::from(([127, 0, 0, 1], 60123)),
+            &body_cb,
+            "tok",
+        );
 
         let relay = speedwave_runtime::api::compose::mirror_relay_port(60123).unwrap();
         let expected = dir.path().join(format!("{relay}.lock"));
@@ -3696,5 +3822,211 @@ mod tests {
                 .count();
             assert_eq!((upgraded, conflicts), (1, 1), "got {replies:?}");
         });
+    }
+
+    fn host_only_config(name: &str) -> HostBridgeConfig {
+        HostBridgeConfig::builder(name)
+            .endpoint(AuthScheme::Header("x-test-auth"))
+            .origin_policy(OriginPolicy::RejectIfPresent)
+            .host_only(true)
+            .lock_body(|ctx| {
+                serde_json::json!({
+                    "addr": ctx.addr.to_string(),
+                    "port": ctx.port,
+                    "token": ctx.auth_token,
+                })
+            })
+            .build()
+            .unwrap()
+    }
+
+    fn assert_host_only_bridge_stays_off_the_relay(name: &str) {
+        let mut cfg = host_only_config(name);
+        cfg.watchdog_interval = Duration::from_millis(20);
+        let mut bridge = HostBridge::new(cfg).unwrap();
+        let port = bridge.port();
+        assert!(bridge.local_addr().ip().is_loopback());
+        assert!(bridge.bind_mode().is_some());
+        let handler: ConnectionHandler = Arc::new(|_, _| Box::pin(async {}));
+        bridge.start_endpoint(handler).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        bridge.stop().unwrap();
+        assert!(
+            crate::mirror_relay::recorder::calls_for_port(port).is_empty(),
+            "a host-only bridge never touches the mirror relay"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn host_only_bridge_listens_on_loopback_without_relay_under_mirrored_addressing() {
+        let _mirrored = speedwave_runtime::api::compose::pin_mirrored_addressing();
+        assert_host_only_bridge_stays_off_the_relay("host-only-mirrored");
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn host_only_bridge_ignores_a_non_loopback_direct_bind_address() {
+        struct AdapterComputer;
+        impl speedwave_runtime::api::compose::HostAddressingComputer for AdapterComputer {
+            fn compute(&self) -> anyhow::Result<speedwave_runtime::api::compose::HostAddressing> {
+                Ok(speedwave_runtime::api::compose::HostAddressing::direct(
+                    "192.0.2.10",
+                    "192.0.2.10",
+                ))
+            }
+        }
+        let _direct = speedwave_runtime::api::compose::pin_addressing_computer(AdapterComputer);
+        assert_host_only_bridge_stays_off_the_relay("host-only-direct");
+    }
+
+    #[test]
+    fn host_only_with_container_facing_lock_is_rejected() {
+        let err = HostBridgeConfig::builder("host-only-x")
+            .endpoint(AuthScheme::Header("x-test-auth"))
+            .origin_policy(OriginPolicy::RejectIfPresent)
+            .host_only(true)
+            .container_facing_lock(true)
+            .lock_body(|_| serde_json::json!({}))
+            .build()
+            .err()
+            .expect("host_only with container_facing_lock must be rejected");
+        assert!(err.to_string().contains("host_only"));
+    }
+
+    #[test]
+    fn host_only_defaults_off() {
+        assert!(!endpoint_config("figma-x").host_only);
+    }
+
+    #[test]
+    fn bind_host_only_prefers_ipv6() {
+        let (_listener, mode) = bind_host_only("t", |ip| {
+            assert!(ip.is_ipv6(), "the first attempt is IPv6");
+            std::net::TcpListener::bind(("127.0.0.1", 0))
+        })
+        .unwrap();
+        assert_eq!(mode, BindMode::Ipv6);
+    }
+
+    #[test]
+    fn bind_host_only_falls_back_to_ipv4_when_ipv6_fails() {
+        let attempts = Mutex::new(Vec::new());
+        let (listener, mode) = bind_host_only("t", |ip| {
+            attempts.lock().unwrap().push(ip);
+            if ip.is_ipv6() {
+                Err(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable))
+            } else {
+                std::net::TcpListener::bind((ip, 0))
+            }
+        })
+        .unwrap();
+        assert_eq!(mode, BindMode::Ipv4Fallback);
+        assert_eq!(
+            listener.local_addr().unwrap().ip(),
+            speedwave_runtime::api::compose::HOST_ONLY_BIND_IPV4_FALLBACK
+        );
+        assert_eq!(
+            *attempts.lock().unwrap(),
+            vec![
+                speedwave_runtime::api::compose::HOST_ONLY_BIND_IPV6,
+                speedwave_runtime::api::compose::HOST_ONLY_BIND_IPV4_FALLBACK,
+            ]
+        );
+    }
+
+    #[test]
+    fn bind_host_only_falls_back_when_the_address_family_is_not_supported() {
+        let (_listener, mode) = bind_host_only("t", |ip| {
+            if ip.is_ipv6() {
+                Err(std::io::Error::from_raw_os_error(
+                    ADDRESS_FAMILY_NOT_SUPPORTED,
+                ))
+            } else {
+                std::net::TcpListener::bind((ip, 0))
+            }
+        })
+        .unwrap();
+        assert_eq!(mode, BindMode::Ipv4Fallback);
+    }
+
+    #[test]
+    fn bind_host_only_fails_when_both_binds_fail() {
+        let result = bind_host_only("t", |_| {
+            Err(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable))
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn any_other_ipv6_bind_error_fails_without_the_ipv4_fallback() {
+        for kind in [
+            std::io::ErrorKind::AddrInUse,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+        ] {
+            let attempts = Mutex::new(Vec::new());
+            let result = bind_host_only("t", |ip| {
+                attempts.lock().unwrap().push(ip);
+                if ip.is_ipv6() {
+                    Err(std::io::Error::from(kind))
+                } else {
+                    std::net::TcpListener::bind((ip, 0))
+                }
+            });
+            let err = result
+                .err()
+                .unwrap_or_else(|| panic!("{kind:?} must fail the start"));
+            assert!(format!("{err:#}").contains("::1"), "{err:#}");
+            assert_eq!(
+                *attempts.lock().unwrap(),
+                vec![speedwave_runtime::api::compose::HOST_ONLY_BIND_IPV6],
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn host_only_lock_carries_the_bound_address() {
+        let mut bridge = HostBridge::new(host_only_config("host-only-lock")).unwrap();
+        let handler: ConnectionHandler = Arc::new(|_, _| Box::pin(async {}));
+        bridge.start_endpoint(handler).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(bridge.lock_file_path()).unwrap())
+                .unwrap();
+        assert_eq!(body["addr"], bridge.local_addr().ip().to_string());
+        assert_eq!(body["port"], bridge.port());
+        assert_eq!(body["token"], bridge.auth_token());
+        bridge.stop().unwrap();
+    }
+
+    #[test]
+    fn host_only_stale_cleanup_probes_the_address_in_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let live = dir.path().join(format!("{port}.lock"));
+        std::fs::write(&live, format!(r#"{{"addr":"127.0.0.1","port":{port}}}"#)).unwrap();
+        let other_family = dir.path().join("1.lock");
+        std::fs::write(&other_family, r#"{"addr":"::1"}"#).unwrap();
+        let no_addr = dir.path().join("2.lock");
+        std::fs::write(&no_addr, "{}").unwrap();
+        let remote = dir.path().join("3.lock");
+        std::fs::write(&remote, r#"{"addr":"192.0.2.10"}"#).unwrap();
+        let junk = dir.path().join("not-a-port.lock");
+        std::fs::write(&junk, r#"{"addr":"127.0.0.1"}"#).unwrap();
+
+        cleanup_stale_host_only_lock_files(dir.path(), Duration::from_millis(300));
+
+        assert!(live.exists(), "a lock whose address answers stays");
+        assert!(!other_family.exists(), "a lock whose address is dead goes");
+        assert!(!no_addr.exists(), "a lock without an address goes");
+        assert!(
+            !remote.exists(),
+            "a lock naming a non-loopback address goes"
+        );
+        assert!(!junk.exists(), "a lock without a port name goes");
+        drop(listener);
     }
 }

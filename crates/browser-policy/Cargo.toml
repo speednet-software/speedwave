@@ -1,0 +1,21 @@
+[package]
+name = "speedwave-browser-policy"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Tool catalogue, sessions and access decisions of the Speedwave browser integration"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+base64 = "0.23"
+psl = "2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+speedwave-browser-protocol = { path = "../browser-protocol" }
+url = "2"
+
+[lints]
+workspace = true

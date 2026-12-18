@@ -34,6 +34,7 @@ import type {
   SecurityPolicyTemplateInfo,
   SecurityPolicyUpdate,
 } from '../../models/security-policy';
+import { SECURITY_SECTION_ID } from '../../models/security-policy';
 
 const DESERT_ANT_URL = 'https://desertant.com';
 
@@ -79,7 +80,7 @@ const OFF_FLAGS: RuleFlags = { tokenize: false, log: false };
   host: { class: 'block' },
   template: `
     <section
-      id="section-security"
+      [id]="sectionId"
       class="border-t border-[var(--line)] pt-6"
       data-testid="settings-section-security"
     >
@@ -455,6 +456,7 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
   private unsubProjectReady: (() => void) | null = null;
 
   protected readonly eventValue = eventValue;
+  protected readonly sectionId = SECURITY_SECTION_ID;
 
   /** Registers this section's dirty state with the settings leave guard. */
   constructor() {

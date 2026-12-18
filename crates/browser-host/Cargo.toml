@@ -1,0 +1,29 @@
+[package]
+name = "speedwave-browser-host"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Native messaging host that relays the Speedwave browser extension to Desktop"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "speedwave-browser-host"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+speedwave-browser-protocol = { path = "../browser-protocol" }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+speedwave-version = { path = "../speedwave-version" }
+
+[lints]
+workspace = true

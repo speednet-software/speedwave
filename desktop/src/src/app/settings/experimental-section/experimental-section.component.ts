@@ -12,6 +12,7 @@ interface FlagText {
 const FLAG_TEXT: Record<FeatureFlag, FlagText> = {
   office: { label: 'Office integration', hint: 'Shows Office in Integrations.' },
   telemetry_settings: { label: 'Telemetry settings', hint: 'Shows the Telemetry section.' },
+  browser: { label: 'Browser integration', hint: 'Shows Browser in Integrations.' },
 };
 
 /** Settings → Experimental features (ADR-058): one switch per feature flag, effective at once. */

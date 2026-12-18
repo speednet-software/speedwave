@@ -239,14 +239,30 @@ pub fn resolve_pii_ner(user: Option<&crate::config::PiiPolicyUserConfig>) -> boo
     user.and_then(|u| u.pii_ner_enabled).unwrap_or(false)
 }
 
+/// Whether the hub filters this project's tool results for PII.
+pub fn pii_protection_active(
+    user: Option<&crate::config::PiiPolicyUserConfig>,
+    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
+) -> bool {
+    resolve_pii_ner(user)
+        || resolve_pii_policy(user, managed)
+            .map_or(true, |p| !p.rules.is_empty() || !p.keywords.is_empty())
+}
+
 /// Resolved detector switch for one project, read from the user config.
 pub fn pii_ner_enabled_for_project(project: &str) -> bool {
-    let user_config = crate::config::load_user_config().unwrap_or_default();
-    resolve_pii_ner(
+    let config_path = crate::consts::data_dir().join("config.json");
+    pii_ner_enabled_for_project_in(&config_path, project).unwrap_or(false)
+}
+
+/// Detector switch of one project, or the config read error.
+pub fn pii_ner_enabled_for_project_in(config_path: &Path, project: &str) -> anyhow::Result<bool> {
+    let user_config = crate::config::load_user_config_from(config_path)?;
+    Ok(resolve_pii_ner(
         user_config
             .find_project(project)
             .and_then(|p| p.policy.as_ref()),
-    )
+    ))
 }
 
 fn validate_value_pattern(pattern: &str) -> Result<(), String> {
@@ -1235,6 +1251,73 @@ keywords: []
     }
 
     #[test]
+    fn pii_protection_is_active_with_the_detector_a_rule_or_an_unresolvable_policy() {
+        assert!(!pii_protection_active(None, None));
+        assert!(!pii_protection_active(
+            Some(&PiiPolicyUserConfig::default()),
+            Some(&ManagedPiiPolicyConfig::default())
+        ));
+        let detector = PiiPolicyUserConfig {
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        };
+        assert!(pii_protection_active(Some(&detector), None));
+        let chosen = PiiPolicyUserConfig {
+            policies: vec!["gdpr-art32".to_string()],
+            ..Default::default()
+        };
+        assert!(pii_protection_active(Some(&chosen), None));
+        let forced = ManagedPiiPolicyConfig {
+            forced_policies: vec!["gdpr-art32".to_string()],
+        };
+        assert!(pii_protection_active(None, Some(&forced)));
+        let unknown = PiiPolicyUserConfig {
+            policies: vec!["no-such-policy".to_string()],
+            ..Default::default()
+        };
+        assert!(resolve_pii_policy(Some(&unknown), None).is_err());
+        assert!(pii_protection_active(Some(&unknown), None));
+    }
+
+    #[test]
+    fn pii_protection_is_active_with_only_keywords_or_only_logging_rules() {
+        let only = |def: crate::config::PiiPolicyDefinition| PiiPolicyUserConfig {
+            policies: vec![def.id.clone()],
+            custom_policies: vec![def],
+            pii_ner_enabled: None,
+        };
+        let keywords = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            Vec::new(),
+            vec![keyword("Acme Corp", "Client", true)],
+        ));
+        assert!(pii_protection_active(Some(&keywords), None));
+        let logging_rule = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            vec![own_rule("EMPLOYEE_ID", r"\d{3}", false, true)],
+            Vec::new(),
+        ));
+        assert!(pii_protection_active(Some(&logging_rule), None));
+        let library_id = rule_library().unwrap()[0].id.clone();
+        let logging_category = only(custom_policy(
+            "acme",
+            HashMap::from([(library_id, flags(false, true))]),
+            Vec::new(),
+            Vec::new(),
+        ));
+        assert!(pii_protection_active(Some(&logging_category), None));
+        let all_off = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            vec![own_rule("EMPLOYEE_ID", r"\d{3}", false, false)],
+            Vec::new(),
+        ));
+        assert!(!pii_protection_active(Some(&all_off), None));
+    }
+
+    #[test]
     fn resolve_with_no_user_and_no_managed_is_the_empty_policy() {
         let resolved = resolve_pii_policy(None, None).unwrap();
         assert_eq!(resolved.version, 3);
@@ -1311,6 +1394,22 @@ keywords: []
         assert!(!resolve_pii_ner(Some(&user_off)));
         assert!(!resolve_pii_ner(Some(&unset)), "an absent switch is off");
         assert!(!resolve_pii_ner(None));
+    }
+
+    #[test]
+    fn the_checked_detector_switch_reports_an_unreadable_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        assert!(!pii_ner_enabled_for_project_in(&path, "proj").unwrap());
+        std::fs::write(
+            &path,
+            r#"{"projects":[{"name":"proj","dir":"/tmp/proj","policy":{"pii_ner_enabled":true}}]}"#,
+        )
+        .unwrap();
+        assert!(pii_ner_enabled_for_project_in(&path, "proj").unwrap());
+        assert!(!pii_ner_enabled_for_project_in(&path, "other").unwrap());
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(pii_ner_enabled_for_project_in(&path, "proj").is_err());
     }
 
     #[test]

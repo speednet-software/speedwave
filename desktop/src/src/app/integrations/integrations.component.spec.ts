@@ -364,6 +364,47 @@ describe('IntegrationsComponent', () => {
     });
   });
 
+  it('shows the browser block only while the browser flag is on', async () => {
+    mockTauri.invokeHandler = async (cmd: string) => {
+      if (cmd === 'list_projects') return { projects: [], active_project: 'test' };
+      if (cmd === 'get_integrations') return { services: [], os: [] };
+      return undefined;
+    };
+    await component.ngOnInit();
+    fixture.detectChanges();
+    const slot = () =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="integrations-browser-slot"]'
+      );
+    expect(slot()).toBeNull();
+    flags.setFlag('browser', true);
+    fixture.detectChanges();
+    expect(slot()?.querySelector('app-browser-integration')).not.toBeNull();
+    flags.setFlag('browser', false);
+    fixture.detectChanges();
+    expect(slot()).toBeNull();
+  });
+
+  it('builds the browser block anew for another project', async () => {
+    mockTauri.invokeHandler = async (cmd: string) => {
+      if (cmd === 'list_projects') return { projects: [], active_project: 'test' };
+      if (cmd === 'get_integrations') return { services: [], os: [] };
+      return undefined;
+    };
+    await component.ngOnInit();
+    flags.setFlag('browser', true);
+    fixture.detectChanges();
+    const block = () =>
+      (fixture.nativeElement as HTMLElement).querySelector('app-browser-integration');
+    const before = block();
+    expect(before).not.toBeNull();
+    TestBed.inject(ProjectStateService).activeProject.set('other-project');
+    component.loadActiveProject();
+    fixture.detectChanges();
+    expect(block()).not.toBeNull();
+    expect(block()).not.toBe(before);
+  });
+
   it('should set error when loadIntegrations fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'list_projects') return { projects: [], active_project: 'test' };

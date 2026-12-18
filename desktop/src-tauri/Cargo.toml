@@ -17,6 +17,12 @@ speedwave-migrations = { path = "../../crates/speedwave-migrations" }
 speedwave-secret-store = { path = "../../crates/speedwave-secret-store" }
 speedwave-pii-engine = { path = "../../crates/pii-engine" }
 speedwave-pii-ner = { path = "../../crates/pii-ner" }
+speedwave-browser-protocol = { path = "../../crates/browser-protocol" }
+speedwave-browser-policy = { path = "../../crates/browser-policy" }
+speedwave-browser-journal = { path = "../../crates/browser-journal" }
+speedwave-crypto = { path = "../../crates/speedwave-crypto" }
+getrandom = "0.3"
+zeroize = "1"
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -87,6 +93,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_Security_Authorization",
     "Win32_System_Threading",
     "Win32_System_Power",
+    "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_System_Memory",
     "Win32_System_Pipes",

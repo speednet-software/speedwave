@@ -97,6 +97,14 @@ pub fn host_bind_address() -> anyhow::Result<String> {
     Ok(host_addressing()?.bind_address)
 }
 
+/// Host-only IPv6 bind address.
+pub const HOST_ONLY_BIND_IPV6: std::net::IpAddr =
+    std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+
+/// Host-only IPv4 fallback bind address.
+pub const HOST_ONLY_BIND_IPV4_FALLBACK: std::net::IpAddr =
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1));
+
 static RELAY_DETECT_WARNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

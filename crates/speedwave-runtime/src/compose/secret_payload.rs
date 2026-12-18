@@ -5,7 +5,7 @@ use super::secret_slots::{
     worker_tokens_mount, SlotMount, CALLER_TOKEN_FILE, CLAUDE_API_KEY_FILE, CLAUDE_AUTH_TOKEN_FILE,
     CLAUDE_CUSTOM_HEADERS_FILE, OS_AUTH_TOKEN_FILE_NAME, PROXY_CONFIG_FILE, WORKER_AUTH_FILE,
 };
-use super::{llm, proxy, workers};
+use super::{browser, llm, proxy, workers};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts::{self, McpServiceDescriptor};
 use crate::plugin::PluginManifest;
@@ -180,6 +180,9 @@ pub(crate) fn collect_project_payload_in(
 
     if let Some((_, token)) = workers::running_mcp_os_in(data_dir) {
         hub_files.push(SecretFile::new(OS_AUTH_TOKEN_FILE_NAME, token));
+    }
+    if browser::wired_endpoint_port_in(data_dir, integrations).is_some() {
+        hub_files.push(browser::hub_bearer_file(&store, project)?);
     }
     hub_files.push(SecretFile::new(CALLER_TOKEN_FILE, caller_token));
     slots.push(SlotFiles::new(hub_secrets_mount()?.slot, hub_files));

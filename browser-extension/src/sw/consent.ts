@@ -1,0 +1,53 @@
+import { withConsent } from "./consent-queue.ts";
+import { webOrigin } from "./origin.ts";
+import { MAX_SITE_RULES, type ErrorCode } from "./protocol.ts";
+import { event, notify, serialized, type SessionEnv } from "./session.ts";
+import { addConfirmedOrigin, getConfirmedOrigins, getSession, setSession } from "./state.ts";
+import { targetVerdict } from "./verdict.ts";
+
+const MAX_DENIED_ORIGINS = 100;
+
+export function checkTarget(url: string): Promise<ErrorCode | null> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session === null) {
+      return "NO_SESSION";
+    }
+    const origin = webOrigin(url);
+    if (origin === null) {
+      return "ORIGIN_DENIED_FIXED";
+    }
+    const { refusal, consent } = targetVerdict(session, origin, await getConfirmedOrigins());
+    if (consent !== null) {
+      session.consents = withConsent(session.consents, consent);
+      await setSession(session);
+    }
+    return refusal;
+  });
+}
+
+export function decideConsent(origin: string, allow: boolean, env: SessionEnv): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    const pending = session?.consents.find((c) => c.origin === origin);
+    if (session === null || pending === undefined) {
+      throw new Error("No site with this name is waiting for approval.");
+    }
+    session.consents = session.consents.filter((c) => c.origin !== origin);
+    if (!allow) {
+      session.denied = [...session.denied.filter((o) => o !== origin), origin].slice(-MAX_DENIED_ORIGINS);
+      await setSession(session);
+      return;
+    }
+    const known = (await getConfirmedOrigins()).includes(origin);
+    await addConfirmedOrigin(origin);
+    if (pending.mode === "ask") {
+      if (!session.sites.rules.includes(origin) && session.sites.rules.length < MAX_SITE_RULES) {
+        session.sites = { ...session.sites, rules: [...session.sites.rules, origin] };
+      }
+      session.unsettledSites = [...session.unsettledSites.filter((o) => o !== origin), ...(known ? [] : [origin])];
+    }
+    await setSession(session);
+    await notify(env, session.id, event("site.approved", null, { origin }));
+  });
+}

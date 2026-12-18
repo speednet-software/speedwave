@@ -7,6 +7,7 @@ mod access_cmd;
 mod auth;
 mod auth_commands;
 mod bridges;
+mod browser;
 mod chat;
 mod chat_registry;
 mod chat_session_cmd;
@@ -1075,6 +1076,14 @@ fn main() {
             export_diagnostics,
             integrations_cmd::get_integrations,
             integrations_cmd::set_integration_enabled,
+            browser::browser_status,
+            browser::browser_pairing_start,
+            browser::browser_pairing_confirm,
+            browser::browser_pairing_revoke,
+            browser::browser_session_open,
+            browser::browser_session_end,
+            browser::browser_settings,
+            browser::set_browser_settings,
             git_repositories_cmd::get_git_repositories,
             git_repositories_cmd::add_git_repository,
             git_repositories_cmd::remove_git_repository,

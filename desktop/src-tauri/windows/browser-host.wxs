@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <CustomAction Id="SpeedwaveBrowserHostUnregisterSetData"
+                  Property="QtExec64CmdLine"
+                  Value="&quot;[SystemFolder]reg.exe&quot; delete &quot;HKCU\Software\Google\Chrome\NativeMessagingHosts\dev.speedwave.browser&quot; /f"
+                  Execute="immediate"
+                  Return="check" />
+    <CustomAction Id="SpeedwaveBrowserHostUnregister"
+                  BinaryKey="WixCA"
+                  DllEntry="CAQuietExec64"
+                  Execute="immediate"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="SpeedwaveBrowserHostUnregisterSetData" After="InstallInitialize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="SpeedwaveBrowserHostUnregister" After="SpeedwaveBrowserHostUnregisterSetData">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

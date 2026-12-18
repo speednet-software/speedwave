@@ -36,6 +36,8 @@ pub(crate) const PII_NER_ASSET_DIR: &str = "pii-ner";
 pub(crate) const PII_NER_MANIFEST: &str = "manifest.json";
 pub(crate) const PII_NER_DEV_ARTIFACT_DIR: &str = "desktop/src-tauri/pii-ner";
 
+const BROWSER_HOST_ASSET_DIR: &str = "browser-host";
+
 const COMMON_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     BundledAssetSpec {
         path: "build-context/containers",
@@ -124,6 +126,10 @@ const MACOS_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
         path: "audio-capture-cli",
         kind: BundledAssetKind::ExecutableFile,
     },
+    BundledAssetSpec {
+        path: "browser-host/speedwave-browser-host",
+        kind: BundledAssetKind::ExecutableFile,
+    },
 ];
 
 pub(crate) const NERDCTL_TARBALL_ASSET: &str = "wsl/nerdctl-full.tar.gz";
@@ -145,6 +151,10 @@ const WINDOWS_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     },
     BundledAssetSpec {
         path: "cli/speedwave.exe",
+        kind: BundledAssetKind::File,
+    },
+    BundledAssetSpec {
+        path: "browser-host/speedwave-browser-host.exe",
         kind: BundledAssetKind::File,
     },
     BundledAssetSpec {
@@ -455,6 +465,15 @@ pub fn required_bundled_assets(target_os: &str) -> anyhow::Result<Vec<BundledAss
         other => anyhow::bail!("unsupported target OS for bundled assets validation: {other}"),
     }
     Ok(assets)
+}
+
+/// Bundle path of the browser native host.
+pub fn browser_host_asset(is_windows: bool) -> String {
+    let suffix = if is_windows { ".exe" } else { "" };
+    format!(
+        "{BROWSER_HOST_ASSET_DIR}/{}{suffix}",
+        speedwave_browser_protocol::HOST_BINARY
+    )
 }
 
 /// Validates every required bundled asset exists at `resources_root`.
@@ -1489,6 +1508,8 @@ mod tests {
                 write_executable(&root.join("mail-cli"));
                 write_executable(&root.join("notes-cli"));
                 write_executable(&root.join("audio-capture-cli"));
+                std::fs::create_dir_all(root.join("browser-host")).unwrap();
+                write_executable(&root.join("browser-host/speedwave-browser-host"));
             }
             "windows" => {
                 std::fs::create_dir_all(root.join("wsl")).unwrap();
@@ -1499,6 +1520,12 @@ mod tests {
                 std::fs::write(root.join("nodejs/node.exe"), "binary").unwrap();
                 std::fs::write(root.join("cli/speedwave.exe"), "binary").unwrap();
                 std::fs::write(root.join("vulkan-1.dll"), "binary").unwrap();
+                std::fs::create_dir_all(root.join("browser-host")).unwrap();
+                std::fs::write(
+                    root.join("browser-host/speedwave-browser-host.exe"),
+                    "binary",
+                )
+                .unwrap();
             }
             other => panic!("unexpected target os in test: {other}"),
         }
@@ -1979,6 +2006,8 @@ mod tests {
         std::fs::write(temp.path().join("mail-cli"), "").unwrap();
         std::fs::write(temp.path().join("notes-cli"), "").unwrap();
         std::fs::write(temp.path().join("audio-capture-cli"), "").unwrap();
+        std::fs::create_dir_all(temp.path().join("browser-host")).unwrap();
+        std::fs::write(temp.path().join("browser-host/speedwave-browser-host"), "").unwrap();
         std::fs::create_dir_all(temp.path().join("pii-ner")).unwrap();
         std::fs::write(temp.path().join("pii-ner/manifest.json"), "").unwrap();
         std::fs::write(temp.path().join("pii-ner/redact-bert.safetensors"), "").unwrap();
@@ -2073,6 +2102,18 @@ mod tests {
                 body.contains(expected),
                 "scripts/{name} must reference {expected}; the staged filename drifted"
             );
+        }
+    }
+
+    #[test]
+    fn the_browser_host_is_a_required_asset_on_both_platforms() {
+        for (os, is_windows, expected) in [
+            ("macos", false, "browser-host/speedwave-browser-host"),
+            ("windows", true, "browser-host/speedwave-browser-host.exe"),
+        ] {
+            assert_eq!(browser_host_asset(is_windows), expected);
+            let assets = required_bundled_assets(os).unwrap();
+            assert!(assets.iter().any(|a| a.path == expected), "{os}");
         }
     }
 

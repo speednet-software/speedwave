@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   effect,
   inject,
   input,
@@ -12,6 +13,7 @@ import {
 import { TauriService } from '../../services/tauri.service';
 import { getAccessSettings, setReadOnlyMode } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
+import { FeatureFlagsService } from '../../services/feature-flags.service';
 import { ToggleComponent } from '../../shared/toggle.component';
 import { AccessSettingsView, READ_ONLY_SECTION_ID } from '../../models/access';
 import { errorText } from '../../shared/error-text';
@@ -35,6 +37,11 @@ import { errorText } from '../../shared/error-text';
       >
         Read-only stops the agent from changing anything through Speedwave's integrations and
         plugins: it cannot send messages, edit issues or push code. It can still read from them.
+        @if (browserFlag()) {
+          <span data-testid="read-only-intro-browser"
+            >In your browser it can read only the tabs you add yourself.</span
+          >
+        }
       </p>
 
       @let current = view();
@@ -92,6 +99,15 @@ import { errorText } from '../../shared/error-text';
               Internet access from the container, credentials you put into the container by hand.
             </dd>
           </div>
+          @if (browserFlag()) {
+            <div data-testid="read-only-help-browser">
+              <dt class="text-[var(--ink)]">Browser</dt>
+              <dd>
+                The agent reads the tabs you add to the Speedwave tab group. It cannot open pages,
+                follow links, scroll, click or type.
+              </dd>
+            </div>
+          }
           <div>
             <dt class="text-[var(--ink)]">One integration only</dt>
             <dd>Turn on Always read-only in its panel.</dd>
@@ -111,9 +127,11 @@ export class AccessSectionComponent {
   protected readonly sectionId = READ_ONLY_SECTION_ID;
   protected readonly view = signal<AccessSettingsView | null>(null);
   protected readonly busy = signal(false);
+  protected readonly browserFlag = computed(() => this.flags.enabled('browser'));
 
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);
+  private readonly flags = inject(FeatureFlagsService);
 
   /** Reloads the view when the project changes. */
   constructor() {

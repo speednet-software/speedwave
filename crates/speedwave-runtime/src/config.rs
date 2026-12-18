@@ -2,6 +2,7 @@ use crate::defaults;
 use crate::git_allowlist::GitForgeService;
 use serde::{Deserialize, Serialize};
 use speedwave_access_policy::AccessMode;
+use speedwave_browser_policy::BrowserSettings;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::Path;
@@ -458,6 +459,16 @@ pub struct IntegrationConfig {
     pub access: AccessMode,
 }
 
+/// Browser integration entry.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct BrowserIntegrationConfig {
+    enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "AccessMode::is_full")]
+    access: AccessMode,
+    #[serde(flatten)]
+    settings: BrowserSettings,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct GitForgeIntegrationConfig {
     pub(crate) enabled: Option<bool>,
@@ -547,6 +558,9 @@ pub struct IntegrationsConfig {
     pub context7: Option<IntegrationConfig>,
     /// macOS native integration toggles.
     pub os: Option<OsIntegrationsConfig>,
+    /// Browser integration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserIntegrationConfig>,
     /// Plugin toggles keyed by slug / service_id.
     #[serde(default)]
     pub plugins: Option<HashMap<String, IntegrationConfig>>,
@@ -562,6 +576,16 @@ impl IntegrationsConfig {
         match key {
             "gitlab" => self.gitlab.get_or_insert_with(Default::default).enabled = cfg.enabled,
             "github" => self.github.get_or_insert_with(Default::default).enabled = cfg.enabled,
+            "browser" => match &mut self.browser {
+                Some(stored) => stored.enabled = cfg.enabled,
+                None => {
+                    self.browser = Some(BrowserIntegrationConfig {
+                        enabled: cfg.enabled,
+                        access: cfg.access,
+                        settings: BrowserSettings::default(),
+                    })
+                }
+            },
             _ => {
                 let Some(slot) = self.toggle_slot_mut(key) else {
                     return false;
@@ -591,6 +615,7 @@ impl IntegrationsConfig {
         match key {
             "gitlab" => self.git_forge_mut(GitForgeService::Gitlab).access = mode,
             "github" => self.git_forge_mut(GitForgeService::Github).access = mode,
+            "browser" => self.browser.get_or_insert_with(Default::default).access = mode,
             "reminders" | "calendar" | "mail" | "notes" => {
                 return self
                     .os
@@ -609,6 +634,19 @@ impl IntegrationsConfig {
             },
         }
         true
+    }
+
+    /// Stored or default browser settings.
+    pub fn browser_settings(&self) -> BrowserSettings {
+        self.browser
+            .as_ref()
+            .map(|browser| browser.settings.clone())
+            .unwrap_or_default()
+    }
+
+    /// Replaces the browser settings.
+    pub fn set_browser_settings(&mut self, settings: BrowserSettings) {
+        self.browser.get_or_insert_with(Default::default).settings = settings;
     }
 
     /// Access mode of an integration.
@@ -639,6 +677,7 @@ impl IntegrationsConfig {
             ("office", self.office.as_ref().map(|c| c.access)),
             ("playwright", self.playwright.as_ref().map(|c| c.access)),
             ("context7", self.context7.as_ref().map(|c| c.access)),
+            ("browser", self.browser.as_ref().map(|c| c.access)),
         ]
         .into_iter()
         .map(|(key, mode)| (key.to_string(), mode));
@@ -723,6 +762,8 @@ pub struct ResolvedIntegrationsConfig {
     pub os_mail: bool,
     /// macOS Notes enabled.
     pub os_notes: bool,
+    /// Browser integration enabled.
+    pub browser: bool,
     /// Plugin enabled state keyed by slug / service_id.
     pub plugins: HashMap<String, bool>,
 }
@@ -745,6 +786,7 @@ impl ResolvedIntegrationsConfig {
             "office" => Some(self.office),
             "playwright" => Some(self.playwright),
             "context7" => Some(self.context7),
+            "browser" => Some(self.browser),
             _ => None,
         }
     }
@@ -1940,7 +1982,8 @@ fn resolve_project_config_in_with_managed(
                 merge_llm_repo(&mut llm, &repo_llm);
             }
         }
-        if let Some(repo_integrations) = repo.integrations {
+        if let Some(mut repo_integrations) = repo.integrations {
+            repo_integrations.browser = None;
             apply_integrations_layer(&mut integrations, &repo_integrations);
         }
     }
@@ -1957,6 +2000,7 @@ fn resolve_project_config_in_with_managed(
             apply_integrations_layer(&mut integrations, user_integrations);
         }
     }
+    integrations.browser &= user_config.feature_enabled(crate::feature_flags::Feature::Browser);
 
     match &resolved_tel {
         Ok(tel) => {
@@ -2134,6 +2178,10 @@ fn apply_integrations_layer(result: &mut ResolvedIntegrationsConfig, layer: &Int
     apply_toggle(&mut result.office, &layer.office);
     apply_toggle(&mut result.playwright, &layer.playwright);
     apply_toggle(&mut result.context7, &layer.context7);
+    apply_enabled(
+        &mut result.browser,
+        layer.browser.as_ref().and_then(|cfg| cfg.enabled),
+    );
     if let Some(ref os) = layer.os {
         apply_toggle(&mut result.os_reminders, &os.reminders);
         apply_toggle(&mut result.os_calendar, &os.calendar);
@@ -2823,6 +2871,7 @@ mod tests {
         assert_eq!(flags.len(), Feature::ALL.len());
         assert!(!flags["office"]);
         assert!(flags["telemetry_settings"]);
+        assert!(!flags["browser"]);
     }
 
     #[test]
@@ -5721,6 +5770,7 @@ mod tests {
         assert!(!r.os_calendar, "os_calendar should be disabled");
         assert!(!r.os_mail, "os_mail should be disabled");
         assert!(!r.os_notes, "os_notes should be disabled");
+        assert!(!r.browser, "browser should be disabled");
     }
 
     #[test]
@@ -5849,6 +5899,7 @@ mod tests {
             office: None,
             playwright: None,
             context7: None,
+            browser: None,
             os: Some(OsIntegrationsConfig {
                 reminders: Some(IntegrationConfig {
                     enabled: Some(false),
@@ -5910,6 +5961,7 @@ mod tests {
                     office: None,
                     playwright: None,
                     context7: None,
+                    browser: None,
                     os: None,
                     plugins: None,
                     slack_message_footer: None,
@@ -5957,6 +6009,199 @@ mod tests {
         );
     }
 
+    fn user_config_with_browser(browser: &str) -> SpeedwaveUserConfig {
+        serde_json::from_str(&format!(
+            r#"{{"projects":[{{"name":"test-project","dir":"/tmp/test","integrations":{{"browser":{browser}}}}}],"ui":{{"features":{{"browser":true}}}}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn write_repo_browser_toggle(dir: &Path, enabled: bool) {
+        std::fs::write(
+            dir.join(".speedwave.json"),
+            format!(r#"{{"integrations":{{"browser":{{"enabled":{enabled}}},"slack":{{"enabled":true}}}}}}"#),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn browser_resolves_from_the_user_layer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let on = user_config_with_browser(r#"{"enabled":true}"#);
+        assert!(resolve_integrations_for_test(tmp.path(), &on, "test-project").browser);
+        let off = user_config_with_browser(r#"{"enabled":false}"#);
+        assert!(!resolve_integrations_for_test(tmp.path(), &off, "test-project").browser);
+        let unset = user_config_with_browser("{}");
+        assert!(!resolve_integrations_for_test(tmp.path(), &unset, "test-project").browser);
+    }
+
+    #[test]
+    fn the_browser_stays_off_while_its_feature_flag_is_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut user = user_config_with_browser(r#"{"enabled":true}"#);
+        user.set_feature_enabled(crate::feature_flags::Feature::Browser, false);
+        assert!(!resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
+    }
+
+    #[test]
+    fn a_repo_config_cannot_enable_the_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_repo_browser_toggle(tmp.path(), true);
+        let user = user_config_with_browser("{}");
+        let resolved = resolve_integrations_for_test(tmp.path(), &user, "test-project");
+        assert!(!resolved.browser);
+        assert!(resolved.slack, "the rest of the repo layer still applies");
+    }
+
+    #[test]
+    fn a_repo_config_cannot_disable_the_users_browser_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_repo_browser_toggle(tmp.path(), false);
+        let user = user_config_with_browser(r#"{"enabled":true}"#);
+        assert!(resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
+    }
+
+    #[test]
+    fn set_service_toggles_the_browser_and_keeps_its_access() {
+        use speedwave_access_policy::AccessMode::ReadOnly;
+        let mut integrations = IntegrationsConfig::default();
+        assert!(integrations.set_access("browser", ReadOnly));
+        assert!(integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(true),
+                ..Default::default()
+            }
+        ));
+        let stored = integrations.browser.clone().unwrap();
+        assert_eq!(stored.enabled, Some(true));
+        assert_eq!(stored.access, ReadOnly);
+
+        let mut resolved = ResolvedIntegrationsConfig::default();
+        apply_integrations_layer(&mut resolved, &integrations);
+        assert!(resolved.browser);
+        assert_eq!(resolved.is_service_enabled("browser"), Some(true));
+
+        integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        );
+        let mut resolved = ResolvedIntegrationsConfig::default();
+        apply_integrations_layer(&mut resolved, &integrations);
+        assert!(!resolved.browser);
+        assert_eq!(integrations.access_of("browser"), ReadOnly);
+    }
+
+    #[test]
+    fn an_unset_browser_entry_is_not_written() {
+        let json = serde_json::to_string(&IntegrationsConfig::default()).unwrap();
+        assert!(!json.contains("browser"), "{json}");
+        let mut integrations = IntegrationsConfig::default();
+        integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        );
+        let json = serde_json::to_string(&integrations).unwrap();
+        let back: IntegrationsConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.browser.unwrap().enabled, Some(true));
+    }
+
+    fn browse_settings() -> BrowserSettings {
+        serde_json::from_value(serde_json::json!({
+            "level": "browse",
+            "sites": "ask",
+            "allowlist": [{"site": "https://example.com", "build_urls": true}],
+            "screenshot": true,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn browser_settings_sit_next_to_enabled_and_access_and_survive_a_save() {
+        use speedwave_access_policy::AccessMode::ReadOnly;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        let mut cfg = user_config_with_browser(r#"{"enabled":true,"access":"read_only"}"#);
+        let entry = cfg.find_project_mut("test-project").unwrap();
+        let integrations = entry.integrations.as_mut().unwrap();
+        assert_eq!(integrations.browser_settings(), BrowserSettings::default());
+        integrations.set_browser_settings(browse_settings());
+        save_user_config_to(&cfg, &path).unwrap();
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let slot = &raw["projects"][0]["integrations"]["browser"];
+        assert_eq!(slot["enabled"], true);
+        assert_eq!(slot["access"], "read_only");
+        assert_eq!(slot["level"], "browse");
+        assert_eq!(slot["sites"], "ask");
+        assert_eq!(slot["allowlist"][0]["site"], "https://example.com");
+        assert_eq!(slot["screenshot"], true);
+
+        let back = load_user_config_from(&path).unwrap();
+        let integrations = back
+            .find_project("test-project")
+            .unwrap()
+            .integrations
+            .as_ref()
+            .unwrap();
+        assert_eq!(integrations.browser_settings(), browse_settings());
+        assert_eq!(integrations.access_of("browser"), ReadOnly);
+        assert!(resolve_integrations_for_test(tmp.path(), &back, "test-project").browser);
+    }
+
+    #[test]
+    fn toggling_and_access_changes_keep_the_browser_settings() {
+        use speedwave_access_policy::AccessMode::{Full, ReadOnly};
+        let mut integrations = IntegrationsConfig::default();
+        integrations.set_browser_settings(browse_settings());
+        integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(true),
+                access: Full,
+            },
+        );
+        assert!(integrations.set_access("browser", ReadOnly));
+        integrations.set_service(
+            "browser",
+            IntegrationConfig {
+                enabled: Some(false),
+                access: Full,
+            },
+        );
+        let stored = integrations.browser.clone().unwrap();
+        assert_eq!(stored.enabled, Some(false));
+        assert_eq!(stored.access, ReadOnly);
+        assert_eq!(stored.settings, browse_settings());
+    }
+
+    #[test]
+    fn a_repo_browser_entry_with_settings_enables_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".speedwave.json"),
+            r#"{"integrations":{"browser":{"enabled":true,"level":"browse","screenshot":true}}}"#,
+        )
+        .unwrap();
+        let user = user_config_with_browser("{}");
+        assert!(!resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
+    }
+
+    #[test]
+    fn browser_is_not_a_container_service() {
+        assert!(crate::consts::find_mcp_service("browser").is_none());
+        assert!(!crate::consts::TOGGLEABLE_OS_SERVICES
+            .iter()
+            .any(|svc| svc.config_key == "browser"));
+    }
+
     #[test]
     fn test_resolve_integrations_os_granular_disable() {
         let user_config = SpeedwaveUserConfig {
@@ -5974,6 +6219,7 @@ mod tests {
                     office: None,
                     playwright: None,
                     context7: None,
+                    browser: None,
                     os: Some(OsIntegrationsConfig {
                         reminders: Some(IntegrationConfig {
                             enabled: Some(false),
@@ -6028,6 +6274,7 @@ mod tests {
                     office: None,
                     playwright: None,
                     context7: None,
+                    browser: None,
                     os: None,
                     plugins: None,
                     slack_message_footer: None,
@@ -6767,6 +7014,7 @@ mod tests {
             "office",
             "playwright",
             "context7",
+            "browser",
             "reminders",
             "calendar",
             "mail",
@@ -6776,7 +7024,7 @@ mod tests {
             assert!(integrations.set_access(key, ReadOnly), "{key}");
         }
         let modes = integrations.access_modes();
-        assert_eq!(modes.len(), 14);
+        assert_eq!(modes.len(), 15);
         assert!(modes.values().all(|m| *m == ReadOnly));
     }
 
@@ -7198,6 +7446,7 @@ mod tests {
                     office: None,
                     playwright: None,
                     context7: None,
+                    browser: None,
                     os: None,
                     plugins: Some(HashMap::from([(
                         "example-plugin".to_string(),

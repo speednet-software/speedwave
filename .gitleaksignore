@@ -51,3 +51,13 @@ desktop/src/src/app/meeting-transcription/recording-controls/recording-controls.
 
 818b64f81e767ded67d0f6f976ebde69b66813c9:desktop/src-tauri/src/bridges/host_bridge.rs:generic-api-key:3422
 818b64f81e767ded67d0f6f976ebde69b66813c9:desktop/src-tauri/src/bridges/host_bridge.rs:generic-api-key:3591
+
+crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:2
+crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:38
+crates/browser-protocol/fixtures/crypto-v1.json:generic-api-key:50
+
+ae5171ae3406364542043f30d5d9443f7b242759:browser-extension/protocol/fixtures/crypto-v1.json:generic-api-key:2
+ae5171ae3406364542043f30d5d9443f7b242759:browser-extension/protocol/fixtures/crypto-v1.json:generic-api-key:38
+ae5171ae3406364542043f30d5d9443f7b242759:browser-extension/protocol/fixtures/crypto-v1.json:generic-api-key:50
+c8f8aaded1dd5a52240bee623af9d848b378ea8f:browser-extension/test/secrets.test.ts:private-key:42
+browser-extension/test/secrets.test.ts:private-key:50

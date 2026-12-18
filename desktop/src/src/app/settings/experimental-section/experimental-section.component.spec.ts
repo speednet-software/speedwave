@@ -44,12 +44,15 @@ describe('ExperimentalSectionComponent', () => {
     expect(text).toContain('Shows Office in Integrations.');
     expect(text).toContain('Telemetry settings');
     expect(text).toContain('Shows the Telemetry section.');
+    expect(text).toContain('Browser integration');
+    expect(text).toContain('Shows Browser in Integrations.');
   });
 
-  it('shows both switches off while every flag is off', () => {
+  it('shows every switch off while every flag is off', () => {
     const el = render();
     expect(box(el, 'office').checked).toBe(false);
     expect(box(el, 'telemetry_settings').checked).toBe(false);
+    expect(box(el, 'browser').checked).toBe(false);
   });
 
   it('shows the stored state of each flag', () => {

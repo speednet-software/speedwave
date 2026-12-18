@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// Modes the tree must have and the uid that owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreePolicy {
     /// Mode of every directory.
     pub dir_mode: u32,

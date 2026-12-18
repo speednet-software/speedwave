@@ -1,0 +1,46 @@
+//! Protocol v1 between Speedwave Desktop and the browser extension.
+
+mod body;
+mod codes;
+mod consts;
+mod crypto;
+mod extension;
+mod frame;
+mod schema;
+mod sites;
+mod version;
+mod wire;
+
+pub use body::{
+    AuthHelloBody, Body, BrowserInfo, ByeBody, ClosedTabOutput, DesktopHelloBody, Digest,
+    EmptyBody, ErrorBody, EventBody, ExtHelloBody, ExtPolicy, HostHelloBody, Limits,
+    ListTabsOutput, Nonce, OpCallBody, OpOutput, OpResultBody, PairOfferBody, PairRequestBody,
+    PairRevealBody, PairRevokeBody, PairingId, ProjectActiveBody, ProofBody, PublicKey,
+    ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionOpenBody, SessionPolicyBody,
+    SessionRequestBody, SkippedFrame, TabInfo, TabOutput,
+};
+pub use codes::{
+    ByeReason, Channel, Direction, ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection,
+    SessionCloseReason, SitesMode, SkipReason,
+};
+pub use consts::{
+    ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, BRIDGE_LOCK_SUBDIR, BRIDGE_NAME, BROWSER_SUBDIR,
+    CAPABILITY_LEVEL_BROWSE, HOST_BINARY, HOST_SUBDIR, MAX_FRAME_TO_DESKTOP,
+    MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_PAGE_URL_CHARS, MAX_SITE_RULES,
+    MAX_SKIPPED_FRAMES, NATIVE_HOST_NAME, PROTOCOL_CURRENT, PROTOCOL_PREVIOUS,
+};
+pub use crypto::{
+    auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, instance_id,
+    pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys,
+    verify_commitment, DirectionKey, EcdhKeyPair, InvalidKey, PairTranscript, PairingKey,
+    PairingKeyError, SessionKeys, SharedSecret, INSTANCE_PURPOSE, PAIRING_ECDH_PURPOSE,
+};
+pub use extension::{extension_origin, is_unpacked_origin};
+pub use frame::{Frame, FrameError, FrameReceiver, FrameSender};
+pub use schema::protocol_schema;
+pub use sites::{denied, SitesPolicy, FIXED_DENYLIST};
+pub use version::{negotiate, UpdateSide, VersionRange};
+pub use wire::{
+    BrowserBrand, Bytes, ExtensionId, FrameId, InstallId, InstanceId, InvalidValue, JpegImage,
+    LinkRef, Origin, PageUrl, SessionId, Site, TabRef,
+};

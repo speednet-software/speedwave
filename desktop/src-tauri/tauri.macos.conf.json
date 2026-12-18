@@ -18,7 +18,8 @@
       "calendar-cli": "calendar-cli",
       "mail-cli": "mail-cli",
       "notes-cli": "notes-cli",
-      "audio-capture-cli": "audio-capture-cli"
+      "audio-capture-cli": "audio-capture-cli",
+      "browser-host/speedwave-browser-host": "browser-host/speedwave-browser-host"
     }
   }
 }
