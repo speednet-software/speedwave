@@ -34,7 +34,8 @@ pub enum ConsentMode {
 }
 
 /// A host and path pattern of pages where the agent never acts.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct SensitivePage(String);
 
 /// One allowlist rule.
@@ -66,7 +67,7 @@ pub struct BrowserSettings {
     /// Consent mode.
     pub consent: ConsentMode,
     /// Sensitive page patterns.
-    pub sensitive_pages: Vec<String>,
+    pub sensitive_pages: Vec<SensitivePage>,
     /// Show what the agent does.
     pub show_actions: bool,
 }
@@ -180,8 +181,7 @@ impl BrowserSettings {
         {
             return Err(InvalidSettings::DuplicateSite(rule.site.clone()));
         }
-        self.page_patterns()?;
-        Ok(())
+        self.check_sensitive_pages()
     }
 
     /// Adds an origin the person approved in ask mode.
@@ -216,21 +216,19 @@ impl BrowserSettings {
         self
     }
 
-    fn page_patterns(&self) -> Result<Vec<SensitivePage>, InvalidSettings> {
+    fn check_sensitive_pages(&self) -> Result<(), InvalidSettings> {
         if self.sensitive_pages.len() > MAX_SENSITIVE_PAGES {
             return Err(InvalidSettings::TooManySensitivePages(
                 self.sensitive_pages.len(),
             ));
         }
-        let mut pages: Vec<SensitivePage> = Vec::new();
-        for text in &self.sensitive_pages {
-            let page = SensitivePage::new(text)?;
-            if pages.contains(&page) {
-                return Err(InvalidSettings::DuplicateSensitivePage(text.clone()));
-            }
-            pages.push(page);
+        let mut seen = HashSet::new();
+        match self.sensitive_pages.iter().find(|page| !seen.insert(*page)) {
+            Some(page) => Err(InvalidSettings::DuplicateSensitivePage(
+                page.as_str().to_string(),
+            )),
+            None => Ok(()),
         }
-        Ok(pages)
     }
 }
 
@@ -261,6 +259,20 @@ impl SensitivePage {
     /// The pattern text.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl TryFrom<String> for SensitivePage {
+    type Error = InvalidSettings;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(&text)
+    }
+}
+
+impl From<SensitivePage> for String {
+    fn from(page: SensitivePage) -> Self {
+        page.0
     }
 }
 
@@ -695,9 +707,17 @@ mod tests {
 
     fn pages(patterns: &[&str]) -> BrowserSettings {
         BrowserSettings {
-            sensitive_pages: patterns.iter().map(|p| (*p).to_string()).collect(),
+            sensitive_pages: patterns
+                .iter()
+                .map(|p| SensitivePage::new(p).unwrap_or_else(|e| panic!("{e}")))
+                .collect(),
             ..BrowserSettings::default()
         }
+    }
+
+    fn parsed_pages(patterns: &[&str]) -> Result<BrowserSettings, String> {
+        let json = serde_json::json!({ "sensitive_pages": patterns }).to_string();
+        serde_json::from_str(&json).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -711,8 +731,13 @@ mod tests {
             "localhost/admin",
             "xn--bcher-kva.example/a/*/b",
         ] {
-            assert_eq!(pages(&[pattern]).validate(), Ok(()), "{pattern}");
-            assert!(SensitivePage::new(pattern).is_ok(), "{pattern}");
+            let parsed = parsed_pages(&[pattern]).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(parsed, pages(&[pattern]), "{pattern}");
+            assert_eq!(parsed.validate(), Ok(()), "{pattern}");
+            assert_eq!(
+                serde_json::to_value(&parsed.sensitive_pages).unwrap_or_default(),
+                serde_json::json!([pattern])
+            );
         }
         for pattern in [
             "",
@@ -729,16 +754,16 @@ mod tests {
             "*.*.example.com",
             "/admin",
         ] {
-            let err = invalid(&pages(&[pattern]));
             assert_eq!(
-                err,
-                InvalidSettings::InvalidSensitivePage(pattern.into()),
+                SensitivePage::new(pattern),
+                Err(InvalidSettings::InvalidSensitivePage(pattern.into())),
                 "{pattern}"
             );
-            assert!(err.to_string().contains("is not a page pattern"));
+            let err = parsed_pages(&[pattern]).err().unwrap_or_default();
+            assert!(err.contains("is not a page pattern"), "{pattern}: {err}");
         }
         let long = format!("a.example/{}", "x".repeat(MAX_SENSITIVE_PAGE_CHARS));
-        assert!(pages(&[long.as_str()]).validate().is_err());
+        assert!(parsed_pages(&[long.as_str()]).is_err());
     }
 
     #[test]

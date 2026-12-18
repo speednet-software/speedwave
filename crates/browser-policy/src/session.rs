@@ -167,10 +167,8 @@ impl Session {
         self.tabs.iter()
     }
 
-    pub(crate) fn read_elsewhere(&self, targets: &[&Origin]) -> bool {
-        self.read_origins
-            .iter()
-            .any(|read| !targets.contains(&read))
+    pub(crate) fn reads(&self) -> &BTreeSet<Origin> {
+        &self.read_origins
     }
 }
 
@@ -441,31 +439,33 @@ mod tests {
     fn the_session_remembers_the_origins_its_reads_came_from() {
         let policy = browse(&["*.example.com"]);
         let mut s = session();
+        let reads = |s: &Session| -> Vec<String> {
+            s.reads().iter().map(|o| o.as_str().to_string()).collect()
+        };
         s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
-        assert!(!s.read_elsewhere(&[&origin("https://b.example.com")]));
         s.arrive(
             Op::Scroll,
             &tab("t1"),
             origin("https://a.example.com"),
             &policy,
         );
-        assert!(!s.read_elsewhere(&[&origin("https://b.example.com")]));
+        assert!(reads(&s).is_empty(), "a scroll is no read");
         s.arrive(
             Op::ReadPage,
             &tab("t1"),
             origin("https://a.example.com"),
             &policy,
         );
-        assert!(!s.read_elsewhere(&[&origin("https://a.example.com")]));
-        assert!(s.read_elsewhere(&[&origin("https://b.example.com")]));
+        assert_eq!(reads(&s), ["https://a.example.com"]);
         s.arrive(
             Op::Screenshot,
             &tab("t1"),
             origin("https://c.example.com"),
             &policy,
         );
-        assert!(
-            !s.read_elsewhere(&[&origin("https://a.example.com")]),
+        assert_eq!(
+            reads(&s),
+            ["https://a.example.com"],
             "a refused result is no read"
         );
         s.add_tab(tab("t2"), origin("https://b.example.com"), "B");
@@ -475,11 +475,10 @@ mod tests {
             origin("https://b.example.com"),
             &policy,
         );
-        assert!(s.read_elsewhere(&[&origin("https://b.example.com")]));
-        assert!(!s.read_elsewhere(&[
-            &origin("https://a.example.com"),
-            &origin("https://b.example.com")
-        ]));
+        assert_eq!(
+            reads(&s),
+            ["https://a.example.com", "https://b.example.com"]
+        );
     }
 
     #[test]

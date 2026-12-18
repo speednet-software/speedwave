@@ -95,8 +95,8 @@ impl ProjectPolicy {
             sensitive_pages: settings
                 .sensitive_pages
                 .iter()
-                .filter_map(|text| SensitivePage::new(text).ok())
                 .take(MAX_SENSITIVE_PAGES)
+                .cloned()
                 .collect(),
             show_actions: settings.show_actions,
         }
@@ -236,7 +236,7 @@ mod tests {
                 })
                 .collect(),
             consent,
-            sensitive_pages: pages.iter().map(|p| (*p).to_string()).collect(),
+            sensitive_pages: pages.iter().map(|p| page(p)).collect(),
             ..BrowserSettings::default()
         }
     }
@@ -251,7 +251,7 @@ mod tests {
             &act(
                 ConsentMode::Relaxed,
                 &["https://jira.example.com"],
-                &["jira.example.com/secure/admin/*", "not a page"],
+                &["jira.example.com/secure/admin/*"],
             ),
             false,
         );

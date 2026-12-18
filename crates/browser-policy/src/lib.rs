@@ -11,7 +11,8 @@ mod teaching;
 
 pub use catalogue::{tools_list, Tool};
 pub use consent::{
-    ActionCheck, ActionVerdict, AnswerRefused, Caller, ConsentAsk, ConsentSource, ProjectConsents,
+    ActionCheck, ActionVerdict, AnswerRefused, ConsentAsk, ConsentSource, ProjectConsents,
+    ToolCaller,
 };
 pub use decide::{
     closed_tab_output, decide, failure, list_tabs_output, read_page_output, screenshot_access,

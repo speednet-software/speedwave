@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use speedwave_browser_protocol::{
-    ActionArgs, ActionKind, ConsentAnswer, ConsentId, Digest, Key, NavigateArgs, Origin, PrepareId,
-    PreparedReport, TabRef, UserStep,
+    ActionArgs, ActionKind, ConsentAnswer, ConsentId, Digest, ErrorCode, Key, NavigateArgs,
+    OpPrepareBody, Origin, PageUrl, PrepareId, PreparedReport, TabRef, UserStep,
 };
 use url::Url;
 
@@ -37,7 +37,7 @@ pub enum ConsentSource {
 
 /// Who called the tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
+pub enum ToolCaller {
     /// Desktop chat.
     Desktop,
     /// CLI session.
@@ -47,10 +47,8 @@ pub enum Caller {
 /// A prepared action and what it is decided against.
 #[derive(Debug, Clone, Copy)]
 pub struct ActionCheck<'a> {
-    /// Tab.
-    pub tab: &'a TabRef,
-    /// Action.
-    pub action: &'a ActionArgs,
+    /// The `op.prepare` Desktop sent.
+    pub prepare: &'a OpPrepareBody,
     /// Classification report.
     pub report: &'a PreparedReport,
     /// Browser policy.
@@ -60,7 +58,7 @@ pub struct ActionCheck<'a> {
     /// The project has a PII policy.
     pub pii_policy_active: bool,
     /// Caller.
-    pub caller: Caller,
+    pub caller: ToolCaller,
 }
 
 /// What happens to a prepared action.
@@ -74,6 +72,8 @@ pub enum ActionVerdict {
     Pending(ConsentId),
     /// The person takes this step.
     UserStep(UserStep),
+    /// Refuse it.
+    Refuse(ErrorCode),
 }
 
 /// A consent the person is asked for.
@@ -82,7 +82,8 @@ pub struct ConsentAsk {
     digest: Digest,
     task_origin: Option<Origin>,
     full_address: bool,
-    caller: Caller,
+    caller: ToolCaller,
+    reads: BTreeSet<Origin>,
 }
 
 /// Why an answer is refused.
@@ -102,7 +103,7 @@ pub enum AnswerRefused {
 #[derive(Debug, Clone, Default)]
 pub struct ProjectConsents {
     tabs: BTreeMap<TabRef, TabAction>,
-    task: BTreeMap<Origin, Instant>,
+    task: BTreeMap<Origin, TaskGrant>,
 }
 
 #[derive(Debug, Clone)]
@@ -120,13 +121,24 @@ struct Request {
     deadline: Instant,
 }
 
+#[derive(Debug, Clone)]
+struct TaskGrant {
+    until: Instant,
+    reads: BTreeSet<Origin>,
+}
+
 enum Requirement {
     Free(Option<ConsentSource>),
-    Consent {
-        task_origin: Option<Origin>,
-        full_address: bool,
-    },
+    Consent(Need),
     UserStep(UserStep),
+    Refuse(ErrorCode),
+}
+
+struct Need {
+    task_origin: Option<Origin>,
+    full_address: bool,
+    carries_data: bool,
+    receivers: Vec<Origin>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -134,12 +146,7 @@ enum Category {
     Free,
     Click,
     Change,
-}
-
-enum Address {
-    NotBuilt,
-    Built(Origin),
-    Unparsable,
+    Always,
 }
 
 impl ConsentAsk {
@@ -156,12 +163,10 @@ impl ConsentAsk {
 
 impl ProjectConsents {
     /// Records a prepared action.
-    pub fn prepare(
-        &mut self,
-        tab: &TabRef,
-        prepare_id: PrepareId,
-        digest: Digest,
-    ) -> Vec<PrepareId> {
+    pub fn prepare(&mut self, check: &ActionCheck<'_>) -> Result<Vec<PrepareId>, ErrorCode> {
+        let digest = bound_digest(check)?;
+        let tab = &check.prepare.tab;
+        let prepare_id = check.prepare.prepare_id.clone();
         let replaced = match self.tabs.get_mut(tab) {
             Some(held) if held.digest == digest => {
                 Some(mem::replace(&mut held.prepare_id, prepare_id.clone()))
@@ -179,46 +184,46 @@ impl ProjectConsents {
                 )
                 .map(|old| old.prepare_id),
         };
-        replaced
+        Ok(replaced
             .into_iter()
             .filter(|old| *old != prepare_id)
-            .collect()
+            .collect())
     }
 
     /// Decides a prepared action.
     pub fn decide(&mut self, check: &ActionCheck<'_>, now: Instant) -> ActionVerdict {
-        self.task.retain(|_, until| *until > now);
-        let (task_origin, full_address) = match requirement(check) {
+        self.task.retain(|_, grant| grant.until > now);
+        let digest = match bound_digest(check) {
+            Ok(digest) => digest,
+            Err(code) => return ActionVerdict::Refuse(code),
+        };
+        let need = match requirement(check) {
             Requirement::UserStep(step) => return ActionVerdict::UserStep(step),
             Requirement::Free(source) => return ActionVerdict::Commit(source),
-            Requirement::Consent {
-                task_origin,
-                full_address,
-            } => (task_origin, full_address),
+            Requirement::Refuse(code) => return ActionVerdict::Refuse(code),
+            Requirement::Consent(need) => need,
         };
-        let digest = &check.report.action_digest;
-        if let Some(held) = self.held(check.tab, digest) {
+        let tab = &check.prepare.tab;
+        if let Some(held) = self.held(tab, &digest) {
             if held.once_until.take().is_some_and(|until| until > now) {
                 return ActionVerdict::Commit(Some(ConsentSource::Once));
             }
         }
-        if task_origin
-            .as_ref()
-            .is_some_and(|origin| self.task.contains_key(origin))
-        {
+        if self.task_covers(&need, check.session) {
             return ActionVerdict::Commit(Some(ConsentSource::Task));
         }
         if let Some(id) = self
-            .held(check.tab, digest)
+            .held(tab, &digest)
             .and_then(|held| held.live_request(now))
         {
             return ActionVerdict::Pending(id.clone());
         }
         ActionVerdict::Ask(ConsentAsk {
-            digest: *digest,
-            task_origin,
-            full_address,
+            digest,
+            task_origin: need.task_origin,
+            full_address: need.full_address,
             caller: check.caller,
+            reads: check.session.reads().clone(),
         })
     }
 
@@ -272,8 +277,13 @@ impl ProjectConsents {
                 Ok(ConsentSource::Once)
             }
             (ConsentAnswer::Task, Some(origin)) => {
-                self.task
-                    .insert(origin, now + request.ask.caller.task_length());
+                self.task.insert(
+                    origin,
+                    TaskGrant {
+                        until: now + request.ask.caller.task_length(),
+                        reads: request.ask.reads,
+                    },
+                );
                 Ok(ConsentSource::Task)
             }
             (ConsentAnswer::Task, None) => {
@@ -307,6 +317,21 @@ impl ProjectConsents {
     fn held(&mut self, tab: &TabRef, digest: &Digest) -> Option<&mut TabAction> {
         self.tabs.get_mut(tab).filter(|held| held.digest == *digest)
     }
+
+    fn task_covers(&self, need: &Need, session: &Session) -> bool {
+        let Some(grant) = need
+            .task_origin
+            .as_ref()
+            .and_then(|origin| self.task.get(origin))
+        else {
+            return false;
+        };
+        let new_reads = session
+            .reads()
+            .iter()
+            .filter(|read| !grant.reads.contains(*read));
+        !(need.carries_data && reads_elsewhere(new_reads, &need.receivers))
+    }
 }
 
 impl TabAction {
@@ -318,7 +343,7 @@ impl TabAction {
     }
 }
 
-impl Caller {
+impl ToolCaller {
     fn task_length(self) -> Duration {
         match self {
             Self::Desktop => TASK_CONSENT,
@@ -327,56 +352,98 @@ impl Caller {
     }
 }
 
+fn bound_digest(check: &ActionCheck<'_>) -> Result<Digest, ErrorCode> {
+    let digest = check
+        .prepare
+        .action_digest(check.session.id(), &check.report.basis_digest);
+    if digest == check.report.action_digest {
+        Ok(digest)
+    } else {
+        Err(ErrorCode::NotPrepared)
+    }
+}
+
 fn requirement(check: &ActionCheck<'_>) -> Requirement {
     let report = check.report;
+    let tab_origin = check.session.tab(&check.prepare.tab).map(|tab| &tab.origin);
+    if tab_origin != Some(&report.top_origin) {
+        return Requirement::Refuse(ErrorCode::TabNotInSession);
+    }
+    let mut receivers = vec![report.frame_origin.clone()];
+    receivers.extend(report.destination_origin.clone());
+    receivers.dedup();
+    if !receivers.iter().all(|origin| check.policy.allows(origin)) {
+        return Requirement::Refuse(ErrorCode::OriginNotAllowed);
+    }
     if let Some(step) = report.user_step {
         return Requirement::UserStep(step);
     }
-    let once = |full_address| Requirement::Consent {
-        task_origin: None,
-        full_address,
+    let built = match built_address(check) {
+        Ok(built) => built,
+        Err(code) => return Requirement::Refuse(code),
     };
-    let kind = effective_kind(report.kind, check.action);
+    let once = |full_address| {
+        Requirement::Consent(Need {
+            task_origin: None,
+            full_address,
+            carries_data: true,
+            receivers: Vec::new(),
+        })
+    };
+    let kind = effective_kind(report.kind, &check.prepare.action);
     if kind == ActionKind::Delete {
         return once(false);
     }
-    let address = built_address(check.action);
-    let (origins, receiver) = match &address {
-        Address::Unparsable => return once(true),
-        Address::Built(_) if check.pii_policy_active => return once(true),
-        Address::Built(origin) => (vec![origin], origin),
-        Address::NotBuilt => {
-            let mut origins = vec![&report.frame_origin];
-            origins.extend(report.destination_origin.as_ref());
-            origins.dedup();
-            let receiver = report
-                .destination_origin
-                .as_ref()
-                .unwrap_or(&report.frame_origin);
-            (origins, receiver)
-        }
-    };
-    let ask = Requirement::Consent {
-        task_origin: match origins.as_slice() {
-            [only] => Some((*only).clone()),
+    if built.is_some() && check.pii_policy_active {
+        return once(true);
+    }
+    let by_kind = kind_category(kind);
+    let category = by_kind.max(action_category(check));
+    let carries_data = by_kind == Category::Change || built.is_some();
+    if let Some(origin) = built {
+        receivers = vec![origin];
+    }
+    let need = Need {
+        task_origin: match receivers.as_slice() {
+            [only] => Some(only.clone()),
             _ => None,
         },
         full_address: false,
+        carries_data,
+        receivers,
     };
-    let category = category(kind, check);
-    let carries_data = category == Category::Change || matches!(address, Address::Built(_));
-    if carries_data && check.session.read_elsewhere(&[receiver]) {
-        return ask;
+    if carries_data && reads_elsewhere(check.session.reads(), &need.receivers) {
+        return Requirement::Consent(need);
     }
-    let trusted = origins.iter().all(|origin| check.policy.trusts(origin));
+    let trusted = need
+        .receivers
+        .iter()
+        .all(|origin| check.policy.trusts(origin));
     match category {
         Category::Free => Requirement::Free(None),
+        Category::Always => Requirement::Consent(need),
         _ if trusted => Requirement::Free(Some(ConsentSource::Trusted)),
         Category::Click if check.policy.consent() == ConsentMode::Relaxed => {
             Requirement::Free(Some(ConsentSource::Relaxed))
         }
-        _ => ask,
+        _ => Requirement::Consent(need),
     }
+}
+
+fn built_address(check: &ActionCheck<'_>) -> Result<Option<Origin>, ErrorCode> {
+    let ActionArgs::Navigate(NavigateArgs { url: Some(url), .. }) = &check.prepare.action else {
+        return Ok(None);
+    };
+    check.policy.url_target(url)?;
+    if is_start_address(url) {
+        return Ok(None);
+    }
+    url_origin(url).map(Some).ok_or(ErrorCode::UrlNotFromPage)
+}
+
+fn url_origin(url: &PageUrl) -> Option<Origin> {
+    let parsed = Url::parse(url.as_str()).ok()?;
+    Origin::new(parsed.origin().ascii_serialization()).ok()
 }
 
 fn effective_kind(reported: ActionKind, action: &ActionArgs) -> ActionKind {
@@ -410,39 +477,34 @@ fn rank(kind: ActionKind) -> u8 {
     }
 }
 
-fn built_address(action: &ActionArgs) -> Address {
-    let ActionArgs::Navigate(NavigateArgs { url: Some(url), .. }) = action else {
-        return Address::NotBuilt;
-    };
-    if is_start_address(url) {
-        return Address::NotBuilt;
-    }
-    Url::parse(url.as_str())
-        .ok()
-        .and_then(|parsed| Origin::new(parsed.origin().ascii_serialization()).ok())
-        .map_or(Address::Unparsable, Address::Built)
-}
-
-fn category(kind: ActionKind, check: &ActionCheck<'_>) -> Category {
-    let by_kind = match kind {
+fn kind_category(kind: ActionKind) -> Category {
+    match kind {
         ActionKind::Read | ActionKind::Navigate => Category::Free,
         ActionKind::Interact => Category::Click,
         ActionKind::Input | ActionKind::Submit | ActionKind::Upload | ActionKind::Delete => {
             Category::Change
         }
-    };
+    }
+}
+
+fn action_category(check: &ActionCheck<'_>) -> Category {
     let opened_by_agent = check
         .session
-        .tab(check.tab)
+        .tab(&check.prepare.tab)
         .is_some_and(|tab| tab.opened_by_agent);
-    let floor = match check.action {
+    match check.prepare.action {
         ActionArgs::Navigate(NavigateArgs {
             history: Some(_), ..
-        }) => Category::Click,
-        ActionArgs::CloseTab(_) if !opened_by_agent => Category::Click,
+        }) => Category::Always,
+        ActionArgs::CloseTab(_) if !opened_by_agent => Category::Always,
         _ => Category::Free,
-    };
-    by_kind.max(floor)
+    }
+}
+
+fn reads_elsewhere<'a>(reads: impl IntoIterator<Item = &'a Origin>, receivers: &[Origin]) -> bool {
+    reads
+        .into_iter()
+        .any(|read| receivers.iter().any(|receiver| receiver != read))
 }
 
 #[cfg(test)]
@@ -450,14 +512,14 @@ mod tests {
     use super::*;
     use speedwave_browser_protocol::{
         ClickArgs, EmptyBody, HistoryStep, LinkRef, MouseButton, Op, PageUrl, PressKeyArgs,
-        SessionId, TypeArgs, UploadArgs, UploadFile, WaitArgs,
+        SessionId, SitesMode, TypeArgs, UploadArgs, UploadFile, WaitArgs,
     };
 
     use crate::settings::{BrowserSettings, SiteRule};
-    use speedwave_browser_protocol::SitesMode;
 
     const JIRA: &str = "https://jira.example.com";
     const WIKI: &str = "https://wiki.example.com";
+    const EXCEL: &str = "https://excel.example.com";
 
     fn origin(text: &str) -> Origin {
         Origin::new(text).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -484,11 +546,11 @@ mod tests {
             &BrowserSettings {
                 level: BrowserLevel::Act,
                 sites: SitesMode::List,
-                allowlist: [JIRA, WIKI]
+                allowlist: [JIRA, WIKI, EXCEL]
                     .iter()
                     .map(|site| SiteRule {
                         site: (*site).into(),
-                        build_urls: true,
+                        build_urls: *site == JIRA,
                         trusted: trusted.contains(site),
                     })
                     .collect(),
@@ -507,12 +569,8 @@ mod tests {
         session.add_tab(tab("t1"), origin(JIRA), "Jira");
         session.mark_opened_by_agent(tab("t2"), origin(JIRA));
         session.add_tab(tab("t3"), origin(WIKI), "Wiki");
+        session.add_tab(tab("t4"), origin(EXCEL), "Excel");
         session
-    }
-
-    fn read(session: &mut Session, tab_name: &str, page: &str) {
-        let anything = policy(ConsentMode::Careful, &[]);
-        session.arrive(Op::ReadPage, &tab(tab_name), origin(page), &anything);
     }
 
     fn element() -> LinkRef {
@@ -580,6 +638,10 @@ mod tests {
         })
     }
 
+    fn close() -> ActionArgs {
+        ActionArgs::CloseTab(EmptyBody {})
+    }
+
     fn report(kind: ActionKind, frame: &str, n: u8) -> PreparedReport {
         PreparedReport {
             kind,
@@ -587,8 +649,15 @@ mod tests {
             top_origin: origin(frame),
             frame_origin: origin(frame),
             destination_origin: None,
-            basis_digest: digest(0),
-            action_digest: digest(n),
+            basis_digest: digest(n),
+            action_digest: digest(0),
+        }
+    }
+
+    fn sent_to(kind: ActionKind, frame: &str, destination: &str, n: u8) -> PreparedReport {
+        PreparedReport {
+            destination_origin: Some(origin(destination)),
+            ..report(kind, frame, n)
         }
     }
 
@@ -596,7 +665,7 @@ mod tests {
         policy: ProjectPolicy,
         session: Session,
         pii: bool,
-        caller: Caller,
+        caller: ToolCaller,
         consents: ProjectConsents,
         now: Instant,
     }
@@ -607,10 +676,46 @@ mod tests {
                 policy: policy(consent, trusted),
                 session: session(),
                 pii: false,
-                caller: Caller::Desktop,
+                caller: ToolCaller::Desktop,
                 consents: ProjectConsents::default(),
                 now: Instant::now(),
             }
+        }
+
+        fn bound(
+            &self,
+            tab_name: &str,
+            action: &ActionArgs,
+            report: &PreparedReport,
+            id: &str,
+        ) -> (OpPrepareBody, PreparedReport) {
+            let body = OpPrepareBody {
+                prepare_id: prepare_id(id),
+                tab: tab(tab_name),
+                action: action.clone(),
+                ttl_ms: 1000,
+            };
+            let mut report = report.clone();
+            report.action_digest = body.action_digest(self.session.id(), &report.basis_digest);
+            (body, report)
+        }
+
+        fn run(
+            &mut self,
+            body: &OpPrepareBody,
+            report: &PreparedReport,
+        ) -> (Result<Vec<PrepareId>, ErrorCode>, ActionVerdict) {
+            let check = ActionCheck {
+                prepare: body,
+                report,
+                policy: &self.policy,
+                session: &self.session,
+                pii_policy_active: self.pii,
+                caller: self.caller,
+            };
+            let replaced = self.consents.prepare(&check);
+            let verdict = self.consents.decide(&check, self.now);
+            (replaced, verdict)
         }
 
         fn decide(
@@ -619,33 +724,29 @@ mod tests {
             action: &ActionArgs,
             report: &PreparedReport,
         ) -> ActionVerdict {
-            let tab = tab(tab_name);
-            self.consents
-                .prepare(&tab, prepare_id("p"), report.action_digest);
-            let check = ActionCheck {
-                tab: &tab,
-                action,
-                report,
-                policy: &self.policy,
-                session: &self.session,
-                pii_policy_active: self.pii,
-                caller: self.caller,
-            };
-            self.consents.decide(&check, self.now)
+            let (body, report) = self.bound(tab_name, action, report, "p");
+            self.run(&body, &report).1
         }
 
         fn ask_and_answer(
             &mut self,
+            tab_name: &str,
             action: &ActionArgs,
             report: &PreparedReport,
             answer: ConsentAnswer,
         ) -> Result<ConsentSource, AnswerRefused> {
-            let ask = asked(self.decide("t1", action, report));
+            let (body, report) = self.bound(tab_name, action, report, "p");
+            let ask = asked(self.run(&body, &report).1);
             assert!(self
                 .consents
-                .request(&tab("t1"), consent_id("c1"), ask, self.now));
+                .request(&tab(tab_name), consent_id("c1"), ask, self.now));
             self.consents
                 .answer(&consent_id("c1"), &report.action_digest, answer, self.now)
+        }
+
+        fn read(&mut self, tab_name: &str, page: &str) {
+            self.session
+                .arrive(Op::ReadPage, &tab(tab_name), origin(page), &self.policy);
         }
 
         fn later(&mut self, minutes: u64) {
@@ -658,6 +759,10 @@ mod tests {
             ActionVerdict::Ask(ask) => ask,
             other => panic!("expected a question, got {other:?}"),
         }
+    }
+
+    fn is_question(verdict: &ActionVerdict) -> bool {
+        matches!(verdict, ActionVerdict::Ask(_))
     }
 
     fn commits(verdict: &ActionVerdict) -> Option<Option<ConsentSource>> {
@@ -701,10 +806,7 @@ mod tests {
             (upload(), ActionKind::Upload),
         ] {
             assert!(
-                matches!(
-                    case.decide("t1", &action, &report(kind, JIRA, 2)),
-                    ActionVerdict::Ask(_)
-                ),
+                is_question(&case.decide("t1", &action, &report(kind, JIRA, 2))),
                 "{kind:?}"
             );
         }
@@ -727,10 +829,11 @@ mod tests {
         }
         let delete = asked(case.decide("t1", &click(), &report(ActionKind::Delete, JIRA, 2)));
         assert!(!delete.task_allowed());
-        assert!(matches!(
-            case.decide("t3", &typing(), &report(ActionKind::Input, WIKI, 3)),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide(
+            "t3",
+            &typing(),
+            &report(ActionKind::Input, WIKI, 3)
+        )));
     }
 
     #[test]
@@ -761,45 +864,145 @@ mod tests {
             (upload(), ActionKind::Input),
         ] {
             assert!(
-                matches!(
-                    case.decide("t1", &action, &report(claimed, JIRA, 1)),
-                    ActionVerdict::Ask(_)
-                ),
+                is_question(&case.decide("t1", &action, &report(claimed, JIRA, 1))),
                 "{action:?}"
             );
         }
         let mut careful = Case::new(ConsentMode::Careful, &[]);
-        assert!(matches!(
-            careful.decide(
-                "t1",
-                &press(Key::ArrowDown),
-                &report(ActionKind::Read, JIRA, 2)
-            ),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&careful.decide(
+            "t1",
+            &press(Key::ArrowDown),
+            &report(ActionKind::Read, JIRA, 2)
+        )));
     }
 
     #[test]
-    fn going_back_and_closing_the_person_s_tab_are_clicks() {
+    fn going_back_and_closing_the_person_s_tab_always_ask_until_a_task_consent() {
+        for (consent, trusted) in [
+            (ConsentMode::Careful, &[][..]),
+            (ConsentMode::Relaxed, &[][..]),
+            (ConsentMode::Relaxed, &[JIRA][..]),
+        ] {
+            let mut case = Case::new(consent, trusted);
+            let going_back =
+                asked(case.decide("t1", &back(), &report(ActionKind::Navigate, JIRA, 1)));
+            assert!(going_back.task_allowed());
+            assert!(is_question(&case.decide(
+                "t1",
+                &close(),
+                &report(ActionKind::Read, JIRA, 2)
+            )));
+            assert_eq!(
+                commits(&case.decide("t2", &close(), &report(ActionKind::Read, JIRA, 3))),
+                Some(None),
+                "the agent's own tab"
+            );
+        }
         let mut case = Case::new(ConsentMode::Careful, &[]);
-        let close = ActionArgs::CloseTab(EmptyBody {});
-        assert!(matches!(
-            case.decide("t1", &back(), &report(ActionKind::Navigate, JIRA, 1)),
-            ActionVerdict::Ask(_)
-        ));
-        assert!(matches!(
-            case.decide("t1", &close, &report(ActionKind::Read, JIRA, 2)),
-            ActionVerdict::Ask(_)
-        ));
         assert_eq!(
-            commits(&case.decide("t2", &close, &report(ActionKind::Read, JIRA, 3))),
-            Some(None)
+            case.ask_and_answer(
+                "t1",
+                &click(),
+                &report(ActionKind::Interact, JIRA, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(ConsentSource::Task)
         );
-        let mut relaxed = Case::new(ConsentMode::Relaxed, &[]);
+        for (action, n) in [(back(), 2), (close(), 3)] {
+            assert_eq!(
+                commits(&case.decide("t1", &action, &report(ActionKind::Navigate, JIRA, n))),
+                Some(Some(ConsentSource::Task)),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_report_that_is_not_of_the_prepared_action_is_refused() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let (body, valid) = case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, 1), "p");
+        let forged = PreparedReport {
+            action_digest: digest(9),
+            ..valid.clone()
+        };
+        let (replaced, verdict) = case.run(&body, &forged);
+        assert_eq!(replaced, Err(ErrorCode::NotPrepared));
+        assert_eq!(verdict, ActionVerdict::Refuse(ErrorCode::NotPrepared));
+        let other_tab = OpPrepareBody {
+            tab: tab("t2"),
+            ..body.clone()
+        };
         assert_eq!(
-            commits(&relaxed.decide("t1", &back(), &report(ActionKind::Navigate, JIRA, 1))),
-            Some(Some(ConsentSource::Relaxed))
+            case.run(&other_tab, &valid),
+            (
+                Err(ErrorCode::NotPrepared),
+                ActionVerdict::Refuse(ErrorCode::NotPrepared)
+            ),
+            "the digest binds the tab"
         );
+        assert!(case.run(&body, &valid).0.is_ok());
+    }
+
+    #[test]
+    fn an_action_off_the_allowlist_or_off_the_tab_s_page_is_refused() {
+        let mut case = Case::new(ConsentMode::Relaxed, &[JIRA]);
+        for (tab_name, report, code) in [
+            (
+                "t1",
+                PreparedReport {
+                    frame_origin: origin("https://evil.test"),
+                    ..report(ActionKind::Interact, JIRA, 1)
+                },
+                ErrorCode::OriginNotAllowed,
+            ),
+            (
+                "t1",
+                sent_to(ActionKind::Submit, JIRA, "https://evil.test", 2),
+                ErrorCode::OriginNotAllowed,
+            ),
+            (
+                "t1",
+                report(ActionKind::Interact, WIKI, 3),
+                ErrorCode::TabNotInSession,
+            ),
+            (
+                "t9",
+                report(ActionKind::Interact, JIRA, 4),
+                ErrorCode::TabNotInSession,
+            ),
+        ] {
+            assert_eq!(
+                case.decide(tab_name, &click(), &report),
+                ActionVerdict::Refuse(code),
+                "{report:?}"
+            );
+        }
+        let user_step_elsewhere = PreparedReport {
+            user_step: Some(UserStep::Password),
+            frame_origin: origin("https://evil.test"),
+            ..report(ActionKind::Input, JIRA, 5)
+        };
+        assert_eq!(
+            case.decide("t1", &typing(), &user_step_elsewhere),
+            ActionVerdict::Refuse(ErrorCode::OriginNotAllowed)
+        );
+    }
+
+    #[test]
+    fn a_built_address_is_decided_only_after_the_address_rule() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let nav = report(ActionKind::Navigate, WIKI, 1);
+        for (url, code) in [
+            ("https://wiki.example.com/x?q=1", ErrorCode::UrlNotFromPage),
+            ("https://evil.test/?q=1", ErrorCode::UrlNotFromPage),
+            ("https://accounts.google.com/", ErrorCode::OriginDeniedFixed),
+        ] {
+            assert_eq!(
+                case.decide("t3", &navigate_url(url), &nav),
+                ActionVerdict::Refuse(code),
+                "{url}"
+            );
+        }
     }
 
     #[test]
@@ -807,17 +1010,14 @@ mod tests {
         let mut case = Case::new(ConsentMode::Careful, &[]);
         let action = report(ActionKind::Interact, JIRA, 1);
         assert_eq!(
-            case.ask_and_answer(&click(), &action, ConsentAnswer::Once),
+            case.ask_and_answer("t1", &click(), &action, ConsentAnswer::Once),
             Ok(ConsentSource::Once)
         );
         assert_eq!(
             commits(&case.decide("t1", &click(), &action)),
             Some(Some(ConsentSource::Once))
         );
-        assert!(matches!(
-            case.decide("t1", &click(), &action),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide("t1", &click(), &action)));
     }
 
     #[test]
@@ -825,31 +1025,35 @@ mod tests {
         let mut case = Case::new(ConsentMode::Careful, &[]);
         let first = report(ActionKind::Interact, JIRA, 1);
         assert_eq!(
-            case.ask_and_answer(&click(), &first, ConsentAnswer::Once),
+            case.ask_and_answer("t1", &click(), &first, ConsentAnswer::Once),
             Ok(ConsentSource::Once)
         );
-        assert!(matches!(
-            case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 2)),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide(
+            "t1",
+            &click(),
+            &report(ActionKind::Interact, JIRA, 2)
+        )));
         assert!(
-            matches!(case.decide("t1", &click(), &first), ActionVerdict::Ask(_)),
+            is_question(&case.decide("t1", &click(), &first)),
             "another action on the tab dropped the consent"
         );
-        assert!(matches!(
-            case.decide("t3", &click(), &report(ActionKind::Interact, WIKI, 1)),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide(
+            "t3",
+            &click(),
+            &report(ActionKind::Interact, WIKI, 1)
+        )));
     }
 
     #[test]
     fn an_answer_must_name_the_asked_action_an_open_request_and_an_offered_answer() {
         let mut case = Case::new(ConsentMode::Careful, &[]);
-        let action = report(ActionKind::Interact, JIRA, 1);
-        let ask = asked(case.decide("t1", &click(), &action));
+        let (body, action) =
+            case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, 1), "p");
+        let ask = asked(case.run(&body, &action).1);
         assert!(case
             .consents
             .request(&tab("t1"), consent_id("c1"), ask, case.now));
+        let asked_for = action.action_digest;
         assert_eq!(
             case.consents
                 .answer(&consent_id("c1"), &digest(9), ConsentAnswer::Once, case.now),
@@ -857,29 +1061,33 @@ mod tests {
         );
         assert_eq!(
             case.consents
-                .answer(&consent_id("c9"), &digest(1), ConsentAnswer::Once, case.now),
+                .answer(&consent_id("c9"), &asked_for, ConsentAnswer::Once, case.now),
             Err(AnswerRefused::Unknown)
         );
         assert_eq!(
             case.consents
-                .answer(&consent_id("c1"), &digest(1), ConsentAnswer::Once, case.now),
+                .answer(&consent_id("c1"), &asked_for, ConsentAnswer::Once, case.now),
             Ok(ConsentSource::Once)
         );
         assert_eq!(
             case.consents
-                .answer(&consent_id("c1"), &digest(1), ConsentAnswer::Once, case.now),
+                .answer(&consent_id("c1"), &asked_for, ConsentAnswer::Once, case.now),
             Err(AnswerRefused::Unknown),
             "an answered request takes no second answer"
         );
 
-        let delete = report(ActionKind::Delete, JIRA, 2);
-        let ask = asked(case.decide("t1", &click(), &delete));
+        let (body, delete) = case.bound("t1", &click(), &report(ActionKind::Delete, JIRA, 2), "p");
+        let ask = asked(case.run(&body, &delete).1);
         assert!(case
             .consents
             .request(&tab("t1"), consent_id("c2"), ask, case.now));
         assert_eq!(
-            case.consents
-                .answer(&consent_id("c2"), &digest(2), ConsentAnswer::Task, case.now),
+            case.consents.answer(
+                &consent_id("c2"),
+                &delete.action_digest,
+                ConsentAnswer::Task,
+                case.now
+            ),
             Err(AnswerRefused::NotOffered)
         );
     }
@@ -887,64 +1095,61 @@ mod tests {
     #[test]
     fn a_request_and_a_once_consent_expire_after_ten_minutes() {
         let mut case = Case::new(ConsentMode::Careful, &[]);
-        let action = report(ActionKind::Interact, JIRA, 1);
-        let ask = asked(case.decide("t1", &click(), &action));
+        let (body, action) =
+            case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, 1), "p");
+        let ask = asked(case.run(&body, &action).1);
         assert!(case
             .consents
             .request(&tab("t1"), consent_id("c1"), ask, case.now));
         case.later(10);
         assert_eq!(
-            case.consents
-                .answer(&consent_id("c1"), &digest(1), ConsentAnswer::Once, case.now),
+            case.consents.answer(
+                &consent_id("c1"),
+                &action.action_digest,
+                ConsentAnswer::Once,
+                case.now
+            ),
             Err(AnswerRefused::Expired)
         );
 
         let mut late = Case::new(ConsentMode::Careful, &[]);
+        let action = report(ActionKind::Interact, JIRA, 1);
         assert_eq!(
-            late.ask_and_answer(&click(), &action, ConsentAnswer::Once),
+            late.ask_and_answer("t1", &click(), &action, ConsentAnswer::Once),
             Ok(ConsentSource::Once)
         );
         late.later(10);
-        assert!(matches!(
-            late.decide("t1", &click(), &action),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&late.decide("t1", &click(), &action)));
     }
 
     #[test]
     fn a_repeated_call_meets_the_open_request() {
         let mut case = Case::new(ConsentMode::Careful, &[]);
-        let tab1 = tab("t1");
         let action = report(ActionKind::Interact, JIRA, 1);
-        case.consents.prepare(&tab1, prepare_id("p1"), digest(1));
-        let check = ActionCheck {
-            tab: &tab1,
-            action: &click(),
-            report: &action,
-            policy: &case.policy,
-            session: &case.session,
-            pii_policy_active: false,
-            caller: Caller::Desktop,
-        };
-        let ask = asked(case.consents.decide(&check, case.now));
+        let (first, bound) = case.bound("t1", &click(), &action, "p1");
+        let ask = asked(case.run(&first, &bound).1);
         assert!(case
             .consents
-            .request(&tab1, consent_id("c1"), ask, case.now));
+            .request(&tab("t1"), consent_id("c1"), ask, case.now));
+        let (again, bound) = case.bound("t1", &click(), &action, "p2");
         assert_eq!(
-            case.consents.prepare(&tab1, prepare_id("p2"), digest(1)),
-            [prepare_id("p1")]
+            case.run(&again, &bound),
+            (
+                Ok(vec![prepare_id("p1")]),
+                ActionVerdict::Pending(consent_id("c1"))
+            )
         );
         assert_eq!(
-            case.consents.decide(&check, case.now),
-            ActionVerdict::Pending(consent_id("c1"))
-        );
-        assert_eq!(
-            case.consents
-                .answer(&consent_id("c1"), &digest(1), ConsentAnswer::Once, case.now),
+            case.consents.answer(
+                &consent_id("c1"),
+                &bound.action_digest,
+                ConsentAnswer::Once,
+                case.now
+            ),
             Ok(ConsentSource::Once)
         );
         assert_eq!(
-            commits(&case.consents.decide(&check, case.now)),
+            commits(&case.run(&again, &bound).1),
             Some(Some(ConsentSource::Once))
         );
     }
@@ -952,32 +1157,35 @@ mod tests {
     #[test]
     fn another_action_on_the_tab_drops_the_prepared_one_and_its_request() {
         let mut case = Case::new(ConsentMode::Careful, &[]);
-        let tab1 = tab("t1");
-        let action = report(ActionKind::Interact, JIRA, 1);
-        case.consents.prepare(&tab1, prepare_id("p1"), digest(1));
-        let ask = asked(case.decide("t1", &click(), &action));
+        let (first, bound) =
+            case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, 1), "p1");
+        let ask = asked(case.run(&first, &bound).1);
         assert!(case
             .consents
-            .request(&tab1, consent_id("c1"), ask, case.now));
+            .request(&tab("t1"), consent_id("c1"), ask, case.now));
+        let (second, other) =
+            case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, 2), "p2");
+        assert_eq!(case.run(&second, &other).0, Ok(vec![prepare_id("p1")]));
         assert_eq!(
-            case.consents.prepare(&tab1, prepare_id("p2"), digest(2)),
-            [prepare_id("p")]
-        );
-        assert_eq!(
-            case.consents
-                .answer(&consent_id("c1"), &digest(1), ConsentAnswer::Once, case.now),
+            case.consents.answer(
+                &consent_id("c1"),
+                &bound.action_digest,
+                ConsentAnswer::Once,
+                case.now
+            ),
             Err(AnswerRefused::Unknown)
         );
-        assert_eq!(case.consents.invalidate_tab(&tab1), [prepare_id("p2")]);
-        assert!(case.consents.invalidate_tab(&tab1).is_empty());
+        assert_eq!(case.consents.invalidate_tab(&tab("t1")), [prepare_id("p2")]);
+        assert!(case.consents.invalidate_tab(&tab("t1")).is_empty());
     }
 
     #[test]
     fn a_request_opens_only_for_the_action_prepared_on_the_tab() {
         let mut case = Case::new(ConsentMode::Careful, &[]);
         let ask = asked(case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 1)));
-        case.consents
-            .prepare(&tab("t1"), prepare_id("p2"), digest(2));
+        let (other, bound) =
+            case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, 2), "p2");
+        assert!(case.run(&other, &bound).0.is_ok());
         assert!(!case
             .consents
             .request(&tab("t1"), consent_id("c1"), ask, case.now));
@@ -988,6 +1196,7 @@ mod tests {
         let mut case = Case::new(ConsentMode::Careful, &[]);
         assert_eq!(
             case.ask_and_answer(
+                "t1",
                 &click(),
                 &report(ActionKind::Interact, JIRA, 1),
                 ConsentAnswer::Task
@@ -1010,47 +1219,52 @@ mod tests {
                 "{kind:?}"
             );
         }
-        assert!(matches!(
-            case.decide("t1", &click(), &report(ActionKind::Delete, JIRA, 7)),
-            ActionVerdict::Ask(_)
-        ));
-        assert!(matches!(
-            case.decide("t3", &click(), &report(ActionKind::Interact, WIKI, 8)),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide(
+            "t1",
+            &click(),
+            &report(ActionKind::Delete, JIRA, 7)
+        )));
+        assert!(is_question(&case.decide(
+            "t3",
+            &click(),
+            &report(ActionKind::Interact, WIKI, 8)
+        )));
         case.later(29);
         assert!(
             commits(&case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 9))).is_some()
         );
         case.later(1);
-        assert!(matches!(
-            case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 10)),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide(
+            "t1",
+            &click(),
+            &report(ActionKind::Interact, JIRA, 10)
+        )));
     }
 
     #[test]
     fn a_task_consent_from_the_cli_lasts_fifteen_minutes() {
         let mut case = Case::new(ConsentMode::Careful, &[]);
-        case.caller = Caller::Cli;
+        case.caller = ToolCaller::Cli;
         assert_eq!(
             case.ask_and_answer(
+                "t1",
                 &click(),
                 &report(ActionKind::Interact, JIRA, 1),
                 ConsentAnswer::Task
             ),
             Ok(ConsentSource::Task)
         );
-        case.caller = Caller::Desktop;
+        case.caller = ToolCaller::Desktop;
         case.later(14);
         assert!(
             commits(&case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 2))).is_some()
         );
         case.later(1);
-        assert!(matches!(
-            case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 3)),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide(
+            "t1",
+            &click(),
+            &report(ActionKind::Interact, JIRA, 3)
+        )));
     }
 
     #[test]
@@ -1058,22 +1272,16 @@ mod tests {
         let mut case = Case::new(ConsentMode::Careful, &[]);
         let action = report(ActionKind::Interact, JIRA, 1);
         assert_eq!(
-            case.ask_and_answer(&click(), &action, ConsentAnswer::Deny),
+            case.ask_and_answer("t1", &click(), &action, ConsentAnswer::Deny),
             Ok(ConsentSource::Denied)
         );
-        assert!(matches!(
-            case.decide("t1", &click(), &action),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide("t1", &click(), &action)));
     }
 
     #[test]
     fn a_submit_to_another_origin_is_asked_once_and_needs_both_origins_trusted() {
         let mut case = Case::new(ConsentMode::Careful, &[JIRA]);
-        let cross = PreparedReport {
-            destination_origin: Some(origin(WIKI)),
-            ..report(ActionKind::Submit, JIRA, 1)
-        };
+        let cross = sent_to(ActionKind::Submit, JIRA, WIKI, 1);
         let ask = asked(case.decide("t1", &click(), &cross));
         assert!(!ask.task_allowed());
         let mut both = Case::new(ConsentMode::Careful, &[JIRA, WIKI]);
@@ -1086,54 +1294,97 @@ mod tests {
     #[test]
     fn data_written_to_another_origin_after_a_read_needs_consent_even_on_a_trusted_site() {
         let mut case = Case::new(ConsentMode::Careful, &[JIRA]);
-        read(&mut case.session, "t1", JIRA);
+        case.read("t1", JIRA);
         assert_eq!(
             commits(&case.decide("t1", &typing(), &report(ActionKind::Input, JIRA, 1))),
             Some(Some(ConsentSource::Trusted))
         );
-        read(&mut case.session, "t3", WIKI);
+        case.read("t3", WIKI);
         for (action, kind) in [
             (typing(), ActionKind::Input),
             (click(), ActionKind::Submit),
             (upload(), ActionKind::Upload),
         ] {
-            assert!(
-                case.decide("t1", &action, &report(kind, JIRA, 2))
-                    .is_question_with_task(),
-                "{kind:?}"
-            );
+            let ask = asked(case.decide("t1", &action, &report(kind, JIRA, 2)));
+            assert!(ask.task_allowed(), "{kind:?}");
         }
         assert_eq!(
             commits(&case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 3))),
             Some(Some(ConsentSource::Trusted)),
             "a click carries no data"
         );
-        assert_eq!(
-            case.ask_and_answer(
-                &typing(),
-                &report(ActionKind::Input, JIRA, 4),
-                ConsentAnswer::Task
-            ),
-            Ok(ConsentSource::Task)
-        );
-        assert_eq!(
-            commits(&case.decide("t1", &typing(), &report(ActionKind::Input, JIRA, 5))),
-            Some(Some(ConsentSource::Task))
-        );
     }
 
     #[test]
     fn a_submit_after_reading_its_own_page_is_a_flow_to_its_destination() {
         let mut case = Case::new(ConsentMode::Careful, &[JIRA, WIKI]);
-        read(&mut case.session, "t1", JIRA);
-        let cross = PreparedReport {
-            destination_origin: Some(origin(WIKI)),
-            ..report(ActionKind::Submit, JIRA, 1)
+        case.read("t1", JIRA);
+        assert!(is_question(&case.decide(
+            "t1",
+            &click(),
+            &sent_to(ActionKind::Submit, JIRA, WIKI, 1)
+        )));
+    }
+
+    #[test]
+    fn a_frame_that_posts_to_the_read_origin_is_a_flow_to_the_frame() {
+        let mut case = Case::new(ConsentMode::Careful, &[JIRA, WIKI]);
+        case.read("t1", JIRA);
+        let framed = PreparedReport {
+            frame_origin: origin(WIKI),
+            ..sent_to(ActionKind::Input, JIRA, JIRA, 1)
         };
-        assert!(matches!(
-            case.decide("t1", &click(), &cross),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide("t1", &typing(), &framed)));
+    }
+
+    #[test]
+    fn a_task_consent_covers_the_flow_only_for_the_reads_it_was_given_over() {
+        let mut excel = Case::new(ConsentMode::Careful, &[]);
+        excel.read("t1", JIRA);
+        assert_eq!(
+            excel.ask_and_answer(
+                "t4",
+                &typing(),
+                &report(ActionKind::Input, EXCEL, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(ConsentSource::Task)
+        );
+        for n in 2..6 {
+            assert_eq!(
+                commits(&excel.decide("t4", &typing(), &report(ActionKind::Input, EXCEL, n))),
+                Some(Some(ConsentSource::Task)),
+                "cell {n}"
+            );
+        }
+        excel.read("t3", WIKI);
+        assert!(is_question(&excel.decide(
+            "t4",
+            &typing(),
+            &report(ActionKind::Input, EXCEL, 7)
+        )));
+
+        let mut jira = Case::new(ConsentMode::Careful, &[]);
+        assert_eq!(
+            jira.ask_and_answer(
+                "t1",
+                &click(),
+                &report(ActionKind::Interact, JIRA, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(ConsentSource::Task)
+        );
+        jira.read("t3", WIKI);
+        assert!(is_question(&jira.decide(
+            "t1",
+            &typing(),
+            &report(ActionKind::Input, JIRA, 2)
+        )));
+        assert_eq!(
+            commits(&jira.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 3))),
+            Some(Some(ConsentSource::Task)),
+            "a click carries no data"
+        );
     }
 
     #[test]
@@ -1142,13 +1393,13 @@ mod tests {
         let search = navigate_url("https://jira.example.com/issues/?jql=text~secret");
         let nav = report(ActionKind::Navigate, WIKI, 1);
         assert_eq!(commits(&case.decide("t3", &search, &nav)), Some(None));
-        read(&mut case.session, "t1", JIRA);
+        case.read("t1", JIRA);
         assert_eq!(
             commits(&case.decide("t3", &search, &nav)),
             Some(None),
             "only the target's own content was read"
         );
-        read(&mut case.session, "t3", WIKI);
+        case.read("t3", WIKI);
         let ask = asked(case.decide("t3", &search, &nav));
         assert!(ask.task_allowed());
         assert!(!ask.full_address());
@@ -1186,22 +1437,25 @@ mod tests {
         let mut case = Case::new(ConsentMode::Careful, &[]);
         assert_eq!(
             case.ask_and_answer(
+                "t1",
                 &click(),
                 &report(ActionKind::Interact, JIRA, 1),
                 ConsentAnswer::Task
             ),
             Ok(ConsentSource::Task)
         );
-        case.consents
-            .prepare(&tab("t3"), prepare_id("p3"), digest(3));
+        let (other, bound) =
+            case.bound("t3", &click(), &report(ActionKind::Interact, WIKI, 3), "p3");
+        assert!(case.run(&other, &bound).0.is_ok());
         assert!(case.consents.follow_level(BrowserLevel::Act).is_empty());
         let mut cancelled = case.consents.follow_level(BrowserLevel::Browse);
         cancelled.sort();
         assert_eq!(cancelled, [prepare_id("p"), prepare_id("p3")]);
-        assert!(matches!(
-            case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 2)),
-            ActionVerdict::Ask(_)
-        ));
+        assert!(is_question(&case.decide(
+            "t1",
+            &click(),
+            &report(ActionKind::Interact, JIRA, 2)
+        )));
     }
 
     #[test]
@@ -1228,11 +1482,5 @@ mod tests {
                 r#""denied""#
             ]
         );
-    }
-
-    impl ActionVerdict {
-        fn is_question_with_task(&self) -> bool {
-            matches!(self, Self::Ask(ask) if ask.task_allowed())
-        }
     }
 }
