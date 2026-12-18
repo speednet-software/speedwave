@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ACT_CDP_METHODS, BROWSE_CDP_METHODS, CDP_EVENTS, CDP_METHODS, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
+import { BROWSE_CDP_METHODS, CDP_EVENTS, CDP_METHODS, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
 import { FORBIDDEN, ROOT, sourceFiles } from "./support/source.ts";
 
 const files = sourceFiles();
@@ -77,7 +77,7 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
     ],
   );
   assert.deepEqual(
-    [...ACT_CDP_METHODS],
+    CDP_METHODS.slice(VIEW_CDP_METHODS.length + BROWSE_CDP_METHODS.length),
     [
       "Page.bringToFront",
       "Page.handleJavaScriptDialog",
@@ -107,7 +107,7 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Runtime.releaseObject",
     ],
   );
-  assert.deepEqual([...CDP_METHODS], [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS, ...ACT_CDP_METHODS]);
+  assert.deepEqual(CDP_METHODS.slice(0, VIEW_CDP_METHODS.length + BROWSE_CDP_METHODS.length), [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS]);
   assert.deepEqual(
     [...CDP_EVENTS],
     [

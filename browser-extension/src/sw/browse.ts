@@ -38,7 +38,7 @@ export async function navigate(sessionId: string, tab: SessionTab, body: Bodies[
 export async function goTo(
   sessionId: string,
   tab: SessionTab,
-  to: { url: string } | { entry: number | null },
+  to: { url: string; entry?: number | null },
   context: BrowseContext,
 ): Promise<OpResult> {
   const reached = await follow(tab.tabId, to, context);
@@ -137,14 +137,14 @@ async function openIn(
   return ref === null ? { error: "NO_SESSION" } : { ref, origin: reached.origin, error: null };
 }
 
-async function follow(tabId: number, to: { url: string } | { entry: number | null }, context: BrowseContext): Promise<Reached> {
+async function follow(tabId: number, to: { url: string; entry?: number | null }, context: BrowseContext): Promise<Reached> {
   const refused = "url" in to ? await checkTarget(to.url) : null;
   if (refused !== null) {
     return unreached(refused);
   }
   try {
     const failed =
-      "url" in to
+      to.entry === undefined
         ? await navigateTab(tabId, to.url, context.deadline, context.navigation)
         : await stepHistory(tabId, to.entry, context.deadline, context.navigation);
     if (failed !== null) {

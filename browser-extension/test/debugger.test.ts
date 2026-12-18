@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import {
-  ACT_CDP_METHODS,
   BROWSE_CDP_METHODS,
+  CDP_METHODS,
   ISOLATED_WORLD,
   onCdpEvent,
   SELECT_OPTIONS,
   sendCommand,
+  VIEW_CDP_METHODS,
   type CdpEvent,
+  type CdpMethod,
 } from "../src/sw/debugger.ts";
 import { installFakeChrome, type FakeChrome } from "./support/fake-chrome.ts";
 
@@ -104,6 +106,7 @@ test("Fetch and Page events of the tab's own session become page events without 
   ]);
 });
 
+const ACT_CDP_METHODS = CDP_METHODS.filter((m) => !(VIEW_CDP_METHODS as readonly string[]).includes(m) && !(BROWSE_CDP_METHODS as readonly string[]).includes(m));
 const RELEASING = ["Overlay.hideHighlight", "Overlay.disable", "DOM.disable", "Runtime.releaseObject"];
 
 function actParams(method: string): Record<string, unknown> {
@@ -127,6 +130,7 @@ test("an act method is sent only for a session at the act level, the releasing o
   for (const method of ACT_CDP_METHODS) {
     fake.cdp.set(method, () => ({}));
   }
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 3 }));
   for (const level of [null, "view", "browse"] as const) {
     if (level === null) {
       fake.session.data.delete("session");
@@ -137,14 +141,14 @@ test("an act method is sent only for a session at the act level, the releasing o
       await assert.rejects(sendCommand({ tabId: 7 }, method, actParams(method)), /act level/, `${method} at ${level}`);
     }
     for (const method of RELEASING) {
-      assert.deepEqual(await sendCommand({ tabId: 7 }, method as (typeof ACT_CDP_METHODS)[number], {}), {}, method);
+      assert.deepEqual(await sendCommand({ tabId: 7 }, method as CdpMethod, {}), {}, method);
     }
     assert.deepEqual(await sendCommand({ tabId: 7 }, "Emulation.setFocusEmulationEnabled", { enabled: false }), {});
   }
   assert.ok(!fake.cdpCalls.some((c) => !RELEASING.includes(c.method) && c.method !== "Emulation.setFocusEmulationEnabled"));
   storeSession("act");
   for (const method of ACT_CDP_METHODS) {
-    assert.deepEqual(await sendCommand({ tabId: 7 }, method, actParams(method)), {}, method);
+    assert.notEqual(await sendCommand({ tabId: 7 }, method, actParams(method)), undefined, method);
   }
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased", "mouseWheel"]) {
     fake.cdp.set("Input.dispatchMouseEvent", () => ({}));
@@ -173,7 +177,7 @@ test("act methods reach CDP only with the parameters the extension's tools use",
     ["Overlay.highlightNode", { backendNodeId: 5 }],
   ];
   for (const [method, params] of refused) {
-    await assert.rejects(sendCommand({ tabId: 7 }, method as (typeof ACT_CDP_METHODS)[number], params), undefined, `${method} ${JSON.stringify(params)}`);
+    await assert.rejects(sendCommand({ tabId: 7 }, method as CdpMethod, params), undefined, `${method} ${JSON.stringify(params)}`);
   }
   assert.deepEqual(fake.cdpCalls, []);
 });
@@ -196,4 +200,32 @@ test("a page dialog becomes an event from any session of the tab, with its kind 
     [7, { kind: "dialog_opened", sessionId: "S1", type: "beforeunload", message: "Leave?" }],
     [7, { kind: "dialog_closed" }],
   ]);
+});
+
+test("DOM.resolveNode goes only into an isolated world this extension created in the same session", async () => {
+  storeSession("act");
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 41 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { objectId: "o" } }));
+  await assert.rejects(sendCommand({ tabId: 7 }, "DOM.resolveNode", { backendNodeId: 5, executionContextId: 41 }), /isolated world/);
+  await sendCommand({ tabId: 7, sessionId: "S1" }, "Page.createIsolatedWorld", { frameId: "F", worldName: ISOLATED_WORLD });
+  await assert.rejects(sendCommand({ tabId: 7 }, "DOM.resolveNode", { backendNodeId: 5, executionContextId: 41 }), /isolated world/);
+  await assert.rejects(sendCommand({ tabId: 7, sessionId: "S1" }, "DOM.resolveNode", { backendNodeId: 5, executionContextId: 7 }), /isolated world/);
+  assert.deepEqual(await sendCommand({ tabId: 7, sessionId: "S1" }, "DOM.resolveNode", { backendNodeId: 5, executionContextId: 41 }), {
+    object: { objectId: "o" },
+  });
+});
+
+test("key events carry no char type and no control character in their text, but the Enter key's carriage return", async () => {
+  storeSession("act");
+  fake.cdp.set("Input.dispatchKeyEvent", () => ({}));
+  for (const params of [
+    { type: "char", key: "a", text: "a" },
+    { type: "keyDown", key: "a", text: "\n" },
+    { type: "keyDown", key: "a", text: "a", unmodifiedText: "\t" },
+    { type: "keyDown", key: "a", text: "\r" },
+  ]) {
+    await assert.rejects(sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", params), undefined, JSON.stringify(params));
+  }
+  assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", text: "\r", unmodifiedText: "\r" }), {});
+  assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", { type: "keyDown", key: "ż", text: "ż" }), {});
 });

@@ -20,7 +20,7 @@ export const BROWSE_CDP_METHODS = [
   "Fetch.failRequest",
   "Input.dispatchMouseEvent",
 ] as const;
-export const ACT_CDP_METHODS = [
+const ACT_CDP_METHODS = [
   "Page.bringToFront",
   "Page.handleJavaScriptDialog",
   "Page.getNavigationHistory",
@@ -61,7 +61,9 @@ const RELEASING_METHODS: readonly CdpMethod[] = [
 ];
 const LEVEL_ORDER: readonly Level[] = ["view", "browse", "act"];
 const MOUSE_EVENTS = new Set(["mouseMoved", "mousePressed", "mouseReleased"]);
-const KEY_EVENTS = new Set(["keyDown", "keyUp", "rawKeyDown", "char"]);
+const KEY_EVENTS = new Set(["keyDown", "keyUp", "rawKeyDown"]);
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
+const isolatedWorlds = new Set<string>();
 export const ISOLATED_WORLD = "speedwave";
 export const SELECT_OPTIONS = `function (values) {
   const wanted = new Set(values);
@@ -147,15 +149,26 @@ export async function sendCommand(
     throw new Error(`CDP method needs a session at the ${needed} level`);
   }
   checkParams(method, params);
+  if (method === "DOM.resolveNode" && !isolatedWorlds.has(worldKey(target, params["executionContextId"]))) {
+    throw new Error("DOM.resolveNode resolves a node only into the extension's isolated world of this session");
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new CdpTimeout(`${method} timed out`)), timeoutMs);
   });
   try {
-    return await Promise.race([chrome.debugger.sendCommand(debuggee(target), method, params), timeout]);
+    const answer = await Promise.race([chrome.debugger.sendCommand(debuggee(target), method, params), timeout]);
+    if (method === "Page.createIsolatedWorld") {
+      isolatedWorlds.add(worldKey(target, numberField(answer, "executionContextId")));
+    }
+    return answer;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function worldKey(target: CdpTarget, context: unknown): string {
+  return `${target.tabId}:${target.sessionId ?? ""}:${String(context)}`;
 }
 
 function neededLevel(method: CdpMethod, params: Record<string, unknown>): Level | null {
@@ -166,6 +179,11 @@ function neededLevel(method: CdpMethod, params: Record<string, unknown>): Level 
     return "act";
   }
   return (BROWSE_CDP_METHODS as readonly string[]).includes(method) ? "browse" : null;
+}
+
+function keyText(params: Record<string, unknown>, name: string): boolean {
+  const text = params[name];
+  return text === undefined || (typeof text === "string" && (!CONTROL_CHARACTER.test(text) || (params["key"] === "Enter" && text === "\r")));
 }
 
 function reaches(level: Level | undefined, needed: Level): boolean {
@@ -186,8 +204,15 @@ function checkParams(method: CdpMethod, params: Record<string, unknown>): void {
       }
       return;
     case "Input.dispatchKeyEvent":
-      if (!KEY_EVENTS.has(String(params["type"])) || (params["modifiers"] ?? 0) !== 0 || "commands" in params || params["key"] === "Tab") {
-        refuse("takes a key event without modifiers, commands or Tab");
+      if (
+        !KEY_EVENTS.has(String(params["type"])) ||
+        (params["modifiers"] ?? 0) !== 0 ||
+        "commands" in params ||
+        params["key"] === "Tab" ||
+        !keyText(params, "text") ||
+        !keyText(params, "unmodifiedText")
+      ) {
+        refuse("takes a key event without modifiers, commands, Tab or a control character");
       }
       return;
     case "Runtime.callFunctionOn":

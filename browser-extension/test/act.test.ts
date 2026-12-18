@@ -5,7 +5,7 @@ import { actionDigest } from "../src/sw/action-digest.ts";
 import { base64urlDecode } from "../src/sw/bytes.ts";
 import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
-import { ACT_CDP_METHODS, SELECT_OPTIONS, type CdpMethod } from "../src/sw/debugger.ts";
+import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_OPTIONS, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
 import { FrameSessions } from "../src/sw/frame-sessions.ts";
 import { PageWatch } from "../src/sw/page-watch.ts";
 import { serialized } from "../src/sw/session.ts";
@@ -114,7 +114,8 @@ async function actSession(options: { showActions?: boolean; pages?: boolean } = 
 }
 
 function installPage(): void {
-  for (const method of ACT_CDP_METHODS) {
+  const staged: readonly string[] = [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS];
+  for (const method of CDP_METHODS.filter((m) => !staged.includes(m))) {
     fake.cdp.set(method, () => ({}));
   }
   const axNode = (id: number): Record<string, unknown> => {
@@ -735,4 +736,18 @@ test("two commits on one tab run one after the other, and the second meets the f
   assert.equal((await one).error, null);
   assert.deepEqual(await two, { result: null, error: "NOT_PREPARED" });
   assert.equal(inputs().length, 2);
+});
+
+test("a history step to a site the session does not allow is refused before the history moves", async () => {
+  const desktop = await savePage();
+  fake.cdp.set("Page.getNavigationHistory", () => ({
+    currentIndex: 1,
+    entries: [
+      { id: 11, url: "https://evil.example/", title: "", transitionType: "link" },
+      { id: 12, url: PAGE_URL, title: "", transitionType: "link" },
+    ],
+  }));
+  const report = await prepare(desktop, { navigate: { url: null, link: null, history: "back" } });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "ORIGIN_NOT_ALLOWED" });
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Page.navigateToHistoryEntry"));
 });

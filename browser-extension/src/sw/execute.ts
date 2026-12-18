@@ -492,7 +492,8 @@ async function navigateBy(run: Execution, gathered: Gathered): Promise<OpResult>
   if (!("navigate" in action)) {
     return failure("INTERNAL");
   }
-  const to = action.navigate.history === null ? { url: gathered.destinationUrl ?? "" } : { entry: gathered.historyEntry };
+  const url = gathered.destinationUrl ?? "";
+  const to = action.navigate.history === null ? { url } : { url, entry: gathered.historyEntry };
   const tracker = run.watch.track(run.tab.tabId);
   try {
     await watchDialogs(run, null);
