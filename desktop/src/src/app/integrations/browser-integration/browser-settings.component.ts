@@ -306,7 +306,10 @@ export class BrowserSettingsComponent {
     const current = this.view();
     if (!site || !current) return;
     const saved = await this.saveWith({
-      allowlist: [...current.settings.allowlist, { site, build_urls: !site.startsWith('*.') }],
+      allowlist: [
+        ...current.settings.allowlist,
+        { site, build_urls: !site.startsWith('*.'), trusted: false },
+      ],
     });
     if (saved) this.draft.set('');
   }

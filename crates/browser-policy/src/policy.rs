@@ -3,7 +3,10 @@ use speedwave_browser_protocol::{
 };
 use url::Url;
 
-use crate::settings::{check_rule, effective_level, BrowserLevel, BrowserSettings};
+use crate::settings::{
+    check_rule, effective_level, BrowserLevel, BrowserSettings, ConsentMode, SensitivePage,
+    MAX_SENSITIVE_PAGES,
+};
 
 /// The browser policy of one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +15,34 @@ pub struct ProjectPolicy {
     read_only: bool,
     sites: SitesPolicy,
     build_urls: Vec<Site>,
+    consent: ConsentMode,
+    trusted: Vec<Site>,
+    sensitive_pages: Vec<SensitivePage>,
+    show_actions: bool,
+}
+
+/// What the organization allows at most.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizationLimits {
+    /// Highest level.
+    pub max_level: BrowserLevel,
+    /// Relaxed consent allowed.
+    pub relaxed: bool,
+    /// Trusted sites allowed.
+    pub trusted_sites: bool,
+    /// Sensitive pages added to every project.
+    pub sensitive_pages: Vec<SensitivePage>,
+}
+
+impl Default for OrganizationLimits {
+    fn default() -> Self {
+        Self {
+            max_level: BrowserLevel::Act,
+            relaxed: true,
+            trusted_sites: true,
+            sensitive_pages: Vec::new(),
+        }
+    }
 }
 
 impl Default for ProjectPolicy {
@@ -21,6 +52,7 @@ impl Default for ProjectPolicy {
             sites: SitesMode::List,
             allowlist: Vec::new(),
             screenshot: false,
+            ..BrowserSettings::default()
         };
         Self::new(&narrowest, false)
     }
@@ -31,6 +63,7 @@ impl ProjectPolicy {
     pub fn new(settings: &BrowserSettings, read_only: bool) -> Self {
         let mut rules = Vec::new();
         let mut build_urls = Vec::new();
+        let mut trusted = Vec::new();
         for rule in &settings.allowlist {
             if rules.len() == MAX_SITE_RULES {
                 break;
@@ -44,6 +77,9 @@ impl ProjectPolicy {
             if rule.build_urls {
                 build_urls.push(site.clone());
             }
+            if rule.trusted {
+                trusted.push(site.clone());
+            }
             rules.push(site);
         }
         Self {
@@ -54,7 +90,33 @@ impl ProjectPolicy {
                 rules,
             },
             build_urls,
+            consent: settings.consent,
+            trusted,
+            sensitive_pages: settings
+                .sensitive_pages
+                .iter()
+                .filter_map(|text| SensitivePage::new(text).ok())
+                .take(MAX_SENSITIVE_PAGES)
+                .collect(),
+            show_actions: settings.show_actions,
         }
+    }
+
+    /// This policy within the organization's limits.
+    pub fn limited(mut self, limits: &OrganizationLimits) -> Self {
+        self.level = self.level.min(limits.max_level);
+        if !limits.relaxed {
+            self.consent = ConsentMode::Careful;
+        }
+        if !limits.trusted_sites {
+            self.trusted.clear();
+        }
+        for page in &limits.sensitive_pages {
+            if !self.sensitive_pages.contains(page) {
+                self.sensitive_pages.push(page.clone());
+            }
+        }
+        self
     }
 
     /// Level that applies.
@@ -74,7 +136,29 @@ impl ProjectPolicy {
 
     /// Whether a session tab stays on the origin.
     pub fn keeps(&self, origin: &Origin) -> bool {
-        self.level == BrowserLevel::Browse && self.allows(origin)
+        self.level >= BrowserLevel::Browse && self.allows(origin)
+    }
+
+    /// Consent mode.
+    pub fn consent(&self) -> ConsentMode {
+        self.consent
+    }
+
+    /// Whether the agent acts on the origin without asking.
+    pub fn trusts(&self, origin: &Origin) -> bool {
+        self.trusted
+            .iter()
+            .any(|site| site.as_str() == origin.as_str())
+    }
+
+    /// Sensitive pages of the project and the organization.
+    pub fn sensitive_pages(&self) -> &[SensitivePage] {
+        &self.sensitive_pages
+    }
+
+    /// Whether the agent shows what it does.
+    pub fn show_actions(&self) -> bool {
+        self.show_actions
     }
 
     /// Whether the agent may open the address it built.
@@ -86,13 +170,8 @@ impl ProjectPolicy {
             return Err(ErrorCode::OriginDeniedFixed);
         }
         let exact = |site: &Site| site.as_str() == origin.as_str();
-        let start = matches!(parsed.path(), "" | "/")
-            && parsed.query().is_none()
-            && parsed.fragment().is_none()
-            && parsed.username().is_empty()
-            && parsed.password().is_none();
-        let allowed =
-            self.build_urls.iter().any(exact) || (start && self.sites.rules.iter().any(exact));
+        let allowed = self.build_urls.iter().any(exact)
+            || (is_start_url(&parsed) && self.sites.rules.iter().any(exact));
         if allowed {
             Ok(())
         } else {
@@ -103,11 +182,23 @@ impl ProjectPolicy {
     /// The level and sites policy the extension gets.
     pub fn wire(&self, browse_capable: bool) -> (Level, SitesPolicy) {
         let level = match self.level {
-            BrowserLevel::Browse if browse_capable => Level::Browse,
+            BrowserLevel::Browse | BrowserLevel::Act if browse_capable => Level::Browse,
             _ => Level::View,
         };
         (level, self.sites.clone())
     }
+}
+
+pub(crate) fn is_start_address(url: &PageUrl) -> bool {
+    Url::parse(url.as_str()).is_ok_and(|parsed| is_start_url(&parsed))
+}
+
+fn is_start_url(parsed: &Url) -> bool {
+    matches!(parsed.path(), "" | "/")
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
 }
 
 #[cfg(test)]
@@ -124,9 +215,127 @@ mod tests {
                 .map(|(site, build_urls)| SiteRule {
                     site: (*site).into(),
                     build_urls: *build_urls,
+                    trusted: false,
                 })
                 .collect(),
             screenshot: false,
+            ..BrowserSettings::default()
+        }
+    }
+
+    fn act(consent: ConsentMode, trusted: &[&str], pages: &[&str]) -> BrowserSettings {
+        BrowserSettings {
+            level: BrowserLevel::Act,
+            sites: SitesMode::List,
+            allowlist: ["https://jira.example.com", "https://wiki.example.com"]
+                .iter()
+                .map(|site| SiteRule {
+                    site: (*site).into(),
+                    build_urls: false,
+                    trusted: trusted.contains(site),
+                })
+                .collect(),
+            consent,
+            sensitive_pages: pages.iter().map(|p| (*p).to_string()).collect(),
+            ..BrowserSettings::default()
+        }
+    }
+
+    fn page(text: &str) -> SensitivePage {
+        SensitivePage::new(text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn the_act_settings_reach_the_policy() {
+        let policy = ProjectPolicy::new(
+            &act(
+                ConsentMode::Relaxed,
+                &["https://jira.example.com"],
+                &["jira.example.com/secure/admin/*", "not a page"],
+            ),
+            false,
+        );
+        assert_eq!(policy.level(), BrowserLevel::Act);
+        assert_eq!(policy.consent(), ConsentMode::Relaxed);
+        assert!(policy.trusts(&origin("https://jira.example.com")));
+        assert!(!policy.trusts(&origin("https://wiki.example.com")));
+        assert!(!policy.trusts(&origin("https://other.example")));
+        assert_eq!(
+            policy.sensitive_pages(),
+            [page("jira.example.com/secure/admin/*")]
+        );
+        assert!(policy.show_actions());
+        assert!(policy.keeps(&origin("https://wiki.example.com")));
+    }
+
+    #[test]
+    fn the_default_policy_is_careful_trusts_nothing_and_shows_actions() {
+        let policy = ProjectPolicy::default();
+        assert_eq!(policy.consent(), ConsentMode::Careful);
+        assert!(policy.sensitive_pages().is_empty());
+        assert!(policy.show_actions());
+    }
+
+    #[test]
+    fn read_only_makes_act_view_and_the_wire_offers_act_as_browse_for_now() {
+        let read_only = ProjectPolicy::new(&act(ConsentMode::Careful, &[], &[]), true);
+        assert_eq!(read_only.level(), BrowserLevel::View);
+        let policy = ProjectPolicy::new(&act(ConsentMode::Careful, &[], &[]), false);
+        assert_eq!(policy.wire(true).0, Level::Browse);
+        assert_eq!(policy.wire(false).0, Level::View);
+    }
+
+    #[test]
+    fn organization_limits_only_tighten() {
+        let stored = act(
+            ConsentMode::Relaxed,
+            &["https://jira.example.com"],
+            &["jira.example.com/secure/admin/*"],
+        );
+        let open = ProjectPolicy::new(&stored, false).limited(&OrganizationLimits::default());
+        assert_eq!(open, ProjectPolicy::new(&stored, false));
+        let limits = OrganizationLimits {
+            max_level: BrowserLevel::Browse,
+            relaxed: false,
+            trusted_sites: false,
+            sensitive_pages: vec![
+                page("*.bank.example/admin/*"),
+                page("jira.example.com/secure/admin/*"),
+            ],
+        };
+        let limited = ProjectPolicy::new(&stored, false).limited(&limits);
+        assert_eq!(limited.level(), BrowserLevel::Browse);
+        assert_eq!(limited.consent(), ConsentMode::Careful);
+        assert!(!limited.trusts(&origin("https://jira.example.com")));
+        assert_eq!(
+            limited.sensitive_pages(),
+            [
+                page("jira.example.com/secure/admin/*"),
+                page("*.bank.example/admin/*")
+            ]
+        );
+        let view = ProjectPolicy::new(&settings(BrowserLevel::View, SitesMode::Ask, &[]), false)
+            .limited(&limits);
+        assert_eq!(
+            view.level(),
+            BrowserLevel::View,
+            "a cap never raises the level"
+        );
+    }
+
+    #[test]
+    fn the_start_address_has_no_path_query_fragment_or_user() {
+        for start in ["https://a.example", "https://a.example/"] {
+            assert!(is_start_address(&url(start)), "{start}");
+        }
+        for built in [
+            "https://a.example/x",
+            "https://a.example/?q=1",
+            "https://a.example/#x",
+            "https://u@a.example/",
+            "https://[bad/",
+        ] {
+            assert!(!is_start_address(&url(built)), "{built}");
         }
     }
 

@@ -39,7 +39,10 @@ export interface BrowserStatus {
 }
 
 /** What the agent may do in the browser. */
-export type BrowserLevel = 'view' | 'browse';
+export type BrowserLevel = 'view' | 'browse' | 'act';
+
+/** Which actions ask for consent. */
+export type BrowserConsentMode = 'careful' | 'relaxed';
 
 /** How the agent reaches a site that is not on the allowlist. */
 export type BrowserSitesMode = 'list' | 'ask';
@@ -51,6 +54,7 @@ export type BrowserReadOnlyCause = 'organization' | 'project' | 'integration';
 export interface BrowserSiteRule {
   site: string;
   build_urls: boolean;
+  trusted: boolean;
 }
 
 /** Browser settings of a project. */
@@ -59,6 +63,9 @@ export interface BrowserSettings {
   sites: BrowserSitesMode;
   allowlist: BrowserSiteRule[];
   screenshot: boolean;
+  consent: BrowserConsentMode;
+  sensitive_pages: string[];
+  show_actions: boolean;
 }
 
 /** Browser settings with the level that applies. */

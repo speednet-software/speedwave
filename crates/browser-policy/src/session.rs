@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use speedwave_browser_protocol::{ErrorCode, Level, Op, Origin, SessionId, TabRef};
 
@@ -21,6 +21,7 @@ pub struct Session {
     id: SessionId,
     project: String,
     tabs: BTreeMap<TabRef, SessionTab>,
+    read_origins: BTreeSet<Origin>,
 }
 
 /// What a navigation did to a tab.
@@ -55,6 +56,7 @@ impl Session {
             id,
             project: project.into(),
             tabs: BTreeMap::new(),
+            read_origins: BTreeSet::new(),
         }
     }
 
@@ -108,7 +110,7 @@ impl Session {
         let Some(held) = self.tabs.get_mut(tab) else {
             return Navigation::Unknown;
         };
-        if held.origin == origin || (level == Level::Browse && policy.keeps(&origin)) {
+        if held.origin == origin || (level != Level::View && policy.keeps(&origin)) {
             held.origin = origin;
             Navigation::Kept
         } else {
@@ -145,7 +147,12 @@ impl Session {
                 }
                 None => refuse(self, ErrorCode::TabNotInSession),
             },
-            _ if held.as_ref() == Some(&origin) => Arrival::Kept,
+            _ if held.as_ref() == Some(&origin) => {
+                if matches!(op, Op::ReadPage | Op::Screenshot) {
+                    self.read_origins.insert(origin);
+                }
+                Arrival::Kept
+            }
             _ => refuse(self, ErrorCode::TabNotInSession),
         }
     }
@@ -158,6 +165,12 @@ impl Session {
     /// Every tab.
     pub fn tabs(&self) -> impl Iterator<Item = (&TabRef, &SessionTab)> {
         self.tabs.iter()
+    }
+
+    pub(crate) fn read_elsewhere(&self, targets: &[&Origin]) -> bool {
+        self.read_origins
+            .iter()
+            .any(|read| !targets.contains(&read))
     }
 }
 
@@ -175,6 +188,7 @@ mod tests {
                     .map(|site| SiteRule {
                         site: (*site).into(),
                         build_urls: false,
+                        trusted: false,
                     })
                     .collect(),
                 ..BrowserSettings::default()
@@ -306,6 +320,21 @@ mod tests {
     }
 
     #[test]
+    fn an_act_session_keeps_a_tab_that_moves_to_an_allowed_origin() {
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        assert_eq!(
+            s.navigate(
+                &tab("t1"),
+                origin("https://b.example.com"),
+                Level::Act,
+                &browse(&["*.example.com"])
+            ),
+            Navigation::Kept
+        );
+    }
+
+    #[test]
     fn a_view_session_drops_a_moved_tab_even_when_the_policy_allows_the_origin() {
         let mut s = session();
         s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
@@ -406,6 +435,51 @@ mod tests {
             }
         );
         assert!(s.tab(&tab("t3")).is_none());
+    }
+
+    #[test]
+    fn the_session_remembers_the_origins_its_reads_came_from() {
+        let policy = browse(&["*.example.com"]);
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        assert!(!s.read_elsewhere(&[&origin("https://b.example.com")]));
+        s.arrive(
+            Op::Scroll,
+            &tab("t1"),
+            origin("https://a.example.com"),
+            &policy,
+        );
+        assert!(!s.read_elsewhere(&[&origin("https://b.example.com")]));
+        s.arrive(
+            Op::ReadPage,
+            &tab("t1"),
+            origin("https://a.example.com"),
+            &policy,
+        );
+        assert!(!s.read_elsewhere(&[&origin("https://a.example.com")]));
+        assert!(s.read_elsewhere(&[&origin("https://b.example.com")]));
+        s.arrive(
+            Op::Screenshot,
+            &tab("t1"),
+            origin("https://c.example.com"),
+            &policy,
+        );
+        assert!(
+            !s.read_elsewhere(&[&origin("https://a.example.com")]),
+            "a refused result is no read"
+        );
+        s.add_tab(tab("t2"), origin("https://b.example.com"), "B");
+        s.arrive(
+            Op::Screenshot,
+            &tab("t2"),
+            origin("https://b.example.com"),
+            &policy,
+        );
+        assert!(s.read_elsewhere(&[&origin("https://b.example.com")]));
+        assert!(!s.read_elsewhere(&[
+            &origin("https://a.example.com"),
+            &origin("https://b.example.com")
+        ]));
     }
 
     #[test]

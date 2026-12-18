@@ -141,7 +141,7 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
             }
         }
     }
-    if tool.level() == Level::Browse && access.policy.level() != BrowserLevel::Browse {
+    if tool.level() == Level::Browse && access.policy.level() < BrowserLevel::Browse {
         return Decision::Deny(failure(if access.policy.read_only() {
             ErrorCode::ReadOnly
         } else {
@@ -890,10 +890,12 @@ mod tests {
                     crate::settings::SiteRule {
                         site: "https://wiki.example.com".into(),
                         build_urls: false,
+                        trusted: false,
                     },
                     crate::settings::SiteRule {
                         site: "https://jira.example.com".into(),
                         build_urls: true,
+                        trusted: false,
                     },
                 ],
                 ..crate::settings::BrowserSettings::default()
@@ -1080,6 +1082,24 @@ mod tests {
             ),
             Decision::Allow(_)
         ));
+    }
+
+    #[test]
+    fn the_act_level_includes_the_browse_tools() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        for (tool, args) in [
+            ("navigate", json!({"tabRef": "t1", "linkRef": "e1"})),
+            ("scroll", json!({"tabRef": "t1", "direction": "down"})),
+        ] {
+            assert!(
+                matches!(
+                    decide(tool, &args, Reach::Session(&session), browsing(&act)),
+                    Decision::Allow(_)
+                ),
+                "{tool}"
+            );
+        }
     }
 
     #[test]

@@ -3,18 +3,39 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use speedwave_browser_protocol::{denied, Origin, Site, SitesMode, SitesPolicy, MAX_SITE_RULES};
+use url::Url;
 
 use crate::decide::{screenshot_access, ScreenshotAccess};
 
+pub(crate) const MAX_SENSITIVE_PAGES: usize = 100;
+const MAX_SENSITIVE_PAGE_CHARS: usize = 512;
+
 /// What the agent may do in the browser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserLevel {
     /// Read the added tabs.
     View,
     /// Also load pages on allowed sites.
     Browse,
+    /// Also act on pages, with consent.
+    Act,
 }
+
+/// Which actions ask for consent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsentMode {
+    /// Ask on the first action on a site in a task.
+    #[default]
+    Careful,
+    /// Ask only for typing, submitting, deleting and uploading.
+    Relaxed,
+}
+
+/// A host and path pattern of pages where the agent never acts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SensitivePage(String);
 
 /// One allowlist rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +46,9 @@ pub struct SiteRule {
     /// The agent may build page addresses.
     #[serde(default)]
     pub build_urls: bool,
+    /// The agent acts here without asking.
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 /// Browser settings of a project.
@@ -39,6 +63,12 @@ pub struct BrowserSettings {
     pub allowlist: Vec<SiteRule>,
     /// Screenshots allowed.
     pub screenshot: bool,
+    /// Consent mode.
+    pub consent: ConsentMode,
+    /// Sensitive page patterns.
+    pub sensitive_pages: Vec<String>,
+    /// Show what the agent does.
+    pub show_actions: bool,
 }
 
 impl Default for BrowserSettings {
@@ -48,6 +78,9 @@ impl Default for BrowserSettings {
             sites: SitesMode::Ask,
             allowlist: Vec::new(),
             screenshot: true,
+            consent: ConsentMode::Careful,
+            sensitive_pages: Vec::new(),
+            show_actions: true,
         }
     }
 }
@@ -67,6 +100,14 @@ pub enum InvalidSettings {
     BuildUrlsOnWildcard(String),
     /// A site listed twice.
     DuplicateSite(String),
+    /// A wildcard marked trusted.
+    TrustedOnWildcard(String),
+    /// More sensitive pages than allowed.
+    TooManySensitivePages(usize),
+    /// A sensitive page with no valid shape.
+    InvalidSensitivePage(String),
+    /// A sensitive page listed twice.
+    DuplicateSensitivePage(String),
 }
 
 impl fmt::Display for InvalidSettings {
@@ -98,6 +139,24 @@ impl fmt::Display for InvalidSettings {
                  exact site address."
             ),
             Self::DuplicateSite(site) => write!(f, "\"{site}\" is on the allowlist twice."),
+            Self::TrustedOnWildcard(site) => write!(
+                f,
+                "\"{site}\" is a wildcard. The agent can act without asking only on an exact \
+                 site address."
+            ),
+            Self::TooManySensitivePages(count) => write!(
+                f,
+                "The sensitive pages list has {count} patterns; at most \
+                 {MAX_SENSITIVE_PAGES} are allowed."
+            ),
+            Self::InvalidSensitivePage(page) => write!(
+                f,
+                "\"{page}\" is not a page pattern. Use a host or a wildcard with an optional \
+                 path, such as gitlab.example.com/-/user_settings/* or *.example.com/admin/*."
+            ),
+            Self::DuplicateSensitivePage(page) => {
+                write!(f, "\"{page}\" is on the sensitive pages list twice.")
+            }
         }
     }
 }
@@ -114,14 +173,15 @@ impl BrowserSettings {
             check_rule(rule)?;
         }
         let mut seen = HashSet::new();
-        match self
+        if let Some(rule) = self
             .allowlist
             .iter()
             .find(|rule| !seen.insert(rule.site.as_str()))
         {
-            Some(rule) => Err(InvalidSettings::DuplicateSite(rule.site.clone())),
-            None => Ok(()),
+            return Err(InvalidSettings::DuplicateSite(rule.site.clone()));
         }
+        self.page_patterns()?;
+        Ok(())
     }
 
     /// Adds an origin the person approved in ask mode.
@@ -138,6 +198,7 @@ impl BrowserSettings {
         let rule = SiteRule {
             site: origin.as_str().to_string(),
             build_urls: false,
+            trusted: false,
         };
         let fits = self.sites == SitesMode::Ask
             && !allowed
@@ -153,6 +214,53 @@ impl BrowserSettings {
     pub fn under_pii_policy(mut self, active: bool) -> Self {
         self.screenshot = screenshot_access(self.screenshot, active) == ScreenshotAccess::Enabled;
         self
+    }
+
+    fn page_patterns(&self) -> Result<Vec<SensitivePage>, InvalidSettings> {
+        if self.sensitive_pages.len() > MAX_SENSITIVE_PAGES {
+            return Err(InvalidSettings::TooManySensitivePages(
+                self.sensitive_pages.len(),
+            ));
+        }
+        let mut pages: Vec<SensitivePage> = Vec::new();
+        for text in &self.sensitive_pages {
+            let page = SensitivePage::new(text)?;
+            if pages.contains(&page) {
+                return Err(InvalidSettings::DuplicateSensitivePage(text.clone()));
+            }
+            pages.push(page);
+        }
+        Ok(pages)
+    }
+}
+
+impl SensitivePage {
+    /// Checks the shape of a pattern.
+    pub fn new(text: &str) -> Result<Self, InvalidSettings> {
+        let invalid = || InvalidSettings::InvalidSensitivePage(text.to_string());
+        let (host, path) = match text.find('/') {
+            Some(at) => text.split_at(at),
+            None => (text, ""),
+        };
+        let name = host.strip_prefix("*.").unwrap_or(host);
+        let host_ok = !name.is_empty()
+            && !name.contains(['*', ':'])
+            && Url::parse(&format!("https://{name}/"))
+                .ok()
+                .is_some_and(|url| url.host_str() == Some(name));
+        let path_ok = path
+            .chars()
+            .all(|c| c.is_ascii_graphic() && c != '?' && c != '#');
+        if host_ok && path_ok && text.chars().count() <= MAX_SENSITIVE_PAGE_CHARS {
+            Ok(Self(text.to_string()))
+        } else {
+            Err(invalid())
+        }
+    }
+
+    /// The pattern text.
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -205,6 +313,9 @@ pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
             if rule.build_urls {
                 return Err(named(InvalidSettings::BuildUrlsOnWildcard));
             }
+            if rule.trusted {
+                return Err(named(InvalidSettings::TrustedOnWildcard));
+            }
             format!("https://{domain}")
         }
         None => site.as_str().to_string(),
@@ -226,6 +337,7 @@ mod tests {
                 .map(|site| SiteRule {
                     site: (*site).to_string(),
                     build_urls: false,
+                    trusted: false,
                 })
                 .collect(),
             ..BrowserSettings::default()
@@ -269,19 +381,21 @@ mod tests {
             allowlist: vec![SiteRule {
                 site: "*.example.com".into(),
                 build_urls: true,
+                trusted: false,
             }],
             screenshot: true,
+            ..BrowserSettings::default()
         };
         let json = serde_json::to_string(&settings).unwrap_or_default();
         assert_eq!(
             json,
-            r#"{"level":"browse","sites":"ask","allowlist":[{"site":"*.example.com","build_urls":true}],"screenshot":true}"#
+            r#"{"level":"browse","sites":"ask","allowlist":[{"site":"*.example.com","build_urls":true,"trusted":false}],"screenshot":true,"consent":"careful","sensitive_pages":[],"show_actions":true}"#
         );
         let back: BrowserSettings = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(back, settings);
         assert_eq!(
             serde_json::to_string(&BrowserSettings::default()).unwrap_or_default(),
-            r#"{"level":"browse","sites":"ask","allowlist":[],"screenshot":true}"#
+            r#"{"level":"browse","sites":"ask","allowlist":[],"screenshot":true,"consent":"careful","sensitive_pages":[],"show_actions":true}"#
         );
     }
 
@@ -304,6 +418,7 @@ mod tests {
             allowlist: vec![SiteRule {
                 site: site.into(),
                 build_urls,
+                trusted: false,
             }],
             ..BrowserSettings::default()
         }
@@ -406,6 +521,7 @@ mod tests {
             Some(&SiteRule {
                 site: "https://new.test".into(),
                 build_urls: false,
+                trusted: false,
             })
         );
         assert_eq!(settings.validate(), Ok(()));
@@ -496,6 +612,152 @@ mod tests {
         assert!(!guarded.screenshot);
         assert_eq!(guarded.allowlist, shots.allowlist);
         assert_eq!(shots.clone().under_pii_policy(false), shots);
+    }
+
+    #[test]
+    fn the_act_level_is_stored_but_never_the_default_and_levels_are_ordered() {
+        let parsed: BrowserSettings =
+            serde_json::from_str(r#"{"level":"act"}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(parsed.level, BrowserLevel::Act);
+        assert_ne!(BrowserSettings::default().level, BrowserLevel::Act);
+        assert!(BrowserLevel::View < BrowserLevel::Browse);
+        assert!(BrowserLevel::Browse < BrowserLevel::Act);
+        assert_eq!(effective_level(BrowserLevel::Act, true), BrowserLevel::View);
+        assert_eq!(effective_level(BrowserLevel::Act, false), BrowserLevel::Act);
+    }
+
+    #[test]
+    fn the_act_settings_default_to_careful_untrusted_no_pages_and_shown_actions() {
+        let settings = BrowserSettings::default();
+        assert_eq!(settings.consent, ConsentMode::Careful);
+        assert!(settings.sensitive_pages.is_empty());
+        assert!(settings.show_actions);
+        let parsed: BrowserSettings = serde_json::from_str(
+            r#"{"level":"browse","sites":"ask","allowlist":[{"site":"https://a.example"}],"screenshot":true}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!parsed.allowlist[0].trusted);
+        assert_eq!(parsed.consent, ConsentMode::Careful);
+        assert!(parsed.show_actions);
+    }
+
+    #[test]
+    fn the_spec_example_round_trips() {
+        let json = r#"{"level":"act","sites":"ask","allowlist":[{"site":"https://jira.example.com","build_urls":true,"trusted":false}],"screenshot":true,"consent":"careful","sensitive_pages":["gitlab.example.com/-/user_settings/*"],"show_actions":true}"#;
+        let parsed: BrowserSettings = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(parsed.validate(), Ok(()));
+        assert_eq!(serde_json::to_string(&parsed).unwrap_or_default(), json);
+        let relaxed: BrowserSettings =
+            serde_json::from_str(r#"{"consent":"relaxed","show_actions":false}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(relaxed.consent, ConsentMode::Relaxed);
+        assert!(!relaxed.show_actions);
+    }
+
+    #[test]
+    fn unknown_act_values_are_refused() {
+        for json in [
+            r#"{"level":"everything"}"#,
+            r#"{"consent":"always"}"#,
+            r#"{"consent":"never"}"#,
+            r#"{"allowlist":[{"site":"https://a.example","trusted":"yes"}]}"#,
+            r#"{"sensitive_pages":"gitlab.example.com"}"#,
+            r#"{"show_actions":"on"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<BrowserSettings>(json).is_err(),
+                "{json}"
+            );
+        }
+    }
+
+    fn trusted(site: &str) -> BrowserSettings {
+        BrowserSettings {
+            allowlist: vec![SiteRule {
+                site: site.into(),
+                build_urls: false,
+                trusted: true,
+            }],
+            ..BrowserSettings::default()
+        }
+    }
+
+    #[test]
+    fn only_an_exact_site_can_be_trusted() {
+        assert_eq!(trusted("https://jira.example.com").validate(), Ok(()));
+        let err = invalid(&trusted("*.example.com"));
+        assert_eq!(
+            err,
+            InvalidSettings::TrustedOnWildcard("*.example.com".into())
+        );
+        assert!(err.to_string().contains("only on an exact site address"));
+    }
+
+    fn pages(patterns: &[&str]) -> BrowserSettings {
+        BrowserSettings {
+            sensitive_pages: patterns.iter().map(|p| (*p).to_string()).collect(),
+            ..BrowserSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_sensitive_page_is_a_host_or_wildcard_with_an_optional_path() {
+        for pattern in [
+            "gitlab.example.com/-/user_settings/*",
+            "gitlab.example.com",
+            "gitlab.example.com/",
+            "*.bank.example/admin/*",
+            "*.bank.example",
+            "localhost/admin",
+            "xn--bcher-kva.example/a/*/b",
+        ] {
+            assert_eq!(pages(&[pattern]).validate(), Ok(()), "{pattern}");
+            assert!(SensitivePage::new(pattern).is_ok(), "{pattern}");
+        }
+        for pattern in [
+            "",
+            "*",
+            "*/admin",
+            "https://gitlab.example.com/-/profile",
+            "Gitlab.example.com",
+            "gitlab.example.com:8443/a",
+            "gitlab .example.com",
+            "gitlab.example.com/a b",
+            "gitlab.example.com/a?x=1",
+            "gitlab.example.com/a#x",
+            "a.*.example.com",
+            "*.*.example.com",
+            "/admin",
+        ] {
+            let err = invalid(&pages(&[pattern]));
+            assert_eq!(
+                err,
+                InvalidSettings::InvalidSensitivePage(pattern.into()),
+                "{pattern}"
+            );
+            assert!(err.to_string().contains("is not a page pattern"));
+        }
+        let long = format!("a.example/{}", "x".repeat(MAX_SENSITIVE_PAGE_CHARS));
+        assert!(pages(&[long.as_str()]).validate().is_err());
+    }
+
+    #[test]
+    fn sensitive_pages_are_limited_and_unique() {
+        let many: Vec<String> = (0..=MAX_SENSITIVE_PAGES)
+            .map(|i| format!("s{i}.example/admin"))
+            .collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(pages(&refs[..MAX_SENSITIVE_PAGES]).validate(), Ok(()));
+        assert_eq!(
+            invalid(&pages(&refs)),
+            InvalidSettings::TooManySensitivePages(MAX_SENSITIVE_PAGES + 1)
+        );
+        let err = invalid(&pages(&["a.example/x", "a.example/x"]));
+        assert_eq!(
+            err,
+            InvalidSettings::DuplicateSensitivePage("a.example/x".into())
+        );
+        assert!(err.to_string().contains("twice"));
     }
 
     #[test]

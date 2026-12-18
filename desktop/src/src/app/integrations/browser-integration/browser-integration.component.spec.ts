@@ -25,8 +25,11 @@ const SETTINGS: BrowserSettingsView = {
   settings: {
     level: 'browse',
     sites: 'ask',
-    allowlist: [{ site: 'https://example.com', build_urls: true }],
+    allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }],
     screenshot: true,
+    consent: 'careful',
+    sensitive_pages: [],
+    show_actions: true,
   },
   effective_level: 'view',
   read_only: 'project',

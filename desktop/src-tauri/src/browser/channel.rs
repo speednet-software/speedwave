@@ -1963,6 +1963,7 @@ pub(super) mod tests {
                     .map(|site| SiteRule {
                         site: (*site).into(),
                         build_urls: false,
+                        trusted: false,
                     })
                     .collect(),
                 ..BrowserSettings::default()

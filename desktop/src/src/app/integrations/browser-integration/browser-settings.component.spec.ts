@@ -19,7 +19,16 @@ const NOT_COVERED_CLOSING =
   'To reduce the risk: add only the sites the project needs, use a separate browser profile without your personal accounts, and keep other integrations read-only while the agent works with sensitive pages.';
 
 function settings(overrides: Partial<BrowserSettings> = {}): BrowserSettings {
-  return { level: 'view', sites: 'list', allowlist: [], screenshot: false, ...overrides };
+  return {
+    level: 'view',
+    sites: 'list',
+    allowlist: [],
+    screenshot: false,
+    consent: 'careful',
+    sensitive_pages: [],
+    show_actions: true,
+    ...overrides,
+  };
 }
 
 function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView {
@@ -216,7 +225,7 @@ describe('BrowserSettingsComponent', () => {
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: true }] })
+      settings({ allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }] })
     );
     expect(el('browser-site-row-https://example.com')?.textContent).toContain(
       'Agent can type addresses'
@@ -228,7 +237,7 @@ describe('BrowserSettingsComponent', () => {
 
     await check('browser-site-build-urls-https://example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: false }] })
+      settings({ allowlist: [{ site: 'https://example.com', build_urls: false, trusted: false }] })
     );
 
     (el('browser-site-remove-https://example.com') as HTMLButtonElement).click();
@@ -246,7 +255,7 @@ describe('BrowserSettingsComponent', () => {
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: '*.example.com', build_urls: false }] })
+      settings({ allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }] })
     );
   });
 
@@ -254,8 +263,8 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         allowlist: [
-          { site: '*.example.com', build_urls: false },
-          { site: 'https://jira.example.com', build_urls: false },
+          { site: '*.example.com', build_urls: false, trusted: false },
+          { site: 'https://jira.example.com', build_urls: false, trusted: false },
         ],
       }),
     });
@@ -277,7 +286,9 @@ describe('BrowserSettingsComponent', () => {
 
   it('lets a stored wildcard flag be turned off but not on', async () => {
     current = view({
-      settings: settings({ allowlist: [{ site: '*.example.com', build_urls: true }] }),
+      settings: settings({
+        allowlist: [{ site: '*.example.com', build_urls: true, trusted: false }],
+      }),
     });
     await render();
     const wildcard = el('browser-site-build-urls-*.example.com') as HTMLInputElement;
@@ -289,7 +300,7 @@ describe('BrowserSettingsComponent', () => {
 
     await check('browser-site-build-urls-*.example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: '*.example.com', build_urls: false }] })
+      settings({ allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }] })
     );
     expect((el('browser-site-build-urls-*.example.com') as HTMLInputElement).disabled).toBe(true);
 

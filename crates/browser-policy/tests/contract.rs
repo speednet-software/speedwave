@@ -27,6 +27,7 @@ fn the_hub_error_samples_are_current() {
             allowlist: vec![SiteRule {
                 site: "https://example.com".into(),
                 build_urls: false,
+                trusted: false,
             }],
             ..BrowserSettings::default()
         },

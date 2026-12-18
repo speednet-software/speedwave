@@ -593,6 +593,7 @@ mod tests {
                 allowlist: vec![speedwave_browser_policy::SiteRule {
                     site: "https://example.com".into(),
                     build_urls: true,
+                    trusted: false,
                 }],
                 screenshot: true,
                 ..BrowserSettings::default()
@@ -640,12 +641,19 @@ mod tests {
             ts_interface_fields(TS, "BrowserSiteRule")
         );
         assert_eq!(
-            serde_names(&[BrowserLevel::View, BrowserLevel::Browse]),
+            serde_names(&[BrowserLevel::View, BrowserLevel::Browse, BrowserLevel::Act]),
             ts_union_members(TS, "BrowserLevel")
         );
         assert_eq!(
             serde_names(&[SitesMode::List, SitesMode::Ask]),
             ts_union_members(TS, "BrowserSitesMode")
+        );
+        assert_eq!(
+            serde_names(&[
+                speedwave_browser_policy::ConsentMode::Careful,
+                speedwave_browser_policy::ConsentMode::Relaxed,
+            ]),
+            ts_union_members(TS, "BrowserConsentMode")
         );
         assert_eq!(
             serde_names(&[
@@ -720,6 +728,7 @@ mod tests {
             allowlist: vec![speedwave_browser_policy::SiteRule {
                 site: "https://example.com/path".into(),
                 build_urls: false,
+                trusted: false,
             }],
             ..BrowserSettings::default()
         };
