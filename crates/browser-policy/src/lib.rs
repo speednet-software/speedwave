@@ -22,7 +22,7 @@ pub use policy::{OrganizationLimits, ProjectPolicy};
 pub use result::{error_result, screenshot_result, success_result};
 pub use session::{Arrival, Navigation, Session, SessionTab};
 pub use settings::{
-    effective_level, read_only_cause, BrowserLevel, BrowserSettings, ConsentMode, InvalidSettings,
-    ReadOnlyCause, SensitivePage, SiteRule,
+    read_only_cause, BrowserLevel, BrowserSettings, ConsentMode, InvalidSettings, ReadOnlyCause,
+    SensitivePage, SiteRule,
 };
 pub use speedwave_browser_protocol::SitesMode;

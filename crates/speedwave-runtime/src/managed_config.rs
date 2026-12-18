@@ -468,6 +468,7 @@ mod tests {
             r#"{"browser":{"relaxed":true}}"#,
             r#"{"browser":{"trusted_sites":true}}"#,
             r#"{"browser":{"max_levl":"view"}}"#,
+            r#"{"browser":{"sensitive_pages":["https://a.example/x"]}}"#,
         ] {
             let err = policy_from_release_file(body).err().unwrap().to_string();
             assert!(err.contains("is invalid"), "{body}: {err}");

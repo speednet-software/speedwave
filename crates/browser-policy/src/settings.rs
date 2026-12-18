@@ -312,8 +312,7 @@ pub fn read_only_cause(
     }
 }
 
-/// The level that applies.
-pub fn effective_level(level: BrowserLevel, read_only: bool) -> BrowserLevel {
+pub(crate) fn effective_level(level: BrowserLevel, read_only: bool) -> BrowserLevel {
     if read_only {
         BrowserLevel::View
     } else {

@@ -9,6 +9,8 @@ use crate::settings::{
     InvalidSettings, SensitivePage, MAX_SENSITIVE_PAGES,
 };
 
+const MAX_POLICY_SENSITIVE_PAGES: usize = 2 * MAX_SENSITIVE_PAGES;
+
 /// The browser policy of one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectPolicy {
@@ -122,6 +124,9 @@ impl ProjectPolicy {
             self.trusted.clear();
         }
         for page in &limits.sensitive_pages {
+            if self.sensitive_pages.len() == MAX_POLICY_SENSITIVE_PAGES {
+                break;
+            }
             if !self.sensitive_pages.contains(page) {
                 self.sensitive_pages.push(page.clone());
             }
@@ -399,6 +404,29 @@ mod tests {
             BrowserLevel::View,
             "a cap never raises the level"
         );
+    }
+
+    #[test]
+    fn a_full_project_list_keeps_every_organization_pattern() {
+        let patterns = |prefix: &str| -> Vec<SensitivePage> {
+            (0..MAX_SENSITIVE_PAGES)
+                .map(|i| page(&format!("{prefix}{i}.example/admin")))
+                .collect()
+        };
+        let stored = BrowserSettings {
+            sensitive_pages: patterns("p"),
+            ..act(ConsentMode::Careful, &[], &[])
+        };
+        let limits = OrganizationLimits {
+            sensitive_pages: patterns("o"),
+            ..OrganizationLimits::default()
+        };
+        let policy = ProjectPolicy::new(&stored, false).limited(&limits);
+        assert_eq!(policy.sensitive_pages().len(), 200);
+        assert!(limits
+            .sensitive_pages
+            .iter()
+            .all(|p| policy.sensitive_pages().contains(p)));
     }
 
     fn file(json: &str) -> Result<OrganizationLimits, String> {

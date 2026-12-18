@@ -352,14 +352,20 @@ fn settings_view(
     );
     let organization = organization_limits(managed);
     Ok(BrowserSettingsView {
-        effective_level: ProjectPolicy::new(&settings, read_only.is_some())
-            .limited(&organization)
-            .level(),
+        effective_level: limited_policy(&settings, read_only, &organization).level(),
         settings,
         read_only,
         pii_policy_active,
         organization,
     })
+}
+
+fn limited_policy(
+    settings: &BrowserSettings,
+    read_only: Option<ReadOnlyCause>,
+    organization: &OrganizationLimits,
+) -> ProjectPolicy {
+    ProjectPolicy::new(settings, read_only.is_some()).limited(organization)
 }
 
 fn store_settings(
@@ -434,8 +440,7 @@ fn policy_of(data_dir: &Path, managed: ManagedConfigOf) -> PolicyOf {
                 settings_view(&cfg, project, managed.as_ref())
             });
         match view {
-            Ok(view) => ProjectPolicy::new(&view.settings, view.read_only.is_some())
-                .limited(&view.organization),
+            Ok(view) => limited_policy(&view.settings, view.read_only, &view.organization),
             Err(_) => {
                 log::warn!("browser settings could not be read, the project gets the view level");
                 ProjectPolicy::default()
