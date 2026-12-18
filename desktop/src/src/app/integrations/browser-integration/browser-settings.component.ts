@@ -54,21 +54,29 @@ const LEVELS: readonly { value: BrowserLevel; label: string; description: string
   },
 ];
 
-const CONSENT_MODES: readonly { value: BrowserConsentMode; label: string; description: string }[] =
-  [
-    {
-      value: 'careful',
-      label: 'Careful (recommended)',
-      description:
-        'Before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
-    },
-    {
-      value: 'relaxed',
-      label: 'Relaxed',
-      description:
-        'Only before typing, submitting, deleting and uploading. Other clicks run without asking.',
-    },
-  ];
+const CONSENT_MODES: readonly {
+  value: BrowserConsentMode;
+  label: string;
+  description: string;
+  continuation: string;
+}[] = [
+  {
+    value: 'careful',
+    label: 'Careful (recommended)',
+    description:
+      'Before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
+    continuation:
+      'before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
+  },
+  {
+    value: 'relaxed',
+    label: 'Relaxed',
+    description:
+      'Only before typing, submitting, deleting and uploading. Other clicks run without asking.',
+    continuation:
+      'only before typing, submitting, deleting and uploading. Other clicks run without asking.',
+  },
+];
 
 const SITES_MODES: readonly { value: BrowserSitesMode; label: string }[] = [
   { value: 'list', label: 'Only sites on the list' },
@@ -162,7 +170,7 @@ const NOT_COVERED: readonly string[] = [
                   />
                   <span class="text-[11px] text-[var(--ink-dim)]">
                     <span class="text-[var(--ink)]">{{ mode.label }}:</span>
-                    {{ continued(mode.description) }}
+                    {{ mode.continuation }}
                   </span>
                 </label>
               }
@@ -531,10 +539,6 @@ export class BrowserSettingsComponent {
         if (project) void this.load(project);
       });
     });
-  }
-
-  protected continued(sentence: string): string {
-    return sentence.charAt(0).toLowerCase() + sentence.slice(1);
   }
 
   protected openSettings(event: Event, section: string): void {
