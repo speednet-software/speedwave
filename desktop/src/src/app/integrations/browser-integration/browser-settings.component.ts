@@ -162,7 +162,7 @@ const NOT_COVERED: readonly string[] = [
                   />
                   <span class="text-[11px] text-[var(--ink-dim)]">
                     <span class="text-[var(--ink)]">{{ mode.label }}:</span>
-                    {{ mode.description }}
+                    {{ continued(mode.description) }}
                   </span>
                 </label>
               }
@@ -531,6 +531,10 @@ export class BrowserSettingsComponent {
         if (project) void this.load(project);
       });
     });
+  }
+
+  protected continued(sentence: string): string {
+    return sentence.charAt(0).toLowerCase() + sentence.slice(1);
   }
 
   protected openSettings(event: Event, section: string): void {

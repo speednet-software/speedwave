@@ -414,8 +414,8 @@ describe('BrowserSettingsComponent', () => {
     for (const part of [
       'Let the agent act in your browser?',
       'The agent clicks, types and submits forms on the sites allowed for this project, signed in as you. Before it acts on a site, it asks you in the Speedwave panel in Chrome.',
-      'Careful (recommended): Before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
-      'Relaxed: Only before typing, submitting, deleting and uploading. Other clicks run without asking.',
+      'Careful (recommended): before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
+      'Relaxed: only before typing, submitting, deleting and uploading. Other clicks run without asking.',
       'Signing in, codes, payments, CAPTCHAs and granting access stay with you.',
     ]) {
       expect(prompt).toContain(part);
