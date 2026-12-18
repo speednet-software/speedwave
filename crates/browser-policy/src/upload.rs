@@ -20,6 +20,7 @@ const NOT_A_FILE_HINT: &str =
     "The path is not a regular file. Pass the path of a file in the project.";
 const MISSING_HINT: &str =
     "No file exists at this path. Check the path relative to the project directory.";
+const UNSUPPORTED_HINT: &str = "Speedwave cannot upload files of a project that lives inside WSL. Ask the user to attach the file themselves.";
 const TOO_LARGE_HINT: &str = "An upload takes at most 10 MB in all. Upload fewer or smaller files.";
 
 /// A file named by the agent, relative to the project directory.
@@ -57,6 +58,8 @@ pub enum UploadRefusal {
     Missing,
     /// Over the size limit.
     TooLarge,
+    /// The project directory cannot be checked.
+    Unsupported,
 }
 
 impl ProjectFile {
@@ -156,6 +159,7 @@ impl UploadRefusal {
             Self::NotAFile => (ErrorCode::InvalidArgument, NOT_A_FILE_HINT),
             Self::Missing => (ErrorCode::InvalidArgument, MISSING_HINT),
             Self::TooLarge => (ErrorCode::ActionBlockedByPolicy, TOO_LARGE_HINT),
+            Self::Unsupported => (ErrorCode::ActionBlockedByPolicy, UNSUPPORTED_HINT),
         };
         let received = Value::String(received.to_string());
         Denial {

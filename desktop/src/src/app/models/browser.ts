@@ -24,6 +24,7 @@ export interface BrowserSession {
   project: string;
   tabs: number;
   stopped: boolean;
+  acts: boolean;
 }
 
 /** Browser integration state. */
@@ -83,4 +84,5 @@ export interface BrowserSettingsView {
   read_only: BrowserReadOnlyCause | null;
   pii_policy_active: boolean;
   organization: BrowserOrganizationLimits;
+  act_available: boolean;
 }

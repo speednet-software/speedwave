@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use speedwave_browser_protocol::{
     denied, ErrorCode, Level, Origin, PageUrl, SessionPagesBody, Site, SitesMode, SitesPolicy,
-    MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES,
+    CAPABILITY_LEVEL_ACT, CAPABILITY_LEVEL_BROWSE, MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES,
 };
 use url::Url;
 
@@ -209,12 +209,13 @@ impl ProjectPolicy {
     }
 
     /// The level and sites policy the extension gets.
-    pub fn wire(&self, browse_capable: bool) -> (Level, SitesPolicy) {
-        let level = match self.level {
-            BrowserLevel::Browse | BrowserLevel::Act if browse_capable => Level::Browse,
-            _ => Level::View,
+    pub fn wire(&self, extension: Level) -> (Level, SitesPolicy) {
+        let project = match self.level {
+            BrowserLevel::View => Level::View,
+            BrowserLevel::Browse => Level::Browse,
+            BrowserLevel::Act => Level::Act,
         };
-        (level, self.sites.clone())
+        (project.min(extension), self.sites.clone())
     }
 }
 
@@ -283,6 +284,18 @@ impl PolicyFile {
             trusted_sites: self.trusted_sites.is_none(),
             sensitive_pages,
         })
+    }
+}
+
+/// The highest level an extension announced in `ext.hello`.
+pub fn announced_level(capabilities: &[String]) -> Level {
+    let has = |capability: &str| capabilities.iter().any(|c| c == capability);
+    if has(CAPABILITY_LEVEL_ACT) {
+        Level::Act
+    } else if has(CAPABILITY_LEVEL_BROWSE) {
+        Level::Browse
+    } else {
+        Level::View
     }
 }
 
@@ -374,12 +387,26 @@ mod tests {
     }
 
     #[test]
-    fn read_only_makes_act_view_and_the_wire_offers_act_as_browse_for_now() {
+    fn read_only_makes_act_view_and_the_wire_offers_act_only_to_an_act_extension() {
         let read_only = ProjectPolicy::new(&act(ConsentMode::Careful, &[], &[]), true);
         assert_eq!(read_only.level(), BrowserLevel::View);
+        assert_eq!(read_only.wire(Level::Act).0, Level::View);
         let policy = ProjectPolicy::new(&act(ConsentMode::Careful, &[], &[]), false);
-        assert_eq!(policy.wire(true).0, Level::Browse);
-        assert_eq!(policy.wire(false).0, Level::View);
+        assert_eq!(policy.wire(Level::Act).0, Level::Act);
+        assert_eq!(policy.wire(Level::Browse).0, Level::Browse);
+        assert_eq!(policy.wire(Level::View).0, Level::View);
+    }
+
+    #[test]
+    fn the_announced_level_is_the_highest_capability() {
+        let caps = |list: &[&str]| list.iter().map(|c| (*c).to_string()).collect::<Vec<_>>();
+        assert_eq!(announced_level(&caps(&[])), Level::View);
+        assert_eq!(announced_level(&caps(&["level.browse"])), Level::Browse);
+        assert_eq!(
+            announced_level(&caps(&["level.browse", "level.act"])),
+            Level::Act
+        );
+        assert_eq!(announced_level(&caps(&["level.acts", "x"])), Level::View);
     }
 
     #[test]
@@ -629,7 +656,7 @@ mod tests {
         assert_eq!(policy.level(), BrowserLevel::View);
         assert!(!policy.read_only());
         assert_eq!(
-            policy.wire(true),
+            policy.wire(Level::Browse),
             (
                 Level::View,
                 SitesPolicy {
@@ -645,15 +672,15 @@ mod tests {
         let policy = ProjectPolicy::new(&settings(BrowserLevel::Browse, SitesMode::Ask, &[]), true);
         assert_eq!(policy.level(), BrowserLevel::View);
         assert!(policy.read_only());
-        assert_eq!(policy.wire(true).0, Level::View);
+        assert_eq!(policy.wire(Level::Browse).0, Level::View);
     }
 
     #[test]
     fn the_browse_level_goes_only_to_an_extension_that_announced_it() {
         let policy = browse(&[("https://a.example", false)]);
-        assert_eq!(policy.wire(true).0, Level::Browse);
-        assert_eq!(policy.wire(false).0, Level::View);
-        assert_eq!(policy.wire(false).1.rules.len(), 1);
+        assert_eq!(policy.wire(Level::Browse).0, Level::Browse);
+        assert_eq!(policy.wire(Level::View).0, Level::View);
+        assert_eq!(policy.wire(Level::View).1.rules.len(), 1);
     }
 
     #[test]
@@ -666,7 +693,7 @@ mod tests {
             ("*.b.example", true),
             ("nope", false),
         ]);
-        let (_, sites) = policy.wire(true);
+        let (_, sites) = policy.wire(Level::Browse);
         let rules: Vec<&str> = sites.rules.iter().map(Site::as_str).collect();
         assert_eq!(rules, ["https://a.example"]);
         assert_eq!(
@@ -683,7 +710,7 @@ mod tests {
             .collect();
         let rules: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), true)).collect();
         let policy = browse(&rules);
-        assert_eq!(policy.wire(true).1.rules.len(), MAX_SITE_RULES);
+        assert_eq!(policy.wire(Level::Browse).1.rules.len(), MAX_SITE_RULES);
         let last = &names[MAX_SITE_RULES - 1];
         assert_eq!(policy.url_target(&url(&format!("{last}/a?q=1"))), Ok(()));
         let cut = &names[MAX_SITE_RULES];
@@ -771,7 +798,7 @@ mod tests {
     fn ask_mode_accepts_no_address_outside_the_rules() {
         let policy =
             ProjectPolicy::new(&settings(BrowserLevel::Browse, SitesMode::Ask, &[]), false);
-        assert_eq!(policy.wire(true).1.mode, SitesMode::Ask);
+        assert_eq!(policy.wire(Level::Browse).1.mode, SitesMode::Ask);
         assert_eq!(
             policy.url_target(&url("https://new.example/")),
             Err(ErrorCode::UrlNotFromPage)

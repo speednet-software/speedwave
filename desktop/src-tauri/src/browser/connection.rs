@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use speedwave_browser_journal::RevokedBy;
+use speedwave_browser_policy::announced_level;
 use speedwave_browser_protocol::{
     auth_transcript_hash, desktop_auth_proof, extension_auth_proof, negotiate, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
     AuthHelloBody, Body, ByeBody, ByeReason, DesktopHelloBody, Direction, EmptyBody, ErrorBody,
-    ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Limits, Nonce,
-    OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId, ProofBody,
-    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, VersionRange,
-    CAPABILITY_LEVEL_BROWSE, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
+    ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Level, Limits, Nonce,
+    OpPreparedBody, OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId,
+    ProofBody, SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, VersionRange,
+    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -83,12 +84,8 @@ where
                 Body::PairRequest(request) => self.pair(&hellos, request).await?,
                 Body::AuthHello(auth) => {
                     let pairing = self.authenticate(&hellos, &frame, auth).await?;
-                    let browse = hellos
-                        .ext
-                        .capabilities
-                        .iter()
-                        .any(|c| c == CAPABILITY_LEVEL_BROWSE);
-                    return self.link(pairing, browse, &hellos.ext.lost_sessions).await;
+                    let level = announced_level(&hellos.ext.capabilities);
+                    return self.link(pairing, level, &hellos.ext.lost_sessions).await;
                 }
                 other => return Err(unexpected(&other)),
             }
@@ -308,12 +305,12 @@ where
     async fn link(
         &mut self,
         pairing: PairingId,
-        browse: bool,
+        level: Level,
         lost_sessions: &[SessionId],
     ) -> Result<(), End> {
         let (commands_tx, mut commands) = mpsc::unbounded_channel();
         self.channel
-            .attach_link(pairing, self.id, commands_tx, browse, lost_sessions);
+            .attach_link(pairing, self.id, commands_tx, level, lost_sessions);
         let mut pending = PendingOps::default();
         let mut sweep = tokio::time::interval(OP_TIMEOUT);
         let result = loop {
@@ -332,9 +329,20 @@ where
                             .await
                             .map(|(id, _)| pending.insert(id, reply))
                     }
+                    Some(LinkCommand::Commit { body, session, reply }) => {
+                        self.send(Body::OpCommit(body), None, Some(session))
+                            .await
+                            .map(|(id, _)| pending.insert(id, reply))
+                    }
+                    Some(LinkCommand::Prepare { body, session, reply }) => {
+                        self.send(Body::OpPrepare(body), None, Some(session))
+                            .await
+                            .map(|(id, _)| pending.insert_prepare(id, reply))
+                    }
                 },
                 _ = sweep.tick() => {
                     pending.sweep();
+                    self.channel.sweep_consents();
                     Ok(())
                 }
                 frame = self.next_frame() => match frame {
@@ -379,9 +387,13 @@ where
                             sites: grant.sites,
                         }),
                         Some(frame.id),
-                        Some(grant.id),
+                        Some(grant.id.clone()),
                     )
                     .await?;
+                    if let Some(pages) = grant.pages {
+                        self.send(Body::SessionPages(pages), None, Some(grant.id))
+                            .await?;
+                    }
                 }
                 Err(code) => {
                     self.send(Body::Error(ErrorBody { code }), Some(frame.id), None)
@@ -392,6 +404,15 @@ where
                 if let Some(reply) = frame.re.and_then(|re| pending.take(&re)) {
                     let _ = reply.send(result);
                 }
+            }
+            Body::OpPrepared(prepared) => {
+                if let Some(reply) = frame.re.and_then(|re| pending.take_prepare(&re)) {
+                    let _ = reply.send(prepared);
+                }
+            }
+            Body::ConsentAnswer(answer) => {
+                self.channel
+                    .consent_answer(pairing, frame.session.as_ref(), answer);
             }
             Body::Event(event) => self.channel.event(pairing, frame.session.as_ref(), event),
             Body::SessionClose(close) => {
@@ -497,20 +518,33 @@ where
 }
 
 #[derive(Default)]
-struct PendingOps(HashMap<FrameId, oneshot::Sender<OpResultBody>>);
+struct PendingOps {
+    results: HashMap<FrameId, oneshot::Sender<OpResultBody>>,
+    prepares: HashMap<FrameId, oneshot::Sender<OpPreparedBody>>,
+}
 
 impl PendingOps {
     fn insert(&mut self, id: FrameId, reply: oneshot::Sender<OpResultBody>) {
         self.sweep();
-        self.0.insert(id, reply);
+        self.results.insert(id, reply);
+    }
+
+    fn insert_prepare(&mut self, id: FrameId, reply: oneshot::Sender<OpPreparedBody>) {
+        self.sweep();
+        self.prepares.insert(id, reply);
     }
 
     fn take(&mut self, id: &FrameId) -> Option<oneshot::Sender<OpResultBody>> {
-        self.0.remove(id)
+        self.results.remove(id)
+    }
+
+    fn take_prepare(&mut self, id: &FrameId) -> Option<oneshot::Sender<OpPreparedBody>> {
+        self.prepares.remove(id)
     }
 
     fn sweep(&mut self) {
-        self.0.retain(|_, reply| !reply.is_closed());
+        self.results.retain(|_, reply| !reply.is_closed());
+        self.prepares.retain(|_, reply| !reply.is_closed());
     }
 }
 
@@ -1144,6 +1178,21 @@ mod tests {
         assert!(pending.take(&FrameId::new("d1").unwrap()).is_none());
         assert!(pending.take(&FrameId::new("d2").unwrap()).is_some());
         drop(waited.1);
+    }
+
+    #[test]
+    fn a_prepared_answer_goes_to_its_prepare_and_not_to_an_op_result() {
+        let mut pending = PendingOps::default();
+        let (prepared, result) = (oneshot::channel(), oneshot::channel());
+        pending.insert_prepare(FrameId::new("d1").unwrap(), prepared.0);
+        pending.insert(FrameId::new("d2").unwrap(), result.0);
+        assert!(pending.take(&FrameId::new("d1").unwrap()).is_none());
+        assert!(pending.take_prepare(&FrameId::new("d2").unwrap()).is_none());
+        assert!(pending.take_prepare(&FrameId::new("d1").unwrap()).is_some());
+        drop(prepared.1);
+        drop(result.1);
+        pending.sweep();
+        assert!(pending.take(&FrameId::new("d2").unwrap()).is_none());
     }
 
     #[tokio::test]

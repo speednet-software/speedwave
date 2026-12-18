@@ -124,9 +124,17 @@ pub(crate) fn notify_session_event(
 
 pub(crate) fn notify_reconnect_required(app: &AppHandle, project: &str, service: &str) {
     let app = app.clone();
-    let project = project.to_string();
-    let service = service.to_string();
-    tauri::async_runtime::spawn_blocking(move || deliver_reconnect(&app, &project, &service));
+    let (title, body) = reconnect_content(project, service);
+    tauri::async_runtime::spawn_blocking(move || deliver_plain(&app, &title, &body));
+}
+
+pub(crate) fn notify_browser_consent(project: &str) {
+    let Some(app) = ACTIVATION_APP.get().cloned() else {
+        log::debug!("browser consent notification skipped: the app is not set up");
+        return;
+    };
+    let (title, body) = browser_consent_content(project);
+    tauri::async_runtime::spawn_blocking(move || deliver_plain(&app, &title, &body));
 }
 
 #[tauri::command]
@@ -240,11 +248,11 @@ fn deliver(app: &AppHandle, target: NotificationTarget, event: SessionEvent) {
     }
 }
 
-fn deliver_reconnect(app: &AppHandle, project: &str, service: &str) {
+fn deliver_plain(app: &AppHandle, title: &str, body: &str) {
     let cfg = match config::load_user_config() {
         Ok(cfg) => cfg,
         Err(e) => {
-            log::warn!("reconnect notification skipped: user config unreadable: {e:#}");
+            log::warn!("notification skipped: user config unreadable: {e:#}");
             return;
         }
     };
@@ -254,13 +262,12 @@ fn deliver_reconnect(app: &AppHandle, project: &str, service: &str) {
     let app_id = app.config().identifier.clone();
     let permission = platform::resolve_permission(&app_id);
     if !may_show(permission) {
-        log::info!("reconnect notification not shown: permission {permission:?}");
+        log::info!("notification not shown: permission {permission:?}");
         return;
     }
-    let (title, body) = reconnect_content(project, service);
     let id = uuid::Uuid::new_v4().to_string();
-    if let Err(e) = platform::show(&app_id, &id, &title, &body) {
-        log::warn!("failed to show the reconnect notification: {e}");
+    if let Err(e) = platform::show(&app_id, &id, title, body) {
+        log::warn!("failed to show a notification: {e}");
     }
 }
 
@@ -331,6 +338,13 @@ fn reconnect_content(project: &str, service: &str) -> (String, String) {
     (
         project.to_string(),
         format!("{name} sign-in expired. Reconnect it in Settings, Integrations, {name}."),
+    )
+}
+
+fn browser_consent_content(project: &str) -> (String, String) {
+    (
+        project.to_string(),
+        format!("Agent in project {project} is waiting for your approval in Chrome."),
     )
 }
 
@@ -597,6 +611,16 @@ mod tests {
         assert_eq!(
             body,
             "Slack sign-in expired. Reconnect it in Settings, Integrations, Slack."
+        );
+    }
+
+    #[test]
+    fn the_browser_consent_notice_names_the_project_and_nothing_of_the_page() {
+        let (title, body) = browser_consent_content("acme");
+        assert_eq!(title, "acme");
+        assert_eq!(
+            body,
+            "Agent in project acme is waiting for your approval in Chrome."
         );
     }
 

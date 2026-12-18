@@ -39,6 +39,7 @@ function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView
     read_only: null,
     pii_policy_active: false,
     organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+    act_available: true,
     ...overrides,
   };
 }

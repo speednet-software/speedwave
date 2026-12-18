@@ -35,6 +35,7 @@ const SETTINGS: BrowserSettingsView = {
   read_only: 'project',
   pii_policy_active: true,
   organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+  act_available: false,
 };
 
 function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {
@@ -122,6 +123,7 @@ describe('BrowserIntegrationComponent', () => {
                 project: 'demo',
                 tabs: 0,
                 stopped: false,
+                acts: false,
               },
             ],
           });
@@ -182,8 +184,20 @@ describe('BrowserIntegrationComponent', () => {
     current = status({
       connected: true,
       sessions: [
-        { pairing_id: 'AAAAAAAAAAAAAAAAAAAAAA', project: 'other', tabs: 5, stopped: false },
-        { pairing_id: 'BBBBBBBBBBBBBBBBBBBBBB', project: 'demo', tabs: 2, stopped: false },
+        {
+          pairing_id: 'AAAAAAAAAAAAAAAAAAAAAA',
+          project: 'other',
+          tabs: 5,
+          stopped: false,
+          acts: false,
+        },
+        {
+          pairing_id: 'BBBBBBBBBBBBBBBBBBBBBB',
+          project: 'demo',
+          tabs: 2,
+          stopped: false,
+          acts: false,
+        },
       ],
     });
     const root = await render();
@@ -378,7 +392,7 @@ describe('BrowserIntegrationComponent', () => {
     current = status({
       connected: true,
       pairings: [pairing()],
-      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false }],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false, acts: false }],
     });
     const root = await render();
     expect(byTestId(root, 'browser-session')).not.toBeNull();
@@ -389,7 +403,7 @@ describe('BrowserIntegrationComponent', () => {
     current = status({
       connected: true,
       pairings: [pairing()],
-      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: false }],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: false, acts: false }],
     });
     const root = await render();
     expect(byTestId(root, 'browser-session-hint')?.textContent?.trim()).toBe(

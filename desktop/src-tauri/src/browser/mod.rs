@@ -7,6 +7,7 @@ mod native_host;
 mod pairing;
 #[cfg(windows)]
 mod registry;
+mod upload;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use speedwave_access_policy::AccessMode;
 use speedwave_browser_journal::{Event, RevokedBy};
 use speedwave_browser_policy::{
     read_only_cause, screenshot_access, BrowserLevel, BrowserSettings, OrganizationLimits,
-    ProjectPolicy, ReadOnlyCause, ScreenshotAccess,
+    ProjectFile, ProjectPolicy, ReadOnlyCause, ScreenshotAccess, UploadRefusal, ANSWER_WAIT,
 };
 use speedwave_browser_protocol::{ErrorCode, Origin, PairingId};
 use speedwave_runtime::api::access_policy::read_only_state;
@@ -33,7 +34,7 @@ use crate::bridges::host_bridge::{constant_time_eq, BindMode, HostBridge};
 use crate::types::check_project;
 use channel::{
     pairing_view, ApproveSite, Caller, Channel, Hooks, InstallSecret, NerGate, PairingView,
-    PairingWindowView, PolicyOf, SessionView,
+    PairingWindowView, PolicyOf, SessionView, StageUpload,
 };
 use endpoint::{Authorize, Endpoint};
 use journal::Journal;
@@ -61,6 +62,7 @@ pub(crate) struct BrowserSettingsView {
     read_only: Option<ReadOnlyCause>,
     pii_policy_active: bool,
     organization: OrganizationLimits,
+    act_available: bool,
 }
 
 struct BrowserService {
@@ -127,6 +129,7 @@ impl BrowserService {
     ) -> anyhow::Result<Self> {
         let browser_dir = browser_dir(data_dir);
         speedwave_fs::ensure_owner_only_dir(&browser_dir)?;
+        upload::clear(&browser_dir);
         let channel = Channel::new(
             browser_dir.clone(),
             install_secret(data_dir),
@@ -134,6 +137,9 @@ impl BrowserService {
                 ner_gate: ner_gate(data_dir),
                 policy_of: policy_of(data_dir, managed_config::load_managed_config),
                 approve_site: approve_site(data_dir),
+                consent_waiting: Arc::new(crate::notifications::notify_browser_consent),
+                stage_upload: stage_upload(data_dir),
+                answer_wait: ANSWER_WAIT,
             },
         );
         channel.set_projects(active, enabled);
@@ -240,11 +246,26 @@ pub fn browser_session_end(pairing_id: String) -> Result<BrowserStatus, String> 
 }
 
 #[tauri::command]
+pub fn browser_session_stop(pairing_id: String) -> Result<BrowserStatus, String> {
+    let id = parse_pairing(&pairing_id)?;
+    let guard = service();
+    let running = guard.as_ref().ok_or(NOT_RUNNING)?;
+    running.channel.stop_session(&id).map_err(|code| match code {
+        ErrorCode::UpdateExtension => {
+            "Update the Speedwave extension to stop the agent from Speedwave Desktop. Stop it in the Speedwave panel in Chrome."
+        }
+        _ => "This browser has no Speedwave session.",
+    })?;
+    log::info!("browser session stopped from Desktop");
+    Ok(status_of(&guard))
+}
+
+#[tauri::command]
 pub fn browser_settings(project: String) -> Result<BrowserSettingsView, String> {
     check_project(&project)?;
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
     let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    settings_view(&user_config, &project, managed.as_ref())
+    settings_view(&user_config, &project, managed.as_ref()).map(with_act_available)
 }
 
 #[tauri::command]
@@ -266,7 +287,14 @@ pub fn set_browser_settings(
     if let Some(running) = service().as_ref() {
         running.channel.refresh_policies();
     }
-    Ok(view)
+    Ok(with_act_available(view))
+}
+
+fn with_act_available(mut view: BrowserSettingsView) -> BrowserSettingsView {
+    view.act_available = service()
+        .as_ref()
+        .is_some_and(|running| running.channel.act_available());
+    view
 }
 
 fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
@@ -357,6 +385,7 @@ fn settings_view(
         read_only,
         pii_policy_active,
         organization,
+        act_available: false,
     })
 }
 
@@ -471,6 +500,27 @@ fn approve_site(data_dir: &Path) -> ApproveSite {
             log::error!("saving an approved browser site failed");
             false
         })
+    })
+}
+
+fn stage_upload(data_dir: &Path) -> StageUpload {
+    let config_path = data_dir.join("config.json");
+    let browser_dir = browser_dir(data_dir);
+    Arc::new(move |project: &str, files: &[ProjectFile]| {
+        let received = || {
+            files
+                .first()
+                .map(|f| f.as_str().to_string())
+                .unwrap_or_default()
+        };
+        let dir = config::load_user_config_from(&config_path)
+            .ok()
+            .and_then(|cfg| {
+                cfg.find_project(project)
+                    .map(|entry| PathBuf::from(&entry.dir))
+            })
+            .ok_or_else(|| (UploadRefusal::Missing, received()))?;
+        upload::stage(&browser_dir, project, &dir, files)
     })
 }
 
@@ -599,6 +649,7 @@ mod tests {
                 project: "demo".into(),
                 tabs: 2,
                 stopped: false,
+                acts: true,
             }],
         }
     }
@@ -618,6 +669,7 @@ mod tests {
             read_only: Some(ReadOnlyCause::Organization),
             pii_policy_active: false,
             organization: OrganizationLimits::default(),
+            act_available: true,
         }
     }
 
@@ -1075,7 +1127,11 @@ mod tests {
         assert_eq!(policy.level(), BrowserLevel::Browse);
         assert!(policy.keeps(&origin("https://docs.example.com")));
         assert_eq!(
-            policy.wire(true).1.rules.len(),
+            policy
+                .wire(speedwave_browser_protocol::Level::Browse)
+                .1
+                .rules
+                .len(),
             1,
             "an invalid rule is dropped"
         );
