@@ -12,24 +12,17 @@ export interface WorkStepsGroup {
   running: boolean;
 }
 
-interface GroupSource {
-  blocks: readonly MessageBlock[];
-  streaming: boolean;
-}
-
 type Segment =
   { kind: 'block'; block: MessageBlock; index: number } | { kind: 'steps'; group: WorkStepsGroup };
 
-export const LIVE_MESSAGE_ID = 'live';
-
 /**
- * Splits a message's blocks into blocks that stay in the chat and groups of work steps.
- * @param id - Id of the message, the first part of every group key.
+ * Splits blocks into chat blocks and work-steps groups.
+ * @param timestamp - Timestamp of the message.
  * @param blocks - The message's blocks.
  * @param streaming - Whether the message is still streaming.
  */
 export function segmentBlocks(
-  id: string,
+  timestamp: number,
   blocks: readonly MessageBlock[],
   streaming: boolean
 ): Segment[] {
@@ -39,7 +32,7 @@ export function segmentBlocks(
 
   const closeRun = (): void => {
     if (run.length === 0) return;
-    segments.push({ kind: 'steps', group: buildGroup(id, runStart, run) });
+    segments.push({ kind: 'steps', group: buildGroup(timestamp, runStart, run) });
     run = [];
   };
 
@@ -49,38 +42,28 @@ export function segmentBlocks(
       run.push(block);
       return;
     }
+    if (!isRenderedInChat(block)) return;
     closeRun();
     segments.push({ kind: 'block', block, index });
   });
   closeRun();
 
-  const last = segments[segments.length - 1];
-  if (streaming && last?.kind === 'steps') last.group.running = true;
+  const groups = segments.flatMap((s) => (s.kind === 'steps' ? [s.group] : []));
+  if (streaming && groups.length > 0) groups[groups.length - 1].running = true;
   return segments;
 }
 
 /**
- * Id that keys a finished chat entry's groups.
- * @param entry - The chat entry.
+ * Whether a step is a tool call that ended in error.
+ * @param block - The step.
  */
-export function messageId(entry: ChatMessage): string {
-  return entry.uuid ?? String(entry.timestamp);
+export function isFailedStep(block: WorkStepBlock): boolean {
+  return block.type === 'tool_use' && block.tool.status === 'error';
 }
 
 /**
- * Re-keys a live group onto the entry the finished turn became; other keys pass through.
- * @param key - Group key, possibly of the live message.
- * @param entries - Finished chat entries, the finished turn last.
- */
-export function finishedKey(key: string, entries: readonly ChatMessage[]): string | null {
-  if (!key.startsWith(`${LIVE_MESSAGE_ID}:`)) return key;
-  const entry = entries.filter((e) => e.role === 'assistant').pop();
-  return entry ? `${messageId(entry)}${key.slice(LIVE_MESSAGE_ID.length)}` : null;
-}
-
-/**
- * Finds the group a key names, in the finished entries or in the live message.
- * @param key - Group key from {@link segmentBlocks}.
+ * Finds the group with a key.
+ * @param key - Group key.
  * @param entries - Finished chat entries.
  * @param liveBlocks - Blocks of the message being streamed.
  * @param streaming - Whether a message is being streamed.
@@ -91,39 +74,45 @@ export function findGroup(
   liveBlocks: readonly MessageBlock[],
   streaming: boolean
 ): WorkStepsGroup | null {
-  const id = key.slice(0, key.lastIndexOf(':'));
-  const source =
-    id === LIVE_MESSAGE_ID ? liveSource(liveBlocks, streaming) : entrySource(id, entries);
-  if (!source) return null;
-  const match = segmentBlocks(id, source.blocks, source.streaming).find(
-    (s) => s.kind === 'steps' && s.group.key === key
-  );
-  return match?.kind === 'steps' ? match.group : null;
-}
-
-function liveSource(liveBlocks: readonly MessageBlock[], streaming: boolean): GroupSource | null {
-  return streaming && liveBlocks.length > 0 ? { blocks: liveBlocks, streaming: true } : null;
-}
-
-function entrySource(id: string, entries: readonly ChatMessage[]): GroupSource | null {
-  const entry = entries.find((e) => messageId(e) === id);
-  return entry ? { blocks: entry.blocks, streaming: false } : null;
+  const messages = entries.map((e) => ({
+    timestamp: e.timestamp,
+    blocks: e.blocks,
+    streaming: false,
+  }));
+  if (streaming) messages.push({ timestamp: 0, blocks: liveBlocks, streaming });
+  for (const m of messages) {
+    for (const segment of segmentBlocks(m.timestamp, m.blocks, m.streaming)) {
+      if (segment.kind === 'steps' && segment.group.key === key) return segment.group;
+    }
+  }
+  return null;
 }
 
 function isWorkStep(block: MessageBlock): block is WorkStepBlock {
   return block.type === 'thinking' || block.type === 'tool_use';
 }
 
+function isRenderedInChat(block: MessageBlock): boolean {
+  return (
+    block.type === 'text' ||
+    block.type === 'ask_user' ||
+    block.type === 'permission_prompt' ||
+    block.type === 'error' ||
+    block.type === 'chip'
+  );
+}
+
 function buildGroup(
-  id: string,
+  timestamp: number,
   firstIndex: number,
   blocks: readonly WorkStepBlock[]
 ): WorkStepsGroup {
+  const firstTool = blocks.find((b) => b.type === 'tool_use');
   return {
-    key: `${id}:${firstIndex}`,
+    key: firstTool?.type === 'tool_use' ? firstTool.tool.tool_id : `${timestamp}:${firstIndex}`,
     blocks,
     stepCount: blocks.length,
-    errorCount: blocks.filter((b) => b.type === 'tool_use' && b.tool.status === 'error').length,
+    errorCount: blocks.filter(isFailedStep).length,
     running: false,
   };
 }

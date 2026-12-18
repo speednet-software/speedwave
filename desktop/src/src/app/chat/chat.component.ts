@@ -38,7 +38,7 @@ import { SessionStatsComponent } from './session-stats/session-stats.component';
 import { MemoryPanelComponent } from './memory-panel/memory-panel.component';
 import { TaskPlanPanelComponent } from './task-plan/task-plan-panel.component';
 import { WorkStepsDrawerComponent } from './work-steps-drawer/work-steps-drawer.component';
-import { finishedKey, findGroup, type WorkStepsGroup } from './blocks/work-steps';
+import { findGroup, type WorkStepsGroup } from './blocks/work-steps';
 import { AgentPanelComponent } from './agents/agent-panel.component';
 import { ConversationsSidebarComponent } from './conversations-sidebar/conversations-sidebar.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
@@ -178,13 +178,6 @@ export class ChatComponent implements OnInit, OnDestroy {
       void this.chat.activeTabId();
       void this.projectState.activeProject();
       untracked(() => this.closeWorkSteps());
-    });
-    effect(() => {
-      if (this.chat.isStreamingFromState()) return;
-      untracked(() => {
-        const key = this.workStepsKey();
-        if (key !== null) this.workStepsKey.set(finishedKey(key, this.chat.messagesFromState()));
-      });
     });
 
     effect(() => {

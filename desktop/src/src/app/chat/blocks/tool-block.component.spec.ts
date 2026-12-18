@@ -190,6 +190,19 @@ describe('ToolBlockComponent', () => {
         (fixture.nativeElement as HTMLElement).querySelector('[data-testid="tool-body"]')
       ).toBeNull();
     });
+
+    it('starts expanded when collapsedDefault is false, and a toggle still collapses it', () => {
+      setTool(makeTool({ status: 'done' }));
+      fixture.componentRef.setInput('collapsedDefault', false);
+      fixture.detectChanges();
+      const body = (): Element | null =>
+        (fixture.nativeElement as HTMLElement).querySelector('[data-testid="tool-body"]');
+      expect(body()).not.toBeNull();
+
+      component.toggleCollapsed();
+      fixture.detectChanges();
+      expect(body()).toBeNull();
+    });
   });
 
   describe('per-tool body templates', () => {

@@ -362,7 +362,7 @@ export class ToolBlockComponent {
   readonly tool = input.required<ToolUseBlock>();
   readonly agent = input<AgentView | null>(null);
   readonly workflow = input<WorkflowView | null>(null);
-  readonly expandedDefault = input(false);
+  readonly collapsedDefault = input(true);
 
   private readonly normalizer = inject(ToolNormalizerService);
   private readonly cdr = inject(ChangeDetectorRef);
@@ -395,7 +395,7 @@ export class ToolBlockComponent {
     if (override !== undefined) {
       return override;
     }
-    if (this.expandedDefault()) return false;
+    if (!this.collapsedDefault()) return false;
     return this.workflow()?.status !== 'running';
   }
 

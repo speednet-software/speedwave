@@ -192,7 +192,7 @@ describe('ChatMessageComponent', () => {
 
     pills(el)[0].click();
 
-    expect(opened).toEqual(['live:1']);
+    expect(opened).toEqual(['t1']);
   });
 
   it('dispatches to app-user-message when role is user', () => {

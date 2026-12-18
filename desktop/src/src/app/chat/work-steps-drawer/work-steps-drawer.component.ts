@@ -23,7 +23,7 @@ import { NO_AGENT_VIEWS, type AgentView } from '../agents/agents';
 import { NO_WORKFLOW_VIEWS, type WorkflowView } from '../agents/workflows';
 import { ThinkingBlockComponent } from '../blocks/thinking-block.component';
 import { ToolBlockComponent } from '../blocks/tool-block.component';
-import type { WorkStepBlock, WorkStepsGroup } from '../blocks/work-steps';
+import { isFailedStep, type WorkStepBlock, type WorkStepsGroup } from '../blocks/work-steps';
 
 /** Right overlay drawer listing the steps of one work-steps group. */
 @Component({
@@ -62,7 +62,7 @@ import type { WorkStepBlock, WorkStepsGroup } from '../blocks/work-steps';
                     [tool]="block.tool"
                     [agent]="agents().get(block.tool.tool_id) ?? null"
                     [workflow]="workflows().get(block.tool.tool_id) ?? null"
-                    [expandedDefault]="focusError() && block.tool.tool_id === firstErrorId()"
+                    [collapsedDefault]="!(focusError() && block.tool.tool_id === firstErrorId())"
                   />
                 </div>
               } @else {
@@ -86,9 +86,7 @@ export class WorkStepsDrawerComponent {
   readonly closed = output<void>();
 
   protected readonly firstErrorId = computed<string | null>(() => {
-    const failed = this.group()?.blocks.find(
-      (b) => b.type === 'tool_use' && b.tool.status === 'error'
-    );
+    const failed = this.group()?.blocks.find(isFailedStep);
     return failed?.type === 'tool_use' ? failed.tool.tool_id : null;
   });
 

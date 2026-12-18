@@ -4,12 +4,7 @@ import { ToolNormalizerService } from '../../services/tool-normalizer.service';
 import { SpinIconComponent } from '../../shared/spin-icon.component';
 import { TextBlockComponent } from '../blocks/text-block.component';
 import { toolSummary } from '../blocks/tool-summary';
-import {
-  LIVE_MESSAGE_ID,
-  messageId,
-  segmentBlocks,
-  type WorkStepsGroup,
-} from '../blocks/work-steps';
+import { segmentBlocks, type WorkStepsGroup } from '../blocks/work-steps';
 import { ErrorBlockComponent } from '../blocks/error-block.component';
 import { AskUserBlockComponent } from '../blocks/ask-user-block.component';
 import { PermissionPromptComponent } from '../blocks/permission-prompt.component';
@@ -142,9 +137,7 @@ export class ChatMessageComponent {
   private readonly normalizer = inject(ToolNormalizerService);
 
   protected readonly views = computed<readonly SegmentView[]>(() => {
-    const entry = this.entry();
-    const id = entry ? messageId(entry) : LIVE_MESSAGE_ID;
-    const segments = segmentBlocks(id, this.blocks(), this.streaming());
+    const segments = segmentBlocks(this.timestamp(), this.blocks(), this.streaming());
     return segments.map((segment, i): SegmentView => {
       if (segment.kind === 'block') {
         return {

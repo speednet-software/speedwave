@@ -44,7 +44,7 @@ const read = (id: string, status: 'done' | 'error' = 'done'): MessageBlock => ({
 });
 
 const groupOf = (blocks: MessageBlock[], streaming = false): WorkStepsGroup => {
-  const segment = segmentBlocks('m1', blocks, streaming)[0];
+  const segment = segmentBlocks(1, blocks, streaming)[0];
   if (segment.kind !== 'steps') throw new Error('expected a group');
   return segment.group;
 };

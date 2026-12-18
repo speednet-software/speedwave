@@ -1760,6 +1760,37 @@ describe('ChatComponent', () => {
       expect(drawer()).toBeNull();
     });
 
+    it('closes the drawer when the conversation is reset', async () => {
+      await openDrawer();
+      chatState._setState({ messages: [] });
+      await component.newConversation();
+      fixture.detectChanges();
+      expect(drawer()).toBeNull();
+    });
+
+    it('keeps the drawer open on the same group when the live turn finishes', async () => {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      const toolBlock = finishedTurn.blocks[0];
+      chatState.isStreaming = true;
+      chatState._setState({ currentBlocks: [toolBlock] });
+      chatState.activeStore()['notifyChange']();
+      fixture.detectChanges();
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      fixture.detectChanges();
+      expect(drawer()).not.toBeNull();
+
+      chatState.isStreaming = false;
+      chatState._setState({ currentBlocks: [], messages: [finishedTurn] });
+      chatState.activeStore()['notifyChange']();
+      fixture.detectChanges();
+
+      expect(drawer()).not.toBeNull();
+    });
+
     it('closes the drawer on Escape without stopping a streaming turn', async () => {
       const stop = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
       await openDrawer();
