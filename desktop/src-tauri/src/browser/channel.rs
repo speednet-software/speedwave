@@ -31,6 +31,7 @@ use zeroize::Zeroizing;
 
 use super::journal::Journal;
 use super::pairing::{ConfirmError, PairingRecord, PairingStore, PairingWindows, StartError};
+use super::random_bytes;
 use super::upload::{self, StagedUpload};
 
 const MAX_CONNECTIONS: usize = 8;
@@ -1555,9 +1556,7 @@ fn session_of<'a>(
 }
 
 fn content_nonce() -> Result<ContentNonce, ErrorCode> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|_| ErrorCode::Internal)?;
-    Ok(ContentNonce::new(bytes))
+    random_bytes().map(ContentNonce::new)
 }
 
 #[cfg(test)]

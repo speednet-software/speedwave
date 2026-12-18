@@ -19,6 +19,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use super::channel::{Channel, LinkCommand, OP_TIMEOUT};
 use super::pairing::{PairingRecord, WINDOW};
+use super::random_bytes;
 
 const HOST_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -103,7 +104,7 @@ where
         };
 
         let local = VersionRange::local();
-        let desktop_nonce = Nonce::new(random_bytes()?);
+        let desktop_nonce = Nonce::new(random_bytes().map_err(End::Error)?);
         let instance = self
             .channel
             .instance()
@@ -164,13 +165,13 @@ where
             exchange,
             settled: false,
         };
-        let pairing_id = PairingId::new(random_bytes()?);
+        let pairing_id = PairingId::new(random_bytes().map_err(End::Error)?);
         let key_pair = self
             .channel
             .pairing_key_pair(&pairing_id)
             .map_err(|_| End::Error(ErrorCode::Internal))?;
         let desktop_pub = key_pair.public_key();
-        let pair_nonce = Nonce::new(random_bytes()?);
+        let pair_nonce = Nonce::new(random_bytes().map_err(End::Error)?);
         self.send(
             Body::PairOffer(PairOfferBody {
                 pairing_id,
@@ -568,12 +569,6 @@ fn unexpected(body: &Body) -> End {
         body.frame_type().as_str()
     );
     End::Error(ErrorCode::BadFrame)
-}
-
-fn random_bytes<const N: usize>() -> Result<[u8; N], End> {
-    let mut out = [0u8; N];
-    getrandom::fill(&mut out).map_err(|_| End::Error(ErrorCode::Internal))?;
-    Ok(out)
 }
 
 #[cfg(test)]

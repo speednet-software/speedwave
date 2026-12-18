@@ -614,6 +614,12 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+fn random_bytes<const N: usize>() -> Result<[u8; N], ErrorCode> {
+    let mut out = [0u8; N];
+    getrandom::fill(&mut out).map_err(|_| ErrorCode::Internal)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {

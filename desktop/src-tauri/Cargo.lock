@@ -8230,6 +8230,8 @@ dependencies = [
  "serde_json",
  "speedwave-browser-journal",
  "speedwave-browser-protocol",
+ "unicode-general-category",
+ "unicode-normalization",
  "url",
 ]
 

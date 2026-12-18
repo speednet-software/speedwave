@@ -870,8 +870,7 @@ mod tests {
     const NONCE: ContentNonce = ContentNonce::new([0x01; 16]);
 
     fn untrusted(text: &str) -> String {
-        let id = "abababababababababababababababab";
-        format!("<untrusted-page-text-{id}>\n{text}\n</untrusted-page-text-{id}>")
+        wrap(text, &NONCE)
     }
 
     fn with(screenshot: ScreenshotAccess) -> Access<'static> {
@@ -1355,10 +1354,8 @@ mod tests {
         let second = read_page_output(&page("part two", None), &other);
         assert_eq!(first["text"], untrusted("part one"));
         assert_eq!(first["cursor"], 8);
-        assert_eq!(
-            second["text"],
-            "<untrusted-page-text-popopopopopopopopopopopopopopopo>\npart two\n</untrusted-page-text-popopopopopopopopopopopopopopopo>"
-        );
+        assert_eq!(second["text"], wrap("part two", &other));
+        assert_ne!(second["text"], untrusted("part two"));
         assert_eq!(second["cursor"], Value::Null);
     }
 
