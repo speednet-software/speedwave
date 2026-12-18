@@ -67,6 +67,12 @@
     "browser-extension/src/sw/links.ts": ["exports"],
     "browser-extension/src/sw/mask.ts": ["exports"],
     "browser-extension/src/sw/protocol.ts": ["exports", "types"],
+    // debt: the act-level modules of RM-87441 that the action execution (ticket 6) wires into the service worker
+    "browser-extension/src/sw/action-digest.ts": ["files"],
+    "browser-extension/src/sw/basis.ts": ["files"],
+    "browser-extension/src/sw/classify.ts": ["files"],
+    "browser-extension/src/sw/vocabulary.ts": ["files"],
+    "browser-extension/src/sw/pages.ts": ["exports"],
     // debt: desktop/e2e helper exports that no spec imports
     "desktop/e2e/helpers/engine.ts": ["exports"],
     "desktop/e2e/helpers/health.ts": ["types"],

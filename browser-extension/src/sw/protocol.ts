@@ -25,6 +25,7 @@ export const FRAME_TYPES = [
   "session.request",
   "session.open",
   "session.policy",
+  "session.pages",
   "session.close",
   "op.call",
   "op.result",
@@ -40,6 +41,7 @@ export const FRAME_TYPES = [
 ] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 export const SESSION_FRAME_TYPES: ReadonlySet<FrameType> = new Set<FrameType>([
+  "session.pages",
   "op.prepare",
   "op.prepared",
   "op.commit",
@@ -218,6 +220,8 @@ export type DialogKind = (typeof DIALOG_KINDS)[number];
 export const MAX_PAGE_TEXT_CHARS = 48_000;
 export const MAX_SKIPPED_FRAMES = 64;
 export const MAX_SITE_RULES = 100;
+export const MAX_SESSION_SENSITIVE_PAGES = 200;
+const MAX_PAGE_PATTERN_CHARS = 512;
 export const MAX_PAGE_URL_CHARS = 2048;
 export const CAPABILITY_LEVEL_BROWSE = "level.browse";
 export const CAPABILITY_LEVEL_ACT = "level.act";
@@ -381,6 +385,7 @@ export interface Bodies {
   "session.request": { project_label: string };
   "session.open": { project_label: string; level: Level; sites: SitesPolicy };
   "session.policy": { level: Level; sites: SitesPolicy };
+  "session.pages": { sensitive_pages: string[] };
   "session.close": { reason: SessionCloseReason };
   "op.call": {
     op: Op;
@@ -439,6 +444,7 @@ const PAGE_URL_FORBIDDEN = /[\x00-\x20\x7f]/;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
 const ABSOLUTE_PATH = /^(\/|\\\\|[A-Za-z]:[\\/])/;
 const SITE_PORT = /^[1-9][0-9]{0,4}$/;
+const PAGE_PATTERN_PATH = /^[!-"$->@-~]*$/;
 const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 const MAX_HOST_LENGTH = 253;
 export const ORIGIN_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/([a-z0-9._-]+|\[[0-9a-f:]+\])(:[0-9]{1,5})?$/;
@@ -483,6 +489,17 @@ export function isSite(value: string): boolean {
   }
   const port = authority.slice(colon + 1);
   return isHost(authority.slice(0, colon)) && SITE_PORT.test(port) && Number(port) <= 65_535 && port !== defaultPort;
+}
+
+function isPagePattern(value: string): boolean {
+  const slash = value.indexOf("/");
+  const host = slash === -1 ? value : value.slice(0, slash);
+  const path = slash === -1 ? "" : value.slice(slash);
+  return (
+    value.length <= MAX_PAGE_PATTERN_CHARS &&
+    isHost(host.startsWith("*.") ? host.slice(2) : host) &&
+    PAGE_PATTERN_PATH.test(path)
+  );
 }
 
 function isHost(host: string): boolean {
@@ -643,6 +660,11 @@ const site: Check = (value, path) => {
   }
 };
 const sitesPolicy = obj({ mode: oneOf(SITES_MODES), rules: arrayOf(site, MAX_SITE_RULES) });
+const pagePattern: Check = (value, path) => {
+  if (typeof value !== "string" || !isPagePattern(value)) {
+    badFrame(`${path} must be a page pattern`);
+  }
+};
 
 const opResult: Check = (value, path) => {
   obj({ result: () => undefined, error: nullable(errorCode) })(value, path);
@@ -855,6 +877,7 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "session.request": obj({ project_label: str }),
   "session.open": obj({ project_label: str, level: oneOf(LEVELS), sites: sitesPolicy }),
   "session.policy": obj({ level: oneOf(LEVELS), sites: sitesPolicy }),
+  "session.pages": obj({ sensitive_pages: arrayOf(pagePattern, MAX_SESSION_SENSITIVE_PAGES) }),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": opCall,
   "op.result": opResult,

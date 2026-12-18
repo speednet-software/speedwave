@@ -781,6 +781,7 @@
         "session.request",
         "session.open",
         "session.policy",
+        "session.pages",
         "session.close",
         "op.call",
         "op.result",
@@ -1229,6 +1230,11 @@
       "pattern": "^[a-z][a-z0-9+.-]*://([a-z0-9._-]+|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?$",
       "type": "string"
     },
+    "PagePattern": {
+      "maxLength": 512,
+      "pattern": "^(\\*\\.)?[a-z0-9.-]+(/[!-\"$->@-~]*)?$",
+      "type": "string"
+    },
     "PageUrl": {
       "maxLength": 2048,
       "pattern": "^https?://[^\\x00-\\x20\\x7f]+$",
@@ -1589,6 +1595,24 @@
         "level",
         "project_label",
         "sites"
+      ],
+      "type": "object"
+    },
+    "SessionPagesBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.pages`.",
+      "properties": {
+        "sensitive_pages": {
+          "description": "Sensitive pages.",
+          "items": {
+            "$ref": "#/$defs/PagePattern"
+          },
+          "maxItems": 200,
+          "type": "array"
+        }
+      },
+      "required": [
+        "sensitive_pages"
       ],
       "type": "object"
     },
@@ -2028,6 +2052,9 @@
     },
     "session.open": {
       "$ref": "#/$defs/SessionOpenBody"
+    },
+    "session.pages": {
+      "$ref": "#/$defs/SessionPagesBody"
     },
     "session.policy": {
       "$ref": "#/$defs/SessionPolicyBody"

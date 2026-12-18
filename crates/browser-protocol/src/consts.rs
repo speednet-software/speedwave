@@ -24,6 +24,11 @@ pub const MAX_SKIPPED_FRAMES: usize = 64;
 /// Site rule limit of one sites policy.
 pub const MAX_SITE_RULES: usize = 100;
 
+/// Sensitive page pattern limit of one session.
+pub const MAX_SESSION_SENSITIVE_PAGES: usize = 200;
+
+pub(crate) const MAX_PAGE_PATTERN_CHARS: usize = 512;
+
 /// Page address limit, in characters.
 pub const MAX_PAGE_URL_CHARS: usize = 2048;
 

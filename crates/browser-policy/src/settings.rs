@@ -2,13 +2,13 @@ use std::collections::HashSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use speedwave_browser_protocol::{denied, Origin, Site, SitesMode, SitesPolicy, MAX_SITE_RULES};
-use url::Url;
+use speedwave_browser_protocol::{
+    denied, Origin, PagePattern, Site, SitesMode, SitesPolicy, MAX_SITE_RULES,
+};
 
 use crate::decide::{screenshot_access, ScreenshotAccess};
 
 pub(crate) const MAX_SENSITIVE_PAGES: usize = 100;
-const MAX_SENSITIVE_PAGE_CHARS: usize = 512;
 
 /// What the agent may do in the browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -36,7 +36,7 @@ pub enum ConsentMode {
 /// A host and path pattern of pages where the agent never acts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct SensitivePage(String);
+pub struct SensitivePage(PagePattern);
 
 /// One allowlist rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,29 +242,17 @@ impl BrowserSettings {
 impl SensitivePage {
     /// Checks the shape of a pattern.
     pub fn new(text: &str) -> Result<Self, InvalidSettings> {
-        let invalid = || InvalidSettings::InvalidSensitivePage(text.to_string());
-        let (host, path) = match text.find('/') {
-            Some(at) => text.split_at(at),
-            None => (text, ""),
-        };
-        let name = host.strip_prefix("*.").unwrap_or(host);
-        let host_ok = !name.is_empty()
-            && !name.contains(['*', ':'])
-            && Url::parse(&format!("https://{name}/"))
-                .ok()
-                .is_some_and(|url| url.host_str() == Some(name));
-        let path_ok = path
-            .chars()
-            .all(|c| c.is_ascii_graphic() && c != '?' && c != '#');
-        if host_ok && path_ok && text.chars().count() <= MAX_SENSITIVE_PAGE_CHARS {
-            Ok(Self(text.to_string()))
-        } else {
-            Err(invalid())
-        }
+        PagePattern::new(text)
+            .map(Self)
+            .map_err(|_| InvalidSettings::InvalidSensitivePage(text.to_string()))
     }
 
     /// The pattern text.
     pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub(crate) fn pattern(&self) -> &PagePattern {
         &self.0
     }
 }
@@ -279,7 +267,7 @@ impl TryFrom<String> for SensitivePage {
 
 impl From<SensitivePage> for String {
     fn from(page: SensitivePage) -> Self {
-        page.0
+        page.0.as_str().to_string()
     }
 }
 
@@ -789,7 +777,7 @@ mod tests {
             let err = parsed_pages(&[pattern]).err().unwrap_or_default();
             assert!(err.contains("is not a page pattern"), "{pattern}: {err}");
         }
-        let long = format!("a.example/{}", "x".repeat(MAX_SENSITIVE_PAGE_CHARS));
+        let long = format!("a.example/{}", "x".repeat(503));
         assert!(parsed_pages(&[long.as_str()]).is_err());
     }
 

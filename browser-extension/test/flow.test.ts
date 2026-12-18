@@ -1721,6 +1721,34 @@ test("read_page on a document of another origin refuses the read and the tab lea
   assert.doesNotMatch(JSON.stringify(desktop.received), /token=abc|Visible/);
 });
 
+test("read_page and screenshot of a credential page give USER_STEP and carry no page content", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, snapshotOf("https://example.com/-/user_settings/personal_access_tokens"));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "USER_STEP" });
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: SHOT_PNG }));
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => shotSnapshot(10, "https://example.com/oauth/authorize"));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "USER_STEP" });
+  assert.doesNotMatch(JSON.stringify(desktop.received), /Visible|image/);
+  assert.equal(session()?.tabs.length, 2);
+});
+
+test("session.pages makes the pages it names unreadable for the session it names, and a later one replaces the list", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, snapshotOf("https://example.com/admin/users"));
+  desktop.send("session.pages", { sensitive_pages: ["example.com/admin/*"] }, { session: "other" });
+  desktop.send("session.pages", { sensitive_pages: ["example.com/admin/*"] }, { session: "s1" });
+  await waitFor(() => session()?.sensitivePages.length === 1);
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "USER_STEP" });
+  fake.snapshots.set(7, snapshotOf("https://example.com/page"));
+  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+  desktop.send("session.pages", { sensitive_pages: [] }, { session: "s1" });
+  await waitFor(() => session()?.sensitivePages.length === 0);
+  fake.snapshots.set(7, snapshotOf("https://example.com/admin/users"));
+  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+  assert.deepEqual(desktop.errors, []);
+});
+
 test("a screenshot of a document of another origin returns no image and the tab leaves the session as offered", async () => {
   const desktop = await screenshotSetup();
   fake.cdp.set("DOMSnapshot.captureSnapshot", () => shotSnapshot(10, "https://login.example.net/sso?token=abc"));

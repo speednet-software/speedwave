@@ -3,6 +3,7 @@ import type { CanvasPort } from "./canvas.ts";
 import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS } from "./debugger.ts";
 import { maskRects, type Viewport } from "./mask.ts";
 import { failure, isJpeg, type ErrorCode, type OpResult } from "./protocol.ts";
+import { documentUrls } from "./snapshot.ts";
 import { mainDocumentOrigin } from "./text.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 import type { SessionTab } from "../shared/types.ts";
@@ -120,12 +121,20 @@ async function redact(canvas: CanvasPort, png: Uint8Array, snapshots: unknown[],
   }
 }
 
-export async function screenshot(tab: SessionTab, canvas: CanvasPort, timeoutMs: number | undefined): Promise<OpResult> {
+export async function screenshot(
+  tab: SessionTab,
+  canvas: CanvasPort,
+  isProtected: (url: string) => boolean,
+  timeoutMs: number | undefined,
+): Promise<OpResult> {
   try {
     if (!(await visible(tab.tabId))) {
       return fail("TAB_NOT_VISIBLE");
     }
     const shot = await capture(tab.tabId, timeoutMs);
+    if (shot.snapshots.flatMap(documentUrls).some(isProtected)) {
+      return fail("USER_STEP");
+    }
     if (!(await visible(tab.tabId))) {
       return fail("TAB_NOT_VISIBLE");
     }

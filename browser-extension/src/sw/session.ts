@@ -118,6 +118,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       projectLabel: body.project_label,
       level: body.level,
       sites: body.sites,
+      sensitivePages: [],
       groupId: null,
       nextRef: 1,
       tabs: [],
@@ -145,6 +146,17 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       await endIfEmpty(session, env);
     }
     return failure;
+  });
+}
+
+export function updatePages(id: string, body: Bodies["session.pages"]): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== id) {
+      return;
+    }
+    session.sensitivePages = body.sensitive_pages;
+    await setSession(session);
   });
 }
 

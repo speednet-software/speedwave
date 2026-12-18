@@ -26,6 +26,7 @@ const TYPES_BY_DIRECTION: Record<Direction, ReadonlySet<FrameType>> = {
     "project.active",
     "session.open",
     "session.policy",
+    "session.pages",
     "session.close",
     "op.call",
     "op.prepare",

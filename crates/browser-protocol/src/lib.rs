@@ -23,7 +23,8 @@ pub use body::{
     OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, PairOfferBody,
     PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport, ProjectActiveBody,
     ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionOpenBody,
-    SessionPolicyBody, SessionRequestBody, SkippedFrame, TabInfo, TabOutput, WaitOutput,
+    SessionPagesBody, SessionPolicyBody, SessionRequestBody, SkippedFrame, TabInfo, TabOutput,
+    WaitOutput,
 };
 pub use codes::{
     ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, DialogKind, Direction, ErrorCode,
@@ -34,8 +35,8 @@ pub use consts::{
     ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, BRIDGE_LOCK_SUBDIR, BRIDGE_NAME, BROWSER_SUBDIR,
     CAPABILITY_LEVEL_ACT, CAPABILITY_LEVEL_BROWSE, HOST_BINARY, HOST_SUBDIR, MAX_FRAME_TO_DESKTOP,
     MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_PAGE_URL_CHARS, MAX_PREPARE_TTL_MS,
-    MAX_SITE_RULES, MAX_SKIPPED_FRAMES, MAX_UPLOAD_BYTES, NATIVE_HOST_NAME, PROTOCOL_CURRENT,
-    PROTOCOL_PREVIOUS,
+    MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES, MAX_SKIPPED_FRAMES, MAX_UPLOAD_BYTES,
+    NATIVE_HOST_NAME, PROTOCOL_CURRENT, PROTOCOL_PREVIOUS,
 };
 pub use crypto::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, instance_id,
@@ -50,5 +51,5 @@ pub use sites::{denied, SitesPolicy, FIXED_DENYLIST};
 pub use version::{negotiate, UpdateSide, VersionRange};
 pub use wire::{
     BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId, InvalidValue,
-    JpegImage, LinkRef, Origin, PageUrl, PrepareId, SessionId, Site, TabRef,
+    JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site, TabRef,
 };

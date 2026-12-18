@@ -5,6 +5,7 @@ import { closeDownloadWindow, openDownloadWindow } from "./downloads.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import { failure, type Bodies, type ErrorCode, type Op, type OpResult, type TabInfo } from "./protocol.ts";
+import { protectedPage } from "./pages.ts";
 import { readPage } from "./read-page.ts";
 import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordLinks, refusal, serialized, type SessionEnv } from "./session.ts";
@@ -113,10 +114,11 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (confirmed !== null) {
     return failure(confirmed);
   }
+  const isProtected = (url: string): boolean => protectedPage(url, session.sensitivePages) !== null;
   const page =
     body.op === "screenshot"
-      ? { read: await screenshot(tab, context.canvas, context.timeoutMs), links: null }
-      : await readPage(tab, body.cursor, context.frames, await framesAllowedBy(session), context.timeoutMs);
+      ? { read: await screenshot(tab, context.canvas, isProtected, context.timeoutMs), links: null }
+      : await readPage(tab, body.cursor, context.frames, await framesAllowedBy(session), isProtected, context.timeoutMs);
   const read = page.read;
   if (read.error !== null) {
     return failure((await currentRefusal(session.id, tab.ref)) ?? read.error);

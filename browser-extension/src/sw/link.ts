@@ -61,6 +61,7 @@ export interface LinkHandlers {
   onProjectActive(label: string | null): Promise<void>;
   onSessionOpen(session: string, body: Bodies["session.open"]): Promise<void>;
   onSessionPolicy(session: string, body: Bodies["session.policy"]): Promise<void>;
+  onSessionPages(session: string, body: Bodies["session.pages"]): Promise<void>;
   onSessionClose(session: string | null, body: Bodies["session.close"]): Promise<void>;
   onOpCall(session: string | null, body: Bodies["op.call"]): Promise<OpResult>;
   onDesktopError(code: ErrorCode): Promise<void>;
@@ -310,6 +311,10 @@ export class Link {
             throw new ProtocolError("BAD_FRAME", "session.policy without a session id");
           }
           this.outsideInbound(this.deps.handlers.onSessionPolicy(frame.envelope.session, frame.body));
+          return;
+        }
+        if (frame.type === "session.pages" && frame.envelope.session !== null) {
+          this.outsideInbound(this.deps.handlers.onSessionPages(frame.envelope.session, frame.body));
           return;
         }
         if (frame.type === "session.close") {

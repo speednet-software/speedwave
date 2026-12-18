@@ -18,15 +18,16 @@ use speedwave_browser_protocol::{
     EventKind, ExtHelloBody, ExtPolicy, ExtensionId, FrameId, FrameReceiver, FrameSender,
     HistoryStep, HostHelloBody, HoverArgs, InstallId, InstanceId, JpegImage, Key, Level, Limits,
     LinkRef, ListTabsOutput, MouseButton, NavigateArgs, Nonce, Op, OpCallBody, OpCancelBody,
-    OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, Origin, PageUrl,
-    PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript, PairingId,
-    PrepareId, PreparedReport, PressKeyArgs, ProjectActiveBody, ProofBody, ReadPageOutput,
-    ScreenshotOutput, ScrollDirection, SelectArgs, SessionCloseBody, SessionCloseReason, SessionId,
-    SessionKeys, SessionOpenBody, SessionPolicyBody, SessionRequestBody, Site, SitesMode,
-    SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef, TypeArgs, UploadArgs,
-    UploadFile, UserStep, WaitArgs, WaitOutput, ALLOWED_EXTENSION_IDS, FIXED_DENYLIST,
-    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
-    MAX_SKIPPED_FRAMES, MAX_UPLOAD_BYTES, PROTOCOL_CURRENT,
+    OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, Origin, PagePattern,
+    PageUrl, PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript,
+    PairingId, PrepareId, PreparedReport, PressKeyArgs, ProjectActiveBody, ProofBody,
+    ReadPageOutput, ScreenshotOutput, ScrollDirection, SelectArgs, SessionCloseBody,
+    SessionCloseReason, SessionId, SessionKeys, SessionOpenBody, SessionPagesBody,
+    SessionPolicyBody, SessionRequestBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame,
+    TabInfo, TabOutput, TabRef, TypeArgs, UploadArgs, UploadFile, UserStep, WaitArgs, WaitOutput,
+    ALLOWED_EXTENSION_IDS, FIXED_DENYLIST, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
+    MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES, MAX_SKIPPED_FRAMES,
+    MAX_UPLOAD_BYTES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -633,6 +634,17 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Body::SessionPolicy(SessionPolicyBody {
                 level: Level::Browse,
                 sites: sites(SitesMode::Ask, &[]),
+            }),
+        ),
+        (
+            "session.pages",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::SessionPages(SessionPagesBody {
+                sensitive_pages: ["gitlab.example.com/-/user_settings/*", "*.bank.example"]
+                    .into_iter()
+                    .map(|p| PagePattern::new(p).unwrap())
+                    .collect(),
             }),
         ),
         (
@@ -1542,6 +1554,13 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             "{\"extra\":1,\"prepare_id\"",
         ),
         (
+            "extra key in session.pages",
+            "session.pages",
+            ToExt,
+            "{\"sensitive_pages\"",
+            "{\"extra\":1,\"sensitive_pages\"",
+        ),
+        (
             "extra key in op.cancel",
             "op.cancel",
             ToExt,
@@ -1658,6 +1677,55 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             None,
         )
     };
+    let pages_with = |patterns: Value| {
+        let mut body: Value = serde_json::from_str(
+            serde_json::from_str::<Value>(&frame_of(valid, "session.pages")).unwrap()["body"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        body["sensitive_pages"] = patterns;
+        resend(ToExt, &d.keys, "session.pages", &body.to_string())
+    };
+    for (name, patterns) in [
+        (
+            "too many sensitive pages",
+            json!(vec!["a.example/x"; MAX_SESSION_SENSITIVE_PAGES + 1]),
+        ),
+        (
+            "sensitive page with a scheme",
+            json!(["https://a.example/x"]),
+        ),
+        ("sensitive page with a port", json!(["a.example:8443/x"])),
+        ("sensitive page with a query", json!(["a.example/x?tab=1"])),
+        ("sensitive page in capitals", json!(["A.example/x"])),
+        ("sensitive page without a host", json!(["/x"])),
+    ] {
+        protocol_cases.push(invalid(
+            name,
+            ToExt,
+            Some("k_d2e"),
+            vec![pages_with(patterns)],
+            ErrorCode::BadFrame,
+        ));
+    }
+    let pages_without_session = {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, "session.pages")).unwrap();
+        sign(
+            ToExt,
+            &d.keys,
+            "session.pages",
+            parsed["body"].as_str().unwrap(),
+            None,
+        )
+    };
+    protocol_cases.push(invalid(
+        "session.pages without a session",
+        ToExt,
+        Some("k_d2e"),
+        vec![pages_without_session],
+        ErrorCode::BadFrame,
+    ));
     protocol_cases.push(invalid(
         "op.prepare without a session",
         ToExt,

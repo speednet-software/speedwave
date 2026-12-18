@@ -43,7 +43,8 @@ mod tests {
     use crate::codes::FrameType;
     use crate::consts::{
         MAX_ACTION_TEXT_CHARS, MAX_HOST_PATH_CHARS, MAX_OPTIONS, MAX_OPTION_CHARS,
-        MAX_PREPARE_TTL_MS, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
+        MAX_PAGE_PATTERN_CHARS, MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES, MAX_UPLOAD_BYTES,
+        MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
     };
 
     #[test]
@@ -85,6 +86,11 @@ mod tests {
         assert_eq!(defs["LinkRef"]["pattern"], "^e[1-9][0-9]{0,15}$");
         assert_eq!(defs["Site"]["maxLength"], 300);
         assert_eq!(defs["SitesPolicy"]["properties"]["rules"]["maxItems"], 100);
+        assert_eq!(defs["PagePattern"]["maxLength"], MAX_PAGE_PATTERN_CHARS);
+        assert_eq!(
+            defs["SessionPagesBody"]["properties"]["sensitive_pages"]["maxItems"],
+            MAX_SESSION_SENSITIVE_PAGES
+        );
     }
 
     #[test]

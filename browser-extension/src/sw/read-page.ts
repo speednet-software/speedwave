@@ -8,6 +8,7 @@ import {
 } from "./debugger.ts";
 import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
+import { documentUrls } from "./snapshot.ts";
 import { failure, MAX_SKIPPED_FRAMES, type ErrorCode, type OpResult } from "./protocol.ts";
 import { extractPage, type FrameCapture, type PageExtract } from "./text.ts";
 import type { SessionTab } from "../shared/types.ts";
@@ -52,6 +53,7 @@ export async function readPage(
   cursor: number | null,
   frames: FrameSessions,
   allowsFrame: (origin: string) => boolean,
+  isProtected: (url: string) => boolean,
   timeoutMs: number | undefined,
 ): Promise<PageRead> {
   const tabTarget: CdpTarget = { tabId: tab.tabId };
@@ -63,6 +65,10 @@ export async function readPage(
     return unread(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");
   }
   const children = await childCaptures(tab.tabId, frames, timeoutMs);
+  const urls = [snapshot, ...children.map((c) => c.capture.snapshot)].flatMap(documentUrls);
+  if ([...urls, ...children.flatMap((c) => (c.capture.url === null ? [] : [c.capture.url]))].some(isProtected)) {
+    return unread("USER_STEP");
+  }
   const targets = [tabTarget, ...children.flatMap((c) => (c.target === null ? [] : [c.target]))];
   const ads = await adFrames(targets, timeoutMs);
   let page: PageExtract;

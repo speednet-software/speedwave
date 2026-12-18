@@ -1,0 +1,298 @@
+import { isCaptchaFrame, protectedPage } from "./pages.ts";
+import type { ActionArgs, ActionKind, UserStep } from "./protocol.ts";
+import { mentions } from "./vocabulary.ts";
+
+interface FieldFacts {
+  backendNodeId: number;
+  name: string;
+  inputType: string | null;
+  autocomplete: string | null;
+  attributes: string;
+  wasPassword: boolean;
+}
+
+export interface TargetNode extends FieldFacts {
+  role: string;
+  description: string;
+  tag: string;
+  submitsForm: boolean;
+}
+
+export interface FormField extends FieldFacts {
+  value: string;
+  checked: boolean | null;
+}
+
+export interface FormContext {
+  method: string;
+  actionUrl: string | null;
+  search: boolean;
+  defaultButtonName: string | null;
+  fields: FormField[];
+}
+
+export interface ClassifyInput {
+  action: ActionArgs;
+  pageUrl: string;
+  frameUrl: string;
+  target: TargetNode | null;
+  form: FormContext | null;
+  destinationUrl: string | null;
+  nearbyText: string;
+  dialogMessage: string | null;
+  sensitivePages: readonly string[];
+}
+
+export interface Classification {
+  kind: ActionKind;
+  userStep: UserStep | null;
+}
+
+const AMOUNT =
+  /(?:\d[\d\s.,]*\s?(?:zł|pln|eur|usd|gbp|chf|€|\$|£)(?![\p{L}\p{N}]))|(?:(?:€|\$|£|pln|eur|usd|gbp)\s?\d)/iu;
+const CONSENT_PATH = /oauth|authori[sz]e|consent/i;
+const DESTRUCTIVE_ATTRIBUTE = /delete|remove|destroy|trash|discard/i;
+const CARD_DIGITS = /\d(?:[ -]?\d){12,18}/g;
+const TEXT_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel", "number", "password"]);
+
+export function classify(input: ClassifyInput): Classification {
+  const judged = judge(input);
+  const step = pageStep(input);
+  return step === null ? judged : { kind: judged.kind, userStep: step };
+}
+
+function judge(input: ClassifyInput): Classification {
+  const { action } = input;
+  if ("click" in action) {
+    return activation(input, false);
+  }
+  if ("type" in action) {
+    return typing(input, action.type.text);
+  }
+  if ("select" in action) {
+    return typing(input, "");
+  }
+  if ("press_key" in action) {
+    switch (action.press_key.key) {
+      case "Enter":
+        return enter(input);
+      case "Backspace":
+      case "Delete":
+        return typing(input, "");
+      default:
+        return free("interact");
+    }
+  }
+  if ("hover" in action) {
+    return free("interact");
+  }
+  if ("wait" in action) {
+    return free("read");
+  }
+  if ("dialog_respond" in action) {
+    return action.dialog_respond.accept ? dialogAccept(input.dialogMessage ?? "") : free("interact");
+  }
+  if ("upload" in action) {
+    return free("upload");
+  }
+  return free("navigate");
+}
+
+function pageStep(input: ClassifyInput): UserStep | null {
+  const { action } = input;
+  if ("close_tab" in action) {
+    return null;
+  }
+  if ("navigate" in action && action.navigate.url !== null) {
+    return protectedPage(action.navigate.url, input.sensitivePages);
+  }
+  const pages = [input.pageUrl, input.frameUrl];
+  if ("click" in action && input.destinationUrl !== null) {
+    pages.push(input.destinationUrl);
+  }
+  for (const url of pages) {
+    const step = protectedPage(url, input.sensitivePages);
+    if (step !== null) {
+      return step;
+    }
+  }
+  return isCaptchaFrame(input.frameUrl) ? "captcha" : null;
+}
+
+function activation(input: ClassifyInput, byEnter: boolean): Classification {
+  const { target, form } = input;
+  const label = byEnter
+    ? (form?.defaultButtonName ?? target?.name ?? "")
+    : `${target?.name ?? ""} ${target?.description ?? ""}`;
+  if (mentions(label, "showPassword")) {
+    return step("interact", "show_password");
+  }
+  if (mentions(label, "captcha")) {
+    return step("interact", "captcha");
+  }
+  if (mentions(label, "pay")) {
+    return step("submit", "payment");
+  }
+  const submits = byEnter || target?.submitsForm === true;
+  if (mentions(label, "grant") || (isConsentPage(input, submits) && (submits || mentions(label, "affirm")))) {
+    return step("submit", "grant");
+  }
+  if ((mentions(label, "affirm") || mentions(label, "submit")) && AMOUNT.test(input.nearbyText)) {
+    return step("submit", "payment");
+  }
+  const formStep = submits && form !== null ? formFieldStep(form) : null;
+  if (formStep !== null) {
+    return step("submit", formStep);
+  }
+  if (mentions(label, "delete") || (!byEnter && DESTRUCTIVE_ATTRIBUTE.test(target?.attributes ?? ""))) {
+    return free("delete");
+  }
+  if ((submits && form?.search !== true) || (mentions(label, "submit") && !mentions(label, "cookie"))) {
+    return free("submit");
+  }
+  return free(navigatesAway(input) ? "navigate" : "interact");
+}
+
+function enter(input: ClassifyInput): Classification {
+  const { target, form } = input;
+  if (target !== null && fieldStep(target) !== null) {
+    return typing(input, "");
+  }
+  if (form !== null || isTextField(target)) {
+    return activation(input, true);
+  }
+  return target === null ? free("interact") : activation(input, false);
+}
+
+function typing(input: ClassifyInput, text: string): Classification {
+  const { target, form } = input;
+  const own = target === null ? null : fieldStep(target);
+  if (own !== null) {
+    return step("input", own);
+  }
+  if (form?.fields.some((field) => fieldStep(field) === "password") === true) {
+    return step("input", "password");
+  }
+  if (cardNumberIn(text)) {
+    return step("input", "payment");
+  }
+  return free("input");
+}
+
+function dialogAccept(message: string): Classification {
+  if (mentions(message, "pay")) {
+    return step("submit", "payment");
+  }
+  if (mentions(message, "grant")) {
+    return step("submit", "grant");
+  }
+  return free(mentions(message, "delete") ? "delete" : "submit");
+}
+
+function free(kind: ActionKind): Classification {
+  return { kind, userStep: null };
+}
+
+function step(kind: ActionKind, userStep: UserStep): Classification {
+  return { kind, userStep };
+}
+
+function isConsentPage(input: ClassifyInput, submits: boolean): boolean {
+  const urls = [input.pageUrl, input.frameUrl];
+  if (submits && input.form?.actionUrl != null) {
+    urls.push(input.form.actionUrl);
+  }
+  return urls.some((url) => CONSENT_PATH.test(pathOf(url)));
+}
+
+function formFieldStep(form: FormContext): UserStep | null {
+  for (const field of form.fields) {
+    const found = fieldStep(field);
+    if (found !== null) {
+      return found;
+    }
+  }
+  return null;
+}
+
+export function fieldStep(field: FieldFacts): UserStep | null {
+  const tokens = (field.autocomplete ?? "").toLowerCase().split(/\s+/);
+  const words = `${field.name} ${field.attributes.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")}`;
+  if (
+    field.wasPassword ||
+    field.inputType?.toLowerCase() === "password" ||
+    tokens.includes("current-password") ||
+    tokens.includes("new-password") ||
+    mentions(words, "passwordField")
+  ) {
+    return "password";
+  }
+  if (tokens.includes("one-time-code") || mentions(words, "oneTimeCodeField")) {
+    return "one_time_code";
+  }
+  if (tokens.some((token) => token.startsWith("cc-")) || mentions(words, "cardField")) {
+    return "payment";
+  }
+  return null;
+}
+
+function isTextField(target: TargetNode | null): boolean {
+  if (target === null) {
+    return false;
+  }
+  const tag = target.tag.toLowerCase();
+  return (
+    tag === "textarea" ||
+    (tag === "input" && TEXT_INPUT_TYPES.has((target.inputType ?? "text").toLowerCase())) ||
+    target.role === "textbox" ||
+    target.role === "searchbox" ||
+    target.role === "combobox"
+  );
+}
+
+function navigatesAway(input: ClassifyInput): boolean {
+  if (input.destinationUrl === null) {
+    return false;
+  }
+  let destination: URL;
+  let page: URL;
+  try {
+    destination = new URL(input.destinationUrl);
+    page = new URL(input.frameUrl);
+  } catch {
+    return false;
+  }
+  if (destination.protocol !== "https:" && destination.protocol !== "http:") {
+    return false;
+  }
+  destination.hash = "";
+  page.hash = "";
+  return destination.href !== page.href;
+}
+
+function cardNumberIn(text: string): boolean {
+  return [...text.matchAll(CARD_DIGITS)].some((match) => luhn(match[0].replace(/\D/g, "")));
+}
+
+function luhn(digits: string): boolean {
+  let sum = 0;
+  for (let i = 0; i < digits.length; i += 1) {
+    let digit = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) {
+        digit -= 9;
+      }
+    }
+    sum += digit;
+  }
+  return sum % 10 === 0;
+}
+
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "";
+  }
+}

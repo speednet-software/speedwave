@@ -1,6 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use speedwave_browser_protocol::{
-    denied, ErrorCode, Level, Origin, PageUrl, Site, SitesMode, SitesPolicy, MAX_SITE_RULES,
+    denied, ErrorCode, Level, Origin, PageUrl, SessionPagesBody, Site, SitesMode, SitesPolicy,
+    MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES,
 };
 use url::Url;
 
@@ -9,7 +10,7 @@ use crate::settings::{
     InvalidSettings, SensitivePage, MAX_SENSITIVE_PAGES,
 };
 
-const MAX_POLICY_SENSITIVE_PAGES: usize = 2 * MAX_SENSITIVE_PAGES;
+const MAX_POLICY_SENSITIVE_PAGES: usize = MAX_SESSION_SENSITIVE_PAGES;
 
 /// The browser policy of one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +192,17 @@ impl ProjectPolicy {
             Ok(())
         } else {
             Err(ErrorCode::UrlNotFromPage)
+        }
+    }
+
+    /// The sensitive pages the extension gets.
+    pub fn session_pages(&self) -> SessionPagesBody {
+        SessionPagesBody {
+            sensitive_pages: self
+                .sensitive_pages
+                .iter()
+                .map(|page| page.pattern().clone())
+                .collect(),
         }
     }
 
@@ -423,6 +435,13 @@ mod tests {
         };
         let policy = ProjectPolicy::new(&stored, false).limited(&limits);
         assert_eq!(policy.sensitive_pages().len(), 200);
+        let wire = policy.session_pages();
+        assert_eq!(wire.sensitive_pages.len(), MAX_SESSION_SENSITIVE_PAGES);
+        assert_eq!(wire.sensitive_pages[0].as_str(), "p0.example/admin");
+        assert_eq!(
+            wire.sensitive_pages[MAX_SENSITIVE_PAGES].as_str(),
+            "o0.example/admin"
+        );
         assert!(limits
             .sensitive_pages
             .iter()

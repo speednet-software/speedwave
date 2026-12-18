@@ -14,6 +14,15 @@ export function asSnapshot(value: unknown): Snapshot {
   return { strings, documents };
 }
 
+export function documentUrls(value: unknown): string[] {
+  try {
+    const snapshot = asSnapshot(value);
+    return snapshot.documents.map((doc) => stringAt(snapshot.strings, field(doc, "documentURL")));
+  } catch {
+    return [];
+  }
+}
+
 export function attributeValue(attributes: unknown, strings: string[], name: string): string | null {
   const pairs = numbers(attributes);
   for (let i = 0; i + 1 < pairs.length; i += 2) {

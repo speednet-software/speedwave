@@ -38,6 +38,7 @@ wire_enum!(
         SessionRequest => "session.request",
         SessionOpen => "session.open",
         SessionPolicy => "session.policy",
+        SessionPages => "session.pages",
         SessionClose => "session.close",
         OpCall => "op.call",
         OpResult => "op.result",
@@ -67,6 +68,7 @@ impl FrameType {
             | Self::ProjectActive
             | Self::SessionOpen
             | Self::SessionPolicy
+            | Self::SessionPages
             | Self::OpCall
             | Self::OpPrepare
             | Self::OpCommit
@@ -89,7 +91,8 @@ impl FrameType {
     pub(crate) fn needs_session(self) -> bool {
         matches!(
             self,
-            Self::OpPrepare
+            Self::SessionPages
+                | Self::OpPrepare
                 | Self::OpPrepared
                 | Self::OpCommit
                 | Self::OpCancel
@@ -496,6 +499,9 @@ mod tests {
         assert!(FrameType::SessionClose.travels(Direction::ExtensionToDesktop));
         assert!(FrameType::SessionPolicy.travels(Direction::DesktopToExtension));
         assert!(!FrameType::SessionPolicy.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SessionPages.travels(Direction::DesktopToExtension));
+        assert!(!FrameType::SessionPages.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SessionPages.needs_session());
     }
 
     #[test]

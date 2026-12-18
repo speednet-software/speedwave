@@ -7,12 +7,13 @@ use crate::codes::{
     FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason, UserStep,
 };
 use crate::consts::{
-    MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS, MAX_SKIPPED_FRAMES,
+    MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
+    MAX_SESSION_SENSITIVE_PAGES, MAX_SKIPPED_FRAMES,
 };
 use crate::sites::SitesPolicy;
 use crate::wire::{
     nullable, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId, JpegImage,
-    LinkRef, Origin, PageUrl, PrepareId, SessionId, TabRef,
+    LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
 };
 
 /// Pairing id.
@@ -219,6 +220,15 @@ pub struct SessionPolicyBody {
     pub level: Level,
     /// Sites policy.
     pub sites: SitesPolicy,
+}
+
+/// Body of `session.pages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPagesBody {
+    /// Sensitive pages.
+    #[schemars(length(max = MAX_SESSION_SENSITIVE_PAGES))]
+    pub sensitive_pages: Vec<PagePattern>,
 }
 
 /// Body of `session.close`.
@@ -584,6 +594,7 @@ bodies! {
     SessionRequest(SessionRequestBody),
     SessionOpen(SessionOpenBody),
     SessionPolicy(SessionPolicyBody),
+    SessionPages(SessionPagesBody),
     SessionClose(SessionCloseBody),
     OpCall(OpCallBody),
     OpResult(OpResultBody),
@@ -615,6 +626,7 @@ impl Body {
             Self::PairReveal(b) => b.label.chars().count() <= MAX_LABEL_CHARS,
             Self::SessionOpen(b) => b.sites.is_consistent(),
             Self::SessionPolicy(b) => b.sites.is_consistent(),
+            Self::SessionPages(b) => b.sensitive_pages.len() <= MAX_SESSION_SENSITIVE_PAGES,
             Self::OpCall(b) => b.is_consistent(),
             Self::OpResult(b) => {
                 b.result.is_some() != b.error.is_some()

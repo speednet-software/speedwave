@@ -19,6 +19,7 @@ import {
   macInput,
   MAX_PAGE_TEXT_CHARS,
   MAX_PAGE_URL_CHARS,
+  MAX_SESSION_SENSITIVE_PAGES,
   MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
   negotiate,
@@ -71,6 +72,7 @@ const BODIES: Record<string, unknown> = {
   "session.request": { project_label: "speedwave" },
   "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] } },
   "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] } },
+  "session.pages": { sensitive_pages: ["gitlab.example.com/-/user_settings/*", "*.bank.example"] },
   "session.close": { reason: "closed" },
   "op.call": { op: "read_page", tab: "t1", cursor: null, link: null, url: null, direction: null },
   "op.result": {
@@ -479,6 +481,34 @@ test("a sites policy has at most 100 rules", async () => {
   const policy = (n: number) => envelope("session.policy", { level: "browse", sites: { mode: "list", rules: rules(n) } });
   assert.equal((await decodeValue(policy(MAX_SITE_RULES))).type, "session.policy");
   assert.equal(await code(() => decodeValue(policy(MAX_SITE_RULES + 1))), "BAD_FRAME");
+});
+
+test("session.pages takes at most 200 host and path patterns, as SensitivePage and PagePattern define them", async () => {
+  const pages = (patterns: string[]) => envelope("session.pages", { sensitive_pages: patterns });
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `s${i}.example/admin/*`);
+  assert.equal((await decodeValue(pages(many(MAX_SESSION_SENSITIVE_PAGES)))).type, "session.pages");
+  assert.equal(await code(() => decodeValue(pages(many(MAX_SESSION_SENSITIVE_PAGES + 1)))), "BAD_FRAME");
+  for (const good of ["localhost/admin", "*.example", "a.example/*/settings/*.json", `a.example/${"x".repeat(502)}`]) {
+    assert.equal((await decodeValue(pages([good]))).type, "session.pages", good);
+  }
+  for (const bad of [
+    "",
+    "/admin",
+    "https://a.example/admin",
+    "a.example:8443/admin",
+    "A.example/admin",
+    "a.example/admin?tab=1",
+    "a.example/admin#x",
+    "a.example/ad min",
+    "a.example/\u017c",
+    "*.*.example",
+    "10.0.0.1/admin",
+    "a_b.example",
+    `a.example/${"x".repeat(503)}`,
+  ]) {
+    assert.equal(await code(() => decodeValue(pages([bad]))), "BAD_FRAME", bad);
+  }
+  assert.equal(await code(() => decodeValue(envelope("session.pages", { sensitive_pages: ["a.example"] }, { session: null }))), "BAD_FRAME");
 });
 
 test("a read_page result has at most 48 000 code points of text and 64 skipped frames", async () => {

@@ -109,6 +109,12 @@
   },
   {
     "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"session.pages\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"]}\",\"mac\":\"Cxx7VJn6lW0py9GZaFjofT4I-P7EqsAfwppiw11wIBc\"}",
+    "key": "k_d2e",
+    "name": "session.pages"
+  },
+  {
+    "direction": "desktop_to_extension",
     "frame": "{\"v\":1,\"type\":\"session.close\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"reason\\\":\\\"closed\\\"}\",\"mac\":\"XeW2Rr9heqXFdX-pZ2uEJwsYF-VHjE8EZLoZ_cJ3Qww\"}",
     "key": "k_d2e",
     "name": "session.close"
