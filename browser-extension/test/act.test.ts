@@ -963,3 +963,42 @@ test("an answer after the prepared action expired closes the window and sends no
   await settle();
   assert.deepEqual(desktop.answers, []);
 });
+
+test("a stop by Chrome's Cancel bar closes the windows, and an answer while the session is stopped sends nothing", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  const shown = actState().requests[0];
+  await controller.debuggerDetached(7, "canceled_by_user");
+  assert.equal(session()?.stoppedBy, "chrome_bar");
+  assert.deepEqual(actState().requests, []);
+  const digest = report.report?.action_digest ?? "";
+  await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: shown?.consentId ?? "", digest, answer: "task" }), /paused/);
+  await settle();
+  assert.deepEqual(desktop.answers, []);
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "NOT_PREPARED" });
+});
+
+test("a consent request that arrives while the session is stopped opens no window", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  await controller.debuggerDetached(7, "canceled_by_user");
+  askConsent(desktop, report);
+  await settle();
+  assert.deepEqual(actState().requests, []);
+});
+
+test("a main-frame navigation of the tab clears its user step", async () => {
+  const desktop = await actSession();
+  page(["INPUT", { type: "password", "aria-label": "Password", $id: 43 }]);
+  stage.ax = { 43: { role: "textbox", name: "Password" } };
+  await readPage(desktop);
+  await prepare(desktop, { type: { element: "e1", text: "x" } });
+  assert.equal(actState().steps.length, 1);
+  fake.onEvent.fire({ tabId: 7, sessionId: "S9" }, "Page.frameNavigated", { frame: { id: "child", parentId: "main", url: PAGE_URL } });
+  await settle();
+  assert.equal(actState().steps.length, 1, "a frame's navigation keeps the step");
+  fake.onEvent.fire({ tabId: 7 }, "Page.frameNavigated", { frame: { id: "main", url: "https://example.com/signed-in" } });
+  await waitFor(() => actState().steps.length === 0);
+});

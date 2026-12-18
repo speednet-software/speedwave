@@ -1,4 +1,13 @@
-import { answerConsent, cancelAction, commitAction, forgetPrepared, prepareAction, requestConsent, type ActContext } from "./act.ts";
+import {
+  answerConsent,
+  cancelAction,
+  commitAction,
+  forgetActions,
+  prepareAction,
+  requestConsent,
+  tabNavigated,
+  type ActContext,
+} from "./act.ts";
 import { resetActPanel } from "./act-panel.ts";
 import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
@@ -90,6 +99,7 @@ export function createController(deps: ControllerDeps): Controller {
     } else if (event.kind === "main_frame_navigated") {
       mainFrameNavigated(tabId);
       watch.navigated(tabId);
+      void tabNavigated(tabId);
     } else if (event.kind === "dialog_opened") {
       watch.dialogOpened(tabId, { sessionId: event.sessionId, type: event.type, message: event.message });
     } else if (event.kind === "dialog_closed") {
@@ -106,6 +116,7 @@ export function createController(deps: ControllerDeps): Controller {
       return link;
     },
     clock,
+    halted: (sessionId) => forgetActions((id) => id !== sessionId),
   };
   const act: ActContext = {
     frames,
@@ -168,14 +179,14 @@ export function createController(deps: ControllerDeps): Controller {
         onSessionPolicy: async (id, body) => {
           await updatePolicy(id, body, env);
           if (body.level !== "act") {
-            forgetPrepared();
+            forgetActions();
           }
         },
         onSessionPages: (id, body) => updatePages(id, body),
         onSessionClose: async (id) => {
           await closeSession(id);
           frames.clear();
-          forgetPrepared();
+          forgetActions();
         },
         onOpCall: (session, body) => trackOp(() => runOp(session, body, env, context)),
         onOpPrepare: (session, body) => trackOp(() => prepareAction(session, body, act)),
@@ -187,7 +198,7 @@ export function createController(deps: ControllerDeps): Controller {
           await forgetActiveProject();
           await abandonSession();
           frames.clear();
-          forgetPrepared();
+          forgetActions();
           await scheduleReconnect(current);
         },
       },
@@ -243,7 +254,6 @@ export function createController(deps: ControllerDeps): Controller {
         case "stop":
           await stopSession(env);
           frames.clear();
-          forgetPrepared();
           return { ok: true, detail: "stopped" };
         case "resume":
           await resumeSession(env);
@@ -251,7 +261,7 @@ export function createController(deps: ControllerDeps): Controller {
         case "end":
           await endSession(env);
           frames.clear();
-          forgetPrepared();
+          forgetActions();
           return { ok: true, detail: "ended" };
         case "consent":
           await decideConsent(request.origin, request.allow, env);

@@ -21,24 +21,59 @@ function view(action: ActionArgs, extra: Partial<ActionView> = {}): ActionView {
 }
 
 test("the registrable domain is the last two labels, or three under a listed multi-part suffix", () => {
-  assert.deepEqual(originParts("https://jira.example.com"), { scheme: "https://", sub: "jira.", domain: "example.com", port: "" });
+  assert.deepEqual(originParts("https://jira.example.com"), { scheme: "https://", sub: "jira.", domain: "example.com", tail: "" });
   assert.deepEqual(originParts("https://ci-runner-eu-west-1-preview.internal.apps.jira.example.co.uk"), {
     scheme: "https://",
     sub: "ci-runner-eu-west-1-preview.internal.apps.jira.",
     domain: "example.co.uk",
-    port: "",
+    tail: "",
   });
-  assert.deepEqual(originParts("https://sklep.firma.com.pl:8443"), { scheme: "https://", sub: "sklep.", domain: "firma.com.pl", port: ":8443" });
-  assert.deepEqual(originParts("https://team.github.io"), { scheme: "https://", sub: "", domain: "team.github.io", port: "" });
-  assert.deepEqual(originParts("https://example.com"), { scheme: "https://", sub: "", domain: "example.com", port: "" });
-  assert.deepEqual(originParts("https://co.uk"), { scheme: "https://", sub: "", domain: "co.uk", port: "" });
+  assert.deepEqual(originParts("https://sklep.firma.com.pl:8443"), { scheme: "https://", sub: "sklep.", domain: "firma.com.pl", tail: ":8443" });
+  assert.deepEqual(originParts("https://team.github.io"), { scheme: "https://", sub: "", domain: "team.github.io", tail: "" });
+  assert.deepEqual(originParts("https://example.com"), { scheme: "https://", sub: "", domain: "example.com", tail: "" });
+  assert.deepEqual(originParts("https://co.uk"), { scheme: "https://", sub: "", domain: "co.uk", tail: "" });
+});
+
+test("a trailing dot is not part of the registrable domain, so a lookalike host shows its real domain", () => {
+  assert.deepEqual(originParts("https://accounts.google.com.evil.co."), {
+    scheme: "https://",
+    sub: "accounts.google.com.",
+    domain: "evil.co",
+    tail: ".",
+  });
+  assert.deepEqual(originParts("https://accounts.google.com.evil.co.uk.:8443"), {
+    scheme: "https://",
+    sub: "accounts.google.com.",
+    domain: "evil.co.uk",
+    tail: ".:8443",
+  });
+});
+
+test("on a multi-tenant suffix the tenant label is part of the emphasised domain", () => {
+  const domain = (origin: string): string => originParts(origin).domain;
+  assert.equal(domain("https://app.tenant.workers.dev"), "tenant.workers.dev");
+  assert.equal(domain("https://abc123.ngrok.io"), "abc123.ngrok.io");
+  assert.equal(domain("https://abc123.ngrok-free.app"), "abc123.ngrok-free.app");
+  assert.equal(domain("https://preview.site.vercel.app"), "site.vercel.app");
+  assert.equal(domain("https://x.site.netlify.app"), "site.netlify.app");
+  assert.equal(domain("https://branch.proj.pages.dev"), "proj.pages.dev");
+  assert.equal(domain("https://app.herokuapp.com"), "app.herokuapp.com");
+  assert.equal(domain("https://api.azurewebsites.net"), "api.azurewebsites.net");
+  assert.equal(domain("https://d111.cloudfront.net"), "d111.cloudfront.net");
+  assert.equal(domain("https://contoso.sharepoint.com"), "contoso.sharepoint.com");
+  assert.equal(domain("https://contoso-my.sharepoint.com"), "contoso-my.sharepoint.com");
+  assert.equal(domain("https://excel.officeapps.live.com"), "excel.officeapps.live.com");
+  assert.equal(domain("https://x.evil.officeapps.live.com"), "evil.officeapps.live.com");
+  assert.equal(domain("https://outlook.live.com"), "live.com");
+  assert.equal(domain("https://sharepoint.com"), "sharepoint.com");
+  assert.equal(domain("https://team.github.io"), "team.github.io");
 });
 
 test("an address, localhost or an unparsable origin is emphasised whole", () => {
-  assert.deepEqual(originParts("http://localhost:18081"), { scheme: "http://", sub: "", domain: "localhost", port: ":18081" });
-  assert.deepEqual(originParts("http://10.0.0.12:8080"), { scheme: "http://", sub: "", domain: "10.0.0.12", port: ":8080" });
-  assert.deepEqual(originParts("http://[::1]:3000"), { scheme: "http://", sub: "", domain: "[::1]", port: ":3000" });
-  assert.deepEqual(originParts("not an origin"), { scheme: "", sub: "", domain: "not an origin", port: "" });
+  assert.deepEqual(originParts("http://localhost:18081"), { scheme: "http://", sub: "", domain: "localhost", tail: ":18081" });
+  assert.deepEqual(originParts("http://10.0.0.12:8080"), { scheme: "http://", sub: "", domain: "10.0.0.12", tail: ":8080" });
+  assert.deepEqual(originParts("http://[::1]:3000"), { scheme: "http://", sub: "", domain: "[::1]", tail: ":3000" });
+  assert.deepEqual(originParts("not an origin"), { scheme: "", sub: "", domain: "not an origin", tail: "" });
 });
 
 test("the consent window names the action from the extension's own prepared action", () => {

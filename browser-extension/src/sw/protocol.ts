@@ -1,5 +1,6 @@
 import { base64urlDecode, concatBytes, lp, utf8, utf8Length } from "./bytes.ts";
 import { JsonError, parseStrictJson, type JsonObject, type JsonValue } from "./json.ts";
+import { charCount } from "../shared/chars.ts";
 
 export const PROTOCOL_CURRENT = 1;
 export const PROTOCOL_PREVIOUS: number | null = null;
@@ -471,7 +472,7 @@ export function isLinkRef(value: string): boolean {
 
 export function isPageUrl(value: string): boolean {
   const rest = value.startsWith("https://") ? value.slice(8) : value.startsWith("http://") ? value.slice(7) : null;
-  return rest !== null && rest !== "" && [...value].length <= MAX_PAGE_URL_CHARS && !PAGE_URL_FORBIDDEN.test(value);
+  return rest !== null && rest !== "" && charCount(value) <= MAX_PAGE_URL_CHARS && !PAGE_URL_FORBIDDEN.test(value);
 }
 
 export function isSite(value: string): boolean {
@@ -526,7 +527,7 @@ const uintIn =
 const strIn =
   (min: number, max: number): Check =>
   (value, path) => {
-    const length = typeof value === "string" ? [...value].length : -1;
+    const length = typeof value === "string" ? charCount(value) : -1;
     if (length < min || length > max) {
       badFrame(`${path} must be a string of ${min} to ${max} characters`);
     }

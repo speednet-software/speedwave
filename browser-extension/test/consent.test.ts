@@ -17,6 +17,7 @@ const env: SessionEnv = {
     sendSessionClose: async () => undefined,
   },
   clock: { setTimeout: () => 0, clearTimeout: () => undefined },
+  halted: () => undefined,
 };
 
 function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionState> = {}): void {

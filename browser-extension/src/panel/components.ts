@@ -1,5 +1,6 @@
 import {
   actionDescription,
+  byAction,
   consentCopy,
   fileName,
   lengthText,
@@ -7,8 +8,10 @@ import {
   requestCopy,
   sizeText,
   stepReason,
+  type PerAction,
 } from "./view.ts";
 import type { ConsentAnswer } from "../sw/protocol.ts";
+import { charCount } from "../shared/chars.ts";
 import type { ActionRequest, ActionView, PendingConsent, UserStepNote } from "../shared/types.ts";
 
 type Tone = "primary" | "secondary";
@@ -23,6 +26,24 @@ interface ListItem {
   title: string;
   detail: string;
 }
+
+const STEP_FOLLOW_UP = " Do it in the tab, then tell the agent to continue.";
+
+const DETAILS: PerAction<HTMLElement[]> = {
+  click: (_args, view) => pageContext(view),
+  type: (args) => framed(`Text to type, ${lengthText(charCount(args.text))}:`, args.text),
+  select: (args) => [context([["Options", list(args.values.map((v) => ({ label: v, title: v, detail: "" })))]])],
+  press_key: (_args, view) => pageContext(view),
+  hover: () => [],
+  wait: () => [],
+  dialog_respond: (args) =>
+    args.prompt_text === null ? [] : framed(`Text to enter, ${lengthText(charCount(args.prompt_text))}:`, args.prompt_text),
+  upload: (args) => [
+    context([["Files from the project", list(args.files.map((f) => ({ label: fileName(f.path), title: f.path, detail: sizeText(f.bytes) })))]]),
+  ],
+  navigate: (_args, view) => (view.address === null ? [] : framed("Address:", view.address)),
+  close_tab: (_args, view) => [context([["Page", oneLine("dd", view.pageTitle)]])],
+};
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -53,10 +74,13 @@ export function oneLine(tag: "div" | "span" | "p" | "dd", text: string, classNam
   return node;
 }
 
-export function originLine(origin: string): HTMLElement {
+export function originLine(origin: string, className = "origin", withScheme = true): HTMLElement {
   const parts = originParts(origin);
-  const node = el("span", undefined, "origin");
-  node.append(el("span", parts.scheme, "scheme"), el("span", parts.sub, "sub"), el("span", parts.domain, "domain"), parts.port);
+  const node = el("span", undefined, className);
+  if (withScheme) {
+    node.append(el("span", parts.scheme, "scheme"));
+  }
+  node.append(el("span", parts.sub, "sub"), el("span", parts.domain, "domain"), parts.tail);
   return node;
 }
 
@@ -114,9 +138,7 @@ export function siteCard(
   onDecide: (allow: boolean) => unknown,
 ): HTMLElement {
   const copy = consentCopy(consent, projectLabel);
-  const parts = originParts(consent.origin);
-  const host = el("div", undefined, "consent-host origin");
-  host.append(el("span", parts.sub, "sub"), el("span", parts.domain, "domain"), parts.port);
+  const host = originLine(consent.origin, "consent-host origin", false);
   const card = el("div", undefined, "card");
   card.append(requestHead(host, place), el("div", consent.origin, "muted origin"), el("p", copy.body));
   const decision = el("div", undefined, "decision");
@@ -128,7 +150,7 @@ export function siteCard(
 export function stepCard(note: UserStepNote, tabTitle: string): HTMLElement {
   const card = el("div", undefined, "card");
   const text = el("p");
-  text.append(el("strong", `This step is yours: ${stepReason(note.step)}.`), " Do it in the tab, then tell the agent to continue.");
+  text.append(...stepSentence(note));
   const site = el("p", "Site: ", "request-where");
   site.append(originLine(note.origin));
   const tab = oneLine("p", `Tab: ${tabTitle}`, "muted");
@@ -137,11 +159,22 @@ export function stepCard(note: UserStepNote, tabTitle: string): HTMLElement {
   return card;
 }
 
+export function stepNotice(note: UserStepNote): HTMLElement {
+  const node = el("p", undefined, "step-note one-line");
+  node.append(...stepSentence(note));
+  node.title = node.textContent ?? "";
+  return node;
+}
+
 export function nowLine(view: ActionView): HTMLElement {
   const text = actionDescription(view);
   const node = el("p", text, "now two-lines");
   node.title = text;
   return node;
+}
+
+function stepSentence(note: UserStepNote): (HTMLElement | string)[] {
+  return [el("strong", `This step is yours: ${stepReason(note.step)}.`), STEP_FOLLOW_UP];
 }
 
 function requestHead(first: HTMLElement, place: Place): HTMLElement {
@@ -168,35 +201,18 @@ function alsoWhere(label: string, origin: string): HTMLElement {
 }
 
 function details(view: ActionView): HTMLElement[] {
-  const { action } = view;
-  if ("type" in action) {
-    return framed(`Text to type, ${lengthText([...action.type.text].length)}:`, action.type.text);
-  }
-  if ("dialog_respond" in action && action.dialog_respond.prompt_text !== null) {
-    const text = action.dialog_respond.prompt_text;
-    return framed(`Text to enter, ${lengthText([...text].length)}:`, text);
-  }
-  if ("navigate" in action && view.address !== null) {
-    return framed("Address:", view.address);
-  }
-  if ("upload" in action) {
-    return [
-      context([
-        ["Files from the project", list(action.upload.files.map((f) => ({ label: fileName(f.path), title: f.path, detail: sizeText(f.bytes) })))],
-      ]),
-    ];
-  }
-  if ("select" in action) {
-    return [context([["Options", list(action.select.values.map((v) => ({ label: v, title: v, detail: "" })))]])];
-  }
+  return byAction(DETAILS, view);
+}
+
+function pageContext(view: ActionView): HTMLElement[] {
   if (view.kind === "delete") {
     return [context([["Page", oneLine("dd", view.pageTitle)], ...(view.row === "" ? [] : [["Row", twoLines(view.row)] as const])])];
   }
-  if (view.kind === "submit" || "close_tab" in action) {
-    const fields = view.fields.map((f) => ({ label: f.name === "" ? "Unnamed field" : f.name, title: f.name, detail: lengthText(f.length) }));
-    return [context([["Page", oneLine("dd", view.pageTitle)], ...(fields.length === 0 ? [] : [["Fields", list(fields)] as const])])];
+  if (view.kind !== "submit") {
+    return [];
   }
-  return [];
+  const fields = view.fields.map((f) => ({ label: f.name === "" ? "Unnamed field" : f.name, title: f.name, detail: lengthText(f.length) }));
+  return [context([["Page", oneLine("dd", view.pageTitle)], ...(fields.length === 0 ? [] : [["Fields", list(fields)] as const])])];
 }
 
 function framed(caption: string, text: string): HTMLElement[] {

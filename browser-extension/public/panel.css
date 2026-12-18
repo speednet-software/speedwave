@@ -198,7 +198,8 @@ li {
   margin: 0;
 }
 
-.now {
+.now,
+.step-note {
   margin: 0 0 8px;
 }
 

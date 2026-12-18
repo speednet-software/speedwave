@@ -12,6 +12,7 @@ import { webOrigin } from "./origin.ts";
 import type { ActionArgs, ErrorCode } from "./protocol.ts";
 import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
+import { charCount } from "../shared/chars.ts";
 import type { SessionTab } from "../shared/types.ts";
 
 export interface GatherContext {
@@ -153,7 +154,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     passwords,
     name: located === null ? "" : located.node.name || located.node.text,
     row: located?.nearbyText ?? "",
-    fields: located?.form?.fields.map((f) => ({ name: f.name, length: [...f.value].length })) ?? [],
+    fields: located?.form?.fields.map((f) => ({ name: f.name, length: charCount(f.value) })) ?? [],
   };
 }
 

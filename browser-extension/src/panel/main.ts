@@ -1,8 +1,6 @@
-import { actionCard, button, el, nowLine, oneLine, originLine, siteCard, stepCard, waitingSection } from "./components.ts";
-import { errorText, FLASH_MS, linkText, sessionSummary, stopText } from "./view.ts";
+import { actionCard, button, el, nowLine, oneLine, originLine, siteCard, stepCard, stepNotice, waitingSection } from "./components.ts";
+import { answerFlash, errorText, FLASH_MS, linkText, sessionSummary, siteFlash, stopText } from "./view.ts";
 import { SESSION_KEYS, type ActState, type LinkStatus, type PanelRequest, type PanelResponse, type SessionState } from "../shared/types.ts";
-
-const ANSWER_TEXT = { deny: "Action denied.", once: "Action allowed once.", task: "Allowed on this site until the task ends." } as const;
 
 const root = document.getElementById("app");
 let message: { text: string; error: boolean } | null = null;
@@ -82,6 +80,10 @@ async function render(): Promise<void> {
     body.append(noSession(link, active, waiting));
   } else {
     body.append(...actSections(session, act, ready), ...sessionSections(session, ready));
+    const [step] = act.steps.filter((s) => s.session === session.id && session.tabs.some((t) => t.ref === s.tab));
+    if (step !== undefined) {
+      dock.append(stepNotice(step));
+    }
     if (act.now?.session === session.id) {
       dock.append(nowLine(act.now.view));
     }
@@ -140,12 +142,12 @@ function actSections(session: SessionState, act: ActState, ready: boolean): HTML
   const [site] = session.consents;
   if (request !== undefined) {
     const card = actionCard(request, session.projectLabel, place, ready, (answer) =>
-      run({ cmd: "answer", consentId: request.consentId, digest: request.digest, answer }, ANSWER_TEXT[answer]),
+      run({ cmd: "answer", consentId: request.consentId, digest: request.digest, answer }, answerFlash(answer)),
     );
     sections.push(waitingSection(card, total));
   } else if (site !== undefined) {
     const card = siteCard(site, session.projectLabel, place, ready, (allow) =>
-      run({ cmd: "consent", origin: site.origin, allow }, allow ? "Site allowed." : "Site denied for this session."),
+      run({ cmd: "consent", origin: site.origin, allow }, siteFlash(allow)),
     );
     sections.push(waitingSection(card, total));
   }

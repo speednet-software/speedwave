@@ -96,8 +96,7 @@ export function commitAction(sessionId: string, body: Bodies["op.commit"], conte
   const tab = prepared.get(key)?.tab ?? "";
   return oneAtATime(keyOf(sessionId, tab), () => {
     const entry = prepared.get(key);
-    prepared.delete(key);
-    closeStale();
+    dropPrepared(key);
     if (entry === undefined || entry.digest !== body.action_digest) {
       return Promise.resolve(failure("NOT_PREPARED"));
     }
@@ -109,31 +108,32 @@ export function commitAction(sessionId: string, body: Bodies["op.commit"], conte
 }
 
 export function cancelAction(sessionId: string, body: Bodies["op.cancel"]): void {
-  prepared.delete(keyOf(sessionId, body.prepare_id));
-  closeStale();
+  dropPrepared(keyOf(sessionId, body.prepare_id));
 }
 
 export function invalidateTab(sessionId: string, tab: string): void {
   for (const [key, entry] of prepared) {
     if (entry.session === sessionId && entry.tab === tab) {
-      prepared.delete(key);
+      dropPrepared(key);
     }
   }
-  closeStale();
 }
 
-export function forgetPrepared(keep: (sessionId: string) => boolean = () => false): void {
+export function forgetActions(keep: (sessionId: string) => boolean = () => false): void {
   for (const [key, entry] of prepared) {
     if (!keep(entry.session)) {
-      prepared.delete(key);
+      dropPrepared(key);
     }
   }
-  closeStale();
   void forgetSteps(keep);
 }
 
 export async function requestConsent(sessionId: string, body: Bodies["consent.request"], context: ActContext): Promise<void> {
   dropExpired(context.navigation.now());
+  const session = await serialized(getSession);
+  if (session?.id !== sessionId || session.halted) {
+    return;
+  }
   const entry = prepared.get(keyOf(sessionId, body.prepare_id));
   if (entry === undefined || entry.digest !== body.action_digest || entry.userStep !== null) {
     return;
@@ -150,7 +150,18 @@ export async function requestConsent(sessionId: string, body: Bodies["consent.re
   await notify(context.env, sessionId, event("consent.pending", entry.tab));
 }
 
+export async function tabNavigated(tabId: number): Promise<void> {
+  const session = await serialized(getSession);
+  const tab = session?.tabs.find((t) => t.tabId === tabId);
+  if (session !== null && tab !== undefined) {
+    await clearStep(session.id, tab.ref);
+  }
+}
+
 export async function answerConsent(consentId: string, digest: string, answer: ConsentAnswer, context: ActContext): Promise<void> {
+  if ((await serialized(getSession))?.halted === true) {
+    throw new Error("The agent is paused. Resume it before you answer.");
+  }
   dropExpired(context.navigation.now());
   const request = shownRequest(consentId);
   if (request === null || request.digest !== digest) {
@@ -237,17 +248,20 @@ function actionView(body: Bodies["op.prepare"], gathered: Gathered, tab: Session
 function remember(entry: Prepared): void {
   prepared.set(keyOf(entry.session, entry.body.prepare_id), entry);
   for (const key of [...prepared.keys()].slice(0, Math.max(0, prepared.size - MAX_PREPARED))) {
-    prepared.delete(key);
+    dropPrepared(key);
   }
-  closeStale();
 }
 
 function dropExpired(now: number): void {
   for (const [key, entry] of prepared) {
     if (now > entry.expiresAt) {
-      prepared.delete(key);
+      dropPrepared(key);
     }
   }
+}
+
+function dropPrepared(key: string): void {
+  prepared.delete(key);
   closeStale();
 }
 

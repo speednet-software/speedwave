@@ -40,6 +40,7 @@ interface SessionLink {
 export interface SessionEnv {
   readonly link: SessionLink | null;
   readonly clock: Clock;
+  halted(sessionId: string): void;
 }
 
 interface TargetSummary {
@@ -616,6 +617,7 @@ async function halt(session: SessionState, env: SessionEnv, cause: StopCause): P
     clearPause(tab);
   }
   await setSession(session);
+  env.halted(session.id);
   for (const tab of session.tabs) {
     await detachTab(tab.tabId);
   }

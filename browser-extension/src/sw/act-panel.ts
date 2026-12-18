@@ -66,5 +66,5 @@ function otherSteps(session: string, tab: string): UserStepNote[] {
 async function publish(): Promise<void> {
   const snapshot = structuredClone(state);
   await chrome.storage.session.set({ [SESSION_KEYS.act]: snapshot });
-  await showWaitingActions(snapshot.requests.length);
+  await showWaitingActions(snapshot.requests.map((r) => r.session));
 }

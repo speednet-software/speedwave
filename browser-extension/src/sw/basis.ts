@@ -2,6 +2,7 @@ import { ABSENT, concatBytes, listHeader, lp, lpField, PRESENT, u32, utf8 } from
 import { fieldStep, holdsCardNumber, type Classification, type FormContext, type FormField, type TargetNode } from "./classify.ts";
 import { sha256 } from "./crypto.ts";
 import { parseUrl } from "./origin.ts";
+import { charCount } from "../shared/chars.ts";
 
 const LABEL_BASIS = "speedwave-browser-basis-v1";
 const LENGTH_ONLY = Uint8Array.of(2);
@@ -60,6 +61,6 @@ function formBytes(form: FormContext | null): Uint8Array {
 
 function fieldBytes(field: FormField): Uint8Array {
   const secret = fieldStep(field) !== null || holdsCardNumber(field.value);
-  const value = secret ? concatBytes(LENGTH_ONLY, u32([...field.value].length)) : concatBytes(PRESENT, lp(field.value));
+  const value = secret ? concatBytes(LENGTH_ONLY, u32(charCount(field.value))) : concatBytes(PRESENT, lp(field.value));
   return concatBytes(lp(String(field.backendNodeId)), value, lpField(field.checked === null ? null : String(field.checked)));
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { actionCard, nowLine, siteCard, stepCard, waitingSection } from "../src/panel/components.ts";
+import { actionCard, nowLine, siteCard, stepCard, stepNotice, waitingSection } from "../src/panel/components.ts";
 import type { ActionArgs, ConsentAnswer } from "../src/sw/protocol.ts";
 import type { ActionRequest, ActionView } from "../src/shared/types.ts";
 import { FakeElement, installFakeDocument } from "./support/fake-dom.ts";
@@ -253,6 +253,14 @@ test("the user step says whose step it is, the site and the tab title on one lin
   assert.equal(tab.title, WORD_200);
   assert.equal(tab.textContent, `Tab: ${WORD_200}`);
   assert.equal(node.tags("button").length, 0);
+});
+
+test("the dock's step notice is one line naming the step, with the whole sentence in the tooltip", () => {
+  const node = stepNotice({ session: "s1", tab: "t1", step: "password", origin: ORIGIN_LONG }) as unknown as FakeElement;
+  assert.ok(node.hasClass("one-line") && node.hasClass("step-note"));
+  assert.equal(node.tags("strong")[0]?.textContent, "This step is yours: signing in.");
+  assert.equal(node.title, "This step is yours: signing in. Do it in the tab, then tell the agent to continue.");
+  assert.equal(node.textContent, node.title);
 });
 
 test("the action description is at most two lines with the full text in the tooltip and no typed text", () => {
