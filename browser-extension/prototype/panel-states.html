@@ -1,0 +1,1322 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Speedwave panel, stage 2 states</title>
+    <link rel="stylesheet" href="../public/panel.css" />
+    <link rel="stylesheet" href="panel-act.css" />
+    <style>
+      :root {
+        --frame-w: 320px;
+        --frame-h: 600px;
+      }
+
+      :root:has(#width-360:checked) {
+        --frame-w: 360px;
+      }
+
+      :root:has(#width-480:checked) {
+        --frame-w: 480px;
+      }
+
+      :root:has(#width-560:checked) {
+        --frame-w: 560px;
+      }
+
+      :root:has(#height-480:checked) {
+        --frame-h: 480px;
+      }
+
+      :root:has(#height-800:checked) {
+        --frame-h: 800px;
+      }
+
+      .proto-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 24px;
+        margin: 0 0 16px;
+      }
+
+      .proto-controls fieldset {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        margin: 0;
+        padding: 4px 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+      }
+
+      .proto-samples dl {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 4px 12px;
+        margin: 0 0 24px;
+      }
+
+      .proto-samples dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .proto-grid {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: 24px;
+        margin: 0 0 32px;
+      }
+
+      .state {
+        width: var(--frame-w);
+      }
+
+      .state h3 {
+        margin: 0 0 4px;
+        font-size: 13px;
+      }
+
+      .frame {
+        width: var(--frame-w);
+        height: var(--frame-h);
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--bg);
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Speedwave panel, stage 2 states</h1>
+    <p class="muted">
+      Static prototype for RM-87441. Each frame is the side panel at the chosen size. Hover a cut
+      name to see its full text in the tooltip.
+    </p>
+
+    <div class="proto-controls">
+      <fieldset>
+        <legend class="small muted">Panel width</legend>
+        <label><input type="radio" name="width" id="width-320" checked /> 320 px</label>
+        <label><input type="radio" name="width" id="width-360" /> 360 px</label>
+        <label><input type="radio" name="width" id="width-480" /> 480 px</label>
+        <label><input type="radio" name="width" id="width-560" /> 560 px</label>
+      </fieldset>
+      <fieldset>
+        <legend class="small muted">Panel height</legend>
+        <label><input type="radio" name="height" id="height-480" /> 480 px</label>
+        <label><input type="radio" name="height" id="height-600" checked /> 600 px</label>
+        <label><input type="radio" name="height" id="height-800" /> 800 px</label>
+      </fieldset>
+    </div>
+
+    <div class="proto-samples" id="samples">
+      <h2>Sample data</h2>
+      <dl>
+        <dt>text-1</dt>
+        <dd data-sample="text-1"><code>7</code></dd>
+        <dt>text-500</dt>
+        <dd data-sample="text-500">
+          <code
+            >Reviewed the migration plan with the ledger team. The cut-over runs on Saturday at
+            06:00 CET, the rollback window is two hours and the reconciliation report goes to the
+            client's operations desk by 10:00. Open points: the batch job for interest accrual still
+            reads the old schema, the sandbox credentials for the payment gateway expire on Friday
+            and need a new request, and the load test on the reporting replica showed p95 above the
+            agreed 800 ms. Owners are assigned in the sprint board; next check.</code
+          >
+        </dd>
+        <dt>word-200</dt>
+        <dd data-sample="word-200">
+          <code
+            >https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a</code
+          >
+        </dd>
+        <dt>office-script (749)</dt>
+        <dd data-sample="office-script">
+          <code>Office Script in the "Code editor" of Excel, shown in the states below</code>
+        </dd>
+        <dt>origin-short</dt>
+        <dd data-sample="origin-short"><code>https://jira.example.com</code></dd>
+        <dt>origin-long</dt>
+        <dd data-sample="origin-long">
+          <code
+            >https://ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk</code
+          >
+        </dd>
+        <dt>project-1</dt>
+        <dd data-sample="project-1"><code>X</code></dd>
+        <dt>project-60</dt>
+        <dd data-sample="project-60">
+          <code>Core Ledger Migration and Reconciliation Pilot for Retail Q1</code>
+        </dd>
+      </dl>
+    </div>
+
+    <h2>Action consent</h2>
+    <div class="proto-grid">
+      <div class="state" id="state-consent-type-1" data-state="consent-type">
+        <h3>Typing, 1 character, short names</h3>
+        <p class="small muted">text-1, origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head"><p class="request-label">Agent wants to:</p></div>
+                  <p class="request-action">
+                    <span class="verb">type 1 character in</span
+                    ><span class="one-line" title="Comment">"Comment"</span>
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span><span class="sub">jira.</span
+                      ><span class="domain">example.com</span></span
+                    >
+                    · Project: <span class="project" title="X">X</span>
+                  </p>
+                  <p class="typed-caption small muted">Text to type, 1 character:</p>
+                  <pre class="typed-text" tabindex="0">7</pre>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-consent-type-500" data-state="consent-type">
+        <h3>Typing, 500 characters, queue of 2</h3>
+        <p class="small muted">text-500, origin-short, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head">
+                    <p class="request-label">Agent wants to:</p>
+                    <span class="pill">1 of 2</span>
+                  </div>
+                  <p class="request-action">
+                    <span class="verb">type 500 characters in</span
+                    ><span class="one-line" title="Comment">"Comment"</span>
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span><span class="sub">jira.</span
+                      ><span class="domain">example.com</span></span
+                    >
+                    · Project:
+                    <span
+                      class="project"
+                      title="Core Ledger Migration and Reconciliation Pilot for Retail Q1"
+                      >Core Ledger Migration and Reconciliation Pilot for Retail Q1</span
+                    >
+                  </p>
+                  <p class="typed-caption small muted">Text to type, 500 characters:</p>
+                  <pre class="typed-text" tabindex="0">
+Reviewed the migration plan with the ledger team. The cut-over runs on Saturday at 06:00 CET, the rollback window is two hours and the reconciliation report goes to the client's operations desk by 10:00. Open points: the batch job for interest accrual still reads the old schema, the sandbox credentials for the payment gateway expire on Friday and need a new request, and the load test on the reporting replica showed p95 above the agreed 800 ms. Owners are assigned in the sprint board; next check.</pre>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+                <p class="queue-more small muted">1 more request waits after this one.</p>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-consent-type-word" data-state="consent-type">
+        <h3>Typing a word of 200 characters, long field name</h3>
+        <p class="small muted">
+          word-200 as the text and as the field name, origin-long, project-60
+        </p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head"><p class="request-label">Agent wants to:</p></div>
+                  <p class="request-action">
+                    <span class="verb">type 200 characters in</span
+                    ><span
+                      class="one-line"
+                      title="https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"
+                      >"https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"</span
+                    >
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span
+                      ><span class="sub"
+                        >ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.</span
+                      ><span class="domain">example.co.uk</span></span
+                    >
+                    · Project:
+                    <span
+                      class="project"
+                      title="Core Ledger Migration and Reconciliation Pilot for Retail Q1"
+                      >Core Ledger Migration and Reconciliation Pilot for Retail Q1</span
+                    >
+                  </p>
+                  <p class="typed-caption small muted">Text to type, 200 characters:</p>
+                  <pre class="typed-text" tabindex="0">
+https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a</pre>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-consent-type-script" data-state="consent-type">
+        <h3>Typing an Office Script, full text without a limit</h3>
+        <p class="small muted">office-script, Excel on the web, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head"><p class="request-label">Agent wants to:</p></div>
+                  <p class="request-action">
+                    <span class="verb">type 749 characters in</span
+                    ><span class="one-line" title="Code editor">"Code editor"</span>
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span><span class="sub">speednet-my.</span
+                      ><span class="domain">sharepoint.com</span></span
+                    >
+                    · Project:
+                    <span
+                      class="project"
+                      title="Core Ledger Migration and Reconciliation Pilot for Retail Q1"
+                      >Core Ledger Migration and Reconciliation Pilot for Retail Q1</span
+                    >
+                  </p>
+                  <p class="typed-caption small muted">Text to type, 749 characters:</p>
+                  <pre class="typed-text" tabindex="0">
+function main(workbook: ExcelScript.Workbook) {
+  const sheet = workbook.getWorksheet(&quot;Reconciliation&quot;);
+  const used = sheet.getUsedRange();
+  const values = used.getValues();
+  const totals: Record&lt;string, number&gt; = {};
+  for (const row of values.slice(1)) {
+    const account = String(row[0]);
+    const amount = Number(row[3]);
+    totals[account] = (totals[account] ?? 0) + amount;
+  }
+  const summary = workbook.getWorksheet(&quot;Summary&quot;) ?? workbook.addWorksheet(&quot;Summary&quot;);
+  summary.getRange(&quot;A1:B1&quot;).setValues([[&quot;Account&quot;, &quot;Total&quot;]]);
+  let line = 2;
+  for (const [account, total] of Object.entries(totals)) {
+    summary.getRange(`A${line}:B${line}`).setValues([[account, total]]);
+    line += 1;
+  }
+  console.log(JSON.stringify(totals));
+}</pre>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-consent-click-short" data-state="consent-click">
+        <h3>Click, short names</h3>
+        <p class="small muted">origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · only sites on the list">
+                  X · Browse and act · only sites on the list
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head"><p class="request-label">Agent wants to:</p></div>
+                  <p class="request-action">
+                    <span class="verb">click</span><span class="one-line" title="+">"+"</span>
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span><span class="sub">jira.</span
+                      ><span class="domain">example.com</span></span
+                    >
+                    · Project: <span class="project" title="X">X</span>
+                  </p>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+              </section>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="SPEED-1098 Ledger cut-over plan">
+                        SPEED-1098 Ledger cut-over plan
+                      </div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-consent-click-long" data-state="consent-click">
+        <h3>Click, every value long, queue of 3</h3>
+        <p class="small muted">word-200 as the button name, origin-long, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head">
+                    <p class="request-label">Agent wants to:</p>
+                    <span class="pill">1 of 3</span>
+                  </div>
+                  <p class="request-action">
+                    <span class="verb">click</span
+                    ><span
+                      class="one-line"
+                      title="https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"
+                      >"https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"</span
+                    >
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span
+                      ><span class="sub"
+                        >ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.</span
+                      ><span class="domain">example.co.uk</span></span
+                    >
+                    · Project:
+                    <span
+                      class="project"
+                      title="Core Ledger Migration and Reconciliation Pilot for Retail Q1"
+                      >Core Ledger Migration and Reconciliation Pilot for Retail Q1</span
+                    >
+                  </p>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+                <p class="queue-more small muted">2 more requests wait after this one.</p>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-consent-submit" data-state="consent-submit">
+        <h3>Submit with context: page title and fields with lengths</h3>
+        <p class="small muted">word-200 as a field name, origin-short, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head"><p class="request-label">Agent wants to:</p></div>
+                  <p class="request-action">
+                    <span class="verb">submit the form with</span
+                    ><span class="one-line" title="Create issue">"Create issue"</span>
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span><span class="sub">jira.</span
+                      ><span class="domain">example.com</span></span
+                    >
+                    · Project:
+                    <span
+                      class="project"
+                      title="Core Ledger Migration and Reconciliation Pilot for Retail Q1"
+                      >Core Ledger Migration and Reconciliation Pilot for Retail Q1</span
+                    >
+                  </p>
+                  <dl class="context">
+                    <dt>Page</dt>
+                    <dd class="one-line" title="Create issue - Ledger Core - Jira">
+                      Create issue - Ledger Core - Jira
+                    </dd>
+                    <dt>Fields</dt>
+                    <dd>
+                      <ul class="fields">
+                        <li>
+                          <span class="one-line grow" title="Summary">Summary</span
+                          ><span class="length">42 characters</span>
+                        </li>
+                        <li>
+                          <span class="one-line grow" title="Description">Description</span
+                          ><span class="length">500 characters</span>
+                        </li>
+                        <li>
+                          <span class="one-line grow" title="Priority">Priority</span
+                          ><span class="length">6 characters</span>
+                        </li>
+                        <li>
+                          <span
+                            class="one-line grow"
+                            title="https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"
+                            >https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a</span
+                          ><span class="length">1 character</span>
+                        </li>
+                        <li>
+                          <span class="one-line grow" title="Labels">Labels</span
+                          ><span class="length">0 characters</span>
+                        </li>
+                      </ul>
+                    </dd>
+                  </dl>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-consent-delete" data-state="consent-delete">
+        <h3>Delete with context: page title and row text, no "until the task ends"</h3>
+        <p class="small muted">text-500 as the row text, origin-long, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head"><p class="request-label">Agent wants to:</p></div>
+                  <p class="request-action">
+                    <span class="verb">delete with</span
+                    ><span class="one-line" title="Delete comment">"Delete comment"</span>
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span
+                      ><span class="sub"
+                        >ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.</span
+                      ><span class="domain">example.co.uk</span></span
+                    >
+                    · Project:
+                    <span
+                      class="project"
+                      title="Core Ledger Migration and Reconciliation Pilot for Retail Q1"
+                      >Core Ledger Migration and Reconciliation Pilot for Retail Q1</span
+                    >
+                  </p>
+                  <dl class="context">
+                    <dt>Page</dt>
+                    <dd
+                      class="one-line"
+                      title="https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"
+                    >
+                      https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a
+                    </dd>
+                    <dt>Row</dt>
+                    <dd
+                      class="two-lines"
+                      title="Reviewed the migration plan with the ledger team. The cut-over runs on Saturday at 06:00 CET, the rollback window is two hours and the reconciliation report goes to the client's operations desk by 10:00. Open points: the batch job for interest accrual still reads the old schema, the sandbox credentials for the payment gateway expire on Friday and need a new request, and the load test on the reporting replica showed p95 above the agreed 800 ms. Owners are assigned in the sprint board; next check."
+                    >
+                      Reviewed the migration plan with the ledger team. The cut-over runs on
+                      Saturday at 06:00 CET, the rollback window is two hours and the reconciliation
+                      report goes to the client's operations desk by 10:00. Open points: the batch
+                      job for interest accrual still reads the old schema, the sandbox credentials
+                      for the payment gateway expire on Friday and need a new request, and the load
+                      test on the reporting replica showed p95 above the agreed 800 ms. Owners are
+                      assigned in the sprint board; next check.
+                    </dd>
+                  </dl>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-consent-upload" data-state="consent-upload">
+        <h3>Upload with file names and sizes</h3>
+        <p class="small muted">word-200 as a file name, origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head"><p class="request-label">Agent wants to:</p></div>
+                  <p class="request-action">
+                    <span class="verb">upload 2 files to</span
+                    ><span class="one-line" title="Attachment">"Attachment"</span>
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span><span class="sub">jira.</span
+                      ><span class="domain">example.com</span></span
+                    >
+                    · Project: <span class="project" title="X">X</span>
+                  </p>
+                  <dl class="context">
+                    <dt>Files from the project</dt>
+                    <dd>
+                      <ul class="fields">
+                        <li>
+                          <span class="one-line grow" title="docs/report.pdf">docs/report.pdf</span
+                          ><span class="length">51 KB</span>
+                        </li>
+                        <li>
+                          <span
+                            class="one-line grow"
+                            title="docs/https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a.csv"
+                            >docs/https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a.csv</span
+                          ><span class="length">9.8 MB</span>
+                        </li>
+                      </ul>
+                    </dd>
+                  </dl>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h2>Site consent (stage 1)</h2>
+    <div class="proto-grid">
+      <div class="state" id="state-site-first-use-long" data-state="site-consent">
+        <h3>First use of a site on the list, long values</h3>
+        <p class="small muted">origin-long, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · only sites on the list"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  only sites on the list
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head">
+                    <div class="consent-host origin">
+                      <span class="sub"
+                        >ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.</span
+                      ><span class="domain">example.co.uk</span>
+                    </div>
+                  </div>
+                  <div class="muted origin">
+                    https://ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk
+                  </div>
+                  <p>
+                    The agent wants to open
+                    ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk
+                    for the first time in this browser. It is on the site list of Core Ledger
+                    Migration and Reconciliation Pilot for Retail Q1. You approve each site once.
+                  </p>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow</button>
+                    <button type="button" class="secondary">Deny for this session</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-site-ask-short" data-state="site-consent">
+        <h3>Site outside the list (ask mode), queued after an action</h3>
+        <p class="small muted">origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head">
+                    <div class="consent-host origin">
+                      <span class="sub">jira.</span><span class="domain">example.com</span>
+                    </div>
+                    <span class="pill">1 of 2</span>
+                  </div>
+                  <div class="muted origin">https://jira.example.com</div>
+                  <p>
+                    jira.example.com is not on the site list of X. Allowing adds it to that list in
+                    Speedwave Desktop. Read the site name before you approve.
+                  </p>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow and add to project</button>
+                    <button type="button" class="secondary">Deny for this session</button>
+                  </div>
+                </div>
+                <p class="queue-more small muted">1 more request waits after this one.</p>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h2>User step</h2>
+    <div class="proto-grid">
+      <div class="state" id="state-user-step-short" data-state="user-step">
+        <h3>Signing in, short values</h3>
+        <p class="small muted">origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Your step</h2>
+                <div class="card">
+                  <p>
+                    <strong>This step is yours: signing in.</strong> Do it in the tab, then tell the
+                    agent to continue.
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span><span class="sub">gitlab.</span
+                      ><span class="domain">example.com</span></span
+                    >
+                  </p>
+                  <p class="one-line muted" title="Sign in · GitLab">Tab: Sign in · GitLab</p>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-user-step-long" data-state="user-step">
+        <h3>Showing a password, long values</h3>
+        <p class="small muted">origin-long, word-200 as the tab title, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Your step</h2>
+                <div class="card">
+                  <p>
+                    <strong>This step is yours: showing a password.</strong> Do it in the tab, then
+                    tell the agent to continue.
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span
+                      ><span class="sub"
+                        >ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.</span
+                      ><span class="domain">example.co.uk</span></span
+                    >
+                  </p>
+                  <p
+                    class="one-line muted"
+                    title="https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"
+                  >
+                    Tab:
+                    https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a
+                  </p>
+                </div>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h2>Action description</h2>
+    <div class="proto-grid">
+      <div class="state" id="state-now-click" data-state="action-description">
+        <h3>Clicking</h3>
+        <p class="small muted">origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="SPEED-1098 Ledger cut-over plan">
+                        SPEED-1098 Ledger cut-over plan
+                      </div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary">Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <p class="now two-lines" title='Clicking "Save changes"'>Clicking "Save changes"</p>
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-now-type" data-state="action-description">
+        <h3>Typing, no text value</h3>
+        <p class="small muted">origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="SPEED-1098 Ledger cut-over plan">
+                        SPEED-1098 Ledger cut-over plan
+                      </div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary">Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <p class="now two-lines" title='Typing 14 characters in "Comment"'>
+                Typing 14 characters in "Comment"
+              </p>
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-now-wait" data-state="action-description">
+        <h3>Waiting for the page</h3>
+        <p class="small muted">origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="SPEED-1098 Ledger cut-over plan">
+                        SPEED-1098 Ledger cut-over plan
+                      </div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary">Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <p class="now two-lines" title="Waiting for the page">Waiting for the page</p>
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-now-long" data-state="action-description">
+        <h3>Clicking, name of 200 characters, at most two lines</h3>
+        <p class="small muted">word-200 as the button name, origin-long, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <section>
+                <h2>Agent's tabs (2)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div
+                        class="one-line"
+                        title="https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"
+                      >
+                        https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a
+                      </div>
+                      <div class="muted">
+                        <span class="origin"
+                          ><span class="scheme">https://</span
+                          ><span class="sub"
+                            >ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.</span
+                          ><span class="domain">example.co.uk</span></span
+                        >
+                      </div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="7">7</div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary">Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <p
+                class="now two-lines"
+                title='Clicking "https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"'
+              >
+                Clicking
+                "https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"
+              </p>
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h2>Stop and resume</h2>
+    <div class="proto-grid">
+      <div class="state" id="state-stopped-panel" data-state="stopped">
+        <h3>Paused in the panel</h3>
+        <p class="small muted">origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <p class="error">
+                Paused. The agent cannot read or act in the tabs until you resume.
+              </p>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="SPEED-1098 Ledger cut-over plan">
+                        SPEED-1098 Ledger cut-over plan
+                      </div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary" disabled>Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="primary">Resume agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-stopped-desktop" data-state="stopped">
+        <h3>Paused in Speedwave Desktop, resume only here</h3>
+        <p class="small muted">origin-long, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p
+                  class="muted one-line"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
+                >
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
+                  asks about new sites
+                </p>
+              </header>
+              <p class="error">
+                Paused in Speedwave Desktop. The agent cannot read or act in the tabs until you
+                resume here.
+              </p>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div
+                        class="one-line"
+                        title="https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"
+                      >
+                        https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a
+                      </div>
+                      <div class="muted">
+                        <span class="origin"
+                          ><span class="scheme">https://</span
+                          ><span class="sub"
+                            >ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.</span
+                          ><span class="domain">example.co.uk</span></span
+                        >
+                      </div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary" disabled>Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="primary">Resume agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
