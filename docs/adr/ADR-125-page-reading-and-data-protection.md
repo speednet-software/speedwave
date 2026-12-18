@@ -52,6 +52,13 @@ Stage 2 lets the agent act on a page ([ADR-124](ADR-124-browser-protocol-contrac
 
 Accepted residual risks, as in the spec of RM-87441: a page can swap the target between the second hit test and `mouseReleased` (the `mousedown` already happened), a label outside the dictionaries keeps the kind of a plain click, and a secret in an unknown shape in the page text reaches the model.
 
+## Amendment (2026-12-18): the journal and the reads of the act level (RM-87441, RM-87480)
+
+1. **Two journal records.** `action.decided` is written before `op.commit` (no commit when it cannot be written) and for a denial or a user step: the action name, the extension's kind, the tab, the tab's origin, the consent id, the decision source (`once`, `task`, `trusted`, `relaxed`, `user_step`, `denied`, or `null` when the action needs no consent), the action digest, the length of typed text and the count and size of uploaded files. `consent.pending` carries the tab and the consent id. No value, element name, file name or page path is in either (`crates/browser-journal`, `a_content_string_fits_no_field`).
+2. **No read without the sensitive pages.** An extension that did not announce `level.act` does not check the sensitive pages of the project and the organization, so while any is set Desktop refuses its `readPage` and `screenshot` with `UPDATE_EXTENSION` at every level.
+3. **The system notification** for a waiting consent says "Agent in project <name> is waiting for your approval in Chrome." and nothing of the page.
+4. **Uploaded files.** A copy of each uploaded project file stays in `<data_dir>/browser/uploads/` (owner-only) until the integration starts again, which removes the directory.
+
 [^1]: `chrome.debugger` attaches to a tab and sends Chrome DevTools Protocol commands: https://developer.chrome.com/docs/extensions/reference/api/debugger
 
 [^2]: Claude Code MCP documentation, output limits: a successful result with no image content longer than 50,000 characters is saved to a file: https://code.claude.com/docs/en/mcp
