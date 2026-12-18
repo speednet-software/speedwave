@@ -17,6 +17,7 @@ import {
   browserPairingStart,
   browserSessionEnd,
   browserSessionOpen,
+  browserSessionStop,
   browserStatus,
   setIntegrationEnabled,
 } from '../../services/tauri-commands.generated';
@@ -202,9 +203,29 @@ const UNPACKED_WARNING =
                           >Add tabs in the Speedwave panel in Chrome.</span
                         >
                       }
+                      @if (session.acts && !session.stopped) {
+                        <button
+                          type="button"
+                          class="ml-auto btn-outline-accent shrink-0 whitespace-nowrap px-3 py-1 text-[11px]"
+                          [disabled]="busy()"
+                          title="Stops the agent's actions in this browser. Resume it in the Speedwave panel in Chrome."
+                          data-testid="browser-session-stop"
+                          (click)="onStopSession(session)"
+                        >
+                          Stop
+                        </button>
+                      }
+                      @if (session.acts && session.stopped) {
+                        <span
+                          class="text-[11px] text-[var(--ink-mute)]"
+                          data-testid="browser-session-resume-hint"
+                          >Resume in the Speedwave panel in Chrome.</span
+                        >
+                      }
                       <button
                         type="button"
-                        class="ml-auto btn-outline-accent shrink-0 whitespace-nowrap px-3 py-1 text-[11px]"
+                        class="btn-outline-accent shrink-0 whitespace-nowrap px-3 py-1 text-[11px]"
+                        [class.ml-auto]="!session.acts || session.stopped"
                         [disabled]="busy()"
                         data-testid="browser-session-end"
                         (click)="onEndSession(session)"
@@ -316,6 +337,14 @@ export class BrowserIntegrationComponent {
     await this.run(async () => {
       this.apply(
         await browserSessionOpen<BrowserStatus>(this.tauri, { pairingId: pairing.pairing_id })
+      );
+    });
+  }
+
+  protected async onStopSession(session: BrowserSession): Promise<void> {
+    await this.run(async () => {
+      this.apply(
+        await browserSessionStop<BrowserStatus>(this.tauri, { pairingId: session.pairing_id })
       );
     });
   }

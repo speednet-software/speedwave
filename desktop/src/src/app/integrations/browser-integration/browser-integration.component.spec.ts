@@ -131,6 +131,13 @@ describe('BrowserIntegrationComponent', () => {
         case 'browser_session_end':
           current = status({ pairings: current.pairings });
           return current;
+        case 'browser_session_stop':
+          current = status({
+            connected: true,
+            pairings: current.pairings,
+            sessions: current.sessions.map((s) => ({ ...s, stopped: true })),
+          });
+          return current;
         case 'browser_settings':
           return SETTINGS;
         case 'get_integration_access':
@@ -375,7 +382,7 @@ describe('BrowserIntegrationComponent', () => {
     current = status({
       connected: true,
       pairings: [pairing()],
-      sessions: [{ pairing_id: 'p1', project: 'other', tabs: 3, stopped: true }],
+      sessions: [{ pairing_id: 'p1', project: 'other', tabs: 3, stopped: true, acts: false }],
     });
     const root = await render();
     const session = byTestId(root, 'browser-session');
@@ -412,11 +419,39 @@ describe('BrowserIntegrationComponent', () => {
     expect(byTestId(root, 'browser-session-end')?.textContent?.trim()).toBe('End session');
   });
 
+  it('stops an acting session from Desktop and leaves the resume to Chrome', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false, acts: true }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session-resume-hint')).toBeNull();
+    (byTestId(root, 'browser-session-stop') as HTMLButtonElement).click();
+    await settle();
+    expect(calls).toContainEqual({ cmd: 'browser_session_stop', args: { pairingId: 'p1' } });
+    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Stopped');
+    expect(byTestId(root, 'browser-session-stop')).toBeNull();
+    expect(byTestId(root, 'browser-session-resume-hint')?.textContent?.trim()).toBe(
+      'Resume in the Speedwave panel in Chrome.'
+    );
+  });
+
+  it('offers no Desktop stop to a session that cannot act', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false, acts: false }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session-stop')).toBeNull();
+  });
+
   it('gives no tab hint for a stopped session', async () => {
     current = status({
       connected: true,
       pairings: [pairing()],
-      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: true }],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: true, acts: false }],
     });
     const root = await render();
     expect(byTestId(root, 'browser-session-hint')).toBeNull();
@@ -440,7 +475,7 @@ describe('BrowserIntegrationComponent', () => {
       bridge_mode: 'ipv4_fallback',
       connected: true,
       pairings: [pairing(), pairing({ pairing_id: 'p2', label: 'Home', connected: false })],
-      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 2, stopped: true }],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 2, stopped: true, acts: false }],
     });
     const root = await render();
     await settle();
