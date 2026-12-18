@@ -37,6 +37,8 @@ import { ComposerComponent } from './composer/composer.component';
 import { SessionStatsComponent } from './session-stats/session-stats.component';
 import { MemoryPanelComponent } from './memory-panel/memory-panel.component';
 import { TaskPlanPanelComponent } from './task-plan/task-plan-panel.component';
+import { WorkStepsDrawerComponent } from './work-steps-drawer/work-steps-drawer.component';
+import { finishedKey, findGroup, type WorkStepsGroup } from './blocks/work-steps';
 import { AgentPanelComponent } from './agents/agent-panel.component';
 import { ConversationsSidebarComponent } from './conversations-sidebar/conversations-sidebar.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
@@ -55,6 +57,7 @@ import { onRequestCounter } from '../shared/request-counter';
     ComposerComponent,
     SessionStatsComponent,
     MemoryPanelComponent,
+    WorkStepsDrawerComponent,
     TaskPlanPanelComponent,
     AgentPanelComponent,
     ConversationsSidebarComponent,
@@ -75,6 +78,18 @@ export class ChatComponent implements OnInit, OnDestroy {
   projectMemory = '';
   memoryError = '';
   readonly gitBranch = signal<string | null>(null);
+  private readonly workStepsKey = signal<string | null>(null);
+  protected readonly workStepsFocusError = signal(false);
+  protected readonly workStepsGroup = computed(() => {
+    const key = this.workStepsKey();
+    if (key === null) return null;
+    return findGroup(
+      key,
+      this.chat.messagesFromState(),
+      this.chat.currentBlocksFromState(),
+      this.chat.isStreamingFromState()
+    );
+  });
   readonly lastAssistantIndex = computed(() => {
     const msgs = this.chat.messagesFromState();
     for (let i = msgs.length - 1; i >= 0; i -= 1) {
@@ -157,6 +172,19 @@ export class ChatComponent implements OnInit, OnDestroy {
     });
     effect(() => {
       if (this.ui.memoryOpen()) void this.loadProjectMemory();
+    });
+
+    effect(() => {
+      void this.chat.activeTabId();
+      void this.projectState.activeProject();
+      untracked(() => this.closeWorkSteps());
+    });
+    effect(() => {
+      if (this.chat.isStreamingFromState()) return;
+      untracked(() => {
+        const key = this.workStepsKey();
+        if (key !== null) this.workStepsKey.set(finishedKey(key, this.chat.messagesFromState()));
+      });
     });
 
     effect(() => {
@@ -311,6 +339,7 @@ export class ChatComponent implements OnInit, OnDestroy {
    * @param event - keyboard event; consumed (preventDefault) when we handle it.
    */
   onEscape(event: Event): void {
+    if (event.defaultPrevented) return;
     if (!this.chat.isStreaming) return;
     if (this.hasUnansweredQuestion()) return;
     event.preventDefault();
@@ -500,10 +529,20 @@ export class ChatComponent implements OnInit, OnDestroy {
   private async resetConversation(): Promise<void> {
     this.ui.closeSidebar();
     this.ui.closeMemory();
+    this.closeWorkSteps();
     this.chat.resetForNewConversation();
     this.cdr.markForCheck();
     await this.chat.init();
     this.composer?.focusInput();
+  }
+
+  protected openWorkSteps(group: WorkStepsGroup): void {
+    this.workStepsFocusError.set(group.errorCount > 0);
+    this.workStepsKey.set(group.key);
+  }
+
+  protected closeWorkSteps(): void {
+    this.workStepsKey.set(null);
   }
 
   /** Flips the memory signal; data load is driven by the constructor effect. */

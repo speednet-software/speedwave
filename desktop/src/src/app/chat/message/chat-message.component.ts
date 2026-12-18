@@ -1,10 +1,15 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import type { ChatMessage, MessageBlock } from '../../models/chat';
-import { NO_AGENT_VIEWS, type AgentView } from '../agents/agents';
-import { NO_WORKFLOW_VIEWS, type WorkflowView } from '../agents/workflows';
+import { ToolNormalizerService } from '../../services/tool-normalizer.service';
+import { SpinIconComponent } from '../../shared/spin-icon.component';
 import { TextBlockComponent } from '../blocks/text-block.component';
-import { ThinkingBlockComponent } from '../blocks/thinking-block.component';
-import { ToolBlockComponent } from '../blocks/tool-block.component';
+import { toolSummary } from '../blocks/tool-summary';
+import {
+  LIVE_MESSAGE_ID,
+  messageId,
+  segmentBlocks,
+  type WorkStepsGroup,
+} from '../blocks/work-steps';
 import { ErrorBlockComponent } from '../blocks/error-block.component';
 import { AskUserBlockComponent } from '../blocks/ask-user-block.component';
 import { PermissionPromptComponent } from '../blocks/permission-prompt.component';
@@ -13,13 +18,23 @@ import { UserMessageComponent } from './user-message.component';
 import { MessageActionsComponent } from './message-actions.component';
 import { MessageMetadataComponent } from './message-metadata.component';
 
+type SegmentView =
+  | { kind: 'block'; trackId: string; block: MessageBlock; index: number; last: boolean }
+  | {
+      kind: 'steps';
+      trackId: string;
+      group: WorkStepsGroup;
+      currentLabel: string;
+      stepsLabel: string;
+      errorsLabel: string;
+    };
+
 /** Renders a single chat message in the terminal-minimal layout. */
 @Component({
   selector: 'app-chat-message',
   imports: [
     TextBlockComponent,
-    ThinkingBlockComponent,
-    ToolBlockComponent,
+    SpinIconComponent,
     ErrorBlockComponent,
     AskUserBlockComponent,
     PermissionPromptComponent,
@@ -38,42 +53,56 @@ import { MessageMetadataComponent } from './message-metadata.component';
     } @else {
       <article data-testid="chat-message" [attr.data-role]="role()">
         <div class="text-[14px] leading-[1.7] text-[var(--ink)]">
-          @for (block of blocks(); track $index) {
-            @switch (block.type) {
-              @case ('text') {
-                <app-text-block [content]="block.content" [streaming]="streaming() && $last" />
-              }
-              @case ('thinking') {
-                <app-thinking-block
-                  [content]="block.content"
-                  [collapsedDefault]="block.collapsed"
-                />
-              }
-              @case ('tool_use') {
-                <app-tool-block
-                  [tool]="asToolBlock(block).tool"
-                  [agent]="agents().get(asToolBlock(block).tool.tool_id) ?? null"
-                  [workflow]="workflows().get(asToolBlock(block).tool.tool_id) ?? null"
-                />
-              }
-              @case ('ask_user') {
-                <app-ask-user-block
-                  [question]="asAskUserBlock(block).question"
-                  (answered)="questionAnswered.emit($event)"
-                />
-              }
-              @case ('error') {
-                <app-error-block [content]="block.content" [kind]="block.kind ?? 'generic'" />
-              }
-              @case ('permission_prompt') {
-                <app-permission-prompt
-                  [command]="block.command"
-                  [description]="block.description ?? ''"
-                  (decided)="onPermissionDecided($index, $event)"
-                />
-              }
-              @case ('chip') {
-                <app-control-chip [command]="block.command" [argument]="block.argument" />
+          @for (view of views(); track view.trackId) {
+            @if (view.kind === 'steps') {
+              <button
+                type="button"
+                class="pill my-2 cursor-pointer hover:border-[var(--line-strong)]"
+                data-testid="work-steps-pill"
+                [attr.data-running]="view.group.running ? 'true' : null"
+                (click)="stepsOpened.emit(view.group)"
+              >
+                @if (view.group.running) {
+                  <app-spin-icon class="h-3 w-3" />
+                  <span>working · {{ view.currentLabel }}</span>
+                } @else {
+                  <span>{{ view.stepsLabel }}</span>
+                  @if (view.errorsLabel) {
+                    <span>·</span>
+                    <span class="text-red-400" data-testid="work-steps-errors">{{
+                      view.errorsLabel
+                    }}</span>
+                  }
+                }
+              </button>
+            } @else {
+              @let block = view.block;
+              @switch (block.type) {
+                @case ('text') {
+                  <app-text-block
+                    [content]="block.content"
+                    [streaming]="streaming() && view.last"
+                  />
+                }
+                @case ('ask_user') {
+                  <app-ask-user-block
+                    [question]="block.question"
+                    (answered)="questionAnswered.emit($event)"
+                  />
+                }
+                @case ('error') {
+                  <app-error-block [content]="block.content" [kind]="block.kind ?? 'generic'" />
+                }
+                @case ('permission_prompt') {
+                  <app-permission-prompt
+                    [command]="block.command"
+                    [description]="block.description ?? ''"
+                    (decided)="onPermissionDecided(view.index, $event)"
+                  />
+                }
+                @case ('chip') {
+                  <app-control-chip [command]="block.command" [argument]="block.argument" />
+                }
               }
             }
           }
@@ -103,13 +132,43 @@ export class ChatMessageComponent {
   readonly isLast = input(false);
   readonly entry = input<ChatMessage | undefined>(undefined);
   readonly precedingEdited = input(false);
-  readonly agents = input<ReadonlyMap<string, AgentView>>(NO_AGENT_VIEWS);
-  readonly workflows = input<ReadonlyMap<string, WorkflowView>>(NO_WORKFLOW_VIEWS);
+  readonly stepsOpened = output<WorkStepsGroup>();
   readonly questionAnswered = output<{ toolId: string; questionIdx: number; value: string }>();
   readonly permissionDecided = output<{
     blockIndex: number;
     decision: 'allow_once' | 'allow_always' | 'deny';
   }>();
+
+  private readonly normalizer = inject(ToolNormalizerService);
+
+  protected readonly views = computed<readonly SegmentView[]>(() => {
+    const entry = this.entry();
+    const id = entry ? messageId(entry) : LIVE_MESSAGE_ID;
+    const segments = segmentBlocks(id, this.blocks(), this.streaming());
+    return segments.map((segment, i): SegmentView => {
+      if (segment.kind === 'block') {
+        return {
+          kind: 'block',
+          trackId: `block:${segment.index}`,
+          block: segment.block,
+          index: segment.index,
+          last: i === segments.length - 1,
+        };
+      }
+      const { group } = segment;
+      return {
+        kind: 'steps',
+        trackId: `steps:${group.key}`,
+        group,
+        currentLabel: this.currentStepLabel(group),
+        stepsLabel: `${group.stepCount} ${group.stepCount === 1 ? 'step' : 'steps'}`,
+        errorsLabel:
+          group.errorCount === 0
+            ? ''
+            : `${group.errorCount} ${group.errorCount === 1 ? 'error' : 'errors'}`,
+      };
+    });
+  });
 
   readonly lastBlockIsText = computed<boolean>(() => {
     const b = this.blocks();
@@ -134,19 +193,11 @@ export class ChatMessageComponent {
     this.permissionDecided.emit({ blockIndex, decision });
   }
 
-  /**
-   * Narrows a MessageBlock to its `tool_use` variant for the template.
-   * @param block - Block to narrow.
-   */
-  asToolBlock(block: MessageBlock): Extract<MessageBlock, { type: 'tool_use' }> {
-    return block as Extract<MessageBlock, { type: 'tool_use' }>;
-  }
-
-  /**
-   * Narrows a MessageBlock to its `ask_user` variant for the template.
-   * @param block - Block to narrow.
-   */
-  asAskUserBlock(block: MessageBlock): Extract<MessageBlock, { type: 'ask_user' }> {
-    return block as Extract<MessageBlock, { type: 'ask_user' }>;
+  private currentStepLabel(group: WorkStepsGroup): string {
+    const current = group.blocks[group.blocks.length - 1];
+    if (current.type === 'thinking') return 'thinking';
+    const { tool_name, input_json } = current.tool;
+    const summary = toolSummary(this.normalizer.normalize(tool_name, input_json));
+    return summary ? `${tool_name} ${summary}` : tool_name;
   }
 }

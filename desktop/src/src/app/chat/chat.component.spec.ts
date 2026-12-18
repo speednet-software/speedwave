@@ -1706,6 +1706,71 @@ describe('ChatComponent', () => {
     });
   });
 
+  describe('work steps drawer', () => {
+    const finishedTurn = {
+      role: 'assistant' as const,
+      timestamp: 7,
+      blocks: [
+        {
+          type: 'tool_use' as const,
+          tool: {
+            type: 'tool_use' as const,
+            tool_id: 't1',
+            tool_name: 'Read',
+            input_json: '{}',
+            status: 'done' as const,
+            result: 'ok',
+            result_is_error: false as const,
+          },
+        },
+      ],
+    };
+
+    const drawer = (): Element | null =>
+      document.querySelector('[data-testid="work-steps-drawer"]');
+
+    async function openDrawer(): Promise<void> {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      chatState._setState({ messages: [finishedTurn] });
+      fixture.detectChanges();
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      fixture.detectChanges();
+    }
+
+    it('opens the drawer on a click of the pill', async () => {
+      await openDrawer();
+      expect(drawer()).not.toBeNull();
+    });
+
+    it('closes the drawer when the chat tab changes', async () => {
+      await openDrawer();
+      await chatState.openTab();
+      fixture.detectChanges();
+      expect(drawer()).toBeNull();
+    });
+
+    it('closes the drawer when the active project changes', async () => {
+      await openDrawer();
+      projectState.activeProject.set('other');
+      fixture.detectChanges();
+      expect(drawer()).toBeNull();
+    });
+
+    it('closes the drawer on Escape without stopping a streaming turn', async () => {
+      const stop = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
+      await openDrawer();
+      chatState.isStreaming = true;
+      drawer()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.detectChanges();
+      expect(drawer()).toBeNull();
+      expect(stop).not.toHaveBeenCalled();
+    });
+  });
+
   describe('context-overflow dialog', () => {
     it('promptResumeOrFresh opens the dialog and resolves "resume" on confirm', async () => {
       const choice = component.promptResumeOrFresh();
