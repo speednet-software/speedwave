@@ -1733,17 +1733,43 @@ test("read_page and screenshot of a credential page give USER_STEP and carry no 
   assert.equal(session()?.tabs.length, 2);
 });
 
+test("a credential page that only a child frame session shows makes read_page give USER_STEP", async () => {
+  const desktop = await sessionWithTabs();
+  fake.snapshots.set(7, fixture("snapshot-page"));
+  fake.frameTargets.set(7, [childFrame("S1", "https://example.com/-/user_settings/ssh_keys")]);
+  fake.sessionSnapshots.set("S1", fixture("snapshot-child"));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "USER_STEP" });
+  fake.frameTargets.set(7, [childFrame("S1", "https://example.com/embedded")]);
+  fake.sessionSnapshots.set("S1", { strings: "not a list", documents: [] });
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "INTERNAL" });
+  assert.doesNotMatch(JSON.stringify(desktop.received), /Visible/);
+});
+
+test("an act session refuses read_page with SESSION_BUSY until its first session.pages frame", async () => {
+  const desktop = await pairedAndReady();
+  fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave", null, { level: "act", sites: { mode: "list", rules: ["https://example.com"] } });
+  await waitFor(() => desktop.events.length === 1);
+  fake.snapshots.set(7, snapshotOf("https://example.com/page"));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "SESSION_BUSY" });
+  desktop.send("session.pages", { sensitive_pages: [] }, { session: "s1" });
+  await waitFor(() => session()?.sensitivePages !== null);
+  assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
+});
+
 test("session.pages makes the pages it names unreadable for the session it names, and a later one replaces the list", async () => {
   const desktop = await sessionWithTabs();
   fake.snapshots.set(7, snapshotOf("https://example.com/admin/users"));
   desktop.send("session.pages", { sensitive_pages: ["example.com/admin/*"] }, { session: "other" });
   desktop.send("session.pages", { sensitive_pages: ["example.com/admin/*"] }, { session: "s1" });
-  await waitFor(() => session()?.sensitivePages.length === 1);
+  await waitFor(() => session()?.sensitivePages?.length === 1);
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "USER_STEP" });
   fake.snapshots.set(7, snapshotOf("https://example.com/page"));
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
   desktop.send("session.pages", { sensitive_pages: [] }, { session: "s1" });
-  await waitFor(() => session()?.sensitivePages.length === 0);
+  await waitFor(() => session()?.sensitivePages?.length === 0);
   fake.snapshots.set(7, snapshotOf("https://example.com/admin/users"));
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
   assert.deepEqual(desktop.errors, []);

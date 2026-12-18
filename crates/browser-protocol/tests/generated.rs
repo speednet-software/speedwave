@@ -26,8 +26,8 @@ use speedwave_browser_protocol::{
     SessionPolicyBody, SessionRequestBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame,
     TabInfo, TabOutput, TabRef, TypeArgs, UploadArgs, UploadFile, UserStep, WaitArgs, WaitOutput,
     ALLOWED_EXTENSION_IDS, FIXED_DENYLIST, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
-    MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES, MAX_SKIPPED_FRAMES,
-    MAX_UPLOAD_BYTES, PROTOCOL_CURRENT,
+    MAX_PAGE_PATTERN_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES,
+    MAX_SKIPPED_FRAMES, MAX_UPLOAD_BYTES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -1700,6 +1700,13 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
         ("sensitive page with a query", json!(["a.example/x?tab=1"])),
         ("sensitive page in capitals", json!(["A.example/x"])),
         ("sensitive page without a host", json!(["/x"])),
+        (
+            "sensitive page over the length limit",
+            json!([format!(
+                "a.example/{}",
+                "x".repeat(MAX_PAGE_PATTERN_CHARS - 9)
+            )]),
+        ),
     ] {
         protocol_cases.push(invalid(
             name,

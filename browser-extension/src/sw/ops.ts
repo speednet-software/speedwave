@@ -114,7 +114,11 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (confirmed !== null) {
     return failure(confirmed);
   }
-  const isProtected = (url: string): boolean => protectedPage(url, session.sensitivePages) !== null;
+  if (session.level === "act" && session.sensitivePages === null) {
+    return failure("SESSION_BUSY");
+  }
+  const sensitivePages = session.sensitivePages ?? [];
+  const isProtected = (url: string): boolean => protectedPage(url, sensitivePages) !== null;
   const page =
     body.op === "screenshot"
       ? { read: await screenshot(tab, context.canvas, isProtected, context.timeoutMs), links: null }

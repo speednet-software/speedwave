@@ -1,6 +1,7 @@
+import { parseUrl } from "./origin.ts";
 import { isCaptchaFrame, protectedPage } from "./pages.ts";
 import type { ActionArgs, ActionKind, UserStep } from "./protocol.ts";
-import { mentions } from "./vocabulary.ts";
+import { mentions, type Vocabulary } from "./vocabulary.ts";
 
 interface FieldFacts {
   backendNodeId: number;
@@ -16,6 +17,7 @@ export interface TargetNode extends FieldFacts {
   description: string;
   tag: string;
   submitsForm: boolean;
+  text: string;
 }
 
 export interface FormField extends FieldFacts {
@@ -107,7 +109,7 @@ function pageStep(input: ClassifyInput): UserStep | null {
     return protectedPage(action.navigate.url, input.sensitivePages);
   }
   const pages = [input.pageUrl, input.frameUrl];
-  if ("click" in action && input.destinationUrl !== null) {
+  if (("click" in action || "navigate" in action) && input.destinationUrl !== null) {
     pages.push(input.destinationUrl);
   }
   for (const url of pages) {
@@ -121,33 +123,38 @@ function pageStep(input: ClassifyInput): UserStep | null {
 
 function activation(input: ClassifyInput, byEnter: boolean): Classification {
   const { target, form } = input;
-  const label = byEnter
-    ? (form?.defaultButtonName ?? target?.name ?? "")
-    : `${target?.name ?? ""} ${target?.description ?? ""}`;
-  if (mentions(label, "showPassword")) {
+  const labels =
+    byEnter && form?.defaultButtonName != null
+      ? [form.defaultButtonName]
+      : [target?.name ?? "", target?.description ?? "", target?.text ?? ""];
+  const says = (vocabulary: Vocabulary): boolean => labels.some((label) => mentions(label, vocabulary));
+  if (says("showPassword")) {
     return step("interact", "show_password");
   }
-  if (mentions(label, "captcha")) {
+  if (says("captcha")) {
     return step("interact", "captcha");
   }
-  if (mentions(label, "pay")) {
+  if (says("grant")) {
+    return step("submit", "grant");
+  }
+  if (says("pay")) {
     return step("submit", "payment");
   }
   const submits = byEnter || target?.submitsForm === true;
-  if (mentions(label, "grant") || (isConsentPage(input, submits) && (submits || mentions(label, "affirm")))) {
+  if (isConsentPage(input, submits) && (submits || says("affirm"))) {
     return step("submit", "grant");
   }
-  if ((mentions(label, "affirm") || mentions(label, "submit")) && AMOUNT.test(input.nearbyText)) {
+  if ((says("affirm") || says("submit")) && AMOUNT.test(input.nearbyText)) {
     return step("submit", "payment");
   }
   const formStep = submits && form !== null ? formFieldStep(form) : null;
   if (formStep !== null) {
     return step("submit", formStep);
   }
-  if (mentions(label, "delete") || (!byEnter && DESTRUCTIVE_ATTRIBUTE.test(target?.attributes ?? ""))) {
+  if (says("delete") || (!byEnter && DESTRUCTIVE_ATTRIBUTE.test(target?.attributes ?? ""))) {
     return free("delete");
   }
-  if ((submits && form?.search !== true) || (mentions(label, "submit") && !mentions(label, "cookie"))) {
+  if ((submits && form?.search !== true) || (says("submit") && !says("cookie"))) {
     return free("submit");
   }
   return free(navigatesAway(input) ? "navigate" : "interact");
@@ -173,7 +180,7 @@ function typing(input: ClassifyInput, text: string): Classification {
   if (form?.fields.some((field) => fieldStep(field) === "password") === true) {
     return step("input", "password");
   }
-  if (cardNumberIn(text)) {
+  if (holdsCardNumber(text)) {
     return step("input", "payment");
   }
   return free("input");
@@ -254,15 +261,9 @@ function navigatesAway(input: ClassifyInput): boolean {
   if (input.destinationUrl === null) {
     return false;
   }
-  let destination: URL;
-  let page: URL;
-  try {
-    destination = new URL(input.destinationUrl);
-    page = new URL(input.frameUrl);
-  } catch {
-    return false;
-  }
-  if (destination.protocol !== "https:" && destination.protocol !== "http:") {
+  const destination = parseUrl(input.destinationUrl);
+  const page = parseUrl(input.frameUrl);
+  if (destination === null || page === null || (destination.protocol !== "https:" && destination.protocol !== "http:")) {
     return false;
   }
   destination.hash = "";
@@ -270,7 +271,7 @@ function navigatesAway(input: ClassifyInput): boolean {
   return destination.href !== page.href;
 }
 
-function cardNumberIn(text: string): boolean {
+export function holdsCardNumber(text: string): boolean {
   return [...text.matchAll(CARD_DIGITS)].some((match) => luhn(match[0].replace(/\D/g, "")));
 }
 
@@ -290,9 +291,5 @@ function luhn(digits: string): boolean {
 }
 
 function pathOf(url: string): string {
-  try {
-    return new URL(url).pathname;
-  } catch {
-    return "";
-  }
+  return parseUrl(url)?.pathname ?? "";
 }

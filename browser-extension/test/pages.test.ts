@@ -39,6 +39,25 @@ const CREDENTIAL_PAGES: [url: string, source: string][] = [
   ["https://auth.atlassian.com/authorize?audience=api.atlassian.com", "https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/"],
   ["https://dev.azure.com/speednet/_usersSettings/tokens", "https://learn.microsoft.com/en-us/vcpkg/reference/binarycaching"],
   [
+    "https://gitlab.example.com/group/project/-/settings/access_tokens",
+    "https://gitlab.com/gitlab-org/gitlab/-/raw/master/config/routes/project.rb",
+  ],
+  ["https://gitlab.example.com/groups/team/-/settings/access_tokens", "https://gitlab.com/gitlab-org/gitlab/-/raw/master/config/routes/group.rb"],
+  ["https://gitlab.example.com/group/project/-/settings/ci_cd", "https://gitlab.com/gitlab-org/gitlab/-/raw/master/config/routes/project.rb"],
+  ["https://gitlab.example.com/group/project/-/settings/repository", "https://gitlab.com/gitlab-org/gitlab/-/raw/master/config/routes/project.rb"],
+  [
+    "https://id.atlassian.com/manage-profile/security/api-tokens",
+    "https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/",
+  ],
+  [
+    "https://github.com/speednet/repo/settings/secrets/actions",
+    "https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets",
+  ],
+  [
+    "https://github.com/speednet/repo/settings/keys",
+    "https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys",
+  ],
+  [
     "https://speednet.visualstudio.com/_usersSettings/tokens",
     "https://learn.microsoft.com/en-us/azure/devops/repos/git/use-ssh-keys-to-authenticate",
   ],
@@ -98,6 +117,13 @@ test("a sensitive page pattern matches its host, its subdomains for a wildcard a
   for (const [url, sensitive] of cases) {
     assert.equal(protectedPage(url, patterns), sensitive ? "sensitive_page" : null, url);
   }
+});
+
+test("a pattern is percent-decoded the same way as the path", () => {
+  assert.equal(protectedPage("https://a.example/%C5%82%C3%B3d%C5%BA/x", ["a.example/%C5%82*"]), "sensitive_page");
+  assert.equal(protectedPage("https://a.example/łódź", ["a.example/%C5%82*"]), "sensitive_page");
+  assert.equal(protectedPage("https://a.example/_x", ["a.example/%5Fx"]), "sensitive_page");
+  assert.equal(protectedPage("https://a.example/ab", ["a.example/%C5%82*"]), null);
 });
 
 test("a pattern without a path covers the whole host and an exact path also takes a trailing slash", () => {

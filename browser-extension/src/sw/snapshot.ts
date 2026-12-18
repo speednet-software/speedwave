@@ -14,12 +14,12 @@ export function asSnapshot(value: unknown): Snapshot {
   return { strings, documents };
 }
 
-export function documentUrls(value: unknown): string[] {
+export function documentUrls(value: unknown): string[] | null {
   try {
     const snapshot = asSnapshot(value);
     return snapshot.documents.map((doc) => stringAt(snapshot.strings, field(doc, "documentURL")));
   } catch {
-    return [];
+    return null;
   }
 }
 

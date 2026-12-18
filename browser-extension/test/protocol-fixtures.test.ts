@@ -56,6 +56,8 @@ import {
   macInput,
   MAX_PAGE_TEXT_CHARS,
   MAX_PAGE_URL_CHARS,
+  MAX_PAGE_PATTERN_CHARS,
+  MAX_SESSION_SENSITIVE_PAGES,
   MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
   OPS,
@@ -220,6 +222,8 @@ test("length limits match the protocol schema", () => {
   assert.equal(MAX_SKIPPED_FRAMES, defs["ReadPageOutput"]?.properties?.["skipped_frames"]?.maxItems);
   assert.equal(MAX_PAGE_URL_CHARS, defs["PageUrl"]?.maxLength);
   assert.equal(MAX_SITE_RULES, defs["SitesPolicy"]?.properties?.["rules"]?.maxItems);
+  assert.equal(MAX_SESSION_SENSITIVE_PAGES, defs["SessionPagesBody"]?.properties?.["sensitive_pages"]?.maxItems);
+  assert.equal(MAX_PAGE_PATTERN_CHARS, defs["PagePattern"]?.maxLength);
   assert.equal(MAX_PREPARE_TTL_MS, defs["OpPrepareBody"]?.properties?.["ttl_ms"]?.maximum);
   assert.equal(2, defs["ClickArgs"]?.properties?.["click_count"]?.maximum);
   assert.equal(MAX_ACTION_TEXT_CHARS, defs["TypeArgs"]?.properties?.["text"]?.maxLength);

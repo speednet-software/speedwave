@@ -35,6 +35,7 @@ function basis(extra: Partial<BasisInput> = {}): BasisInput {
       attributes: "",
       wasPassword: false,
       submitsForm: true,
+      text: "Zapisz",
     },
     form: { method: "post", actionUrl: "https://jira.example.com/secure/Save.jspa?x=1", search: false, defaultButtonName: null, fields: [field(40, "Gotowe")] },
     ...extra,
@@ -46,7 +47,7 @@ async function hex(input: BasisInput): Promise<string> {
 }
 
 test("the basis digest is SHA-256 of the labelled, length-prefixed encoding", async () => {
-  assert.equal(await hex(basis()), "b6939c6a2cee5cf0f2edb4ff6114f99cd9c233ab9d1b7ab92ad32bbb0bfe0dea");
+  assert.equal(await hex(basis()), "16e5764f05a58b7244e9867e7c99faadb0447890b2114fb42ea948570629e476");
   assert.equal(
     await hex(basis({ target: null, form: null, destinationOrigin: null, classification: { kind: "read", userStep: null } })),
     "3862c361c1230ce587581a5d6432125bb24e0f77c6a6c077d44540a2976e362d",
@@ -72,6 +73,7 @@ test("the target node, its role and name, the kind, the step and every origin ea
     basis({ target: { ...base.target!, backendNodeId: 32 } }),
     basis({ target: { ...base.target!, role: "link" } }),
     basis({ target: { ...base.target!, name: "Usuń" } }),
+    basis({ target: { ...base.target!, text: "Usuń" } }),
     basis({ classification: { kind: "delete", userStep: null } }),
     basis({ classification: { kind: "submit", userStep: "grant" } }),
     basis({ topOrigin: "https://other.example.com" }),
@@ -107,4 +109,6 @@ test("a password, code or card field enters the basis by its length only", async
     assert.notEqual(await secret("hunter22", extra), await secret("hunter2", extra), JSON.stringify(extra));
   }
   assert.notEqual(await secret("hunter22", {}), await secret("xxxxxxxx", {}));
+  assert.equal(await secret("4111 1111 1111 1111", {}), await secret("5500 0000 0000 0004", {}));
+  assert.notEqual(await secret("4111 1111 1111 1112", {}), await secret("5500 0000 0000 0005", {}));
 });

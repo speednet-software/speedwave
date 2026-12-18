@@ -356,6 +356,7 @@ pub(crate) fn check_sensitive_pages(pages: &[SensitivePage]) -> Result<(), Inval
 #[cfg(test)]
 mod tests {
     use super::*;
+    use speedwave_browser_protocol::MAX_PAGE_PATTERN_CHARS;
 
     fn with_sites(sites: &[&str]) -> BrowserSettings {
         BrowserSettings {
@@ -777,7 +778,7 @@ mod tests {
             let err = parsed_pages(&[pattern]).err().unwrap_or_default();
             assert!(err.contains("is not a page pattern"), "{pattern}: {err}");
         }
-        let long = format!("a.example/{}", "x".repeat(503));
+        let long = format!("a.example/{}", "x".repeat(MAX_PAGE_PATTERN_CHARS));
         assert!(parsed_pages(&[long.as_str()]).is_err());
     }
 

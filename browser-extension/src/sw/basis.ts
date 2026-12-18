@@ -1,10 +1,9 @@
-import { concatBytes, lp, lpCount, lpField, utf8 } from "./bytes.ts";
-import { fieldStep, type Classification, type FormContext, type FormField, type TargetNode } from "./classify.ts";
+import { ABSENT, concatBytes, listHeader, lp, lpField, PRESENT, u32, utf8 } from "./bytes.ts";
+import { fieldStep, holdsCardNumber, type Classification, type FormContext, type FormField, type TargetNode } from "./classify.ts";
 import { sha256 } from "./crypto.ts";
+import { parseUrl } from "./origin.ts";
 
 const LABEL_BASIS = "speedwave-browser-basis-v1";
-const ABSENT = Uint8Array.of(0);
-const PRESENT = Uint8Array.of(1);
 const LENGTH_ONLY = Uint8Array.of(2);
 
 export interface BasisInput {
@@ -38,6 +37,7 @@ function targetBytes(target: TargetNode | null): Uint8Array {
     lp(String(target.backendNodeId)),
     lp(target.role),
     lp(target.name),
+    lp(target.text),
     lp(target.tag),
     lpField(target.inputType),
   );
@@ -47,33 +47,19 @@ function formBytes(form: FormContext | null): Uint8Array {
   if (form === null) {
     return ABSENT;
   }
-  const action = form.actionUrl === null ? null : parsed(form.actionUrl);
+  const action = form.actionUrl === null ? null : parseUrl(form.actionUrl);
   return concatBytes(
     PRESENT,
     lp(form.method.toLowerCase()),
     lpField(action === null ? null : action.origin),
     lpField(action === null ? null : action.pathname),
-    lpCount(form.fields.length),
+    listHeader(form.fields.length),
     ...form.fields.map(fieldBytes),
   );
 }
 
-function parsed(url: string): URL | null {
-  try {
-    return new URL(url);
-  } catch {
-    return null;
-  }
-}
-
 function fieldBytes(field: FormField): Uint8Array {
-  const value =
-    fieldStep(field) === null ? concatBytes(PRESENT, lp(field.value)) : concatBytes(LENGTH_ONLY, u32([...field.value].length));
+  const secret = fieldStep(field) !== null || holdsCardNumber(field.value);
+  const value = secret ? concatBytes(LENGTH_ONLY, u32([...field.value].length)) : concatBytes(PRESENT, lp(field.value));
   return concatBytes(lp(String(field.backendNodeId)), value, lpField(field.checked === null ? null : String(field.checked)));
-}
-
-function u32(n: number): Uint8Array {
-  const out = new Uint8Array(4);
-  new DataView(out.buffer).setUint32(0, n, false);
-  return out;
 }

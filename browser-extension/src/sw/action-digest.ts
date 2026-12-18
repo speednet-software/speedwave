@@ -1,4 +1,4 @@
-import { lp, lpCount, lpField, utf8 } from "./bytes.ts";
+import { lp, listHeader, lpField, utf8 } from "./bytes.ts";
 import { sha256 } from "./crypto.ts";
 import { ProtocolError, type ActionArgs, type Bodies } from "./protocol.ts";
 
@@ -22,7 +22,7 @@ function actionFields(action: ActionArgs): Uint8Array[] {
   }
   if ("select" in action) {
     const a = action.select;
-    return [lp("select"), lpField(a.element), lpCount(a.values.length), ...a.values.map((v) => lp(v))];
+    return [lp("select"), lpField(a.element), listHeader(a.values.length), ...a.values.map((v) => lp(v))];
   }
   if ("press_key" in action) {
     return [lp("press_key"), lpField(action.press_key.key)];
@@ -43,7 +43,7 @@ function actionFields(action: ActionArgs): Uint8Array[] {
     return [
       lp("upload"),
       lpField(a.element),
-      lpCount(a.files.length),
+      listHeader(a.files.length),
       ...a.files.flatMap((f) => [lp(f.path), lp(String(f.bytes))]),
     ];
   }

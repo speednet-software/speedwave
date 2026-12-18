@@ -65,8 +65,12 @@ export async function readPage(
     return unread(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");
   }
   const children = await childCaptures(tab.tabId, frames, timeoutMs);
-  const urls = [snapshot, ...children.map((c) => c.capture.snapshot)].flatMap(documentUrls);
-  if ([...urls, ...children.flatMap((c) => (c.capture.url === null ? [] : [c.capture.url]))].some(isProtected)) {
+  const captured = [snapshot, ...children.flatMap((c) => (c.capture.snapshot === null ? [] : [c.capture.snapshot]))].map(documentUrls);
+  if (captured.some((urls) => urls === null)) {
+    return unread("INTERNAL");
+  }
+  const urls = [...captured.flatMap((u) => u ?? []), ...children.flatMap((c) => (c.capture.url === null ? [] : [c.capture.url]))];
+  if (urls.some(isProtected)) {
     return unread("USER_STEP");
   }
   const targets = [tabTarget, ...children.flatMap((c) => (c.target === null ? [] : [c.target]))];

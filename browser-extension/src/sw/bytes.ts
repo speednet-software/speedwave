@@ -25,14 +25,20 @@ export function lp(value: string | Uint8Array): Uint8Array {
   return out;
 }
 
+export const ABSENT = Uint8Array.of(0);
+export const PRESENT = Uint8Array.of(1);
+
 export function lpField(value: string | null): Uint8Array {
-  return value === null ? Uint8Array.of(0) : concatBytes(Uint8Array.of(1), lp(value));
+  return value === null ? ABSENT : concatBytes(PRESENT, lp(value));
 }
 
-export function lpCount(n: number): Uint8Array {
-  const out = new Uint8Array(5);
-  out[0] = 1;
-  new DataView(out.buffer).setUint32(1, n, false);
+export function listHeader(count: number): Uint8Array {
+  return concatBytes(PRESENT, u32(count));
+}
+
+export function u32(n: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, n, false);
   return out;
 }
 

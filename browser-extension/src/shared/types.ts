@@ -53,7 +53,7 @@ export interface SessionState {
   projectLabel: string;
   level: Level;
   sites: SitesPolicy;
-  sensitivePages: string[];
+  sensitivePages: string[] | null;
   groupId: number | null;
   nextRef: number;
   tabs: SessionTab[];

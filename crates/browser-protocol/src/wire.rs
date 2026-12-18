@@ -539,6 +539,7 @@ mod tests {
             "*.bank.example/admin/*",
             "*.example",
             "a.example/*/settings/*.json",
+            "a.example/%C5%82*",
         ] {
             assert!(PagePattern::new(good).is_ok(), "{good}");
         }

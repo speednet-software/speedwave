@@ -132,7 +132,11 @@ export async function screenshot(
       return fail("TAB_NOT_VISIBLE");
     }
     const shot = await capture(tab.tabId, timeoutMs);
-    if (shot.snapshots.flatMap(documentUrls).some(isProtected)) {
+    const urls = shot.snapshots.map(documentUrls);
+    if (urls.some((u) => u === null)) {
+      return fail("CAPTURE_FAILED");
+    }
+    if (urls.flatMap((u) => u ?? []).some(isProtected)) {
       return fail("USER_STEP");
     }
     if (!(await visible(tab.tabId))) {

@@ -488,7 +488,7 @@ test("session.pages takes at most 200 host and path patterns, as SensitivePage a
   const many = (n: number) => Array.from({ length: n }, (_, i) => `s${i}.example/admin/*`);
   assert.equal((await decodeValue(pages(many(MAX_SESSION_SENSITIVE_PAGES)))).type, "session.pages");
   assert.equal(await code(() => decodeValue(pages(many(MAX_SESSION_SENSITIVE_PAGES + 1)))), "BAD_FRAME");
-  for (const good of ["localhost/admin", "*.example", "a.example/*/settings/*.json", `a.example/${"x".repeat(502)}`]) {
+  for (const good of ["localhost/admin", "*.example", "a.example/%C5%82*", "a.example/*/settings/*.json", `a.example/${"x".repeat(502)}`]) {
     assert.equal((await decodeValue(pages([good]))).type, "session.pages", good);
   }
   for (const bad of [

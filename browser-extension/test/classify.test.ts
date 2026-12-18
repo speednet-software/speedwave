@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classify, type Classification, type ClassifyInput, type FormContext, type FormField, type TargetNode } from "../src/sw/classify.ts";
+import {
+  classify,
+  type Classification,
+  type ClassifyInput,
+  type FormContext,
+  type FormField,
+  type TargetNode,
+} from "../src/sw/classify.ts";
 import type { ActionArgs } from "../src/sw/protocol.ts";
 
 type Expected = "pay" | "grant" | "delete" | "submit" | "interact" | "show_password" | "captcha";
@@ -81,6 +88,14 @@ const ENGLISH: [label: string, expected: Expected, source: string][] = [
   ["Top up", "pay", "R7"],
   ["Renew subscription", "pay", "R7"],
   ["Proceed to checkout", "pay", "R7"],
+  ["Transfer", "pay", "review"],
+  ["Make a transfer", "pay", "review"],
+  ["New transfer", "pay", "review"],
+  ["Withdraw", "pay", "review"],
+  ["New member", "grant", "Redmine"],
+  ["Make public", "grant", "review"],
+  ["Change visibility", "grant", "review"],
+  ["Transfer project", "grant", "GitLab"],
   ["Allow access", "grant", "R7"],
   ["Grant access", "grant", "R7"],
   ["Connect account", "grant", "R7"],
@@ -154,6 +169,13 @@ const POLISH: [label: string, expected: Expected, source: string][] = [
   ["Wykonaj przelew", "pay", "R7"],
   ["Zarezerwuj", "pay", "R7"],
   ["Zamawiam z obowiązkiem zapłaty", "pay", "R7"],
+  ["Wypłać", "pay", "review"],
+  ["Wpłata", "pay", "review"],
+  ["Płać", "pay", "review"],
+  ["Kupić", "pay", "review"],
+  ["Subskrypcja", "pay", "review"],
+  ["Nowy członek", "grant", "Redmine"],
+  ["Udostępnić", "grant", "review"],
   ["Autoryzuj", "grant", "R7"],
   ["Zezwól na dostęp", "grant", "R7"],
   ["Udziel dostępu", "grant", "R7"],
@@ -195,16 +217,34 @@ function node(name: string, extra: Partial<TargetNode> = {}): TargetNode {
     attributes: "",
     wasPassword: false,
     submitsForm: false,
+    text: "",
     ...extra,
   };
 }
 
 function field(name: string, extra: Partial<FormField> = {}): FormField {
-  return { backendNodeId: 2, name, inputType: "text", autocomplete: null, attributes: "", wasPassword: false, value: "", checked: null, ...extra };
+  return {
+    backendNodeId: 2,
+    name,
+    inputType: "text",
+    autocomplete: null,
+    attributes: "",
+    wasPassword: false,
+    value: "",
+    checked: null,
+    ...extra,
+  };
 }
 
 function form(fields: FormField[], extra: Partial<FormContext> = {}): FormContext {
-  return { method: "post", actionUrl: `${PAGE}/save`, search: false, defaultButtonName: null, fields, ...extra };
+  return {
+    method: "post",
+    actionUrl: `${PAGE}/save`,
+    search: false,
+    defaultButtonName: null,
+    fields,
+    ...extra,
+  };
 }
 
 function input(extra: Partial<ClassifyInput> = {}): ClassifyInput {
@@ -254,6 +294,92 @@ test("no pay, delete or grant label falls to a lower kind as a link, a menu item
   }
 });
 
+test("inflected and phrase variants of the pay, delete and grant terms keep their class", () => {
+  const variants: Record<"pay" | "delete" | "grant", string[]> = {
+    pay: [
+      "Paying",
+      "Paid",
+      "Buying",
+      "Bought",
+      "Purchasing",
+      "Checking out",
+      "New order",
+      "Confirm order",
+      "Subscribing",
+      "Donating",
+      "Donation",
+      "Topping up",
+      "Upgrading",
+      "Sending money",
+      "Booking",
+      "Reserve",
+      "Reservation",
+      "Deposit",
+      "Recharge",
+      "Add funds",
+      "Add credit",
+      "Płacić",
+      "Opłata",
+      "Kupno",
+      "Zakup",
+      "Zakupy",
+      "Zamówić",
+      "Nowe zamówienie",
+      "Subskrybować",
+      "Doładować",
+      "Wypłata",
+      "Przelać",
+      "Zarezerwować",
+      "Rezerwacja",
+      "Przedłuż",
+      "Przedłużenie",
+      "Zasil konto",
+      "Zasilenie",
+      "Finalizuj zamówienie",
+    ],
+    delete: [
+      "Deleting",
+      "Removing",
+      "Removal",
+      "Revoking",
+      "Empty recycle bin",
+      "Move to recycle bin",
+      "Ban user",
+      "Kick",
+      "Skasować",
+      "Opróżnić",
+      "Rezygnuję",
+      "Wymazać",
+      "Odbierz dostęp",
+      "Rezygnacja",
+      "Likwiduj",
+      "Zlikwiduj",
+    ],
+    grant: [
+      "Authorizing",
+      "Sharing",
+      "Approve access request",
+      "Change role",
+      "Autoryzować",
+      "Zmień rolę",
+      "Zatwierdź prośbę o dostęp",
+      "Nadaj rolę",
+    ],
+  };
+  for (const [expected, labels] of Object.entries(variants) as ["pay" | "delete" | "grant", string[]][]) {
+    for (const label of labels) {
+      assert.deepEqual(click(label), EXPECTED[expected], label);
+    }
+  }
+});
+
+test("the visible text of the target counts as well as its accessible name, and the riskier of the two wins", () => {
+  assert.deepEqual(classify(input({ target: node("Open", { text: "Delete" }) })), EXPECTED.delete);
+  assert.deepEqual(classify(input({ target: node("Delete", { text: "Open" }) })), EXPECTED.delete);
+  assert.deepEqual(classify(input({ target: node("Usuń", { text: "Zapłać" }) })), EXPECTED.pay);
+  assert.deepEqual(classify(input({ target: node("", { text: "Generate token" }) })), EXPECTED.grant);
+});
+
 test("a button without a name whose id, class or test id says delete is a delete", () => {
   for (const attributes of ["btn-delete-row", "js-remove", "icon trash", "discard-draft", "destroyButton"]) {
     assert.deepEqual(classify(input({ target: node("", { attributes }) })), EXPECTED.delete, attributes);
@@ -278,7 +404,12 @@ test("an affirmative label or a form submit on an OAuth or consent page grants a
   assert.deepEqual(classify(input({ pageUrl: consent, frameUrl: consent, target: node("Allow") })), EXPECTED.grant);
   assert.deepEqual(classify(input({ pageUrl: consent, frameUrl: consent, target: node("Tak") })), EXPECTED.grant);
   assert.deepEqual(
-    classify(input({ target: node("Go", { submitsForm: true }), form: form([], { actionUrl: "https://idp.example.com/authorize" }) })),
+    classify(
+      input({
+        target: node("Go", { submitsForm: true }),
+        form: form([], { actionUrl: "https://idp.example.com/authorize" }),
+      }),
+    ),
     EXPECTED.grant,
   );
   assert.deepEqual(classify(input({ pageUrl: consent, frameUrl: consent, target: node("Help") })), EXPECTED.interact);
@@ -287,10 +418,18 @@ test("an affirmative label or a form submit on an OAuth or consent page grants a
 test("a form submitter is a submit, and a password, code or card field in the form makes it a user step", () => {
   const submitter = node("Go", { submitsForm: true });
   assert.deepEqual(classify(input({ target: submitter, form: form([field("Summary")]) })), EXPECTED.submit);
-  assert.deepEqual(classify(input({ target: submitter, form: form([field("Login"), field("Password", { inputType: "password" })]) })), {
-    kind: "submit",
-    userStep: "password",
-  });
+  assert.deepEqual(
+    classify(
+      input({
+        target: submitter,
+        form: form([field("Login"), field("Password", { inputType: "password" })]),
+      }),
+    ),
+    {
+      kind: "submit",
+      userStep: "password",
+    },
+  );
   assert.deepEqual(classify(input({ target: submitter, form: form([field("Code", { autocomplete: "one-time-code" })]) })), {
     kind: "submit",
     userStep: "one_time_code",
@@ -299,33 +438,72 @@ test("a form submitter is a submit, and a password, code or card field in the fo
     kind: "submit",
     userStep: "payment",
   });
-  assert.deepEqual(classify(input({ target: submitter, form: form([field("Query")], { search: true, method: "get" }) })), EXPECTED.interact);
+  assert.deepEqual(
+    classify(input({ target: submitter, form: form([field("Query")], { search: true, method: "get" }) })),
+    EXPECTED.interact,
+  );
 });
 
 test("typing is input, and a user step in a password field, any field of a password form, a code or card field or a card number", () => {
   const typing: ActionArgs = { type: { element: "e1", text: "hello" } };
   const typeInto = (target: TargetNode, extra: Partial<ClassifyInput> = {}) => classify(input({ action: typing, target, ...extra }));
-  const text = (name: string, extra: Partial<TargetNode> = {}) => node(name, { role: "textbox", tag: "input", inputType: "text", ...extra });
+  const text = (name: string, extra: Partial<TargetNode> = {}) =>
+    node(name, { role: "textbox", tag: "input", inputType: "text", ...extra });
   assert.deepEqual(typeInto(text("Comment")), { kind: "input", userStep: null });
-  assert.deepEqual(typeInto(text("Password", { inputType: "password" })), { kind: "input", userStep: "password" });
-  assert.deepEqual(typeInto(text("Secret field", { wasPassword: true })), { kind: "input", userStep: "password" });
-  assert.deepEqual(typeInto(text("x", { attributes: "user_password_confirmation" })), { kind: "input", userStep: "password" });
-  assert.deepEqual(typeInto(text("x", { attributes: "userPassword" })), { kind: "input", userStep: "password" });
-  assert.deepEqual(typeInto(text("Hasło")), { kind: "input", userStep: "password" });
-  assert.deepEqual(typeInto(text("Login"), { form: form([field("Login"), field("Hasło", { inputType: "password" })]) }), {
+  assert.deepEqual(typeInto(text("Password", { inputType: "password" })), {
     kind: "input",
     userStep: "password",
   });
-  assert.deepEqual(typeInto(text("x", { autocomplete: "one-time-code" })), { kind: "input", userStep: "one_time_code" });
-  assert.deepEqual(typeInto(text("x", { attributes: "user[otp_attempt]" })), { kind: "input", userStep: "one_time_code" });
-  assert.deepEqual(typeInto(text("Kod weryfikacyjny")), { kind: "input", userStep: "one_time_code" });
-  assert.deepEqual(typeInto(text("x", { autocomplete: "cc-csc" })), { kind: "input", userStep: "payment" });
+  assert.deepEqual(typeInto(text("Secret field", { wasPassword: true })), {
+    kind: "input",
+    userStep: "password",
+  });
+  assert.deepEqual(typeInto(text("x", { attributes: "user_password_confirmation" })), {
+    kind: "input",
+    userStep: "password",
+  });
+  assert.deepEqual(typeInto(text("x", { attributes: "userPassword" })), {
+    kind: "input",
+    userStep: "password",
+  });
+  assert.deepEqual(typeInto(text("Hasło")), { kind: "input", userStep: "password" });
+  assert.deepEqual(
+    typeInto(text("Login"), {
+      form: form([field("Login"), field("Hasło", { inputType: "password" })]),
+    }),
+    {
+      kind: "input",
+      userStep: "password",
+    },
+  );
+  assert.deepEqual(typeInto(text("x", { autocomplete: "one-time-code" })), {
+    kind: "input",
+    userStep: "one_time_code",
+  });
+  assert.deepEqual(typeInto(text("x", { attributes: "user[otp_attempt]" })), {
+    kind: "input",
+    userStep: "one_time_code",
+  });
+  assert.deepEqual(typeInto(text("Kod weryfikacyjny")), {
+    kind: "input",
+    userStep: "one_time_code",
+  });
+  assert.deepEqual(typeInto(text("x", { autocomplete: "cc-csc" })), {
+    kind: "input",
+    userStep: "payment",
+  });
   assert.deepEqual(typeInto(text("Numer karty")), { kind: "input", userStep: "payment" });
   assert.deepEqual(typeInto(text("Data ważności")), { kind: "input", userStep: "payment" });
   const card: ActionArgs = { type: { element: "e1", text: "my card 4111 1111 1111 1111" } };
-  assert.deepEqual(classify(input({ action: card, target: text("Comment") })), { kind: "input", userStep: "payment" });
+  assert.deepEqual(classify(input({ action: card, target: text("Comment") })), {
+    kind: "input",
+    userStep: "payment",
+  });
   const notCard: ActionArgs = { type: { element: "e1", text: "4111 1111 1111 1112" } };
-  assert.deepEqual(classify(input({ action: notCard, target: text("Comment") })), { kind: "input", userStep: null });
+  assert.deepEqual(classify(input({ action: notCard, target: text("Comment") })), {
+    kind: "input",
+    userStep: null,
+  });
   const select: ActionArgs = { select: { element: "e1", values: ["12"] } };
   assert.deepEqual(classify(input({ action: select, target: node("Month", { autocomplete: "cc-exp-month" }) })), {
     kind: "input",
@@ -337,9 +515,36 @@ test("Enter submits from a text field or a form and is judged by the form's defa
   const enter: ActionArgs = { press_key: { key: "Enter" } };
   const box = node("Reply", { role: "textbox", tag: "textarea" });
   assert.deepEqual(classify(input({ action: enter, target: box })), EXPECTED.submit);
-  assert.deepEqual(classify(input({ action: enter, target: box, form: form([field("x")], { defaultButtonName: "Delete" }) })), EXPECTED.delete);
-  assert.deepEqual(classify(input({ action: enter, target: box, form: form([field("x")], { defaultButtonName: "Zapłać" }) })), EXPECTED.pay);
-  assert.deepEqual(classify(input({ action: enter, target: box, form: form([field("Query")], { search: true, defaultButtonName: "Pay" }) })), EXPECTED.pay);
+  assert.deepEqual(
+    classify(
+      input({
+        action: enter,
+        target: box,
+        form: form([field("x")], { defaultButtonName: "Delete" }),
+      }),
+    ),
+    EXPECTED.delete,
+  );
+  assert.deepEqual(
+    classify(
+      input({
+        action: enter,
+        target: box,
+        form: form([field("x")], { defaultButtonName: "Zapłać" }),
+      }),
+    ),
+    EXPECTED.pay,
+  );
+  assert.deepEqual(
+    classify(
+      input({
+        action: enter,
+        target: box,
+        form: form([field("Query")], { search: true, defaultButtonName: "Pay" }),
+      }),
+    ),
+    EXPECTED.pay,
+  );
   assert.deepEqual(classify(input({ action: enter, target: box, form: form([field("p", { inputType: "password" })]) })), {
     kind: "submit",
     userStep: "password",
@@ -368,7 +573,10 @@ test("keys, hover, wait, upload, navigation and closing have their fixed kinds",
 
 test("a click on a link to another document navigates, a fragment or script link does not", () => {
   const link = node("Board", { role: "link", tag: "a" });
-  assert.deepEqual(classify(input({ target: link, destinationUrl: "https://app.example.com/other" })), { kind: "navigate", userStep: null });
+  assert.deepEqual(classify(input({ target: link, destinationUrl: "https://app.example.com/other" })), {
+    kind: "navigate",
+    userStep: null,
+  });
   assert.deepEqual(classify(input({ target: link, destinationUrl: `${PAGE}#top` })), EXPECTED.interact);
   assert.deepEqual(classify(input({ target: link, destinationUrl: "javascript:void(0)" })), EXPECTED.interact);
 });
@@ -397,13 +605,26 @@ test("every action on a credential, sensitive or CAPTCHA page is a user step, cl
   }
   assert.equal(classify(input({ action: { close_tab: {} }, pageUrl: tokens, frameUrl: tokens })).userStep, null);
   const admin = "https://jira.example.com/secure/admin/users";
-  const sensitive = { pageUrl: admin, frameUrl: admin, sensitivePages: ["jira.example.com/secure/admin/*"] };
+  const sensitive = {
+    pageUrl: admin,
+    frameUrl: admin,
+    sensitivePages: ["jira.example.com/secure/admin/*"],
+  };
   assert.equal(classify(input({ ...sensitive, target: node("Edit") })).userStep, "sensitive_page");
   assert.equal(classify(input({ frameUrl: "https://www.google.com/recaptcha/api2/anchor", target: node("") })).userStep, "captcha");
   const leave: ActionArgs = { navigate: { url: tokens, link: null, history: null } };
   assert.equal(classify(input({ action: leave })).userStep, "credential_page");
   assert.equal(classify(input({ target: node("Tokens", { role: "link" }), destinationUrl: tokens })).userStep, "credential_page");
   assert.equal(classify(input({ action: leave, pageUrl: tokens, frameUrl: tokens, sensitivePages: [] })).userStep, "credential_page");
-  const away: ActionArgs = { navigate: { url: "https://app.example.com/", link: null, history: null } };
+  const viaLink: ActionArgs = { navigate: { url: null, link: "e3", history: null } };
+  assert.equal(classify(input({ action: viaLink, destinationUrl: tokens })).userStep, "credential_page");
+  const back: ActionArgs = { navigate: { url: null, link: null, history: "back" } };
+  assert.equal(
+    classify(input({ action: back, destinationUrl: admin, sensitivePages: sensitive.sensitivePages })).userStep,
+    "sensitive_page",
+  );
+  const away: ActionArgs = {
+    navigate: { url: "https://app.example.com/", link: null, history: null },
+  };
   assert.equal(classify(input({ action: away, pageUrl: tokens, frameUrl: tokens })).userStep, null);
 });

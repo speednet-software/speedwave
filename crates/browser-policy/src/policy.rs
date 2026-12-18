@@ -11,6 +11,7 @@ use crate::settings::{
 };
 
 const MAX_POLICY_SENSITIVE_PAGES: usize = MAX_SESSION_SENSITIVE_PAGES;
+const _: () = assert!(MAX_POLICY_SENSITIVE_PAGES == 2 * MAX_SENSITIVE_PAGES);
 
 /// The browser policy of one project.
 #[derive(Debug, Clone, PartialEq, Eq)]

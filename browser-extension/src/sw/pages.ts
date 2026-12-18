@@ -1,3 +1,4 @@
+import { parseUrl } from "./origin.ts";
 import type { UserStep } from "./protocol.ts";
 
 interface PageRule {
@@ -11,6 +12,12 @@ const CREDENTIAL_PAGES: readonly PageRule[] = [
   { host: ANY_HOST, path: "*/-/user_settings/*" },
   { host: ANY_HOST, path: "*/-/profile/*" },
   { host: ANY_HOST, path: "*/oauth/authorize" },
+  { host: ANY_HOST, path: "*/-/settings/access_tokens*" },
+  { host: ANY_HOST, path: "*/-/settings/ci_cd*" },
+  { host: ANY_HOST, path: "*/-/settings/repository*" },
+  { host: "github.com", path: "/*/*/settings/secrets/*" },
+  { host: "github.com", path: "/*/*/settings/keys*" },
+  { host: "id.atlassian.com", path: "/manage-profile/security/api-tokens*" },
   { host: "github.com", path: "/settings/*" },
   { host: "github.com", path: "/organizations/*/settings/*" },
   { host: "auth.atlassian.com", path: "/authorize" },
@@ -27,7 +34,7 @@ const CAPTCHA_FRAMES: readonly PageRule[] = [
 ];
 
 export function protectedPage(url: string, sensitivePages: readonly string[]): UserStep | null {
-  const page = pageOf(url);
+  const page = pageParts(url);
   if (page === null) {
     return null;
   }
@@ -38,31 +45,28 @@ export function protectedPage(url: string, sensitivePages: readonly string[]): U
 }
 
 export function isCaptchaFrame(url: string): boolean {
-  const page = pageOf(url);
+  const page = pageParts(url);
   return page !== null && CAPTCHA_FRAMES.some((rule) => matches(rule, page));
 }
 
-function pageOf(url: string): PageRule | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+function pageParts(url: string): PageRule | null {
+  const parsed = parseUrl(url);
+  if (parsed === null || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
     return null;
   }
   return { host: parsed.hostname.toLowerCase().replace(/\.$/, ""), path: normalisedPath(parsed.pathname) };
 }
 
 function normalisedPath(path: string): string {
-  let decoded = path;
+  return withoutTrailingSlash(percentDecoded(path).replace(/\/{2,}/g, "/").toLowerCase());
+}
+
+function percentDecoded(text: string): string {
   try {
-    decoded = decodeURIComponent(path);
+    return decodeURIComponent(text);
   } catch {
-    decoded = path;
+    return text;
   }
-  return withoutTrailingSlash(decoded.replace(/\/{2,}/g, "/").toLowerCase());
 }
 
 function withoutTrailingSlash(path: string): string {
@@ -90,7 +94,7 @@ function hostMatches(pattern: string, host: string): boolean {
 }
 
 function pathMatches(pattern: string, path: string): boolean {
-  const glob = withoutTrailingSlash(pattern.toLowerCase());
+  const glob = normalisedPath(pattern);
   if (glob === "" || glob === "/") {
     return true;
   }

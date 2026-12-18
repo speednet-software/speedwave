@@ -824,6 +824,16 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\\"]}\",\"id\":\"f1\",\"mac\":\"zK6lRoDVuEzLQCXAJ4Pv5QLuAH3Zip9WjocQcZesIyw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "sensitive page over the length limit",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"]}\",\"id\":\"f1\",\"mac\":\"Z9nN_K2b_OXf1plrSMbZVsmKnMgHGtLMd3rBEcEgJCI\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",

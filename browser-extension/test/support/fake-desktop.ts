@@ -87,7 +87,7 @@ export class ManualClock implements StepClock {
 }
 
 export interface SessionPolicy {
-  level: "view" | "browse";
+  level: "view" | "browse" | "act";
   sites: { mode: "list" | "ask"; rules: string[] };
 }
 

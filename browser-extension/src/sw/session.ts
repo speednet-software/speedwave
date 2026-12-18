@@ -118,7 +118,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       projectLabel: body.project_label,
       level: body.level,
       sites: body.sites,
-      sensitivePages: [],
+      sensitivePages: null,
       groupId: null,
       nextRef: 1,
       tabs: [],
