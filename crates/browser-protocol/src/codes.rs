@@ -41,6 +41,12 @@ wire_enum!(
         SessionClose => "session.close",
         OpCall => "op.call",
         OpResult => "op.result",
+        OpPrepare => "op.prepare",
+        OpPrepared => "op.prepared",
+        OpCommit => "op.commit",
+        OpCancel => "op.cancel",
+        ConsentRequest => "consent.request",
+        ConsentAnswer => "consent.answer",
         Event => "event",
         Error => "error",
         Bye => "bye",
@@ -61,7 +67,11 @@ impl FrameType {
             | Self::ProjectActive
             | Self::SessionOpen
             | Self::SessionPolicy
-            | Self::OpCall => direction == ToExt,
+            | Self::OpCall
+            | Self::OpPrepare
+            | Self::OpCommit
+            | Self::OpCancel
+            | Self::ConsentRequest => direction == ToExt,
             Self::HostHello
             | Self::ExtHello
             | Self::PairRequest
@@ -70,6 +80,8 @@ impl FrameType {
             | Self::AuthResponse
             | Self::SessionRequest
             | Self::OpResult
+            | Self::OpPrepared
+            | Self::ConsentAnswer
             | Self::Event => direction == ToDesktop,
         }
     }
@@ -167,6 +179,8 @@ wire_enum!(
         TabResumed => "tab.resumed",
         Resume => "resume",
         SiteApproved => "site.approved",
+        ConsentPending => "consent.pending",
+        ActionStarted => "action.started",
     }
 );
 
@@ -229,6 +243,7 @@ wire_enum!(
     Level {
         View => "view",
         Browse => "browse",
+        Act => "act",
     }
 );
 
@@ -248,9 +263,159 @@ wire_enum!(
     }
 );
 
+wire_enum!(
+    /// What a prepared action does on the page.
+    ActionKind {
+        Read => "read",
+        Interact => "interact",
+        Navigate => "navigate",
+        Input => "input",
+        Submit => "submit",
+        Delete => "delete",
+        Upload => "upload",
+    }
+);
+
+wire_enum!(
+    /// Why an action is the person's step.
+    UserStep {
+        Password => "password",
+        OneTimeCode => "one_time_code",
+        Payment => "payment",
+        Captcha => "captcha",
+        Grant => "grant",
+        ShowPassword => "show_password",
+        CredentialPage => "credential_page",
+        SensitivePage => "sensitive_page",
+    }
+);
+
+wire_enum!(
+    /// The person's answer to a consent request.
+    ConsentAnswer {
+        Deny => "deny",
+        Once => "once",
+        Task => "task",
+    }
+);
+
+wire_enum!(
+    /// Mouse button of a click.
+    MouseButton {
+        Left => "left",
+        Right => "right",
+    }
+);
+
+wire_enum!(
+    /// Key of `press_key`.
+    Key {
+        ArrowUp => "ArrowUp",
+        ArrowDown => "ArrowDown",
+        ArrowLeft => "ArrowLeft",
+        ArrowRight => "ArrowRight",
+        Escape => "Escape",
+        PageUp => "PageUp",
+        PageDown => "PageDown",
+        Home => "Home",
+        End => "End",
+        Enter => "Enter",
+        Backspace => "Backspace",
+        Delete => "Delete",
+    }
+);
+
+wire_enum!(
+    /// Step through the tab history.
+    HistoryStep {
+        Back => "back",
+        Forward => "forward",
+        Reload => "reload",
+    }
+);
+
+wire_enum!(
+    /// What an action caused.
+    ActionEffect {
+        None => "none",
+        Navigated => "navigated",
+        NewTab => "new_tab",
+        Dialog => "dialog",
+    }
+);
+
+wire_enum!(
+    /// Kind of a page dialog.
+    DialogKind {
+        Alert => "alert",
+        Confirm => "confirm",
+        Prompt => "prompt",
+        BeforeUnload => "beforeunload",
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn act_frames_travel_their_one_way_and_act_lists_have_their_wire_names() {
+        use Direction::{DesktopToExtension as ToExt, ExtensionToDesktop as ToDesktop};
+        for (wire, to_extension) in [
+            ("op.prepare", true),
+            ("op.prepared", false),
+            ("op.commit", true),
+            ("op.cancel", true),
+            ("consent.request", true),
+            ("consent.answer", false),
+        ] {
+            let t = FrameType::from_wire(wire).unwrap_or(FrameType::Bye);
+            assert_eq!(t.as_str(), wire);
+            assert_eq!(t.travels(ToExt), to_extension, "{wire}");
+            assert_eq!(t.travels(ToDesktop), !to_extension, "{wire}");
+        }
+        assert_eq!(Level::from_wire("act"), Some(Level::Act));
+        for kind in ["consent.pending", "action.started"] {
+            assert!(EventKind::from_wire(kind).is_some(), "{kind}");
+        }
+        assert_eq!(ConsentAnswer::from_wire("deny"), Some(ConsentAnswer::Deny));
+        assert_eq!(ConsentAnswer::from_wire("once"), Some(ConsentAnswer::Once));
+        assert_eq!(ConsentAnswer::from_wire("task"), Some(ConsentAnswer::Task));
+        assert_eq!(ConsentAnswer::from_wire("always"), None);
+        let keys: Vec<&str> = Key::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "ArrowUp",
+                "ArrowDown",
+                "ArrowLeft",
+                "ArrowRight",
+                "Escape",
+                "PageUp",
+                "PageDown",
+                "Home",
+                "End",
+                "Enter",
+                "Backspace",
+                "Delete",
+            ]
+        );
+        for refused in ["Tab", "a", "Control+a", "Meta+c", " "] {
+            assert_eq!(Key::from_wire(refused), None, "{refused}");
+        }
+        assert_eq!(MouseButton::from_wire("middle"), None);
+        assert_eq!(HistoryStep::from_wire("reload"), Some(HistoryStep::Reload));
+        assert_eq!(ActionKind::from_wire("delete"), Some(ActionKind::Delete));
+        assert_eq!(UserStep::from_wire("grant"), Some(UserStep::Grant));
+        assert_eq!(
+            ActionEffect::from_wire("new_tab"),
+            Some(ActionEffect::NewTab)
+        );
+        assert_eq!(
+            DialogKind::from_wire("beforeunload"),
+            Some(DialogKind::BeforeUnload)
+        );
+    }
 
     #[test]
     fn error_codes_are_unique_screaming_snake() {

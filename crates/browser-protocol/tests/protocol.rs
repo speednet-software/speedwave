@@ -11,13 +11,13 @@ use serde_json::Value;
 use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, denied, desktop_auth_proof, extension_auth_proof,
     pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys,
-    verify_commitment, Body, Bytes, ClosedTabOutput, Direction, DirectionKey, EcdhKeyPair,
-    ErrorBody, ErrorCode, EventBody, EventKind, FrameId, FrameReceiver, FrameSender, FrameType,
-    InstallId, JpegImage, Level, LinkRef, ListTabsOutput, Nonce, Op, OpCallBody, OpOutput,
-    OpResultBody, Origin, PageUrl, PairTranscript, PairingId, PublicKey, ReadPageOutput,
-    ScreenshotOutput, ScrollDirection, SessionId, SessionOpenBody, SessionPolicyBody, Site,
-    SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef, FIXED_DENYLIST,
-    MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
+    verify_commitment, ActionEffect, ActionOutput, Body, Bytes, ClosedTabOutput, Direction,
+    DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, EventBody, EventKind, FrameId, FrameReceiver,
+    FrameSender, FrameType, InstallId, JpegImage, Level, LinkRef, ListTabsOutput, Nonce, Op,
+    OpCallBody, OpOutput, OpResultBody, Origin, PageUrl, PairTranscript, PairingId, PublicKey,
+    ReadPageOutput, ScreenshotOutput, ScrollDirection, SessionId, SessionOpenBody,
+    SessionPolicyBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput,
+    TabRef, WaitOutput, FIXED_DENYLIST, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
 };
 
 fn fixture(name: &str) -> Value {
@@ -583,6 +583,19 @@ fn each_output_sample_reads_as_its_own_variant_only() {
         })
         .unwrap(),
         serde_json::to_value(ClosedTabOutput { tab: tab() }).unwrap(),
+        serde_json::to_value(ActionOutput {
+            tab: tab(),
+            origin: origin(),
+            effect: ActionEffect::None,
+            selected: None,
+            dialog: None,
+        })
+        .unwrap(),
+        serde_json::to_value(WaitOutput {
+            tab: tab(),
+            met: false,
+        })
+        .unwrap(),
     ];
     for (i, sample) in samples.iter().enumerate() {
         let fits = [
@@ -591,8 +604,10 @@ fn each_output_sample_reads_as_its_own_variant_only() {
             serde_json::from_value::<ScreenshotOutput>(sample.clone()).is_ok(),
             serde_json::from_value::<TabOutput>(sample.clone()).is_ok(),
             serde_json::from_value::<ClosedTabOutput>(sample.clone()).is_ok(),
+            serde_json::from_value::<ActionOutput>(sample.clone()).is_ok(),
+            serde_json::from_value::<WaitOutput>(sample.clone()).is_ok(),
         ];
-        let expected: Vec<bool> = (0..5).map(|j| j == i).collect();
+        let expected: Vec<bool> = (0..fits.len()).map(|j| j == i).collect();
         assert_eq!(fits.to_vec(), expected, "{sample}");
         let variant = match serde_json::from_value::<OpOutput>(sample.clone()).unwrap() {
             OpOutput::ListTabs(_) => 0,
@@ -600,6 +615,8 @@ fn each_output_sample_reads_as_its_own_variant_only() {
             OpOutput::Screenshot(_) => 2,
             OpOutput::Tab(_) => 3,
             OpOutput::ClosedTab(_) => 4,
+            OpOutput::Action(_) => 5,
+            OpOutput::Wait(_) => 6,
         };
         assert_eq!(variant, i, "{sample}");
     }

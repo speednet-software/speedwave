@@ -1,15 +1,16 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
+use crate::action::OpPrepareBody;
 use crate::codes::{
-    ByeReason, Channel, ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection,
-    SessionCloseReason, SkipReason,
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, DialogKind, ErrorCode, EventKind,
+    FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason, UserStep,
 };
 use crate::consts::{MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES};
 use crate::sites::SitesPolicy;
 use crate::wire::{
-    nullable, BrowserBrand, Bytes, ExtensionId, InstallId, InstanceId, JpegImage, LinkRef, Origin,
-    PageUrl, SessionId, TabRef,
+    nullable, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId, JpegImage,
+    LinkRef, Origin, PageUrl, PrepareId, SessionId, TabRef,
 };
 
 /// Pairing id.
@@ -24,6 +25,7 @@ pub type Digest = Bytes<32>;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
 const MAX_TITLE_CHARS: usize = 512;
+const MAX_SELECTED_OPTIONS: usize = 100;
 
 /// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -336,6 +338,35 @@ pub struct ClosedTabOutput {
     pub tab: TabRef,
 }
 
+/// Result of a committed page action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionOutput {
+    /// Tab.
+    pub tab: TabRef,
+    /// Page origin after the action.
+    pub origin: Origin,
+    /// What the action caused.
+    pub effect: ActionEffect,
+    /// Options selected.
+    #[serde(deserialize_with = "nullable")]
+    #[schemars(length(max = MAX_SELECTED_OPTIONS), inner(length(max = MAX_TITLE_CHARS)))]
+    pub selected: Option<Vec<String>>,
+    /// Kind of the dialog.
+    #[serde(deserialize_with = "nullable")]
+    pub dialog: Option<DialogKind>,
+}
+
+/// Result of a committed `wait`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitOutput {
+    /// Tab.
+    pub tab: TabRef,
+    /// The condition came true.
+    pub met: bool,
+}
+
 /// Operation output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -350,6 +381,10 @@ pub enum OpOutput {
     Tab(TabOutput),
     /// Result of `close_tab`.
     ClosedTab(ClosedTabOutput),
+    /// Result of a committed page action.
+    Action(ActionOutput),
+    /// Result of a committed `wait`.
+    Wait(WaitOutput),
 }
 
 /// Body of `op.result`.
@@ -362,6 +397,86 @@ pub struct OpResultBody {
     /// Error code.
     #[serde(deserialize_with = "nullable")]
     pub error: Option<ErrorCode>,
+}
+
+/// Body of `op.prepared`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpPreparedBody {
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+    /// Classification report.
+    #[serde(deserialize_with = "nullable")]
+    pub report: Option<PreparedReport>,
+    /// Error code.
+    #[serde(deserialize_with = "nullable")]
+    pub error: Option<ErrorCode>,
+}
+
+/// Classification report of a prepared action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedReport {
+    /// What the action does on the page.
+    pub kind: ActionKind,
+    /// Why the action is the person's step.
+    #[serde(deserialize_with = "nullable")]
+    pub user_step: Option<UserStep>,
+    /// Origin of the tab's page.
+    pub top_origin: Origin,
+    /// Origin of the target's frame.
+    pub frame_origin: Origin,
+    /// Origin the action sends to or navigates to.
+    #[serde(deserialize_with = "nullable")]
+    pub destination_origin: Option<Origin>,
+    /// Digest of the classification basis.
+    pub basis_digest: Digest,
+    /// Action digest.
+    pub action_digest: Digest,
+}
+
+/// Body of `op.commit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpCommitBody {
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+    /// Action digest.
+    pub action_digest: Digest,
+}
+
+/// Body of `op.cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpCancelBody {
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+}
+
+/// Body of `consent.request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentRequestBody {
+    /// Consent id.
+    pub consent_id: ConsentId,
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+    /// Action digest.
+    pub action_digest: Digest,
+    /// The answer `task` is offered.
+    pub task_allowed: bool,
+}
+
+/// Body of `consent.answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentAnswerBody {
+    /// Consent id.
+    pub consent_id: ConsentId,
+    /// Action digest.
+    pub action_digest: Digest,
+    /// Answer.
+    pub answer: ConsentAnswer,
 }
 
 /// Body of `event`.
@@ -456,6 +571,12 @@ bodies! {
     SessionClose(SessionCloseBody),
     OpCall(OpCallBody),
     OpResult(OpResultBody),
+    OpPrepare(OpPrepareBody),
+    OpPrepared(OpPreparedBody),
+    OpCommit(OpCommitBody),
+    OpCancel(OpCancelBody),
+    ConsentRequest(ConsentRequestBody),
+    ConsentAnswer(ConsentAnswerBody),
     Event(EventBody),
     Error(ErrorBody),
     Bye(ByeBody),
@@ -489,9 +610,16 @@ impl Body {
                             page.text.chars().count() <= MAX_PAGE_TEXT_CHARS
                                 && page.skipped_frames.len() <= MAX_SKIPPED_FRAMES
                         }
+                        Some(OpOutput::Action(action)) => {
+                            action.selected.as_ref().is_none_or(|s| {
+                                s.len() <= MAX_SELECTED_OPTIONS && s.iter().all(|o| title_fits(o))
+                            })
+                        }
                         _ => true,
                     }
             }
+            Self::OpPrepare(b) => b.is_consistent(),
+            Self::OpPrepared(b) => b.report.is_some() != b.error.is_some(),
             Self::Event(b) => b.is_consistent(),
             _ => true,
         }
@@ -529,7 +657,9 @@ impl EventBody {
         };
         let shape_ok = match self.kind {
             EventKind::SiteApproved => self.tab.is_none() && self.origin.is_some(),
-            EventKind::NavNavigated => self.tab.is_some() && self.origin.is_some(),
+            EventKind::NavNavigated | EventKind::ConsentPending | EventKind::ActionStarted => {
+                self.tab.is_some() && self.origin.is_some()
+            }
             _ => true,
         };
         title_ok && shape_ok

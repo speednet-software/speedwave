@@ -348,6 +348,22 @@ checked_string!(
 );
 
 checked_string!(
+    /// Prepared action id.
+    PrepareId,
+    "prepare id",
+    "^[A-Za-z0-9_-]{1,64}$",
+    is_ref
+);
+
+checked_string!(
+    /// Consent request id.
+    ConsentId,
+    "consent id",
+    "^[A-Za-z0-9_-]{1,64}$",
+    is_ref
+);
+
+checked_string!(
     /// Extension install id.
     InstallId,
     "install id",

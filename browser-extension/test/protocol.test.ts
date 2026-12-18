@@ -4,6 +4,11 @@ import { test } from "node:test";
 import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
 import {
   ERROR_CODES,
+  MAX_ACTION_TEXT_CHARS,
+  MAX_HOST_PATH_CHARS,
+  MAX_PREPARE_TTL_MS,
+  MAX_SELECT_VALUES,
+  MAX_WAIT_MS,
   FRAME_TYPES,
   isPageUrl,
   isSite,
@@ -69,6 +74,12 @@ const BODIES: Record<string, unknown> = {
     result: { tab: "t1", origin: "https://example.com", text: "Hello", cursor: null, skipped_frames: [] },
     error: null,
   },
+  "op.prepare": { prepare_id: "p1", tab: "t1", action: { hover: { element: "e9" } }, ttl_ms: 1000 },
+  "op.prepared": { prepare_id: "p1", report: null, error: "STALE_REF" },
+  "op.commit": { prepare_id: "p1", action_digest: B32 },
+  "op.cancel": { prepare_id: "p1" },
+  "consent.request": { consent_id: "k1", prepare_id: "p1", action_digest: B32, task_allowed: false },
+  "consent.answer": { consent_id: "k1", action_digest: B32, answer: "deny" },
   event: { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example", blocker: null },
   error: { code: "BAD_FRAME" },
   bye: { reason: "shutdown" },
@@ -78,7 +89,19 @@ function envelope(type: string, body: unknown, extra: Partial<Envelope> = {}): R
   return { v: 1, type, id: "a1", re: null, seq: null, session: null, body: typeof body === "string" ? body : JSON.stringify(body), mac: null, ...extra };
 }
 
-const FROM_EXTENSION = new Set(["host.hello", "ext.hello", "pair.request", "pair.reveal", "auth.hello", "auth.response", "session.request", "op.result", "event"]);
+const FROM_EXTENSION = new Set([
+  "host.hello",
+  "ext.hello",
+  "pair.request",
+  "pair.reveal",
+  "auth.hello",
+  "auth.response",
+  "session.request",
+  "op.result",
+  "op.prepared",
+  "consent.answer",
+  "event",
+]);
 
 function directionOf(type: unknown): Direction {
   return FROM_EXTENSION.has(String(type)) ? "extension_to_desktop" : "desktop_to_extension";
@@ -125,7 +148,7 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
     ["op.call", { op: "click", tab: "t1", cursor: null, link: null, url: null, direction: null }],
     ["op.call", { op: "read_page", cursor: null, link: null, url: null, direction: null }],
     ["op.call", { op: "read_page", tab: "t1", cursor: null }],
-    ["session.open", { project_label: "x", level: "act", sites: { mode: "list", rules: [] } }],
+    ["session.open", { project_label: "x", level: "admin", sites: { mode: "list", rules: [] } }],
     ["session.open", { project_label: "x", level: "view" }],
     ["session.policy", { level: "browse", sites: { mode: "always", rules: [] } }],
     ["event", { kind: "site.approved", tab: "t1", origin: "https://example.com", title: null, blocker: null }],
@@ -499,4 +522,76 @@ test("the new error codes follow NO_PROJECT in the schema's order", () => {
     "URL_NOT_FROM_PAGE",
   ]);
   assert.deepEqual(ERROR_CODES.slice(ERROR_CODES.indexOf("NO_PROJECT")), tail);
+});
+
+const PREPARE = { prepare_id: "p1", tab: "t1", ttl_ms: 1000 };
+
+async function prepareCode(action: unknown): Promise<string | null> {
+  try {
+    await decodeValue(envelope("op.prepare", { ...PREPARE, action }));
+    return null;
+  } catch (error) {
+    assert.ok(error instanceof ProtocolError, String(error));
+    return error.code;
+  }
+}
+
+test("op.prepare carries exactly one known action with its own arguments", async () => {
+  for (const action of [
+    { click: { element: "e1", button: "right", click_count: 2 } },
+    { type: { element: "e1", text: "ż".repeat(MAX_ACTION_TEXT_CHARS) } },
+    { select: { element: "e1", values: [""] } },
+    { press_key: { key: "Escape" } },
+    { wait: { ms: null, text: null, navigation: true } },
+    { dialog_respond: { accept: true, prompt_text: "" } },
+    { upload: { element: "e1", files: [{ path: "C:\\a\\b.pdf", bytes: 0 }] } },
+    { navigate: { url: null, link: null, history: "reload" } },
+    { close_tab: {} },
+  ]) {
+    assert.equal(await prepareCode(action), null, JSON.stringify(action));
+  }
+  for (const action of [
+    { type: { element: "e1", text: "ż".repeat(MAX_ACTION_TEXT_CHARS + 1) } },
+    { type: { element: "e1", text: "" } },
+    { press_key: { key: "Tab" } },
+    { press_key: { key: "a" } },
+    { press_key: { key: "Control+a" } },
+    { press_key: { key: "Meta+c" } },
+    { click: { element: "e1", button: "left", click_count: 0 } },
+    { hover: { element: "e1" }, close_tab: {} },
+    {},
+    "close_tab",
+    { evaluate: {} },
+    { wait: { ms: 1, text: "x", navigation: null } },
+    { wait: { ms: null, text: null, navigation: null } },
+    { wait: { ms: MAX_WAIT_MS + 1, text: null, navigation: null } },
+    { dialog_respond: { accept: false, prompt_text: "x" } },
+    { upload: { element: "e1", files: [] } },
+    { upload: { element: "e1", files: [{ path: "/a\u0085b", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "x".repeat(MAX_HOST_PATH_CHARS + 1), bytes: 1 }] } },
+    { navigate: { url: "https://example.com/", link: "e1", history: null } },
+    { select: { element: "e1", values: Array<string>(MAX_SELECT_VALUES + 1).fill("x") } },
+  ]) {
+    assert.equal(await prepareCode(action), "BAD_FRAME", JSON.stringify(action).slice(0, 80));
+  }
+  for (const ttl_ms of [0, MAX_PREPARE_TTL_MS + 1]) {
+    const frame = envelope("op.prepare", { ...PREPARE, ttl_ms, action: { close_tab: {} } });
+    assert.equal(await code(() => decodeValue(frame)), "BAD_FRAME", String(ttl_ms));
+  }
+});
+
+test("an action or wait result reads as its own shape and an event about an action names a tab and an origin", async () => {
+  const action = { tab: "t1", origin: "https://example.com", effect: "dialog", selected: null, dialog: "prompt" };
+  for (const result of [action, { ...action, selected: ["a"], dialog: null }, { tab: "t1", met: false }]) {
+    await decodeValue(envelope("op.result", { result, error: null }));
+  }
+  for (const result of [{ ...action, effect: "downloaded" }, { ...action, met: true }, { tab: "t1", met: 1 }]) {
+    assert.equal(await code(() => decodeValue(envelope("op.result", { result, error: null }))), "BAD_FRAME");
+  }
+  for (const kind of ["consent.pending", "action.started"]) {
+    const event = { kind, tab: "t1", origin: "https://example.com", title: null, blocker: null };
+    await decodeValue(envelope("event", event));
+    assert.equal(await code(() => decodeValue(envelope("event", { ...event, tab: null }))), "BAD_FRAME", kind);
+    assert.equal(await code(() => decodeValue(envelope("event", { ...event, title: "x" }))), "BAD_FRAME", kind);
+  }
 });

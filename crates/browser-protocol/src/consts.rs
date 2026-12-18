@@ -30,6 +30,12 @@ pub const MAX_PAGE_URL_CHARS: usize = 2048;
 /// Capability of an extension that supports the browse level.
 pub const CAPABILITY_LEVEL_BROWSE: &str = "level.browse";
 
+/// Capability of an extension that supports the act level.
+pub const CAPABILITY_LEVEL_ACT: &str = "level.act";
+
+/// Longest validity of a prepared action, in milliseconds.
+pub const MAX_PREPARE_TTL_MS: u32 = 600_000;
+
 /// Current protocol version.
 pub const PROTOCOL_CURRENT: u32 = 1;
 

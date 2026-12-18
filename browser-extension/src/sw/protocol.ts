@@ -28,6 +28,12 @@ export const FRAME_TYPES = [
   "session.close",
   "op.call",
   "op.result",
+  "op.prepare",
+  "op.prepared",
+  "op.commit",
+  "op.cancel",
+  "consent.request",
+  "consent.answer",
   "event",
   "error",
   "bye",
@@ -53,6 +59,8 @@ export const EVENT_KINDS = [
   "tab.resumed",
   "resume",
   "site.approved",
+  "consent.pending",
+  "action.started",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -131,7 +139,7 @@ export const BYE_REASONS = ["update", "policy", "auth_failed", "shutdown", "revo
 export type ByeReason = (typeof BYE_REASONS)[number];
 export const OPS = ["list_tabs", "read_page", "screenshot", "navigate", "open_tab", "close_tab", "scroll"] as const;
 export type Op = (typeof OPS)[number];
-export const LEVELS = ["view", "browse"] as const;
+export const LEVELS = ["view", "browse", "act"] as const;
 export type Level = (typeof LEVELS)[number];
 export const SITES_MODES = ["list", "ask"] as const;
 export type SitesMode = (typeof SITES_MODES)[number];
@@ -148,11 +156,70 @@ export const SESSION_CLOSE_REASONS = [
 export type SessionCloseReason = (typeof SESSION_CLOSE_REASONS)[number];
 export const SKIP_REASONS = ["origin_not_allowed", "ad", "unavailable"] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
+export const ACTIONS = [
+  "click",
+  "type",
+  "select",
+  "press_key",
+  "hover",
+  "wait",
+  "dialog_respond",
+  "upload",
+  "navigate",
+  "close_tab",
+] as const;
+export type Action = (typeof ACTIONS)[number];
+export const ACTION_KINDS = ["read", "interact", "navigate", "input", "submit", "delete", "upload"] as const;
+export type ActionKind = (typeof ACTION_KINDS)[number];
+export const USER_STEPS = [
+  "password",
+  "one_time_code",
+  "payment",
+  "captcha",
+  "grant",
+  "show_password",
+  "credential_page",
+  "sensitive_page",
+] as const;
+export type UserStep = (typeof USER_STEPS)[number];
+export const CONSENT_ANSWERS = ["deny", "once", "task"] as const;
+export type ConsentAnswer = (typeof CONSENT_ANSWERS)[number];
+export const MOUSE_BUTTONS = ["left", "right"] as const;
+export type MouseButton = (typeof MOUSE_BUTTONS)[number];
+export const KEYS = [
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Escape",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  "Enter",
+  "Backspace",
+  "Delete",
+] as const;
+export type Key = (typeof KEYS)[number];
+export const HISTORY_STEPS = ["back", "forward", "reload"] as const;
+export type HistoryStep = (typeof HISTORY_STEPS)[number];
+export const ACTION_EFFECTS = ["none", "navigated", "new_tab", "dialog"] as const;
+export type ActionEffect = (typeof ACTION_EFFECTS)[number];
+export const DIALOG_KINDS = ["alert", "confirm", "prompt", "beforeunload"] as const;
+export type DialogKind = (typeof DIALOG_KINDS)[number];
 export const MAX_PAGE_TEXT_CHARS = 48_000;
 export const MAX_SKIPPED_FRAMES = 64;
 export const MAX_SITE_RULES = 100;
 export const MAX_PAGE_URL_CHARS = 2048;
 export const CAPABILITY_LEVEL_BROWSE = "level.browse";
+export const CAPABILITY_LEVEL_ACT = "level.act";
+export const MAX_PREPARE_TTL_MS = 600_000;
+export const MAX_ACTION_TEXT_CHARS = 65_536;
+export const MAX_SHORT_TEXT_CHARS = 512;
+export const MAX_SELECT_VALUES = 100;
+export const MAX_WAIT_MS = 60_000;
+export const MAX_UPLOAD_FILES = 10;
+export const MAX_HOST_PATH_CHARS = 4096;
 export const JPEG_IMAGE_PATTERN = /^_9j_[A-Za-z0-9_-]*$/;
 
 export interface Envelope {
@@ -212,7 +279,54 @@ export interface ClosedTabResult {
   tab: string;
 }
 
-export type OpOutput = ListTabsResult | ReadPageResult | ScreenshotResult | TabResult | ClosedTabResult;
+export interface ActionResult {
+  tab: string;
+  origin: string;
+  effect: ActionEffect;
+  selected: string[] | null;
+  dialog: DialogKind | null;
+}
+
+export interface WaitResult {
+  tab: string;
+  met: boolean;
+}
+
+export type OpOutput =
+  | ListTabsResult
+  | ReadPageResult
+  | ScreenshotResult
+  | TabResult
+  | ClosedTabResult
+  | ActionResult
+  | WaitResult;
+
+export interface UploadFile {
+  path: string;
+  bytes: number;
+}
+
+export type ActionArgs =
+  | { click: { element: string; button: MouseButton; click_count: number } }
+  | { type: { element: string; text: string } }
+  | { select: { element: string; values: string[] } }
+  | { press_key: { key: Key } }
+  | { hover: { element: string } }
+  | { wait: { ms: number | null; text: string | null; navigation: boolean | null } }
+  | { dialog_respond: { accept: boolean; prompt_text: string | null } }
+  | { upload: { element: string; files: UploadFile[] } }
+  | { navigate: { url: string | null; link: string | null; history: HistoryStep | null } }
+  | { close_tab: Record<string, never> };
+
+export interface PreparedReport {
+  kind: ActionKind;
+  user_step: UserStep | null;
+  top_origin: string;
+  frame_origin: string;
+  destination_origin: string | null;
+  basis_digest: string;
+  action_digest: string;
+}
 
 export interface SitesPolicy {
   mode: SitesMode;
@@ -267,6 +381,12 @@ export interface Bodies {
     direction: ScrollDirection | null;
   };
   "op.result": { result: OpOutput | null; error: ErrorCode | null };
+  "op.prepare": { prepare_id: string; tab: string; action: ActionArgs; ttl_ms: number };
+  "op.prepared": { prepare_id: string; report: PreparedReport | null; error: ErrorCode | null };
+  "op.commit": { prepare_id: string; action_digest: string };
+  "op.cancel": { prepare_id: string };
+  "consent.request": { consent_id: string; prepare_id: string; action_digest: string; task_allowed: boolean };
+  "consent.answer": { consent_id: string; action_digest: string; answer: ConsentAnswer };
   event: { kind: EventKind; tab: string | null; origin: string | null; title: string | null; blocker: string | null };
   error: { code: ErrorCode };
   bye: { reason: ByeReason };
@@ -306,6 +426,7 @@ function isObject(value: JsonValue | undefined): value is JsonObject {
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const LINK_REF_PATTERN = /^e[1-9][0-9]{0,15}$/;
 const PAGE_URL_FORBIDDEN = /[\x00-\x20\x7f]/;
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
 const SITE_PORT = /^[1-9][0-9]{0,4}$/;
 const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 const MAX_HOST_LENGTH = 253;
@@ -380,6 +501,23 @@ const uint =
     }
   };
 
+const uintIn =
+  (min: number, max: number): Check =>
+  (value, path) => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+      badFrame(`${path} must be an integer from ${min} to ${max}`);
+    }
+  };
+
+const strIn =
+  (min: number, max: number): Check =>
+  (value, path) => {
+    const length = typeof value === "string" ? [...value].length : -1;
+    if (length < min || length > max) {
+      badFrame(`${path} must be a string of ${min} to ${max} characters`);
+    }
+  };
+
 const UINT32_MAX = 0xffffffff;
 const u32 = uint(UINT32_MAX);
 const u64 = uint(Number.MAX_SAFE_INTEGER);
@@ -424,10 +562,10 @@ const b64 =
   };
 
 const arrayOf =
-  (inner: Check, max = Number.MAX_SAFE_INTEGER): Check =>
+  (inner: Check, max = Number.MAX_SAFE_INTEGER, min = 0): Check =>
   (value, path) => {
-    if (!Array.isArray(value) || value.length > max) {
-      badFrame(`${path} must be an array of at most ${max} items`);
+    if (!Array.isArray(value) || value.length > max || value.length < min) {
+      badFrame(`${path} must be an array of ${min} to ${max} items`);
     }
     value.forEach((item, i) => inner(item, `${path}[${i}]`));
   };
@@ -486,6 +624,14 @@ const readPageResult = obj({
 });
 const screenshotResult = obj({ tab: idString, origin, image: jpegImage, width: u32, height: u32, masked: u32 });
 const tabResult = obj({ tab: idString, origin });
+const actionResult = obj({
+  tab: idString,
+  origin,
+  effect: oneOf(ACTION_EFFECTS),
+  selected: nullable(arrayOf(strMax(MAX_SHORT_TEXT_CHARS), MAX_SELECT_VALUES)),
+  dialog: nullable(oneOf(DIALOG_KINDS)),
+});
+const waitResult = obj({ tab: idString, met: bool });
 const closedTabResult = obj({ tab: idString });
 const linkRef = pattern(LINK_REF_PATTERN, "a link ref");
 const pageUrl: Check = (value, path) => {
@@ -514,6 +660,10 @@ const opResult: Check = (value, path) => {
       screenshotResult(result, `${path}.result`);
     } else if (isObject(result) && Object.hasOwn(result, "text")) {
       readPageResult(result, `${path}.result`);
+    } else if (isObject(result) && Object.hasOwn(result, "effect")) {
+      actionResult(result, `${path}.result`);
+    } else if (isObject(result) && Object.hasOwn(result, "met")) {
+      waitResult(result, `${path}.result`);
     } else if (isObject(result) && Object.hasOwn(result, "origin")) {
       tabResult(result, `${path}.result`);
     } else {
@@ -549,6 +699,8 @@ const opCall: Check = (value, path) => {
   }
 };
 
+const TAB_AND_ORIGIN_EVENTS: readonly EventKind[] = ["nav.navigated", "consent.pending", "action.started"];
+
 const eventBody: Check = (value, path) => {
   obj({
     kind: oneOf(EVENT_KINDS),
@@ -564,8 +716,88 @@ const eventBody: Check = (value, path) => {
   if (body["kind"] === "site.approved" && (body["tab"] !== null || body["origin"] === null)) {
     badFrame(`${path} site.approved carries an origin and no tab`);
   }
-  if (body["kind"] === "nav.navigated" && (body["tab"] === null || body["origin"] === null)) {
-    badFrame(`${path} nav.navigated carries a tab and an origin`);
+  if (TAB_AND_ORIGIN_EVENTS.includes(body["kind"] as EventKind) && (body["tab"] === null || body["origin"] === null)) {
+    badFrame(`${path} ${String(body["kind"])} carries a tab and an origin`);
+  }
+};
+
+const hostPath: Check = (value, path) => {
+  strIn(1, MAX_HOST_PATH_CHARS)(value, path);
+  if (CONTROL_CHARACTER.test(value as string)) {
+    badFrame(`${path} must not contain a control character`);
+  }
+};
+
+const exactlyOne = (body: JsonObject, keys: readonly string[], path: string): void => {
+  if (keys.filter((key) => body[key] !== null).length !== 1) {
+    badFrame(`${path} must carry exactly one of ${keys.join(", ")}`);
+  }
+};
+
+const waitArgs: Check = (value, path) => {
+  obj({ ms: nullable(uintIn(1, MAX_WAIT_MS)), text: nullable(strIn(1, MAX_SHORT_TEXT_CHARS)), navigation: nullable(bool) })(
+    value,
+    path,
+  );
+  const body = value as JsonObject;
+  exactlyOne(body, ["ms", "text", "navigation"], path);
+  if (body["navigation"] === false) {
+    badFrame(`${path}.navigation is true when given`);
+  }
+};
+
+const dialogArgs: Check = (value, path) => {
+  obj({ accept: bool, prompt_text: nullable(strMax(MAX_ACTION_TEXT_CHARS)) })(value, path);
+  const body = value as JsonObject;
+  if (body["prompt_text"] !== null && body["accept"] !== true) {
+    badFrame(`${path}.prompt_text goes only with accept`);
+  }
+};
+
+const navigateArgs: Check = (value, path) => {
+  obj({ url: nullable(pageUrl), link: nullable(linkRef), history: nullable(oneOf(HISTORY_STEPS)) })(value, path);
+  exactlyOne(value as JsonObject, ["url", "link", "history"], path);
+};
+
+const ACTION_ARGS: Record<Action, Check> = {
+  click: obj({ element: linkRef, button: oneOf(MOUSE_BUTTONS), click_count: uintIn(1, 2) }),
+  type: obj({ element: linkRef, text: strIn(1, MAX_ACTION_TEXT_CHARS) }),
+  select: obj({ element: linkRef, values: arrayOf(strMax(MAX_SHORT_TEXT_CHARS), MAX_SELECT_VALUES, 1) }),
+  press_key: obj({ key: oneOf(KEYS) }),
+  hover: obj({ element: linkRef }),
+  wait: waitArgs,
+  dialog_respond: dialogArgs,
+  upload: obj({ element: linkRef, files: arrayOf(obj({ path: hostPath, bytes: u64 }), MAX_UPLOAD_FILES, 1) }),
+  navigate: navigateArgs,
+  close_tab: obj({}),
+};
+
+const actionArgs: Check = (value, path) => {
+  const keys = isObject(value) ? Object.keys(value) : [];
+  const action = keys[0];
+  if (keys.length !== 1 || action === undefined || !(ACTIONS as readonly string[]).includes(action)) {
+    badFrame(`${path} must be one known action`);
+  }
+  ACTION_ARGS[action as Action]((value as JsonObject)[action], `${path}.${action}`);
+};
+
+const digest = b64(32);
+
+const preparedReport = obj({
+  kind: oneOf(ACTION_KINDS),
+  user_step: nullable(oneOf(USER_STEPS)),
+  top_origin: origin,
+  frame_origin: origin,
+  destination_origin: nullable(origin),
+  basis_digest: digest,
+  action_digest: digest,
+});
+
+const opPrepared: Check = (value, path) => {
+  obj({ prepare_id: idString, report: nullable(preparedReport), error: nullable(errorCode) })(value, path);
+  const body = value as JsonObject;
+  if ((body["report"] === null) === (body["error"] === null)) {
+    badFrame(`${path} must carry exactly one of report and error`);
   }
 };
 
@@ -610,6 +842,12 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": opCall,
   "op.result": opResult,
+  "op.prepare": obj({ prepare_id: idString, tab: idString, action: actionArgs, ttl_ms: uintIn(1, MAX_PREPARE_TTL_MS) }),
+  "op.prepared": opPrepared,
+  "op.commit": obj({ prepare_id: idString, action_digest: digest }),
+  "op.cancel": obj({ prepare_id: idString }),
+  "consent.request": obj({ consent_id: idString, prepare_id: idString, action_digest: digest, task_allowed: bool }),
+  "consent.answer": obj({ consent_id: idString, action_digest: digest, answer: oneOf(CONSENT_ANSWERS) }),
   event: eventBody,
   error: obj({ code: errorCode }),
   bye: obj({ reason: oneOf(BYE_REASONS) }),

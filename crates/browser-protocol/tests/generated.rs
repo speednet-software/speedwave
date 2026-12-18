@@ -11,17 +11,22 @@ use serde_json::{json, Value};
 use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, extension_origin,
     pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, protocol_schema,
-    session_keys, AuthHelloBody, Body, BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel,
-    ClosedTabOutput, DesktopHelloBody, Direction, EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode,
-    EventBody, EventKind, ExtHelloBody, ExtPolicy, ExtensionId, FrameId, FrameReceiver,
-    FrameSender, HostHelloBody, InstallId, InstanceId, JpegImage, Level, Limits, LinkRef,
-    ListTabsOutput, Nonce, Op, OpCallBody, OpOutput, OpResultBody, Origin, PageUrl, PairOfferBody,
-    PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript, PairingId, ProjectActiveBody,
-    ProofBody, ReadPageOutput, ScreenshotOutput, ScrollDirection, SessionCloseBody,
-    SessionCloseReason, SessionId, SessionKeys, SessionOpenBody, SessionPolicyBody,
-    SessionRequestBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput,
-    TabRef, ALLOWED_EXTENSION_IDS, FIXED_DENYLIST, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
-    MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
+    session_keys, ActionArgs, ActionEffect, ActionKind, ActionOutput, AuthHelloBody, Body,
+    BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel, ClickArgs, ClosedTabOutput,
+    ConsentAnswer, ConsentAnswerBody, ConsentId, ConsentRequestBody, DesktopHelloBody, DialogKind,
+    DialogRespondArgs, Digest, Direction, EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody,
+    EventKind, ExtHelloBody, ExtPolicy, ExtensionId, FrameId, FrameReceiver, FrameSender,
+    HistoryStep, HostHelloBody, HoverArgs, InstallId, InstanceId, JpegImage, Key, Level, Limits,
+    LinkRef, ListTabsOutput, MouseButton, NavigateArgs, Nonce, Op, OpCallBody, OpCancelBody,
+    OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, Origin, PageUrl,
+    PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript, PairingId,
+    PrepareId, PreparedReport, PressKeyArgs, ProjectActiveBody, ProofBody, ReadPageOutput,
+    ScreenshotOutput, ScrollDirection, SelectArgs, SessionCloseBody, SessionCloseReason, SessionId,
+    SessionKeys, SessionOpenBody, SessionPolicyBody, SessionRequestBody, Site, SitesMode,
+    SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef, TypeArgs, UploadArgs,
+    UploadFile, UserStep, WaitArgs, WaitOutput, ALLOWED_EXTENSION_IDS, FIXED_DENYLIST,
+    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
+    MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -100,6 +105,171 @@ fn call(op: Op, tab: Option<TabRef>) -> OpCallBody {
         link: None,
         url: None,
         direction: None,
+    }
+}
+
+fn element(text: &str) -> LinkRef {
+    LinkRef::new(text).unwrap()
+}
+
+fn prepare(action: ActionArgs) -> OpPrepareBody {
+    OpPrepareBody {
+        prepare_id: PrepareId::new("p1").unwrap(),
+        tab: tab(),
+        action,
+        ttl_ms: MAX_PREPARE_TTL_MS,
+    }
+}
+
+fn wait(ms: Option<u32>, text: Option<&str>, navigation: Option<bool>) -> ActionArgs {
+    ActionArgs::Wait(WaitArgs {
+        ms,
+        text: text.map(str::to_string),
+        navigation,
+    })
+}
+
+fn navigate(url: Option<&str>, link: Option<&str>, history: Option<HistoryStep>) -> ActionArgs {
+    ActionArgs::Navigate(NavigateArgs {
+        url: url.map(|u| PageUrl::new(u).unwrap()),
+        link: link.map(element),
+        history,
+    })
+}
+
+fn dialog(accept: bool, prompt_text: Option<&str>) -> ActionArgs {
+    ActionArgs::DialogRespond(DialogRespondArgs {
+        accept,
+        prompt_text: prompt_text.map(str::to_string),
+    })
+}
+
+fn prepares() -> Vec<(&'static str, OpPrepareBody)> {
+    vec![
+        (
+            "click",
+            prepare(ActionArgs::Click(ClickArgs {
+                element: element("e31"),
+                button: MouseButton::Left,
+                click_count: 1,
+            })),
+        ),
+        (
+            "right double click",
+            prepare(ActionArgs::Click(ClickArgs {
+                element: element("e31"),
+                button: MouseButton::Right,
+                click_count: 2,
+            })),
+        ),
+        (
+            "type",
+            prepare(ActionArgs::Type(TypeArgs {
+                element: element("e40"),
+                text: "Gotowe, PR #12".into(),
+            })),
+        ),
+        (
+            "type unicode and control characters",
+            prepare(ActionArgs::Type(TypeArgs {
+                element: element("e40"),
+                text: "Zażółć \"gęślą\" jaźń\n\t😀\u{7f}".into(),
+            })),
+        ),
+        (
+            "select",
+            prepare(ActionArgs::Select(SelectArgs {
+                element: element("e22"),
+                values: vec!["Code Review".into(), String::new()],
+            })),
+        ),
+        (
+            "press_key",
+            prepare(ActionArgs::PressKey(PressKeyArgs {
+                key: Key::ArrowDown,
+            })),
+        ),
+        (
+            "hover",
+            prepare(ActionArgs::Hover(HoverArgs {
+                element: element("e9"),
+            })),
+        ),
+        ("wait for a time", prepare(wait(Some(2000), None, None))),
+        ("wait for a text", prepare(wait(None, Some("Saved"), None))),
+        (
+            "wait for a navigation",
+            prepare(wait(None, None, Some(true))),
+        ),
+        ("dialog_respond", prepare(dialog(true, Some("tak")))),
+        (
+            "dialog_respond with an empty prompt",
+            prepare(dialog(true, Some(""))),
+        ),
+        (
+            "dialog_respond without a prompt",
+            prepare(dialog(false, None)),
+        ),
+        (
+            "upload",
+            prepare(ActionArgs::Upload(UploadArgs {
+                element: element("e50"),
+                files: vec![
+                    UploadFile {
+                        path: "/Users/a/project/docs/raport.pdf".into(),
+                        bytes: 52_311,
+                    },
+                    UploadFile {
+                        path: "C:\\Users\\a\\project\\docs\\zał.png".into(),
+                        bytes: 0,
+                    },
+                ],
+            })),
+        ),
+        (
+            "navigate to a url",
+            prepare(navigate(Some("https://example.com/a?b=c"), None, None)),
+        ),
+        (
+            "navigate to a link",
+            prepare(navigate(None, Some("e12"), None)),
+        ),
+        (
+            "navigate back",
+            prepare(navigate(None, None, Some(HistoryStep::Back))),
+        ),
+        ("close_tab", prepare(ActionArgs::CloseTab(EmptyBody {}))),
+    ]
+}
+
+fn basis() -> Digest {
+    Digest::new(counting(0xc1))
+}
+
+fn action_digest_vector() -> Value {
+    let cases: Vec<Value> = prepares()
+        .into_iter()
+        .map(|(name, body)| {
+            json!({
+                "name": name,
+                "body": serde_json::to_string(&body).unwrap(),
+                "action_digest": body.action_digest(&session(), &basis()).to_text(),
+            })
+        })
+        .collect();
+    json!({ "session": session().as_str(), "basis": basis().to_text(), "cases": cases })
+}
+
+fn typing_report(user_step: Option<UserStep>) -> PreparedReport {
+    let typing = prepares().swap_remove(2).1;
+    PreparedReport {
+        kind: ActionKind::Input,
+        user_step,
+        top_origin: origin(),
+        frame_origin: Origin::new("https://frame.example").unwrap(),
+        destination_origin: None,
+        basis_digest: basis(),
+        action_digest: typing.action_digest(&session(), &basis()),
     }
 }
 
@@ -693,6 +863,168 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             }),
         ),
         (
+            "op.prepared",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpPrepared(OpPreparedBody {
+                prepare_id: PrepareId::new("p1").unwrap(),
+                report: Some(PreparedReport {
+                    destination_origin: Some(origin()),
+                    kind: ActionKind::Submit,
+                    ..typing_report(None)
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "op.prepared user step",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpPrepared(OpPreparedBody {
+                prepare_id: PrepareId::new("p1").unwrap(),
+                report: Some(typing_report(Some(UserStep::Password))),
+                error: None,
+            }),
+        ),
+        (
+            "op.prepared error",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpPrepared(OpPreparedBody {
+                prepare_id: PrepareId::new("p1").unwrap(),
+                report: None,
+                error: Some(ErrorCode::StaleRef),
+            }),
+        ),
+        (
+            "op.commit",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCommit(OpCommitBody {
+                prepare_id: PrepareId::new("p1").unwrap(),
+                action_digest: typing_report(None).action_digest,
+            }),
+        ),
+        (
+            "op.cancel",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCancel(OpCancelBody {
+                prepare_id: PrepareId::new("p1").unwrap(),
+            }),
+        ),
+        (
+            "consent.request",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::ConsentRequest(ConsentRequestBody {
+                consent_id: ConsentId::new("k1").unwrap(),
+                prepare_id: PrepareId::new("p1").unwrap(),
+                action_digest: typing_report(None).action_digest,
+                task_allowed: true,
+            }),
+        ),
+        (
+            "consent.answer",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::ConsentAnswer(ConsentAnswerBody {
+                consent_id: ConsentId::new("k1").unwrap(),
+                action_digest: typing_report(None).action_digest,
+                answer: ConsentAnswer::Once,
+            }),
+        ),
+        (
+            "op.result action",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::Action(ActionOutput {
+                    tab: tab(),
+                    origin: origin(),
+                    effect: ActionEffect::Navigated,
+                    selected: None,
+                    dialog: None,
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result select",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::Action(ActionOutput {
+                    tab: tab(),
+                    origin: origin(),
+                    effect: ActionEffect::None,
+                    selected: Some(vec!["Code Review".into()]),
+                    dialog: None,
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result dialog",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::Action(ActionOutput {
+                    tab: tab(),
+                    origin: origin(),
+                    effect: ActionEffect::Dialog,
+                    selected: None,
+                    dialog: Some(DialogKind::Confirm),
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result wait",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::Wait(WaitOutput {
+                    tab: tab(),
+                    met: true,
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result commit error",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: None,
+                error: Some(ErrorCode::TargetChanged),
+            }),
+        ),
+        (
+            "event consent.pending",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::Event(EventBody {
+                kind: EventKind::ConsentPending,
+                tab: Some(tab()),
+                origin: Some(origin()),
+                title: None,
+                blocker: None,
+            }),
+        ),
+        (
+            "event action.started",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::Event(EventBody {
+                kind: EventKind::ActionStarted,
+                tab: Some(tab()),
+                origin: Some(origin()),
+                title: None,
+                blocker: None,
+            }),
+        ),
+        (
             "pair.revoke",
             Direction::ExtensionToDesktop,
             None,
@@ -701,6 +1033,17 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             }),
         ),
     ];
+    let authenticated = authenticated
+        .into_iter()
+        .map(|(name, direction, session, body)| (name.to_string(), direction, session, body));
+    let prepared = prepares().into_iter().map(|(name, body)| {
+        (
+            format!("op.prepare {name}"),
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpPrepare(body),
+        )
+    });
     let mut out = Vec::new();
     for (name, direction, body) in pre_auth {
         let frame = FrameSender::new(direction)
@@ -708,7 +1051,7 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             .unwrap();
         out.push(json!({ "name": name, "direction": direction_name(direction), "key": null, "frame": frame }));
     }
-    for (name, direction, session, body) in authenticated {
+    for (name, direction, session, body) in authenticated.chain(prepared) {
         let frame = authenticated_sender(direction, &d.keys)
             .send(id("f1"), Some(id("r1")), session, &body)
             .unwrap();
@@ -936,7 +1279,274 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
         "\"skipped_frames\":[{}]",
         vec!["{\"origin\":null,\"reason\":\"unavailable\"}"; MAX_SKIPPED_FRAMES + 1].join(",")
     );
-    let protocol_cases = vec![
+    let act_cases = [
+        (
+            "press_key with Tab",
+            "op.prepare press_key",
+            ToExt,
+            "\"ArrowDown\"",
+            "\"Tab\"",
+        ),
+        (
+            "press_key with a letter",
+            "op.prepare press_key",
+            ToExt,
+            "\"ArrowDown\"",
+            "\"a\"",
+        ),
+        (
+            "press_key with modifiers",
+            "op.prepare press_key",
+            ToExt,
+            "{\"key\":\"ArrowDown\"}",
+            "{\"key\":\"ArrowDown\",\"modifiers\":[\"Control\"]}",
+        ),
+        (
+            "two actions in one prepare",
+            "op.prepare hover",
+            ToExt,
+            "{\"hover\":{\"element\":\"e9\"}}",
+            "{\"hover\":{\"element\":\"e9\"},\"close_tab\":{}}",
+        ),
+        (
+            "unknown action",
+            "op.prepare hover",
+            ToExt,
+            "{\"hover\":",
+            "{\"evaluate\":",
+        ),
+        (
+            "close_tab as a bare string",
+            "op.prepare close_tab",
+            ToExt,
+            "{\"close_tab\":{}}",
+            "\"close_tab\"",
+        ),
+        (
+            "click count of three",
+            "op.prepare click",
+            ToExt,
+            "\"click_count\":1",
+            "\"click_count\":3",
+        ),
+        (
+            "middle button",
+            "op.prepare click",
+            ToExt,
+            "\"left\"",
+            "\"middle\"",
+        ),
+        (
+            "typing an empty text",
+            "op.prepare type",
+            ToExt,
+            "\"text\":\"Gotowe, PR #12\"",
+            "\"text\":\"\"",
+        ),
+        (
+            "wait for a time and a text",
+            "op.prepare wait for a time",
+            ToExt,
+            "\"text\":null",
+            "\"text\":\"Saved\"",
+        ),
+        (
+            "wait for no navigation",
+            "op.prepare wait for a navigation",
+            ToExt,
+            "\"navigation\":true",
+            "\"navigation\":false",
+        ),
+        (
+            "wait over a minute",
+            "op.prepare wait for a time",
+            ToExt,
+            "\"ms\":2000",
+            "\"ms\":60001",
+        ),
+        (
+            "prompt text on a dismissed dialog",
+            "op.prepare dialog_respond without a prompt",
+            ToExt,
+            "\"prompt_text\":null",
+            "\"prompt_text\":\"x\"",
+        ),
+        (
+            "upload path with a newline",
+            "op.prepare upload",
+            ToExt,
+            "/docs/raport.pdf",
+            "/docs/\\nraport.pdf",
+        ),
+        (
+            "navigate with a url and a history step",
+            "op.prepare navigate back",
+            ToExt,
+            "\"url\":null",
+            "\"url\":\"https://example.com/\"",
+        ),
+        (
+            "unknown history step",
+            "op.prepare navigate back",
+            ToExt,
+            "\"back\"",
+            "\"home\"",
+        ),
+        (
+            "prepare without a ttl",
+            "op.prepare hover",
+            ToExt,
+            ",\"ttl_ms\":600000",
+            "",
+        ),
+        (
+            "prepare ttl of zero",
+            "op.prepare hover",
+            ToExt,
+            "\"ttl_ms\":600000",
+            "\"ttl_ms\":0",
+        ),
+        (
+            "prepare ttl over ten minutes",
+            "op.prepare hover",
+            ToExt,
+            "\"ttl_ms\":600000",
+            "\"ttl_ms\":600001",
+        ),
+        (
+            "prepared with a report and an error",
+            "op.prepared",
+            ToDesktop,
+            "\"error\":null",
+            "\"error\":\"STALE_REF\"",
+        ),
+        (
+            "prepared without a report or an error",
+            "op.prepared error",
+            ToDesktop,
+            "\"error\":\"STALE_REF\"",
+            "\"error\":null",
+        ),
+        (
+            "unknown user step",
+            "op.prepared user step",
+            ToDesktop,
+            "\"password\"",
+            "\"pin\"",
+        ),
+        (
+            "unknown action kind",
+            "op.prepared",
+            ToDesktop,
+            "\"submit\"",
+            "\"pay\"",
+        ),
+        (
+            "report origin with a path",
+            "op.prepared",
+            ToDesktop,
+            "\"https://frame.example\"",
+            "\"https://frame.example/admin\"",
+        ),
+        (
+            "short action digest",
+            "op.commit",
+            ToExt,
+            "\"action_digest\":\"",
+            "\"action_digest\":\"AA",
+        ),
+        (
+            "unknown consent answer",
+            "consent.answer",
+            ToDesktop,
+            "\"once\"",
+            "\"always\"",
+        ),
+        (
+            "consent answer without a digest",
+            "consent.answer",
+            ToDesktop,
+            "\"action_digest\"",
+            "\"digest\"",
+        ),
+        (
+            "consent request without task_allowed",
+            "consent.request",
+            ToExt,
+            ",\"task_allowed\":true",
+            "",
+        ),
+        (
+            "consent.pending without a tab",
+            "event consent.pending",
+            ToDesktop,
+            "\"tab\":\"t1\"",
+            "\"tab\":null",
+        ),
+        (
+            "action.started without an origin",
+            "event action.started",
+            ToDesktop,
+            "\"origin\":\"https://example.com\"",
+            "\"origin\":null",
+        ),
+        (
+            "action result with an unknown effect",
+            "op.result action",
+            ToDesktop,
+            "\"navigated\"",
+            "\"downloaded\"",
+        ),
+        (
+            "wait result with met as text",
+            "op.result wait",
+            ToDesktop,
+            "\"met\":true",
+            "\"met\":\"true\"",
+        ),
+    ];
+    let mut protocol_cases: Vec<Value> = act_cases
+        .iter()
+        .map(|(name, valid_name, direction, from, to)| {
+            invalid(
+                name,
+                *direction,
+                Some(key_name(*direction)),
+                vec![changed(valid_name, *direction, from, to)],
+                ErrorCode::BadFrame,
+            )
+        })
+        .collect();
+    let prepare_from_extension = {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, "op.prepare hover")).unwrap();
+        resend(
+            ToDesktop,
+            &d.keys,
+            "op.prepare",
+            parsed["body"].as_str().unwrap(),
+        )
+    };
+    let upload_without_files = {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, "op.prepare upload")).unwrap();
+        let mut body: Value = serde_json::from_str(parsed["body"].as_str().unwrap()).unwrap();
+        body["action"]["upload"]["files"] = json!([]);
+        resend(ToExt, &d.keys, "op.prepare", &body.to_string())
+    };
+    protocol_cases.push(invalid(
+        "upload without files",
+        ToExt,
+        Some("k_d2e"),
+        vec![upload_without_files],
+        ErrorCode::BadFrame,
+    ));
+    protocol_cases.push(invalid(
+        "op.prepare from the extension",
+        ToDesktop,
+        Some("k_e2d"),
+        vec![prepare_from_extension],
+        ErrorCode::BadFrame,
+    ));
+    protocol_cases.extend(vec![
         invalid(
             "list_tabs with a cursor",
             ToExt,
@@ -1057,7 +1667,7 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             )],
             ErrorCode::BadFrame,
         ),
-    ];
+    ]);
     let mut cases = vec![
         invalid(
             "unknown envelope key",
@@ -1352,6 +1962,10 @@ fn the_fixture_files_are_current() {
         &pretty(&Value::Array(invalid)),
     );
     check_generated("fixtures/sites-v1.json", &pretty(&sites_vector()));
+    check_generated(
+        "fixtures/action-digest-v1.json",
+        &pretty(&action_digest_vector()),
+    );
 }
 
 #[test]

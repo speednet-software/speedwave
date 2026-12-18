@@ -294,6 +294,346 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"Tab\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"yPnGc31aHba9DR02R5FkNmYiQf3fIBkseLyRTYnOLJA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key with Tab",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"a\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"sotIrLoXihs5PhpCHaT_04EBgWnLp_v0MaXq5JiBFc8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key with a letter",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"ArrowDown\\\",\\\"modifiers\\\":[\\\"Control\\\"]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"D9gr-YkZ1-TcIXXTyxL9AQkiGcz-HdaXIn0m4EhiFVk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key with modifiers",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"},\\\"close_tab\\\":{}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"TDxXmrVQhL69LgBo_R-B_ShLKN-HW2IJ3MF5ZbxBXeE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "two actions in one prepare",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"evaluate\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"6ca5wNZwDmX83DmIfk6o_8V6CSO7fqs-T8v_ziUeznE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown action",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":\\\"close_tab\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"u0yOsJgCQ1ERvSPXqnrc8OrlCuhJnz31wwTmsLnZ5JQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "close_tab as a bare string",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"click\\\":{\\\"element\\\":\\\"e31\\\",\\\"button\\\":\\\"left\\\",\\\"click_count\\\":3}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"-jRBysnm1wL0Qyb4L9KGnwFP8UDLhqYHJxo9a4o1w4s\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "click count of three",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"click\\\":{\\\"element\\\":\\\"e31\\\",\\\"button\\\":\\\"middle\\\",\\\"click_count\\\":1}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"8H5HMrIZjGtX6CH5xdsX95PH6k303xtpRfS5bzPHC9A\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "middle button",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"S0Tk-XizMT5SHNwu3ocEUGq_GBAGrSwx9iI09JDcK5c\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "typing an empty text",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":2000,\\\"text\\\":\\\"Saved\\\",\\\"navigation\\\":null}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"Vh0QzGtV_GXDF9d0zBs2aWMMhqQL6a91hnm7MfD4VRQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "wait for a time and a text",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":null,\\\"text\\\":null,\\\"navigation\\\":false}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"vLAj-O1r51P_qL6ZRd0mS9ZOuIs9xeg2j1iLjwC2uVM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "wait for no navigation",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":60001,\\\"text\\\":null,\\\"navigation\\\":null}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"FcUnOE7bYfVvLGp47vOfevEWwXliuIqPkfq0KU42MfM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "wait over a minute",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"dialog_respond\\\":{\\\"accept\\\":false,\\\"prompt_text\\\":\\\"x\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"zHXlCq33ZJYtJgcKsJtsswVQaxZwzS2MA-vyfmcpxu4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "prompt text on a dismissed dialog",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"/Users/a/project/docs/\\\\nraport.pdf\\\",\\\"bytes\\\":52311},{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\a\\\\\\\\project\\\\\\\\docs\\\\\\\\zał.png\\\",\\\"bytes\\\":0}]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"r9IEfLgQBrR87J_T3KKCZMD982HPKLT13yYDhKNfMIc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload path with a newline",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"navigate\\\":{\\\"url\\\":\\\"https://example.com/\\\",\\\"link\\\":null,\\\"history\\\":\\\"back\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"SZF8_JeBYP05teBkgLmFSwfiF8NuUN0KRMoB38nRuLA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "navigate with a url and a history step",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"navigate\\\":{\\\"url\\\":null,\\\"link\\\":null,\\\"history\\\":\\\"home\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"CskNwFEay-Ku1Gx6Xzzd3bH9CP0sWUvuZtnCP5dPrUo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown history step",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}}}\",\"id\":\"f1\",\"mac\":\"XYl0jMHceM-SkPRiDD5CNPn-KT9uaEYSlghR9eQZqas\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "prepare without a ttl",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":0}\",\"id\":\"f1\",\"mac\":\"hAiizA7dDm2CC1vwZMu4sK9yBtZ8KVGbcNCZiuWdHzY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "prepare ttl of zero",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600001}\",\"id\":\"f1\",\"mac\":\"AORbxdd2F5Z8TimKnL5fTDjKqoi8Y7wGYGyiM6DgDx8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "prepare ttl over ten minutes",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":\\\"STALE_REF\\\"}\",\"id\":\"f1\",\"mac\":\"JUhyT-86wcuYjEC3fuiUBAQ1ouGXOrtysfAnIyF_DO8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "prepared with a report and an error",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":null,\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"8SY_IxM_xWWmu9ZAijRTrVcuvG4LtAj8YZ2UUbW_5Mc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "prepared without a report or an error",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"pin\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"asFYgBJMCpbL9499wnw7gz66kj7apG07p2oBbcJmPQo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown user step",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"pay\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"zCRTEUb_ZWbCQUaYFUAaM3O0QgEkSGDp-ERThTdX9z8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown action kind",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example/admin\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"Zlh4KawV1FulS0D_0LW3Jv-DTh2G_2T3yJGestUYkNk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "report origin with a path",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"AAblFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"}\",\"id\":\"f1\",\"mac\":\"biubNTNkAyYE0UxpXFpeWcLbcGjxkq5_gOzWm8p9KkU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.commit\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "short action digest",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\",\\\"answer\\\":\\\"always\\\"}\",\"id\":\"f1\",\"mac\":\"8ZRIarPICyAvNt90r9gBq25iR9S7oZivn6tMIatOQK8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown consent answer",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\",\\\"answer\\\":\\\"once\\\"}\",\"id\":\"f1\",\"mac\":\"hmGP7BSAueTQrawqA27GnmiKoGtAqFfIHY_GYwoEoNo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "consent answer without a digest",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"}\",\"id\":\"f1\",\"mac\":\"97BcEqyRMOmPLR9vHBtcpYB2lGQ64NzyJJbNbFPuosk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "consent request without task_allowed",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"consent.pending\\\",\\\"tab\\\":null,\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"id\":\"f1\",\"mac\":\"0PGRnM2m281f65WAcV2yb8bQy0rVLygyMOy0xoadfmE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "consent.pending without a tab",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"action.started\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":null}\",\"id\":\"f1\",\"mac\":\"00Bq8ALDzSGUFNWvj_I6DKP5kf1TGH7aDVA_LWgH-zs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "action.started without an origin",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"downloaded\\\",\\\"selected\\\":null,\\\"dialog\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"T-hjTDMfQUZwZeXkOtZylWC5fcqkAFeZ4x_HMussOhQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "action result with an unknown effect",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"met\\\":\\\"true\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"pQfkF51YGLJKJO9kJ4CXOabB1TjFU7BoX7pLI4SCSIk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "wait result with met as text",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[]}},\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"l02Wc13ryD-iteEs58Glqf1sJ_KoyqbiS8gQBBwDMwk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload without files",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"8FqGNDtVW9JgWXvNzoTrL66w9K0O2EADWsGE1qyvhCU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "op.prepare from the extension",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null,\\\"cursor\\\":0,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"RN_KbIDXlQUHYn9GnWQykwatQQ8WUOC_IxYnENL3GDs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
     ],
     "key": "k_d2e",

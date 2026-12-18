@@ -82,4 +82,53 @@ mod tests {
         assert_eq!(defs["Site"]["maxLength"], 300);
         assert_eq!(defs["SitesPolicy"]["properties"]["rules"]["maxItems"], 100);
     }
+
+    #[test]
+    fn the_schema_carries_the_act_limits_the_types_enforce() {
+        let schema = protocol_schema();
+        let defs = &schema["$defs"];
+        let ttl = &defs["OpPrepareBody"]["properties"]["ttl_ms"];
+        assert_eq!(
+            (&ttl["minimum"], &ttl["maximum"]),
+            (&1.into(), &600_000.into())
+        );
+        let clicks = &defs["ClickArgs"]["properties"]["click_count"];
+        assert_eq!(
+            (&clicks["minimum"], &clicks["maximum"]),
+            (&1.into(), &2.into())
+        );
+        assert_eq!(defs["TypeArgs"]["properties"]["text"]["maxLength"], 65_536);
+        let values = &defs["SelectArgs"]["properties"]["values"];
+        assert_eq!(
+            (&values["maxItems"], &values["items"]["maxLength"]),
+            (&100.into(), &512.into())
+        );
+        assert_eq!(defs["WaitArgs"]["properties"]["ms"]["maximum"], 60_000);
+        assert_eq!(defs["WaitArgs"]["properties"]["text"]["maxLength"], 512);
+        assert_eq!(defs["UploadArgs"]["properties"]["files"]["maxItems"], 10);
+        assert_eq!(defs["UploadFile"]["properties"]["path"]["maxLength"], 4096);
+        let variants: Vec<&str> = defs["ActionArgs"]["oneOf"]
+            .as_array()
+            .map(|all| {
+                all.iter()
+                    .filter_map(|v| v["required"][0].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            variants,
+            [
+                "click",
+                "type",
+                "select",
+                "press_key",
+                "hover",
+                "wait",
+                "dialog_respond",
+                "upload",
+                "navigate",
+                "close_tab"
+            ]
+        );
+    }
 }

@@ -29,6 +29,7 @@ const STATE_TEXT: Record<LinkState, string> = {
 const LEVEL_TEXT: Record<Level, string> = {
   view: "View only",
   browse: "Browse",
+  act: "Browse and act",
 };
 
 const SITES_TEXT: Record<SitesMode, string> = {
