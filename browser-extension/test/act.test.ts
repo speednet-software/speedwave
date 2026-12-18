@@ -190,6 +190,10 @@ function inputs(): CdpCall[] {
   );
 }
 
+function pageEnabled(sessionId: string | undefined): boolean {
+  return fake.cdpCalls.some((c) => c.method === "Page.enable" && c.tabId === 7 && c.sessionId === sessionId);
+}
+
 function methods(from: number): string[] {
   return fake.cdpCalls.slice(from).map((c) => c.method);
 }
@@ -522,9 +526,11 @@ test("a click that opens a page dialog answers at once with the dialog, other ac
   const desktop = await savePage();
   let release: () => void = () => undefined;
   stage.onRelease = () => {
-    setImmediate(() =>
-      fake.onEvent.fire({ tabId: 7 }, "Page.javascriptDialogOpening", { url: PAGE_URL, message: "Delete the row?", type: "confirm" }),
-    );
+    if (pageEnabled(undefined)) {
+      setImmediate(() =>
+        fake.onEvent.fire({ tabId: 7 }, "Page.javascriptDialogOpening", { url: PAGE_URL, message: "Delete the row?", type: "confirm" }),
+      );
+    }
     return new Promise((resolve) => {
       release = () => resolve({});
     });
@@ -533,6 +539,8 @@ test("a click that opens a page dialog answers at once with the dialog, other ac
     result: { tab: "t1", origin: "https://example.com", effect: "dialog", selected: null, dialog: "confirm" },
     error: null,
   });
+  const order = fake.cdpCalls.map((c) => c.method);
+  assert.ok(order.indexOf("Page.enable") < order.indexOf("Input.dispatchMouseEvent"));
   assert.equal((await prepare(desktop, CLICK_SAVE, "p2")).error, "DIALOG_OPEN");
   const answer = await prepare(desktop, { dialog_respond: { accept: true, prompt_text: null } }, "p3");
   assert.equal(answer.report?.kind, "delete");
@@ -611,6 +619,7 @@ test("an element in a frame session of an allowed origin is clicked in that sess
     inputs().map((c) => c.sessionId),
     ["S1", "S1"],
   );
+  assert.ok(pageEnabled("S1") && pageEnabled(undefined), "both sessions report their dialogs");
 });
 
 test("pressKey with the focus in a frame of an origin the project does not allow is FRAME_OUT_OF_SCOPE", async () => {

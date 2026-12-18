@@ -123,7 +123,7 @@ async function perform(run: Execution, gathered: Gathered): Promise<OpResult> {
   if ("close_tab" in action) {
     return closeTab(tab);
   }
-  return withEffects(run, async (tracker) => {
+  return withEffects(run, gathered.target, async (tracker) => {
     const target = gathered.target;
     if ("press_key" in action) {
       return pressKey(run, target, action.press_key.key);
@@ -151,10 +151,15 @@ async function perform(run: Execution, gathered: Gathered): Promise<OpResult> {
   });
 }
 
-async function withEffects(run: Execution, work: (tracker: Tracker) => Promise<string[] | null>): Promise<OpResult> {
+async function withEffects(
+  run: Execution,
+  target: ActionTarget | null,
+  work: (tracker: Tracker) => Promise<string[] | null>,
+): Promise<OpResult> {
   const tracker = run.watch.track(run.tab.tabId);
   const deadline = run.browse.deadline;
   try {
+    await watchDialogs(run, target);
     const done = work(tracker).then((selected) => ({ selected }));
     done.catch(() => undefined);
     const first = await deadline.wait(Promise.race([done, tracker.dialog.then((dialog) => ({ dialog }))]));
@@ -171,6 +176,13 @@ async function withEffects(run: Execution, work: (tracker: Tracker) => Promise<s
     return actionResult(run.tab.ref, live.origin, effect, first.selected, null);
   } finally {
     tracker.stop();
+  }
+}
+
+async function watchDialogs(run: Execution, target: ActionTarget | null): Promise<void> {
+  await sendCommand({ tabId: run.tab.tabId }, "Page.enable", {}, run.browse.deadline.left());
+  if (target?.session.sessionId !== undefined) {
+    await sendCommand(target.session, "Page.enable", {}, run.browse.deadline.left());
   }
 }
 
@@ -484,6 +496,7 @@ async function navigateBy(run: Execution, gathered: Gathered): Promise<OpResult>
   const to = action.navigate.history === null ? { url: gathered.destinationUrl ?? "" } : { entry: gathered.historyEntry };
   const tracker = run.watch.track(run.tab.tabId);
   try {
+    await watchDialogs(run, null);
     const done = goTo(run.sessionId, run.tab, to, run.browse);
     done.catch(() => undefined);
     const first = await Promise.race([done, tracker.dialog.then((dialog) => ({ dialog }))]);
