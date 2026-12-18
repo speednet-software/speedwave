@@ -601,6 +601,7 @@ bodies! {
     SessionOpen(SessionOpenBody),
     SessionPolicy(SessionPolicyBody),
     SessionPages(SessionPagesBody),
+    SessionStop(EmptyBody),
     SessionClose(SessionCloseBody),
     OpCall(OpCallBody),
     OpResult(OpResultBody),

@@ -33,6 +33,7 @@ import {
   openSession,
   releaseTab,
   resumeSession,
+  stopFromDesktop,
   stopSession,
   tabClosed,
   tabCreated,
@@ -183,6 +184,7 @@ export function createController(deps: ControllerDeps): Controller {
           }
         },
         onSessionPages: (id, body) => updatePages(id, body),
+        onSessionStop: (id) => stopFromDesktop(id, env),
         onSessionClose: async (id) => {
           await closeSession(id);
           frames.clear();

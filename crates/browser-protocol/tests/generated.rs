@@ -649,6 +649,12 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             }),
         ),
         (
+            "session.stop",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::SessionStop(EmptyBody {}),
+        ),
+        (
             "session.close",
             Direction::DesktopToExtension,
             Some(session()),
@@ -1584,6 +1590,13 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             "{\"extra\":1,\"sensitive_pages\"",
         ),
         (
+            "extra key in session.stop",
+            "session.stop",
+            ToExt,
+            "{}",
+            "{\"extra\":1}",
+        ),
+        (
             "extra key in op.cancel",
             "op.cancel",
             ToExt,
@@ -1754,6 +1767,22 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
         ToExt,
         Some("k_d2e"),
         vec![pages_without_session],
+        ErrorCode::BadFrame,
+    ));
+    let stop_without_session = sign(ToExt, &d.keys, "session.stop", "{}", None);
+    protocol_cases.push(invalid(
+        "session.stop without a session",
+        ToExt,
+        Some("k_d2e"),
+        vec![stop_without_session],
+        ErrorCode::BadFrame,
+    ));
+    let stop_from_the_extension = sign(ToDesktop, &d.keys, "session.stop", "{}", Some("s1"));
+    protocol_cases.push(invalid(
+        "session.stop from the extension",
+        ToDesktop,
+        Some("k_e2d"),
+        vec![stop_from_the_extension],
         ErrorCode::BadFrame,
     ));
     protocol_cases.push(invalid(

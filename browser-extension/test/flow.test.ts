@@ -2120,6 +2120,25 @@ test("Cancel on Chrome's debugging bar stops the session: tabs stay, debugger of
   assert.ok(!fake.attached.has(9));
 });
 
+test("session.stop from Desktop stops the session as a Desktop stop, and a stop for another session changes nothing", async () => {
+  const desktop = await sessionWithTabs();
+  desktop.send("session.stop", {}, { session: "s9" });
+  await settle();
+  assert.equal(session()?.halted, false);
+  desktop.send("session.stop", {}, { session: "s1" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(events(desktop, 2), [["stop", null]]);
+  assert.equal(session()?.halted, true);
+  assert.equal(session()?.stoppedBy, "desktop");
+  assert.equal(fake.attached.size, 0);
+  desktop.send("session.stop", {}, { session: "s1" });
+  await settle();
+  assert.equal(desktop.events.length, 3);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "resume" }), { ok: true, detail: "resumed" });
+  await waitFor(() => desktop.events.length === 4);
+  assert.equal(session()?.stoppedBy, null);
+});
+
 test("Stop and Resume in the panel detach and re-attach every tab through the attach routine", async () => {
   const desktop = await sessionWithTabs();
   assert.deepEqual(await controller.handlePanelRequest({ cmd: "stop" }), { ok: true, detail: "stopped" });

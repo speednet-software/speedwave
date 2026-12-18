@@ -27,6 +27,7 @@ export const FRAME_TYPES = [
   "session.open",
   "session.policy",
   "session.pages",
+  "session.stop",
   "session.close",
   "op.call",
   "op.result",
@@ -43,6 +44,7 @@ export const FRAME_TYPES = [
 export type FrameType = (typeof FRAME_TYPES)[number];
 export const SESSION_FRAME_TYPES: ReadonlySet<FrameType> = new Set<FrameType>([
   "session.pages",
+  "session.stop",
   "op.prepare",
   "op.prepared",
   "op.commit",
@@ -389,6 +391,7 @@ export interface Bodies {
   "session.open": { project_label: string; level: Level; sites: SitesPolicy };
   "session.policy": { level: Level; sites: SitesPolicy };
   "session.pages": { sensitive_pages: string[]; show_actions: boolean };
+  "session.stop": Record<string, never>;
   "session.close": { reason: SessionCloseReason };
   "op.call": {
     op: Op;
@@ -886,6 +889,7 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "session.open": obj({ project_label: str, level: oneOf(LEVELS), sites: sitesPolicy }),
   "session.policy": obj({ level: oneOf(LEVELS), sites: sitesPolicy }),
   "session.pages": obj({ sensitive_pages: arrayOf(pagePattern, MAX_SESSION_SENSITIVE_PAGES), show_actions: bool }),
+  "session.stop": obj({}),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": opCall,
   "op.result": opResult,

@@ -39,6 +39,7 @@ wire_enum!(
         SessionOpen => "session.open",
         SessionPolicy => "session.policy",
         SessionPages => "session.pages",
+        SessionStop => "session.stop",
         SessionClose => "session.close",
         OpCall => "op.call",
         OpResult => "op.result",
@@ -69,6 +70,7 @@ impl FrameType {
             | Self::SessionOpen
             | Self::SessionPolicy
             | Self::SessionPages
+            | Self::SessionStop
             | Self::OpCall
             | Self::OpPrepare
             | Self::OpCommit
@@ -92,6 +94,7 @@ impl FrameType {
         matches!(
             self,
             Self::SessionPages
+                | Self::SessionStop
                 | Self::OpPrepare
                 | Self::OpPrepared
                 | Self::OpCommit
@@ -502,6 +505,13 @@ mod tests {
         assert!(FrameType::SessionPages.travels(Direction::DesktopToExtension));
         assert!(!FrameType::SessionPages.travels(Direction::ExtensionToDesktop));
         assert!(FrameType::SessionPages.needs_session());
+        assert_eq!(
+            FrameType::from_wire("session.stop"),
+            Some(FrameType::SessionStop)
+        );
+        assert!(FrameType::SessionStop.travels(Direction::DesktopToExtension));
+        assert!(!FrameType::SessionStop.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SessionStop.needs_session());
     }
 
     #[test]

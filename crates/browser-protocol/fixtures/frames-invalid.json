@@ -654,6 +654,16 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"body\":\"{\\\"extra\\\":1}\",\"id\":\"f1\",\"mac\":\"adfByupLhfCumbqy_J26kQl4KnxILOyvAmy2K65y2yI\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.stop\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in session.stop",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"body\":\"{\\\"extra\\\":1,\\\"prepare_id\\\":\\\"p1\\\"}\",\"id\":\"f1\",\"mac\":\"HCYVFCfLj49ve1lbXaaJchzfIig6mKUkOrxcsBO59Pc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.cancel\",\"v\":1}"
     ],
     "key": "k_d2e",
@@ -838,6 +848,26 @@
     ],
     "key": "k_d2e",
     "name": "session.pages without a session",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{}\",\"id\":\"f1\",\"mac\":\"LLYDYklRHA8Z7Jw5uj9hwv7Ed75WTgn8xmmQmjy9V-8\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"session.stop\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "session.stop without a session",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{}\",\"id\":\"f1\",\"mac\":\"hQpaCsU2HzjMYXS4IpbWpIZJUgmYQqHqdozgnl1uQ-Q\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.stop\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "session.stop from the extension",
     "pad_to_bytes": null
   },
   {

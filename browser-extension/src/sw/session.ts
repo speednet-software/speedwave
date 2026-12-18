@@ -335,6 +335,15 @@ export function stopSession(env: SessionEnv): Promise<void> {
   });
 }
 
+export function stopFromDesktop(sessionId: string, env: SessionEnv): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id === sessionId && !session.halted) {
+      await halt(session, env, "desktop");
+    }
+  });
+}
+
 export function resumeSession(env: SessionEnv): Promise<void> {
   return serialized(async () => {
     const session = await getSession();

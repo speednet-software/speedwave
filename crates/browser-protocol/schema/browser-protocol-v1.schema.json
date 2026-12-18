@@ -782,6 +782,7 @@
         "session.open",
         "session.policy",
         "session.pages",
+        "session.stop",
         "session.close",
         "op.call",
         "op.result",
@@ -2074,6 +2075,9 @@
     },
     "session.request": {
       "$ref": "#/$defs/SessionRequestBody"
+    },
+    "session.stop": {
+      "$ref": "#/$defs/EmptyBody"
     }
   }
 }
