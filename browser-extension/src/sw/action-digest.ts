@@ -1,6 +1,6 @@
 import { concatBytes, lp, utf8 } from "./bytes.ts";
 import { sha256 } from "./crypto.ts";
-import type { ActionArgs, Bodies } from "./protocol.ts";
+import { ProtocolError, type ActionArgs, type Bodies } from "./protocol.ts";
 
 const LABEL_ACTION = "speedwave-browser-action-v1";
 const ABSENT = Uint8Array.of(0);
@@ -53,7 +53,11 @@ function actionFields(action: ActionArgs): Uint8Array[] {
     const a = action.navigate;
     return [lp("navigate"), field(a.url), field(a.link), field(a.history)];
   }
-  return [lp("close_tab")];
+  if ("close_tab" in action) {
+    return [lp("close_tab")];
+  }
+  const unknown: never = action;
+  throw new ProtocolError("INTERNAL", `unknown action of type ${typeof unknown}`);
 }
 
 function field(value: string | null): Uint8Array {
@@ -61,10 +65,9 @@ function field(value: string | null): Uint8Array {
 }
 
 function count(n: number): Uint8Array {
-  const out = new Uint8Array(5);
-  out[0] = 1;
-  new DataView(out.buffer).setUint32(1, n, false);
-  return out;
+  const length = new Uint8Array(4);
+  new DataView(length.buffer).setUint32(0, n, false);
+  return concatBytes(PRESENT, length);
 }
 
 function boolText(value: boolean | null): string | null {

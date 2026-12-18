@@ -26,7 +26,7 @@ use speedwave_browser_protocol::{
     SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef, TypeArgs, UploadArgs,
     UploadFile, UserStep, WaitArgs, WaitOutput, ALLOWED_EXTENSION_IDS, FIXED_DENYLIST,
     MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
-    MAX_SKIPPED_FRAMES, PROTOCOL_CURRENT,
+    MAX_SKIPPED_FRAMES, MAX_UPLOAD_BYTES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -222,6 +222,22 @@ fn prepares() -> Vec<(&'static str, OpPrepareBody)> {
                     UploadFile {
                         path: "C:\\Users\\a\\project\\docs\\zał.png".into(),
                         bytes: 0,
+                    },
+                ],
+            })),
+        ),
+        (
+            "upload at the byte limit from a network path",
+            prepare(ActionArgs::Upload(UploadArgs {
+                element: element("e50"),
+                files: vec![
+                    UploadFile {
+                        path: "\\\\wsl.localhost\\Ubuntu\\home\\a\\p\\x.txt".into(),
+                        bytes: MAX_UPLOAD_BYTES - 1,
+                    },
+                    UploadFile {
+                        path: "d:/p/y.txt".into(),
+                        bytes: 1,
                     },
                 ],
             })),
@@ -1007,7 +1023,7 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Body::Event(EventBody {
                 kind: EventKind::ConsentPending,
                 tab: Some(tab()),
-                origin: Some(origin()),
+                origin: None,
                 title: None,
                 blocker: None,
             }),
@@ -1019,7 +1035,7 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Body::Event(EventBody {
                 kind: EventKind::ActionStarted,
                 tab: Some(tab()),
-                origin: Some(origin()),
+                origin: None,
                 title: None,
                 blocker: None,
             }),
@@ -1484,11 +1500,95 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             "\"tab\":null",
         ),
         (
-            "action.started without an origin",
+            "action.started with an origin",
             "event action.started",
             ToDesktop,
-            "\"origin\":\"https://example.com\"",
             "\"origin\":null",
+            "\"origin\":\"https://example.com\"",
+        ),
+        (
+            "consent.pending with a blocker",
+            "event consent.pending",
+            ToDesktop,
+            "\"blocker\":null",
+            "\"blocker\":\"nngceckbapebfimnlniiiahkandclblb\"",
+        ),
+        (
+            "action.started with a blocker",
+            "event action.started",
+            ToDesktop,
+            "\"blocker\":null",
+            "\"blocker\":\"nngceckbapebfimnlniiiahkandclblb\"",
+        ),
+        (
+            "extra key in op.prepare",
+            "op.prepare hover",
+            ToExt,
+            "{\"prepare_id\"",
+            "{\"extra\":1,\"prepare_id\"",
+        ),
+        (
+            "extra key in the prepared report",
+            "op.prepared",
+            ToDesktop,
+            "\"kind\":",
+            "\"extra\":1,\"kind\":",
+        ),
+        (
+            "extra key in op.commit",
+            "op.commit",
+            ToExt,
+            "{\"prepare_id\"",
+            "{\"extra\":1,\"prepare_id\"",
+        ),
+        (
+            "extra key in op.cancel",
+            "op.cancel",
+            ToExt,
+            "{\"prepare_id\"",
+            "{\"extra\":1,\"prepare_id\"",
+        ),
+        (
+            "extra key in consent.request",
+            "consent.request",
+            ToExt,
+            "{\"consent_id\"",
+            "{\"extra\":1,\"consent_id\"",
+        ),
+        (
+            "extra key in consent.answer",
+            "consent.answer",
+            ToDesktop,
+            "{\"consent_id\"",
+            "{\"extra\":1,\"consent_id\"",
+        ),
+        (
+            "extra key in an action result",
+            "op.result action",
+            ToDesktop,
+            "\"effect\":",
+            "\"extra\":1,\"effect\":",
+        ),
+        (
+            "upload of a relative path",
+            "op.prepare upload",
+            ToExt,
+            "\"/Users/a/project/docs/raport.pdf\"",
+            "\"docs/raport.pdf\"",
+        ),
+        (
+            "upload path with a parent segment",
+            "op.prepare upload",
+            ToExt,
+            "/project/docs/raport.pdf",
+            "/project/../../b/.ssh/id_rsa",
+        ),
+        (
+            "upload file over the byte limit",
+            "op.prepare upload",
+            ToExt,
+            "\"bytes\":52311",
+            "\"bytes\":10485761",
         ),
         (
             "action result with an unknown effect",
@@ -1526,17 +1626,43 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             parsed["body"].as_str().unwrap(),
         )
     };
-    let upload_without_files = {
+    let upload_with = |files: Value| {
         let parsed: Value = serde_json::from_str(&frame_of(valid, "op.prepare upload")).unwrap();
         let mut body: Value = serde_json::from_str(parsed["body"].as_str().unwrap()).unwrap();
-        body["action"]["upload"]["files"] = json!([]);
+        body["action"]["upload"]["files"] = files;
         resend(ToExt, &d.keys, "op.prepare", &body.to_string())
     };
+    let half = MAX_UPLOAD_BYTES / 2;
+    for (name, files) in [
+        ("upload without files", json!([])),
+        (
+            "upload over the byte limit in total",
+            json!([{"path": "/a", "bytes": half}, {"path": "/b", "bytes": MAX_UPLOAD_BYTES - half + 1}]),
+        ),
+    ] {
+        protocol_cases.push(invalid(
+            name,
+            ToExt,
+            Some("k_d2e"),
+            vec![upload_with(files)],
+            ErrorCode::BadFrame,
+        ));
+    }
+    let prepare_without_session = {
+        let parsed: Value = serde_json::from_str(&frame_of(valid, "op.prepare hover")).unwrap();
+        sign(
+            ToExt,
+            &d.keys,
+            "op.prepare",
+            parsed["body"].as_str().unwrap(),
+            None,
+        )
+    };
     protocol_cases.push(invalid(
-        "upload without files",
+        "op.prepare without a session",
         ToExt,
         Some("k_d2e"),
-        vec![upload_without_files],
+        vec![prepare_without_session],
         ErrorCode::BadFrame,
     ));
     protocol_cases.push(invalid(
@@ -1898,18 +2024,36 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
 }
 
 fn resend(direction: Direction, keys: &SessionKeys, frame_type: &str, body_text: &str) -> String {
+    sign(direction, keys, frame_type, body_text, Some("s1"))
+}
+
+fn sign(
+    direction: Direction,
+    keys: &SessionKeys,
+    frame_type: &str,
+    body_text: &str,
+    session: Option<&str>,
+) -> String {
     let key = match direction {
         Direction::DesktopToExtension => &keys.desktop_to_extension,
         Direction::ExtensionToDesktop => &keys.extension_to_desktop,
     };
     let mut input = b"speedwave-browser-frame-v1".to_vec();
-    for part in ["1", frame_type, "f1", "", "0", "s1", body_text] {
+    for part in [
+        "1",
+        frame_type,
+        "f1",
+        "",
+        "0",
+        session.unwrap_or(""),
+        body_text,
+    ] {
         input.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
         input.extend_from_slice(part.as_bytes());
     }
     let mac = hmac_sha256(key.as_bytes(), &input);
     serde_json::to_string(&json!({
-        "v": 1, "type": frame_type, "id": "f1", "re": null, "seq": 0, "session": "s1",
+        "v": 1, "type": frame_type, "id": "f1", "re": null, "seq": 0, "session": session,
         "body": body_text, "mac": base64url(&mac),
     }))
     .unwrap()

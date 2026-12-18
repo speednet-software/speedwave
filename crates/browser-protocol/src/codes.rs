@@ -85,6 +85,18 @@ impl FrameType {
             | Self::Event => direction == ToDesktop,
         }
     }
+
+    pub(crate) fn needs_session(self) -> bool {
+        matches!(
+            self,
+            Self::OpPrepare
+                | Self::OpPrepared
+                | Self::OpCommit
+                | Self::OpCancel
+                | Self::ConsentRequest
+                | Self::ConsentAnswer
+        )
+    }
 }
 
 wire_enum!(
@@ -264,7 +276,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// What a prepared action does on the page.
+    /// Action kind.
     ActionKind {
         Read => "read",
         Interact => "interact",
@@ -277,7 +289,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// Why an action is the person's step.
+    /// User step reason.
     UserStep {
         Password => "password",
         OneTimeCode => "one_time_code",
@@ -291,7 +303,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// The person's answer to a consent request.
+    /// Consent answer.
     ConsentAnswer {
         Deny => "deny",
         Once => "once",
@@ -300,7 +312,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// Mouse button of a click.
+    /// Mouse button.
     MouseButton {
         Left => "left",
         Right => "right",
@@ -308,7 +320,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// Key of `press_key`.
+    /// Key.
     Key {
         ArrowUp => "ArrowUp",
         ArrowDown => "ArrowDown",
@@ -326,7 +338,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// Step through the tab history.
+    /// History step.
     HistoryStep {
         Back => "back",
         Forward => "forward",
@@ -335,7 +347,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// What an action caused.
+    /// Action effect.
     ActionEffect {
         None => "none",
         Navigated => "navigated",
@@ -345,7 +357,7 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// Kind of a page dialog.
+    /// Dialog kind.
     DialogKind {
         Alert => "alert",
         Confirm => "confirm",

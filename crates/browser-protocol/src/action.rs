@@ -2,58 +2,40 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::body::{Digest, EmptyBody};
+use crate::body::{Digest, EmptyBody, OpPrepareBody};
 use crate::codes::{HistoryStep, Key, MouseButton};
-use crate::consts::MAX_PREPARE_TTL_MS;
+use crate::consts::{
+    MAX_ACTION_TEXT_CHARS, MAX_HOST_PATH_CHARS, MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PREPARE_TTL_MS,
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
+};
 use crate::frame::push_lp;
-use crate::wire::{nullable, LinkRef, PageUrl, PrepareId, SessionId, TabRef};
+use crate::wire::{nullable, LinkRef, PageUrl, SessionId};
 
 const ACTION_DIGEST_LABEL: &[u8] = b"speedwave-browser-action-v1";
-const MAX_ACTION_TEXT_CHARS: usize = 65_536;
-const MAX_SHORT_TEXT_CHARS: usize = 512;
-const MAX_SELECT_VALUES: usize = 100;
-const MAX_WAIT_MS: u32 = 60_000;
-const MAX_UPLOAD_FILES: usize = 10;
-const MAX_HOST_PATH_CHARS: usize = 4096;
 
-/// Body of `op.prepare`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OpPrepareBody {
-    /// Prepared action id.
-    pub prepare_id: PrepareId,
-    /// Target tab.
-    pub tab: TabRef,
-    /// Action and its arguments.
-    pub action: ActionArgs,
-    /// Validity in milliseconds.
-    #[schemars(range(min = 1, max = MAX_PREPARE_TTL_MS))]
-    pub ttl_ms: u32,
-}
-
-/// Action and its arguments.
+/// Action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionArgs {
-    /// Click an element.
+    /// Click.
     Click(ClickArgs),
-    /// Type text into an element.
+    /// Typing.
     Type(TypeArgs),
-    /// Select options of an element.
+    /// Selection.
     Select(SelectArgs),
-    /// Press one key.
+    /// Key press.
     PressKey(PressKeyArgs),
-    /// Move the pointer over an element.
+    /// Hover.
     Hover(HoverArgs),
-    /// Wait for a condition.
+    /// Wait.
     Wait(WaitArgs),
-    /// Answer the open page dialog.
+    /// Dialog answer.
     DialogRespond(DialogRespondArgs),
-    /// Attach files to a file input.
+    /// Upload.
     Upload(UploadArgs),
-    /// Navigate the tab.
+    /// Navigation.
     Navigate(NavigateArgs),
-    /// Close the tab.
+    /// Tab close.
     CloseTab(EmptyBody),
 }
 
@@ -88,7 +70,7 @@ pub struct SelectArgs {
     /// Element.
     pub element: LinkRef,
     /// Option values.
-    #[schemars(length(min = 1, max = MAX_SELECT_VALUES), inner(length(max = MAX_SHORT_TEXT_CHARS)))]
+    #[schemars(length(min = 1, max = MAX_OPTIONS), inner(length(max = MAX_OPTION_CHARS)))]
     pub values: Vec<String>,
 }
 
@@ -116,11 +98,11 @@ pub struct WaitArgs {
     #[serde(deserialize_with = "nullable")]
     #[schemars(range(min = 1, max = MAX_WAIT_MS))]
     pub ms: Option<u32>,
-    /// Text to appear.
+    /// Text.
     #[serde(deserialize_with = "nullable")]
-    #[schemars(length(min = 1, max = MAX_SHORT_TEXT_CHARS))]
+    #[schemars(length(min = 1, max = MAX_WAIT_TEXT_CHARS))]
     pub text: Option<String>,
-    /// Wait for a navigation.
+    /// Navigation.
     #[serde(deserialize_with = "nullable")]
     pub navigation: Option<bool>,
 }
@@ -129,9 +111,9 @@ pub struct WaitArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DialogRespondArgs {
-    /// Accept the dialog.
+    /// Accept.
     pub accept: bool,
-    /// Text for a prompt.
+    /// Prompt text.
     #[serde(deserialize_with = "nullable")]
     #[schemars(length(max = MAX_ACTION_TEXT_CHARS))]
     pub prompt_text: Option<String>,
@@ -141,21 +123,22 @@ pub struct DialogRespondArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UploadArgs {
-    /// File input.
+    /// Element.
     pub element: LinkRef,
     /// Files.
     #[schemars(length(min = 1, max = MAX_UPLOAD_FILES))]
     pub files: Vec<UploadFile>,
 }
 
-/// A file to upload.
+/// Upload file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UploadFile {
-    /// Path on the host.
+    /// Host path.
     #[schemars(length(min = 1, max = MAX_HOST_PATH_CHARS))]
     pub path: String,
     /// Size in bytes.
+    #[schemars(range(max = MAX_UPLOAD_BYTES))]
     pub bytes: u64,
 }
 
@@ -175,7 +158,7 @@ pub struct NavigateArgs {
 }
 
 impl OpPrepareBody {
-    /// Digest that binds a consent and a commit to this request and its classification basis.
+    /// Action digest.
     pub fn action_digest(&self, session: &SessionId, basis: &Digest) -> Digest {
         let mut input = ACTION_DIGEST_LABEL.to_vec();
         push_lp(&mut input, session.as_str().as_bytes());
@@ -258,13 +241,13 @@ impl ActionArgs {
             Self::Click(a) => (1..=2).contains(&a.click_count),
             Self::Type(a) => !a.text.is_empty() && fits(&a.text, MAX_ACTION_TEXT_CHARS),
             Self::Select(a) => {
-                (1..=MAX_SELECT_VALUES).contains(&a.values.len())
-                    && a.values.iter().all(|v| fits(v, MAX_SHORT_TEXT_CHARS))
+                (1..=MAX_OPTIONS).contains(&a.values.len())
+                    && a.values.iter().all(|v| fits(v, MAX_OPTION_CHARS))
             }
             Self::PressKey(_) | Self::Hover(_) | Self::CloseTab(_) => true,
             Self::Wait(a) => match (a.ms, &a.text, a.navigation) {
                 (Some(ms), None, None) => (1..=MAX_WAIT_MS).contains(&ms),
-                (None, Some(text), None) => !text.is_empty() && fits(text, MAX_SHORT_TEXT_CHARS),
+                (None, Some(text), None) => !text.is_empty() && fits(text, MAX_WAIT_TEXT_CHARS),
                 (None, None, Some(navigation)) => navigation,
                 _ => false,
             },
@@ -275,6 +258,10 @@ impl ActionArgs {
             Self::Upload(a) => {
                 (1..=MAX_UPLOAD_FILES).contains(&a.files.len())
                     && a.files.iter().all(|f| is_host_path(&f.path))
+                    && a.files
+                        .iter()
+                        .try_fold(0_u64, |total, f| total.checked_add(f.bytes))
+                        .is_some_and(|total| total <= MAX_UPLOAD_BYTES)
             }
             Self::Navigate(a) => {
                 usize::from(a.url.is_some())
@@ -314,12 +301,25 @@ fn fits(text: &str, max: usize) -> bool {
 }
 
 fn is_host_path(path: &str) -> bool {
-    !path.is_empty() && fits(path, MAX_HOST_PATH_CHARS) && !path.chars().any(char::is_control)
+    is_absolute(path)
+        && fits(path, MAX_HOST_PATH_CHARS)
+        && !path.chars().any(char::is_control)
+        && !path.split(['/', '\\']).any(|segment| segment == "..")
+}
+
+fn is_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    path.starts_with('/') || path.starts_with("\\\\") || drive
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::{PrepareId, TabRef};
 
     fn element() -> LinkRef {
         LinkRef::new("e40").unwrap_or_else(|_| unreachable!())
@@ -465,8 +465,8 @@ mod tests {
         };
         assert!(select(vec![String::new()]).is_consistent());
         assert!(!select(vec![]).is_consistent());
-        assert!(!select(vec!["x".into(); MAX_SELECT_VALUES + 1]).is_consistent());
-        assert!(!select(vec!["x".repeat(MAX_SHORT_TEXT_CHARS + 1)]).is_consistent());
+        assert!(!select(vec!["x".into(); MAX_OPTIONS + 1]).is_consistent());
+        assert!(!select(vec!["x".repeat(MAX_OPTION_CHARS + 1)]).is_consistent());
         let upload = |paths: &[&str]| {
             prepare(ActionArgs::Upload(UploadArgs {
                 element: element(),
@@ -511,6 +511,50 @@ mod tests {
             ..close
         }
         .is_consistent());
+    }
+
+    #[test]
+    fn an_upload_takes_absolute_paths_without_parent_segments_up_to_the_byte_limit() {
+        let upload = |files: &[(&str, u64)]| {
+            prepare(ActionArgs::Upload(UploadArgs {
+                element: element(),
+                files: files
+                    .iter()
+                    .map(|(path, bytes)| UploadFile {
+                        path: (*path).into(),
+                        bytes: *bytes,
+                    })
+                    .collect(),
+            }))
+            .is_consistent()
+        };
+        for path in [
+            "/Users/a/p/raport.pdf",
+            "C:\\Users\\a\\p\\raport.pdf",
+            "d:/a/p/raport.pdf",
+            "\\\\wsl.localhost\\Ubuntu\\home\\a\\p\\x.txt",
+            "/a/..b/c..",
+        ] {
+            assert!(upload(&[(path, 1)]), "{path}");
+        }
+        for path in [
+            "raport.pdf",
+            "docs/raport.pdf",
+            "../poza.txt",
+            "/Users/a/p/../../b/.ssh/id_rsa",
+            "C:\\a\\..\\b",
+            "C:raport.pdf",
+            "/a/b/..",
+        ] {
+            assert!(!upload(&[(path, 1)]), "{path}");
+        }
+        let half = MAX_UPLOAD_BYTES / 2;
+        assert!(upload(&[("/a", half), ("/b", MAX_UPLOAD_BYTES - half)]));
+        assert!(!upload(&[
+            ("/a", half),
+            ("/b", MAX_UPLOAD_BYTES - half + 1)
+        ]));
+        assert!(!upload(&[("/a", u64::MAX), ("/b", 2)]));
     }
 
     #[test]

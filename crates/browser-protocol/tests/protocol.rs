@@ -12,12 +12,13 @@ use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, denied, desktop_auth_proof, extension_auth_proof,
     pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys,
     verify_commitment, ActionEffect, ActionOutput, Body, Bytes, ClosedTabOutput, Direction,
-    DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, EventBody, EventKind, FrameId, FrameReceiver,
-    FrameSender, FrameType, InstallId, JpegImage, Level, LinkRef, ListTabsOutput, Nonce, Op,
-    OpCallBody, OpOutput, OpResultBody, Origin, PageUrl, PairTranscript, PairingId, PublicKey,
-    ReadPageOutput, ScreenshotOutput, ScrollDirection, SessionId, SessionOpenBody,
-    SessionPolicyBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput,
-    TabRef, WaitOutput, FIXED_DENYLIST, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
+    DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, EventBody, EventKind, ExtensionId, FrameId,
+    FrameReceiver, FrameSender, FrameType, InstallId, JpegImage, Level, LinkRef, ListTabsOutput,
+    Nonce, Op, OpCallBody, OpCancelBody, OpOutput, OpResultBody, Origin, PageUrl, PairTranscript,
+    PairingId, PrepareId, PublicKey, ReadPageOutput, ScreenshotOutput, ScrollDirection,
+    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, SessionPolicyBody, Site,
+    SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef, WaitOutput,
+    FIXED_DENYLIST, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
 };
 
 fn fixture(name: &str) -> Value {
@@ -353,6 +354,71 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
         inconsistent.err().map(|e| e.code()),
         Some(ErrorCode::BadFrame)
     );
+}
+
+#[test]
+fn every_act_frame_names_its_session_and_no_stage_one_frame_has_to() {
+    let cancel = Body::OpCancel(OpCancelBody {
+        prepare_id: PrepareId::new("p1").unwrap(),
+    });
+    let mut out = FrameSender::new(Direction::DesktopToExtension);
+    let without = out.send(FrameId::new("a").unwrap(), None, None, &cancel);
+    assert_eq!(without.err().map(|e| e.code()), Some(ErrorCode::BadFrame));
+    let with = out
+        .send(
+            FrameId::new("b").unwrap(),
+            None,
+            Some(SessionId::new("s1").unwrap()),
+            &cancel,
+        )
+        .unwrap();
+    let mut receiver = FrameReceiver::new(Direction::DesktopToExtension);
+    assert!(receiver.receive(with.as_bytes()).is_ok());
+    let stripped = with.replacen("\"session\":\"s1\"", "\"session\":null", 1);
+    assert_eq!(
+        receiver
+            .receive(
+                stripped
+                    .replacen("\"id\":\"b\"", "\"id\":\"c\"", 1)
+                    .as_bytes()
+            )
+            .err()
+            .map(|e| e.code()),
+        Some(ErrorCode::BadFrame)
+    );
+    let close = Body::SessionClose(SessionCloseBody {
+        reason: SessionCloseReason::Closed,
+    });
+    assert!(out
+        .send(FrameId::new("d").unwrap(), None, None, &close)
+        .is_ok());
+}
+
+#[test]
+fn an_event_about_a_consent_or_an_action_names_only_its_tab() {
+    for kind in [EventKind::ConsentPending, EventKind::ActionStarted] {
+        let event = |tab: Option<TabRef>, origin: Option<Origin>, blocker: Option<ExtensionId>| {
+            Body::Event(EventBody {
+                kind,
+                tab,
+                origin,
+                title: None,
+                blocker,
+            })
+        };
+        let blocker = ExtensionId::new("a".repeat(32)).unwrap();
+        assert!(accepted(
+            &event(Some(tab()), None, None),
+            Direction::ExtensionToDesktop
+        ));
+        for refused in [
+            event(None, None, None),
+            event(Some(tab()), Some(origin()), None),
+            event(Some(tab()), None, Some(blocker)),
+        ] {
+            assert!(!accepted(&refused, Direction::ExtensionToDesktop), "{kind}");
+        }
+    }
 }
 
 #[test]

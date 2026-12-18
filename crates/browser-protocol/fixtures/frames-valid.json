@@ -325,13 +325,13 @@
   },
   {
     "direction": "extension_to_desktop",
-    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"consent.pending\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"3POlnNocr6sKlONnj43Y3fVzF2bvw1gye7ylxQ58jHY\"}",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"consent.pending\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"xcBLBcg7ifl2Qm52q0ZWh8tiktOuTBcCK7Fs6qEEEe8\"}",
     "key": "k_e2d",
     "name": "event consent.pending"
   },
   {
     "direction": "extension_to_desktop",
-    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"action.started\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"F1N9ZhtglbacPLl8tTXcse95k6DI4VWqNufihwMfTpE\"}",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"action.started\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"XZ2W1W6M9GPsPADLnYvQIT0z0eaAwQiGIJQv8FbFYQs\"}",
     "key": "k_e2d",
     "name": "event action.started"
   },
@@ -424,6 +424,12 @@
     "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"/Users/a/project/docs/raport.pdf\\\",\\\"bytes\\\":52311},{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\a\\\\\\\\project\\\\\\\\docs\\\\\\\\zał.png\\\",\\\"bytes\\\":0}]}},\\\"ttl_ms\\\":600000}\",\"mac\":\"FaY9HXPKhw5BYHHwi3ezwnc5ogD8lz5cGwogMwHGhpo\"}",
     "key": "k_d2e",
     "name": "op.prepare upload"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"\\\\\\\\\\\\\\\\wsl.localhost\\\\\\\\Ubuntu\\\\\\\\home\\\\\\\\a\\\\\\\\p\\\\\\\\x.txt\\\",\\\"bytes\\\":10485759},{\\\"path\\\":\\\"d:/p/y.txt\\\",\\\"bytes\\\":1}]}},\\\"ttl_ms\\\":600000}\",\"mac\":\"J9F5YABqcwSz2e09bMie0cUiRBpgsx5dRxCDGyyeaA0\"}",
+    "key": "k_d2e",
+    "name": "op.prepare upload at the byte limit from a network path"
   },
   {
     "direction": "desktop_to_extension",

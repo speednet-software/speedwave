@@ -39,6 +39,14 @@ export const FRAME_TYPES = [
   "bye",
 ] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
+export const SESSION_FRAME_TYPES: ReadonlySet<FrameType> = new Set<FrameType>([
+  "op.prepare",
+  "op.prepared",
+  "op.commit",
+  "op.cancel",
+  "consent.request",
+  "consent.answer",
+]);
 
 export const EVENT_KINDS = [
   "tab.offered",
@@ -215,10 +223,12 @@ export const CAPABILITY_LEVEL_BROWSE = "level.browse";
 export const CAPABILITY_LEVEL_ACT = "level.act";
 export const MAX_PREPARE_TTL_MS = 600_000;
 export const MAX_ACTION_TEXT_CHARS = 65_536;
-export const MAX_SHORT_TEXT_CHARS = 512;
-export const MAX_SELECT_VALUES = 100;
+export const MAX_OPTION_CHARS = 512;
+export const MAX_OPTIONS = 100;
+export const MAX_WAIT_TEXT_CHARS = 512;
 export const MAX_WAIT_MS = 60_000;
 export const MAX_UPLOAD_FILES = 10;
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const MAX_HOST_PATH_CHARS = 4096;
 export const JPEG_IMAGE_PATTERN = /^_9j_[A-Za-z0-9_-]*$/;
 
@@ -427,6 +437,7 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const LINK_REF_PATTERN = /^e[1-9][0-9]{0,15}$/;
 const PAGE_URL_FORBIDDEN = /[\x00-\x20\x7f]/;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
+const ABSOLUTE_PATH = /^(\/|\\\\|[A-Za-z]:[\\/])/;
 const SITE_PORT = /^[1-9][0-9]{0,4}$/;
 const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 const MAX_HOST_LENGTH = 253;
@@ -485,22 +496,6 @@ const str: Check = (value, path) => {
   }
 };
 
-const strMax =
-  (max: number): Check =>
-  (value, path) => {
-    if (typeof value !== "string" || [...value].length > max) {
-      badFrame(`${path} must be a string of at most ${max} characters`);
-    }
-  };
-
-const uint =
-  (max: number): Check =>
-  (value, path) => {
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
-      badFrame(`${path} must be an unsigned integer`);
-    }
-  };
-
 const uintIn =
   (min: number, max: number): Check =>
   (value, path) => {
@@ -517,6 +512,9 @@ const strIn =
       badFrame(`${path} must be a string of ${min} to ${max} characters`);
     }
   };
+
+const strMax = (max: number): Check => strIn(0, max);
+const uint = (max: number): Check => uintIn(0, max);
 
 const UINT32_MAX = 0xffffffff;
 const u32 = uint(UINT32_MAX);
@@ -628,7 +626,7 @@ const actionResult = obj({
   tab: idString,
   origin,
   effect: oneOf(ACTION_EFFECTS),
-  selected: nullable(arrayOf(strMax(MAX_SHORT_TEXT_CHARS), MAX_SELECT_VALUES)),
+  selected: nullable(arrayOf(strMax(MAX_OPTION_CHARS), MAX_OPTIONS)),
   dialog: nullable(oneOf(DIALOG_KINDS)),
 });
 const waitResult = obj({ tab: idString, met: bool });
@@ -699,7 +697,7 @@ const opCall: Check = (value, path) => {
   }
 };
 
-const TAB_AND_ORIGIN_EVENTS: readonly EventKind[] = ["nav.navigated", "consent.pending", "action.started"];
+const TAB_ONLY_EVENTS: readonly EventKind[] = ["consent.pending", "action.started"];
 
 const eventBody: Check = (value, path) => {
   obj({
@@ -716,15 +714,33 @@ const eventBody: Check = (value, path) => {
   if (body["kind"] === "site.approved" && (body["tab"] !== null || body["origin"] === null)) {
     badFrame(`${path} site.approved carries an origin and no tab`);
   }
-  if (TAB_AND_ORIGIN_EVENTS.includes(body["kind"] as EventKind) && (body["tab"] === null || body["origin"] === null)) {
-    badFrame(`${path} ${String(body["kind"])} carries a tab and an origin`);
+  if (body["kind"] === "nav.navigated" && (body["tab"] === null || body["origin"] === null)) {
+    badFrame(`${path} nav.navigated carries a tab and an origin`);
+  }
+  if (
+    TAB_ONLY_EVENTS.includes(body["kind"] as EventKind) &&
+    (body["tab"] === null || body["origin"] !== null || body["blocker"] !== null)
+  ) {
+    badFrame(`${path} ${String(body["kind"])} carries a tab and nothing else`);
   }
 };
 
 const hostPath: Check = (value, path) => {
   strIn(1, MAX_HOST_PATH_CHARS)(value, path);
-  if (CONTROL_CHARACTER.test(value as string)) {
-    badFrame(`${path} must not contain a control character`);
+  const text = value as string;
+  if (!ABSOLUTE_PATH.test(text) || CONTROL_CHARACTER.test(text) || text.split(/[\\/]/).includes("..")) {
+    badFrame(`${path} must be an absolute path without control characters or parent segments`);
+  }
+};
+
+const uploadArgs: Check = (value, path) => {
+  obj({ element: linkRef, files: arrayOf(obj({ path: hostPath, bytes: uint(MAX_UPLOAD_BYTES) }), MAX_UPLOAD_FILES, 1) })(
+    value,
+    path,
+  );
+  const files = (value as JsonObject)["files"] as JsonObject[];
+  if (files.reduce((total, file) => total + (file["bytes"] as number), 0) > MAX_UPLOAD_BYTES) {
+    badFrame(`${path}.files must hold at most ${MAX_UPLOAD_BYTES} bytes in total`);
   }
 };
 
@@ -735,7 +751,7 @@ const exactlyOne = (body: JsonObject, keys: readonly string[], path: string): vo
 };
 
 const waitArgs: Check = (value, path) => {
-  obj({ ms: nullable(uintIn(1, MAX_WAIT_MS)), text: nullable(strIn(1, MAX_SHORT_TEXT_CHARS)), navigation: nullable(bool) })(
+  obj({ ms: nullable(uintIn(1, MAX_WAIT_MS)), text: nullable(strIn(1, MAX_WAIT_TEXT_CHARS)), navigation: nullable(bool) })(
     value,
     path,
   );
@@ -762,12 +778,12 @@ const navigateArgs: Check = (value, path) => {
 const ACTION_ARGS: Record<Action, Check> = {
   click: obj({ element: linkRef, button: oneOf(MOUSE_BUTTONS), click_count: uintIn(1, 2) }),
   type: obj({ element: linkRef, text: strIn(1, MAX_ACTION_TEXT_CHARS) }),
-  select: obj({ element: linkRef, values: arrayOf(strMax(MAX_SHORT_TEXT_CHARS), MAX_SELECT_VALUES, 1) }),
+  select: obj({ element: linkRef, values: arrayOf(strMax(MAX_OPTION_CHARS), MAX_OPTIONS, 1) }),
   press_key: obj({ key: oneOf(KEYS) }),
   hover: obj({ element: linkRef }),
   wait: waitArgs,
   dialog_respond: dialogArgs,
-  upload: obj({ element: linkRef, files: arrayOf(obj({ path: hostPath, bytes: u64 }), MAX_UPLOAD_FILES, 1) }),
+  upload: uploadArgs,
   navigate: navigateArgs,
   close_tab: obj({}),
 };
@@ -880,6 +896,9 @@ export function parseEnvelope(value: unknown): Envelope {
   }
   if (session !== null && (typeof session !== "string" || !ID_PATTERN.test(session))) {
     badFrame("bad session");
+  }
+  if (session === null && SESSION_FRAME_TYPES.has(type as FrameType)) {
+    badFrame("frame type needs a session");
   }
   if (typeof body !== "string") {
     badFrame("body must be a string");

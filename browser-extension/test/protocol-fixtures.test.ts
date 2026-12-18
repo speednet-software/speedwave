@@ -32,8 +32,10 @@ import {
   MAX_ACTION_TEXT_CHARS,
   MAX_HOST_PATH_CHARS,
   MAX_PREPARE_TTL_MS,
-  MAX_SELECT_VALUES,
-  MAX_SHORT_TEXT_CHARS,
+  MAX_OPTION_CHARS,
+  MAX_OPTIONS,
+  MAX_UPLOAD_BYTES,
+  MAX_WAIT_TEXT_CHARS,
   MAX_UPLOAD_FILES,
   MAX_WAIT_MS,
   MOUSE_BUTTONS,
@@ -222,13 +224,15 @@ test("length limits match the protocol schema", () => {
   assert.equal(2, defs["ClickArgs"]?.properties?.["click_count"]?.maximum);
   assert.equal(MAX_ACTION_TEXT_CHARS, defs["TypeArgs"]?.properties?.["text"]?.maxLength);
   assert.equal(MAX_ACTION_TEXT_CHARS, defs["DialogRespondArgs"]?.properties?.["prompt_text"]?.maxLength);
-  assert.equal(MAX_SELECT_VALUES, defs["SelectArgs"]?.properties?.["values"]?.maxItems);
-  assert.equal(MAX_SHORT_TEXT_CHARS, defs["SelectArgs"]?.properties?.["values"]?.items?.maxLength);
-  assert.equal(MAX_SHORT_TEXT_CHARS, defs["WaitArgs"]?.properties?.["text"]?.maxLength);
+  assert.equal(MAX_OPTIONS, defs["SelectArgs"]?.properties?.["values"]?.maxItems);
+  assert.equal(MAX_OPTION_CHARS, defs["SelectArgs"]?.properties?.["values"]?.items?.maxLength);
+  assert.equal(MAX_WAIT_TEXT_CHARS, defs["WaitArgs"]?.properties?.["text"]?.maxLength);
+  assert.equal(MAX_UPLOAD_BYTES, defs["UploadFile"]?.properties?.["bytes"]?.maximum);
+  assert.equal(MAX_OPTION_CHARS, defs["ActionOutput"]?.properties?.["selected"]?.items?.maxLength);
   assert.equal(MAX_WAIT_MS, defs["WaitArgs"]?.properties?.["ms"]?.maximum);
   assert.equal(MAX_UPLOAD_FILES, defs["UploadArgs"]?.properties?.["files"]?.maxItems);
   assert.equal(MAX_HOST_PATH_CHARS, defs["UploadFile"]?.properties?.["path"]?.maxLength);
-  assert.equal(MAX_SELECT_VALUES, defs["ActionOutput"]?.properties?.["selected"]?.maxItems);
+  assert.equal(MAX_OPTIONS, defs["ActionOutput"]?.properties?.["selected"]?.maxItems);
 });
 
 test("the action digest of every case of the protocol digest fixture reproduces", async () => {

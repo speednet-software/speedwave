@@ -7,7 +7,10 @@ import {
   MAX_ACTION_TEXT_CHARS,
   MAX_HOST_PATH_CHARS,
   MAX_PREPARE_TTL_MS,
-  MAX_SELECT_VALUES,
+  MAX_OPTIONS,
+  MAX_UPLOAD_BYTES,
+  SESSION_FRAME_TYPES,
+  type FrameType,
   MAX_WAIT_MS,
   FRAME_TYPES,
   isPageUrl,
@@ -86,7 +89,8 @@ const BODIES: Record<string, unknown> = {
 };
 
 function envelope(type: string, body: unknown, extra: Partial<Envelope> = {}): Record<string, unknown> {
-  return { v: 1, type, id: "a1", re: null, seq: null, session: null, body: typeof body === "string" ? body : JSON.stringify(body), mac: null, ...extra };
+  const session = SESSION_FRAME_TYPES.has(type as FrameType) ? "s1" : null;
+  return { v: 1, type, id: "a1", re: null, seq: null, session, body: typeof body === "string" ? body : JSON.stringify(body), mac: null, ...extra };
 }
 
 const FROM_EXTENSION = new Set([
@@ -545,6 +549,8 @@ test("op.prepare carries exactly one known action with its own arguments", async
     { wait: { ms: null, text: null, navigation: true } },
     { dialog_respond: { accept: true, prompt_text: "" } },
     { upload: { element: "e1", files: [{ path: "C:\\a\\b.pdf", bytes: 0 }] } },
+    { upload: { element: "e1", files: [{ path: "d:/a/..b/c..", bytes: MAX_UPLOAD_BYTES }] } },
+    { upload: { element: "e1", files: [{ path: "\\\\wsl.localhost\\Ubuntu\\a", bytes: 1 }, { path: "/b", bytes: MAX_UPLOAD_BYTES - 1 }] } },
     { navigate: { url: null, link: null, history: "reload" } },
     { close_tab: {} },
   ]) {
@@ -569,8 +575,16 @@ test("op.prepare carries exactly one known action with its own arguments", async
     { upload: { element: "e1", files: [] } },
     { upload: { element: "e1", files: [{ path: "/a\u0085b", bytes: 1 }] } },
     { upload: { element: "e1", files: [{ path: "x".repeat(MAX_HOST_PATH_CHARS + 1), bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "docs/raport.pdf", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "../poza.txt", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "/Users/a/p/../../b/.ssh/id_rsa", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "C:\\a\\..\\b", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "C:raport.pdf", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "/a", bytes: MAX_UPLOAD_BYTES + 1 }] } },
+    { upload: { element: "e1", files: [{ path: "/a", bytes: 1 }, { path: "/b", bytes: MAX_UPLOAD_BYTES }] } },
+    { upload: { element: "e1", files: [{ path: "/a", bytes: 2 ** 53 }] } },
     { navigate: { url: "https://example.com/", link: "e1", history: null } },
-    { select: { element: "e1", values: Array<string>(MAX_SELECT_VALUES + 1).fill("x") } },
+    { select: { element: "e1", values: Array<string>(MAX_OPTIONS + 1).fill("x") } },
   ]) {
     assert.equal(await prepareCode(action), "BAD_FRAME", JSON.stringify(action).slice(0, 80));
   }
@@ -580,7 +594,14 @@ test("op.prepare carries exactly one known action with its own arguments", async
   }
 });
 
-test("an action or wait result reads as its own shape and an event about an action names a tab and an origin", async () => {
+test("every act frame names its session and no stage one frame has to", async () => {
+  const cancel = envelope("op.cancel", { prepare_id: "p1" });
+  await decodeValue(cancel);
+  assert.equal(await code(() => decodeValue({ ...cancel, session: null })), "BAD_FRAME");
+  await decodeValue(envelope("session.close", { reason: "closed" }));
+});
+
+test("an action or wait result reads as its own shape and an event about a consent or an action names only its tab", async () => {
   const action = { tab: "t1", origin: "https://example.com", effect: "dialog", selected: null, dialog: "prompt" };
   for (const result of [action, { ...action, selected: ["a"], dialog: null }, { tab: "t1", met: false }]) {
     await decodeValue(envelope("op.result", { result, error: null }));
@@ -589,9 +610,15 @@ test("an action or wait result reads as its own shape and an event about an acti
     assert.equal(await code(() => decodeValue(envelope("op.result", { result, error: null }))), "BAD_FRAME");
   }
   for (const kind of ["consent.pending", "action.started"]) {
-    const event = { kind, tab: "t1", origin: "https://example.com", title: null, blocker: null };
+    const event = { kind, tab: "t1", origin: null, title: null, blocker: null };
     await decodeValue(envelope("event", event));
-    assert.equal(await code(() => decodeValue(envelope("event", { ...event, tab: null }))), "BAD_FRAME", kind);
-    assert.equal(await code(() => decodeValue(envelope("event", { ...event, title: "x" }))), "BAD_FRAME", kind);
+    for (const refused of [
+      { ...event, tab: null },
+      { ...event, title: "x" },
+      { ...event, origin: "https://example.com" },
+      { ...event, blocker: "nngceckbapebfimnlniiiahkandclblb" },
+    ]) {
+      assert.equal(await code(() => decodeValue(envelope("event", refused))), "BAD_FRAME", JSON.stringify(refused));
+    }
   }
 });

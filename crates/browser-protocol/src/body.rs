@@ -1,12 +1,14 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
-use crate::action::OpPrepareBody;
+use crate::action::ActionArgs;
 use crate::codes::{
     ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, DialogKind, ErrorCode, EventKind,
     FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason, UserStep,
 };
-use crate::consts::{MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES};
+use crate::consts::{
+    MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS, MAX_SKIPPED_FRAMES,
+};
 use crate::sites::SitesPolicy;
 use crate::wire::{
     nullable, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId, JpegImage,
@@ -25,7 +27,6 @@ pub type Digest = Bytes<32>;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
 const MAX_TITLE_CHARS: usize = 512;
-const MAX_SELECTED_OPTIONS: usize = 100;
 
 /// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -338,32 +339,32 @@ pub struct ClosedTabOutput {
     pub tab: TabRef,
 }
 
-/// Result of a committed page action.
+/// Action result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActionOutput {
     /// Tab.
     pub tab: TabRef,
-    /// Page origin after the action.
+    /// Page origin.
     pub origin: Origin,
-    /// What the action caused.
+    /// Effect.
     pub effect: ActionEffect,
-    /// Options selected.
+    /// Selected options.
     #[serde(deserialize_with = "nullable")]
-    #[schemars(length(max = MAX_SELECTED_OPTIONS), inner(length(max = MAX_TITLE_CHARS)))]
+    #[schemars(length(max = MAX_OPTIONS), inner(length(max = MAX_OPTION_CHARS)))]
     pub selected: Option<Vec<String>>,
-    /// Kind of the dialog.
+    /// Dialog kind.
     #[serde(deserialize_with = "nullable")]
     pub dialog: Option<DialogKind>,
 }
 
-/// Result of a committed `wait`.
+/// Wait result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WaitOutput {
     /// Tab.
     pub tab: TabRef,
-    /// The condition came true.
+    /// Condition met.
     pub met: bool,
 }
 
@@ -381,9 +382,9 @@ pub enum OpOutput {
     Tab(TabOutput),
     /// Result of `close_tab`.
     ClosedTab(ClosedTabOutput),
-    /// Result of a committed page action.
+    /// Action result.
     Action(ActionOutput),
-    /// Result of a committed `wait`.
+    /// Wait result.
     Wait(WaitOutput),
 }
 
@@ -397,6 +398,21 @@ pub struct OpResultBody {
     /// Error code.
     #[serde(deserialize_with = "nullable")]
     pub error: Option<ErrorCode>,
+}
+
+/// Body of `op.prepare`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpPrepareBody {
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+    /// Target tab.
+    pub tab: TabRef,
+    /// Action.
+    pub action: ActionArgs,
+    /// Validity in milliseconds.
+    #[schemars(range(min = 1, max = MAX_PREPARE_TTL_MS))]
+    pub ttl_ms: u32,
 }
 
 /// Body of `op.prepared`.
@@ -413,23 +429,23 @@ pub struct OpPreparedBody {
     pub error: Option<ErrorCode>,
 }
 
-/// Classification report of a prepared action.
+/// Classification report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreparedReport {
-    /// What the action does on the page.
+    /// Action kind.
     pub kind: ActionKind,
-    /// Why the action is the person's step.
+    /// User step.
     #[serde(deserialize_with = "nullable")]
     pub user_step: Option<UserStep>,
-    /// Origin of the tab's page.
+    /// Page origin.
     pub top_origin: Origin,
-    /// Origin of the target's frame.
+    /// Frame origin.
     pub frame_origin: Origin,
-    /// Origin the action sends to or navigates to.
+    /// Destination origin.
     #[serde(deserialize_with = "nullable")]
     pub destination_origin: Option<Origin>,
-    /// Digest of the classification basis.
+    /// Basis digest.
     pub basis_digest: Digest,
     /// Action digest.
     pub action_digest: Digest,
@@ -463,7 +479,7 @@ pub struct ConsentRequestBody {
     pub prepare_id: PrepareId,
     /// Action digest.
     pub action_digest: Digest,
-    /// The answer `task` is offered.
+    /// Task answer offered.
     pub task_allowed: bool,
 }
 
@@ -612,7 +628,8 @@ impl Body {
                         }
                         Some(OpOutput::Action(action)) => {
                             action.selected.as_ref().is_none_or(|s| {
-                                s.len() <= MAX_SELECTED_OPTIONS && s.iter().all(|o| title_fits(o))
+                                s.len() <= MAX_OPTIONS
+                                    && s.iter().all(|o| o.chars().count() <= MAX_OPTION_CHARS)
                             })
                         }
                         _ => true,
@@ -657,8 +674,9 @@ impl EventBody {
         };
         let shape_ok = match self.kind {
             EventKind::SiteApproved => self.tab.is_none() && self.origin.is_some(),
-            EventKind::NavNavigated | EventKind::ConsentPending | EventKind::ActionStarted => {
-                self.tab.is_some() && self.origin.is_some()
+            EventKind::NavNavigated => self.tab.is_some() && self.origin.is_some(),
+            EventKind::ConsentPending | EventKind::ActionStarted => {
+                self.tab.is_some() && self.origin.is_none() && self.blocker.is_none()
             }
             _ => true,
         };

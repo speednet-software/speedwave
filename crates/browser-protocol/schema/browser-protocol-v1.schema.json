@@ -1,11 +1,11 @@
 {
   "$defs": {
     "ActionArgs": {
-      "description": "Action and its arguments.",
+      "description": "Action.",
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "Click an element.",
+          "description": "Click.",
           "properties": {
             "click": {
               "$ref": "#/$defs/ClickArgs"
@@ -18,7 +18,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Type text into an element.",
+          "description": "Typing.",
           "properties": {
             "type": {
               "$ref": "#/$defs/TypeArgs"
@@ -31,7 +31,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Select options of an element.",
+          "description": "Selection.",
           "properties": {
             "select": {
               "$ref": "#/$defs/SelectArgs"
@@ -44,7 +44,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Press one key.",
+          "description": "Key press.",
           "properties": {
             "press_key": {
               "$ref": "#/$defs/PressKeyArgs"
@@ -57,7 +57,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Move the pointer over an element.",
+          "description": "Hover.",
           "properties": {
             "hover": {
               "$ref": "#/$defs/HoverArgs"
@@ -70,7 +70,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Wait for a condition.",
+          "description": "Wait.",
           "properties": {
             "wait": {
               "$ref": "#/$defs/WaitArgs"
@@ -83,7 +83,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Answer the open page dialog.",
+          "description": "Dialog answer.",
           "properties": {
             "dialog_respond": {
               "$ref": "#/$defs/DialogRespondArgs"
@@ -96,7 +96,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Attach files to a file input.",
+          "description": "Upload.",
           "properties": {
             "upload": {
               "$ref": "#/$defs/UploadArgs"
@@ -109,7 +109,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Navigate the tab.",
+          "description": "Navigation.",
           "properties": {
             "navigate": {
               "$ref": "#/$defs/NavigateArgs"
@@ -122,7 +122,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Close the tab.",
+          "description": "Tab close.",
           "properties": {
             "close_tab": {
               "$ref": "#/$defs/EmptyBody"
@@ -158,7 +158,7 @@
     },
     "ActionOutput": {
       "additionalProperties": false,
-      "description": "Result of a committed page action.",
+      "description": "Action result.",
       "properties": {
         "dialog": {
           "anyOf": [
@@ -169,18 +169,18 @@
               "type": "null"
             }
           ],
-          "description": "Kind of the dialog."
+          "description": "Dialog kind."
         },
         "effect": {
           "$ref": "#/$defs/ActionEffect",
-          "description": "What the action caused."
+          "description": "Effect."
         },
         "origin": {
           "$ref": "#/$defs/Origin",
-          "description": "Page origin after the action."
+          "description": "Page origin."
         },
         "selected": {
-          "description": "Options selected.",
+          "description": "Selected options.",
           "items": {
             "maxLength": 512,
             "type": "string"
@@ -387,7 +387,7 @@
           "description": "Prepared action id."
         },
         "task_allowed": {
-          "description": "The answer `task` is offered.",
+          "description": "Task answer offered.",
           "type": "boolean"
         }
       },
@@ -464,11 +464,11 @@
       "description": "Arguments of `dialog_respond`.",
       "properties": {
         "accept": {
-          "description": "Accept the dialog.",
+          "description": "Accept.",
           "type": "boolean"
         },
         "prompt_text": {
-          "description": "Text for a prompt.",
+          "description": "Prompt text.",
           "maxLength": 65536,
           "type": [
             "string",
@@ -1112,11 +1112,11 @@
         },
         {
           "$ref": "#/$defs/ActionOutput",
-          "description": "Result of a committed page action."
+          "description": "Action result."
         },
         {
           "$ref": "#/$defs/WaitOutput",
-          "description": "Result of a committed `wait`."
+          "description": "Wait result."
         }
       ],
       "description": "Operation output."
@@ -1127,7 +1127,7 @@
       "properties": {
         "action": {
           "$ref": "#/$defs/ActionArgs",
-          "description": "Action and its arguments."
+          "description": "Action."
         },
         "prepare_id": {
           "$ref": "#/$defs/PrepareId",
@@ -1317,7 +1317,7 @@
     },
     "PreparedReport": {
       "additionalProperties": false,
-      "description": "Classification report of a prepared action.",
+      "description": "Classification report.",
       "properties": {
         "action_digest": {
           "$ref": "#/$defs/Base64Url32",
@@ -1325,7 +1325,7 @@
         },
         "basis_digest": {
           "$ref": "#/$defs/Base64Url32",
-          "description": "Digest of the classification basis."
+          "description": "Basis digest."
         },
         "destination_origin": {
           "anyOf": [
@@ -1336,19 +1336,19 @@
               "type": "null"
             }
           ],
-          "description": "Origin the action sends to or navigates to."
+          "description": "Destination origin."
         },
         "frame_origin": {
           "$ref": "#/$defs/Origin",
-          "description": "Origin of the target's frame."
+          "description": "Frame origin."
         },
         "kind": {
           "$ref": "#/$defs/ActionKind",
-          "description": "What the action does on the page."
+          "description": "Action kind."
         },
         "top_origin": {
           "$ref": "#/$defs/Origin",
-          "description": "Origin of the tab's page."
+          "description": "Page origin."
         },
         "user_step": {
           "anyOf": [
@@ -1359,7 +1359,7 @@
               "type": "null"
             }
           ],
-          "description": "Why the action is the person's step."
+          "description": "User step."
         }
       },
       "required": [
@@ -1769,7 +1769,7 @@
       "properties": {
         "element": {
           "$ref": "#/$defs/LinkRef",
-          "description": "File input."
+          "description": "Element."
         },
         "files": {
           "description": "Files.",
@@ -1789,16 +1789,17 @@
     },
     "UploadFile": {
       "additionalProperties": false,
-      "description": "A file to upload.",
+      "description": "Upload file.",
       "properties": {
         "bytes": {
           "description": "Size in bytes.",
           "format": "uint64",
+          "maximum": 10485760,
           "minimum": 0,
           "type": "integer"
         },
         "path": {
-          "description": "Path on the host.",
+          "description": "Host path.",
           "maxLength": 4096,
           "minLength": 1,
           "type": "string"
@@ -1838,14 +1839,14 @@
           ]
         },
         "navigation": {
-          "description": "Wait for a navigation.",
+          "description": "Navigation.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "text": {
-          "description": "Text to appear.",
+          "description": "Text.",
           "maxLength": 512,
           "minLength": 1,
           "type": [
@@ -1863,10 +1864,10 @@
     },
     "WaitOutput": {
       "additionalProperties": false,
-      "description": "Result of a committed `wait`.",
+      "description": "Wait result.",
       "properties": {
         "met": {
-          "description": "The condition came true.",
+          "description": "Condition met.",
           "type": "boolean"
         },
         "tab": {

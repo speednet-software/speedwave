@@ -41,6 +41,10 @@ fn require_every_property(value: &mut Value) {
 mod tests {
     use super::*;
     use crate::codes::FrameType;
+    use crate::consts::{
+        MAX_ACTION_TEXT_CHARS, MAX_HOST_PATH_CHARS, MAX_OPTIONS, MAX_OPTION_CHARS,
+        MAX_PREPARE_TTL_MS, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
+    };
 
     #[test]
     fn the_schema_closes_every_object_and_requires_every_key() {
@@ -90,23 +94,39 @@ mod tests {
         let ttl = &defs["OpPrepareBody"]["properties"]["ttl_ms"];
         assert_eq!(
             (&ttl["minimum"], &ttl["maximum"]),
-            (&1.into(), &600_000.into())
+            (&1.into(), &MAX_PREPARE_TTL_MS.into())
         );
         let clicks = &defs["ClickArgs"]["properties"]["click_count"];
         assert_eq!(
             (&clicks["minimum"], &clicks["maximum"]),
             (&1.into(), &2.into())
         );
-        assert_eq!(defs["TypeArgs"]["properties"]["text"]["maxLength"], 65_536);
+        assert_eq!(
+            defs["TypeArgs"]["properties"]["text"]["maxLength"],
+            MAX_ACTION_TEXT_CHARS
+        );
         let values = &defs["SelectArgs"]["properties"]["values"];
         assert_eq!(
             (&values["maxItems"], &values["items"]["maxLength"]),
-            (&100.into(), &512.into())
+            (&MAX_OPTIONS.into(), &MAX_OPTION_CHARS.into())
         );
-        assert_eq!(defs["WaitArgs"]["properties"]["ms"]["maximum"], 60_000);
-        assert_eq!(defs["WaitArgs"]["properties"]["text"]["maxLength"], 512);
-        assert_eq!(defs["UploadArgs"]["properties"]["files"]["maxItems"], 10);
-        assert_eq!(defs["UploadFile"]["properties"]["path"]["maxLength"], 4096);
+        assert_eq!(defs["WaitArgs"]["properties"]["ms"]["maximum"], MAX_WAIT_MS);
+        assert_eq!(
+            defs["WaitArgs"]["properties"]["text"]["maxLength"],
+            MAX_WAIT_TEXT_CHARS
+        );
+        assert_eq!(
+            defs["UploadArgs"]["properties"]["files"]["maxItems"],
+            MAX_UPLOAD_FILES
+        );
+        let file = &defs["UploadFile"]["properties"];
+        assert_eq!(file["path"]["maxLength"], MAX_HOST_PATH_CHARS);
+        assert_eq!(file["bytes"]["maximum"], MAX_UPLOAD_BYTES);
+        let selected = &defs["ActionOutput"]["properties"]["selected"];
+        assert_eq!(
+            (&selected["maxItems"], &selected["items"]["maxLength"]),
+            (&MAX_OPTIONS.into(), &MAX_OPTION_CHARS.into())
+        );
         let variants: Vec<&str> = defs["ActionArgs"]["oneOf"]
             .as_array()
             .map(|all| {
