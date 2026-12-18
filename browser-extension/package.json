@@ -13,8 +13,8 @@
     "check": "npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {
-    "@types/chrome": "0.3.8",
+    "@types/chrome": "0.3.10",
     "esbuild": "0.28.2",
-    "typescript": "6.0.3"
+    "typescript": "7.0.2"
   }
 }
