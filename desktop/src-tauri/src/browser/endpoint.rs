@@ -551,9 +551,11 @@ mod tests {
         answering.await.unwrap();
         let result = &body["result"];
         assert!(result.get("isError").is_none(), "{result}");
-        assert_eq!(
-            result["structuredContent"]["text"],
-            "SENTINEL-997-page text"
+        let text = result["structuredContent"]["text"].as_str().unwrap();
+        assert!(text.starts_with("<untrusted-page-text-"), "{text}");
+        assert!(
+            text.contains("\nSENTINEL-997-page text\n</untrusted-page-text-"),
+            "{text}"
         );
         assert_eq!(result["structuredContent"]["tabRef"], "t1");
         assert_eq!(result["structuredContent"]["cursor"], 4_242);

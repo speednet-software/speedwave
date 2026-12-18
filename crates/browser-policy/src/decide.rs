@@ -11,6 +11,7 @@ use crate::policy::ProjectPolicy;
 use crate::session::Session;
 use crate::settings::BrowserLevel;
 use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
+use crate::untrusted::{wrap, ContentNonce};
 use crate::upload::ProjectFile;
 
 const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
@@ -676,14 +677,14 @@ fn missing(param: &str, next_step: &str) -> Decision {
 }
 
 /// `structuredContent` of `listTabs`.
-pub fn list_tabs_output(tabs: &[TabInfo], session: &Session) -> Value {
+pub fn list_tabs_output(tabs: &[TabInfo], session: &Session, nonce: &ContentNonce) -> Value {
     let tabs: Vec<Value> = tabs
         .iter()
         .filter(|info| session.tab(&info.tab).is_some())
         .map(|info| {
             json!({
                 "tabRef": info.tab.as_str(),
-                "title": info.title,
+                "title": wrap(&info.title, nonce),
                 "origin": info.origin.as_str(),
             })
         })
@@ -692,7 +693,7 @@ pub fn list_tabs_output(tabs: &[TabInfo], session: &Session) -> Value {
 }
 
 /// `structuredContent` of `readPage`.
-pub fn read_page_output(page: &ReadPageOutput) -> Value {
+pub fn read_page_output(page: &ReadPageOutput, nonce: &ContentNonce) -> Value {
     let skipped: Vec<Value> = page
         .skipped_frames
         .iter()
@@ -706,7 +707,7 @@ pub fn read_page_output(page: &ReadPageOutput) -> Value {
     json!({
         "tabRef": page.tab.as_str(),
         "origin": page.origin.as_str(),
-        "text": page.text,
+        "text": wrap(&page.text, nonce),
         "cursor": page.cursor,
         "skippedFrames": skipped,
     })
@@ -718,7 +719,12 @@ pub fn tab_output(output: &TabOutput) -> Value {
 }
 
 /// `structuredContent` of a committed action.
-pub fn act_output(call: &ActCall, action: &ActionArgs, output: &OpOutput) -> Option<Value> {
+pub fn act_output(
+    call: &ActCall,
+    action: &ActionArgs,
+    output: &OpOutput,
+    nonce: &ContentNonce,
+) -> Option<Value> {
     let tab = call.tab.as_str();
     let effect = |out: &ActionOutput| {
         let mut value = json!({
@@ -743,7 +749,12 @@ pub fn act_output(call: &ActCall, action: &ActionArgs, output: &OpOutput) -> Opt
         (Tool::Select, _, OpOutput::Action(out)) => Some(json!({
             "tabRef": tab,
             "origin": out.origin.as_str(),
-            "selected": out.selected.clone().unwrap_or_default(),
+            "selected": out
+                .selected
+                .iter()
+                .flatten()
+                .map(|label| wrap(label, nonce))
+                .collect::<Vec<_>>(),
         })),
         (Tool::PressKey | Tool::Hover, _, OpOutput::Action(out)) => Some(json!({
             "tabRef": tab,
@@ -856,6 +867,12 @@ mod tests {
     };
 
     static VIEW: LazyLock<ProjectPolicy> = LazyLock::new(ProjectPolicy::default);
+    const NONCE: ContentNonce = ContentNonce::new([0x01; 16]);
+
+    fn untrusted(text: &str) -> String {
+        let id = "abababababababababababababababab";
+        format!("<untrusted-page-text-{id}>\n{text}\n</untrusted-page-text-{id}>")
+    }
 
     fn with(screenshot: ScreenshotAccess) -> Access<'static> {
         Access {
@@ -1270,11 +1287,11 @@ mod tests {
             },
         ];
         assert_eq!(
-            list_tabs_output(&reported, &session),
-            json!({"count": 1, "tabs": [{"tabRef": "t1", "title": "One", "origin": "https://example.com"}]})
+            list_tabs_output(&reported, &session, &NONCE),
+            json!({"count": 1, "tabs": [{"tabRef": "t1", "title": untrusted("One"), "origin": "https://example.com"}]})
         );
         assert_eq!(
-            list_tabs_output(&[], &session),
+            list_tabs_output(&[], &session, &NONCE),
             json!({"count": 0, "tabs": []})
         );
     }
@@ -1299,11 +1316,11 @@ mod tests {
             frame_origins: vec![],
         };
         assert_eq!(
-            read_page_output(&page),
+            read_page_output(&page, &NONCE),
             json!({
                 "tabRef": "t1",
                 "origin": "https://example.com",
-                "text": "ż".repeat(MAX_PAGE_TEXT_CHARS),
+                "text": untrusted(&"ż".repeat(MAX_PAGE_TEXT_CHARS)),
                 "cursor": 48_000,
                 "skippedFrames": [
                     {"origin": "https://ads.example", "reason": "ad"},
@@ -1318,9 +1335,31 @@ mod tests {
             ..page
         };
         assert_eq!(
-            read_page_output(&last),
-            json!({"tabRef": "t1", "origin": "https://example.com", "text": "", "cursor": null, "skippedFrames": []})
+            read_page_output(&last, &NONCE),
+            json!({"tabRef": "t1", "origin": "https://example.com", "text": untrusted(""), "cursor": null, "skippedFrames": []})
         );
+    }
+
+    #[test]
+    fn each_part_of_a_paged_read_has_its_own_markers_and_keeps_the_cursor() {
+        let page = |text: &str, cursor: Option<u32>| ReadPageOutput {
+            tab: tab("t1"),
+            origin: origin(),
+            text: text.into(),
+            cursor,
+            skipped_frames: vec![],
+            frame_origins: vec![],
+        };
+        let other = ContentNonce::new([0xFE; 16]);
+        let first = read_page_output(&page("part one", Some(8)), &NONCE);
+        let second = read_page_output(&page("part two", None), &other);
+        assert_eq!(first["text"], untrusted("part one"));
+        assert_eq!(first["cursor"], 8);
+        assert_eq!(
+            second["text"],
+            "<untrusted-page-text-popopopopopopopopopopopopopopopo>\npart two\n</untrusted-page-text-popopopopopopopopopopopopopopopo>"
+        );
+        assert_eq!(second["cursor"], Value::Null);
     }
 
     fn browse_policy(read_only: bool, level: BrowserLevel) -> ProjectPolicy {
@@ -1742,25 +1781,27 @@ mod tests {
             act_output(
                 &call(Tool::Click),
                 &typing,
-                &out(ActionEffect::Navigated, None)
+                &out(ActionEffect::Navigated, None),
+                &NONCE
             ),
             Some(json!({"tabRef": "t1", "origin": "https://example.com", "effect": "navigated"}))
         );
         assert_eq!(
-            act_output(&call(Tool::Type), &typing, &none),
+            act_output(&call(Tool::Type), &typing, &none, &NONCE),
             Some(json!({"tabRef": "t1", "origin": "https://example.com", "length": 14}))
         );
         assert_eq!(
-            act_output(&call(Tool::Select), &typing, &none),
+            act_output(&call(Tool::Select), &typing, &none, &NONCE),
             Some(
-                json!({"tabRef": "t1", "origin": "https://example.com", "selected": ["Code Review"]})
+                json!({"tabRef": "t1", "origin": "https://example.com", "selected": [untrusted("Code Review")]})
             )
         );
         assert_eq!(
             act_output(
                 &call(Tool::DialogRespond),
                 &typing,
-                &out(ActionEffect::None, Some(DialogKind::Confirm))
+                &out(ActionEffect::None, Some(DialogKind::Confirm)),
+                &NONCE
             ),
             Some(json!({"tabRef": "t1", "type": "confirm"}))
         );
@@ -1768,7 +1809,8 @@ mod tests {
             act_output(
                 &call(Tool::Navigate),
                 &typing,
-                &out(ActionEffect::Dialog, Some(DialogKind::BeforeUnload))
+                &out(ActionEffect::Dialog, Some(DialogKind::BeforeUnload)),
+                &NONCE
             ),
             Some(
                 json!({"tabRef": "t1", "origin": "https://example.com", "effect": "dialog", "dialog": "beforeunload"})
@@ -1782,7 +1824,7 @@ mod tests {
             }],
         });
         assert_eq!(
-            act_output(&call(Tool::Upload), &upload, &none),
+            act_output(&call(Tool::Upload), &upload, &none, &NONCE),
             Some(json!({"tabRef": "t1", "count": 1, "bytes": 52311}))
         );
         assert_eq!(
@@ -1792,7 +1834,8 @@ mod tests {
                 &OpOutput::Wait(speedwave_browser_protocol::WaitOutput {
                     tab: tab.clone(),
                     met: true
-                })
+                }),
+                &NONCE
             ),
             Some(json!({"tabRef": "t1", "met": true}))
         );
@@ -1803,8 +1846,11 @@ mod tests {
             selected: None,
             dialog: None,
         });
-        assert_eq!(act_output(&call(Tool::Hover), &typing, &other_tab), None);
-        assert_eq!(act_output(&call(Tool::Wait), &typing, &none), None);
+        assert_eq!(
+            act_output(&call(Tool::Hover), &typing, &other_tab, &NONCE),
+            None
+        );
+        assert_eq!(act_output(&call(Tool::Wait), &typing, &none, &NONCE), None);
     }
 
     fn agent_session() -> Session {

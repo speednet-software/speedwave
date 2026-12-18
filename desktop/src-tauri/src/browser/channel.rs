@@ -14,8 +14,9 @@ use speedwave_browser_policy::{
     act_output, action_pending, action_unconfirmed, closed_tab_output, decide, error_result,
     failure, list_tabs_output, read_page_output, screenshot_result, success_result, tab_output,
     upload_action, user_step_denial, Access, ActCall, ActionCheck, ActionVerdict, Arrival,
-    BrowserLevel, CallTime, Decision, Denial, Navigation, PlannedAction, ProjectConsents,
-    ProjectFile, ProjectPolicy, Reach, ScreenshotAccess, Session, Settlement, Tool, UploadRefusal,
+    BrowserLevel, CallTime, ContentNonce, Decision, Denial, Navigation, PlannedAction,
+    ProjectConsents, ProjectFile, ProjectPolicy, Reach, ScreenshotAccess, Session, Settlement,
+    Tool, UploadRefusal,
 };
 use speedwave_browser_protocol::{
     instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentRequestBody, EcdhKeyPair,
@@ -912,7 +913,11 @@ impl Channel {
                 else {
                     return Err(failed(ErrorCode::NoSession));
                 };
-                success_result(list_tabs_output(&list.tabs, &open.session))
+                success_result(list_tabs_output(
+                    &list.tabs,
+                    &open.session,
+                    &content_nonce().map_err(failed)?,
+                ))
             }
             (None, Some(OpOutput::ReadPage(page)))
                 if op == Op::ReadPage && Some(&page.tab) == tab.as_ref() =>
@@ -920,8 +925,9 @@ impl Channel {
                 self.arrive(project, op, &page.tab, &page.origin)
                     .map_err(failed)?;
                 self.read_frames(project, &page.frame_origins);
+                let nonce = content_nonce().map_err(failed)?;
                 return Ok(CallDone {
-                    result: success_result(read_page_output(&page)),
+                    result: success_result(read_page_output(&page, &nonce)),
                     tab: Some(page.tab),
                     origin: Some(page.origin),
                 });
@@ -1053,6 +1059,13 @@ impl Channel {
             self.drop_action(project, &session, &prepare);
             return Err(refused(failure(code), origin));
         }
+        let nonce = match content_nonce() {
+            Ok(nonce) => nonce,
+            Err(code) => {
+                self.drop_action(project, &session, &prepare);
+                return Err(refused(failure(code), origin));
+            }
+        };
         if let Err(refusal) = upload::write_staged(&staged) {
             self.drop_action(project, &session, &prepare);
             return Err(refused(refusal.denial(named_file), origin));
@@ -1087,7 +1100,7 @@ impl Channel {
             (None, Some(output)) => output,
             (None, None) => return Err(refused(failure(ErrorCode::Internal), origin)),
         };
-        let value = act_output(&call, &prepare.action, &output)
+        let value = act_output(&call, &prepare.action, &output, &nonce)
             .ok_or_else(|| refused(failure(ErrorCode::Internal), origin.clone()))?;
         let reached = match &output {
             OpOutput::Tab(out) => Some((&out.tab, &out.origin)),
@@ -1539,6 +1552,12 @@ fn session_of<'a>(
         .iter_mut()
         .find(|(_, open)| open.session.project() == project && open.session.id() == session)
         .map(|(pairing, open)| (*pairing, open))
+}
+
+fn content_nonce() -> Result<ContentNonce, ErrorCode> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| ErrorCode::Internal)?;
+    Ok(ContentNonce::new(bytes))
 }
 
 #[cfg(test)]
@@ -2398,6 +2417,53 @@ pub(super) mod tests {
         })
     }
 
+    fn unwrapped(result: &Value) -> (String, String) {
+        let text = result["structuredContent"]["text"].as_str().unwrap();
+        let (start, rest) = text.split_once('\n').unwrap();
+        let nonce = start
+            .strip_prefix("<untrusted-page-text-")
+            .and_then(|n| n.strip_suffix('>'))
+            .unwrap();
+        let inner = rest
+            .strip_suffix(&format!("\n</untrusted-page-text-{nonce}>"))
+            .unwrap();
+        (nonce.to_string(), inner.to_string())
+    }
+
+    #[tokio::test]
+    async fn every_read_wraps_its_text_with_a_fresh_nonce() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let rx = session_with_tab(&channel);
+        let page = || {
+            OpOutput::ReadPage(ReadPageOutput {
+                tab: TabRef::new("t1").unwrap(),
+                origin: Origin::new("https://a.example").unwrap(),
+                text: "same page".into(),
+                cursor: None,
+                skipped_frames: vec![],
+                frame_origins: Vec::new(),
+            })
+        };
+        let answering = answer(rx, vec![page(), page()]);
+        let first = channel
+            .call(&demo(), "readPage", &json!({"tabRef": "t1"}))
+            .await;
+        let second = channel
+            .call(&demo(), "readPage", &json!({"tabRef": "t1"}))
+            .await;
+        answering.await.unwrap();
+        let (first_nonce, first_text) = unwrapped(&first);
+        let (second_nonce, second_text) = unwrapped(&second);
+        assert_eq!(
+            (first_text.as_str(), second_text.as_str()),
+            ("same page", "same page")
+        );
+        assert_eq!(first_nonce.len(), 32);
+        assert!(first_nonce.bytes().all(|b| (b'a'..=b'p').contains(&b)));
+        assert_ne!(first_nonce, second_nonce);
+    }
+
     fn shot(tab: &str) -> OpOutput {
         OpOutput::Screenshot(ScreenshotOutput {
             tab: TabRef::new(tab).unwrap(),
@@ -2439,7 +2505,7 @@ pub(super) mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].op, Op::ReadPage);
         assert_eq!(sent[0].cursor, Some(48_000));
-        assert_eq!(result["structuredContent"]["text"], "part two");
+        assert_eq!(unwrapped(&result).1, "part two");
         assert_eq!(result["structuredContent"]["cursor"], 96_000);
         assert_eq!(
             result["structuredContent"]["skippedFrames"],

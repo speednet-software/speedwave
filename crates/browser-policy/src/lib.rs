@@ -8,6 +8,7 @@ mod result;
 mod session;
 mod settings;
 mod teaching;
+mod untrusted;
 mod upload;
 
 pub use catalogue::{tools_list, Tool};
@@ -28,6 +29,7 @@ pub use settings::{
     SensitivePage, SiteRule,
 };
 pub use speedwave_browser_protocol::SitesMode;
+pub use untrusted::ContentNonce;
 pub use upload::{
     check_resolved, check_staging, upload_action, upload_total, FileFacts, ProjectFile,
     UploadRefusal,

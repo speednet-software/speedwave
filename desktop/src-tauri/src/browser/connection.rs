@@ -919,7 +919,9 @@ mod tests {
         )
         .await;
         let result = call.await.unwrap();
-        assert_eq!(result["structuredContent"]["text"], "Hello");
+        let text = result["structuredContent"]["text"].as_str().unwrap();
+        assert!(text.starts_with("<untrusted-page-text-"), "{text}");
+        assert!(text.contains("\nHello\n</untrusted-page-text-"), "{text}");
 
         assert!(channel.end_session(&pairing_id));
         let close = ext.recv().await;
