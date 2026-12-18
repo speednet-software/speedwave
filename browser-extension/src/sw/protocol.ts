@@ -219,6 +219,7 @@ export const DIALOG_KINDS = ["alert", "confirm", "prompt", "beforeunload"] as co
 export type DialogKind = (typeof DIALOG_KINDS)[number];
 export const MAX_PAGE_TEXT_CHARS = 48_000;
 export const MAX_SKIPPED_FRAMES = 64;
+export const MAX_FRAME_ORIGINS = 64;
 export const MAX_SITE_RULES = 100;
 export const MAX_SESSION_SENSITIVE_PAGES = 200;
 export const MAX_PAGE_PATTERN_CHARS = 512;
@@ -273,6 +274,7 @@ export interface ReadPageResult {
   text: string;
   cursor: number | null;
   skipped_frames: SkippedFrame[];
+  frame_origins?: string[];
 }
 
 export interface ScreenshotResult {
@@ -385,7 +387,7 @@ export interface Bodies {
   "session.request": { project_label: string };
   "session.open": { project_label: string; level: Level; sites: SitesPolicy };
   "session.policy": { level: Level; sites: SitesPolicy };
-  "session.pages": { sensitive_pages: string[] };
+  "session.pages": { sensitive_pages: string[]; show_actions: boolean };
   "session.close": { reason: SessionCloseReason };
   "op.call": {
     op: Op;
@@ -586,22 +588,24 @@ const arrayOf =
   };
 
 const obj =
-  (shape: Record<string, Check>): Check =>
+  (shape: Record<string, Check>, optional: Record<string, Check> = {}): Check =>
   (value, path) => {
     if (!isObject(value)) {
       badFrame(`${path} must be an object`);
     }
-    const expected = Object.keys(shape);
     for (const key of Object.keys(value)) {
-      if (!Object.hasOwn(shape, key)) {
+      if (!Object.hasOwn(shape, key) && !Object.hasOwn(optional, key)) {
         badFrame(`${path} has an unknown key`);
       }
     }
-    for (const key of expected) {
+    for (const key of Object.keys(shape)) {
       if (!Object.hasOwn(value, key)) {
         badFrame(`${path}.${key} is missing`);
       }
       shape[key]?.(value[key], `${path}.${key}`);
+    }
+    for (const key of Object.keys(optional).filter((k) => Object.hasOwn(value, k))) {
+      optional[key]?.(value[key], `${path}.${key}`);
     }
   };
 
@@ -630,13 +634,16 @@ const jpegImage: Check = (value, path) => {
 
 const skippedFrame = obj({ origin: nullable(origin), reason: oneOf(SKIP_REASONS) });
 const listTabsResult = obj({ tabs: arrayOf(tabInfo) });
-const readPageResult = obj({
-  tab: idString,
-  origin,
-  text: strMax(MAX_PAGE_TEXT_CHARS),
-  cursor: nullable(u32),
-  skipped_frames: arrayOf(skippedFrame, MAX_SKIPPED_FRAMES),
-});
+const readPageResult = obj(
+  {
+    tab: idString,
+    origin,
+    text: strMax(MAX_PAGE_TEXT_CHARS),
+    cursor: nullable(u32),
+    skipped_frames: arrayOf(skippedFrame, MAX_SKIPPED_FRAMES),
+  },
+  { frame_origins: arrayOf(origin, MAX_FRAME_ORIGINS) },
+);
 const screenshotResult = obj({ tab: idString, origin, image: jpegImage, width: u32, height: u32, masked: u32 });
 const tabResult = obj({ tab: idString, origin });
 const actionResult = obj({
@@ -877,7 +884,7 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "session.request": obj({ project_label: str }),
   "session.open": obj({ project_label: str, level: oneOf(LEVELS), sites: sitesPolicy }),
   "session.policy": obj({ level: oneOf(LEVELS), sites: sitesPolicy }),
-  "session.pages": obj({ sensitive_pages: arrayOf(pagePattern, MAX_SESSION_SENSITIVE_PAGES) }),
+  "session.pages": obj({ sensitive_pages: arrayOf(pagePattern, MAX_SESSION_SENSITIVE_PAGES), show_actions: bool }),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": opCall,
   "op.result": opResult,

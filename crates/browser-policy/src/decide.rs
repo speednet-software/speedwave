@@ -856,6 +856,7 @@ mod tests {
                     reason: SkipReason::OriginNotAllowed,
                 },
             ],
+            frame_origins: vec![],
         };
         assert_eq!(
             read_page_output(&page),

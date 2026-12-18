@@ -876,6 +876,7 @@ mod tests {
                     text: "Hello".into(),
                     cursor: None,
                     skipped_frames: vec![],
+                    frame_origins: vec![],
                 })),
                 error: None,
             }),

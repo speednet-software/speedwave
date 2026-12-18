@@ -60,6 +60,7 @@ import {
   MAX_SESSION_SENSITIVE_PAGES,
   MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
+  MAX_FRAME_ORIGINS,
   OPS,
   ORIGIN_MAX_LENGTH,
   ORIGIN_PATTERN,
@@ -220,6 +221,7 @@ test("length limits match the protocol schema", () => {
   assert.equal(TITLE_MAX_LENGTH, defs["EventBody"]?.properties?.["title"]?.maxLength);
   assert.equal(MAX_PAGE_TEXT_CHARS, defs["ReadPageOutput"]?.properties?.["text"]?.maxLength);
   assert.equal(MAX_SKIPPED_FRAMES, defs["ReadPageOutput"]?.properties?.["skipped_frames"]?.maxItems);
+  assert.equal(MAX_FRAME_ORIGINS, defs["ReadPageOutput"]?.properties?.["frame_origins"]?.maxItems);
   assert.equal(MAX_PAGE_URL_CHARS, defs["PageUrl"]?.maxLength);
   assert.equal(MAX_SITE_RULES, defs["SitesPolicy"]?.properties?.["rules"]?.maxItems);
   assert.equal(MAX_SESSION_SENSITIVE_PAGES, defs["SessionPagesBody"]?.properties?.["sensitive_pages"]?.maxItems);

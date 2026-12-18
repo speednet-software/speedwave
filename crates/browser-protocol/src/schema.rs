@@ -81,6 +81,7 @@ mod tests {
         let page = &defs["ReadPageOutput"]["properties"];
         assert_eq!(page["text"]["maxLength"], 48_000);
         assert_eq!(page["skipped_frames"]["maxItems"], 64);
+        assert_eq!(page["frame_origins"]["maxItems"], 64);
         assert_eq!(defs["JpegImage"]["pattern"], "^_9j_[A-Za-z0-9_-]*$");
         assert_eq!(defs["PageUrl"]["maxLength"], 2048);
         assert_eq!(defs["LinkRef"]["pattern"], "^e[1-9][0-9]{0,15}$");

@@ -1754,22 +1754,24 @@ test("an act session refuses read_page with SESSION_BUSY until its first session
   await waitFor(() => desktop.events.length === 1);
   fake.snapshots.set(7, snapshotOf("https://example.com/page"));
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "SESSION_BUSY" });
-  desktop.send("session.pages", { sensitive_pages: [] }, { session: "s1" });
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: true }, { session: "s1" });
   await waitFor(() => session()?.sensitivePages !== null);
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
 });
 
-test("session.pages makes the pages it names unreadable for the session it names, and a later one replaces the list", async () => {
+test("session.pages makes the pages it names unreadable for the session it names, and a later one replaces the list and the show-actions switch", async () => {
   const desktop = await sessionWithTabs();
   fake.snapshots.set(7, snapshotOf("https://example.com/admin/users"));
-  desktop.send("session.pages", { sensitive_pages: ["example.com/admin/*"] }, { session: "other" });
-  desktop.send("session.pages", { sensitive_pages: ["example.com/admin/*"] }, { session: "s1" });
+  desktop.send("session.pages", { sensitive_pages: ["example.com/admin/*"], show_actions: true }, { session: "other" });
+  desktop.send("session.pages", { sensitive_pages: ["example.com/admin/*"], show_actions: true }, { session: "s1" });
   await waitFor(() => session()?.sensitivePages?.length === 1);
   assert.deepEqual(await result(desktop, desktop.call("s1", "read_page", "t1")), { result: null, error: "USER_STEP" });
   fake.snapshots.set(7, snapshotOf("https://example.com/page"));
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
-  desktop.send("session.pages", { sensitive_pages: [] }, { session: "s1" });
+  assert.equal(session()?.showActions, true);
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: false }, { session: "s1" });
   await waitFor(() => session()?.sensitivePages?.length === 0);
+  assert.equal(session()?.showActions, false);
   fake.snapshots.set(7, snapshotOf("https://example.com/admin/users"));
   assert.equal((await result(desktop, desktop.call("s1", "read_page", "t1")))["error"], null);
   assert.deepEqual(desktop.errors, []);

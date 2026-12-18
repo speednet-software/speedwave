@@ -525,6 +525,7 @@ mod tests {
                                 text: "SENTINEL-997-page text".into(),
                                 cursor: Some(4_242),
                                 skipped_frames: vec![],
+                                frame_origins: vec![],
                             })),
                             error: None,
                         });

@@ -1657,6 +1657,7 @@ pub(super) mod tests {
                         text: "SENTINEL-moved".into(),
                         cursor: None,
                         skipped_frames: Vec::new(),
+                        frame_origins: Vec::new(),
                     },
                 )),
                 error: None,
@@ -1812,6 +1813,7 @@ pub(super) mod tests {
                     origin: None,
                     reason: SkipReason::Unavailable,
                 }],
+                frame_origins: Vec::new(),
             })],
         );
         let result = channel
@@ -2394,6 +2396,7 @@ pub(super) mod tests {
                 text: "docs".into(),
                 cursor: None,
                 skipped_frames: Vec::new(),
+                frame_origins: Vec::new(),
             }),
         )
         .await;
@@ -2429,6 +2432,7 @@ pub(super) mod tests {
             text: "page".into(),
             cursor: None,
             skipped_frames: Vec::new(),
+            frame_origins: Vec::new(),
         })
     }
 

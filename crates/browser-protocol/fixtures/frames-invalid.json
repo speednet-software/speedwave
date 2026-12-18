@@ -644,7 +644,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"extra\\\":1,\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"]}\",\"id\":\"f1\",\"mac\":\"gIuue0uQ5OYLRlV9ni6M5ww2ZH6TTQd0v1yYvqrZP0Y\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"extra\\\":1,\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"WnPbRxHCiPuxeSzItz7KQCWnN9A66I8iAS5D0rsB5To\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "extra key in session.pages",
@@ -764,7 +764,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\"]}\",\"id\":\"f1\",\"mac\":\"kf-8pNYpf_gbE4S2IbmnEKRh_QNBCYolGzU0yNfme3E\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"FkoYx96ksPLJkZgqXtYUqLQmN4a0QhxHHXpZHYymg6I\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "too many sensitive pages",
@@ -774,7 +774,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"https://a.example/x\\\"]}\",\"id\":\"f1\",\"mac\":\"8yYcM7K34mJluVDTOFpCbkW9hg3EeN7nqr8VRDI3ENY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"https://a.example/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"NHFGhyhJThQn6ogBmkRGgZIUcQq10kvIHZ4XK6OnTk8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "sensitive page with a scheme",
@@ -784,7 +784,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example:8443/x\\\"]}\",\"id\":\"f1\",\"mac\":\"LmTkqYxlLBc_qJrAMDoHIXjo-2xFY3HHDKHY19lgX0M\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example:8443/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"sUNdYmgIw821u0Fdru5vBnLD8TO6Ak-wTVjFEPgeFQ0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "sensitive page with a port",
@@ -794,7 +794,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/x?tab=1\\\"]}\",\"id\":\"f1\",\"mac\":\"bSpfCx2Awr9NZ93hqoXMC0mVMNAQr3QvHnWkmd4iJoM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/x?tab=1\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"cqP37ezXlbNCFoAxG8m9Ii-ZtaF-RH_wMO2YYTfDo4s\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "sensitive page with a query",
@@ -804,7 +804,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"A.example/x\\\"]}\",\"id\":\"f1\",\"mac\":\"3V6LliJerFuV0Lx2swSt16_b7Te1ZJtUzZfGXk-MGkk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"A.example/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"4Gy2hEo1hn0CdfvbOO1gjecB4recsk0Zkcwe_YOIxx0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "sensitive page in capitals",
@@ -814,7 +814,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"/x\\\"]}\",\"id\":\"f1\",\"mac\":\"eU6is6Jb24pAIBCq8wyNHazYU23Fe5DRuavjEZ72Yms\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"bXBXsZ07V0z-FJlI8QXu2RFTRhQ1gp8e_6I5uCSggpQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "sensitive page without a host",
@@ -824,7 +824,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\\"]}\",\"id\":\"f1\",\"mac\":\"zK6lRoDVuEzLQCXAJ4Pv5QLuAH3Zip9WjocQcZesIyw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"zoef-bswRrx-9ZO2JC9XRQwCoHm1GRcrAfc4WbMKR9s\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "sensitive page over the length limit",
@@ -834,7 +834,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"]}\",\"id\":\"f1\",\"mac\":\"Z9nN_K2b_OXf1plrSMbZVsmKnMgHGtLMd3rBEcEgJCI\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"session.pages\",\"v\":1}"
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"YCng77WdmfH9gDtFyKgrXpS9D8Ekob1hVA0nd0IM-Zo\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"session.pages\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "session.pages without a session",
@@ -898,6 +898,16 @@
     ],
     "key": "k_e2d",
     "name": "more than 64 skipped frames",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Report\\\\n[Frame 1: https://euc-excel.officeapps.live.com]\\\\nfield [Name Box](#e3)\\\",\\\"cursor\\\":null,\\\"skipped_frames\\\":[],\\\"frame_origins\\\":[\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\"]},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"3Gj8SP5VbDGDTlIPMesfVEQfwDjirlGiEjlzHPjG0Dw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "more than 64 frame origins",
     "pad_to_bytes": null
   },
   {

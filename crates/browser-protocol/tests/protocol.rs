@@ -574,6 +574,7 @@ fn page(text: String, skipped: usize) -> Body {
                 };
                 skipped
             ],
+            frame_origins: Vec::new(),
         })),
         error: None,
     })
@@ -612,6 +613,27 @@ fn skipped_frames_stop_at_the_limit() {
 }
 
 #[test]
+fn frame_origins_are_left_out_when_empty_and_stop_at_the_limit() {
+    let to_desktop = Direction::ExtensionToDesktop;
+    let Body::OpResult(empty) = page(String::new(), 0) else {
+        unreachable!()
+    };
+    let text = serde_json::to_string(&empty).unwrap();
+    assert!(!text.contains("frame_origins"), "{text}");
+    let with = |count: usize| {
+        let Body::OpResult(mut body) = page(String::new(), 0) else {
+            unreachable!()
+        };
+        if let Some(OpOutput::ReadPage(read)) = body.result.as_mut() {
+            read.frame_origins = vec![Origin::new("https://frame.example").unwrap(); count];
+        }
+        Body::OpResult(body)
+    };
+    assert!(accepted(&with(64), to_desktop));
+    assert!(!accepted(&with(65), to_desktop));
+}
+
+#[test]
 fn each_output_sample_reads_as_its_own_variant_only() {
     let image = JpegImage::new("_9j_2w").unwrap();
     let samples = [
@@ -632,6 +654,7 @@ fn each_output_sample_reads_as_its_own_variant_only() {
                 origin: Some(origin()),
                 reason: SkipReason::Ad,
             }],
+            frame_origins: vec![Origin::new("https://frame.example").unwrap()],
         })
         .unwrap(),
         serde_json::to_value(ScreenshotOutput {

@@ -1437,6 +1437,14 @@
             "null"
           ]
         },
+        "frame_origins": {
+          "description": "Origins of the frames read besides the page, only in an act session.",
+          "items": {
+            "$ref": "#/$defs/Origin"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
         "origin": {
           "$ref": "#/$defs/Origin",
           "description": "Page origin."
@@ -1461,6 +1469,7 @@
       },
       "required": [
         "cursor",
+        "frame_origins",
         "origin",
         "skipped_frames",
         "tab",
@@ -1609,10 +1618,15 @@
           },
           "maxItems": 200,
           "type": "array"
+        },
+        "show_actions": {
+          "description": "Whether the extension shows the actions it carries out.",
+          "type": "boolean"
         }
       },
       "required": [
-        "sensitive_pages"
+        "sensitive_pages",
+        "show_actions"
       ],
       "type": "object"
     },

@@ -7,7 +7,7 @@ use crate::codes::{
     FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason, UserStep,
 };
 use crate::consts::{
-    MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
+    MAX_FRAME_ORIGINS, MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
     MAX_SESSION_SENSITIVE_PAGES, MAX_SKIPPED_FRAMES,
 };
 use crate::sites::SitesPolicy;
@@ -229,6 +229,8 @@ pub struct SessionPagesBody {
     /// Sensitive pages.
     #[schemars(length(max = MAX_SESSION_SENSITIVE_PAGES))]
     pub sensitive_pages: Vec<PagePattern>,
+    /// Whether the extension shows the actions it carries out.
+    pub show_actions: bool,
 }
 
 /// Body of `session.close`.
@@ -300,6 +302,10 @@ pub struct ReadPageOutput {
     /// Frames left out.
     #[schemars(length(max = MAX_SKIPPED_FRAMES))]
     pub skipped_frames: Vec<SkippedFrame>,
+    /// Origins of the frames read besides the page, only in an act session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = MAX_FRAME_ORIGINS))]
+    pub frame_origins: Vec<Origin>,
 }
 
 /// A frame `read_page` left out.
@@ -637,6 +643,7 @@ impl Body {
                         Some(OpOutput::ReadPage(page)) => {
                             page.text.chars().count() <= MAX_PAGE_TEXT_CHARS
                                 && page.skipped_frames.len() <= MAX_SKIPPED_FRAMES
+                                && page.frame_origins.len() <= MAX_FRAME_ORIGINS
                         }
                         Some(OpOutput::Action(action)) => {
                             action.selected.as_ref().is_none_or(|s| {

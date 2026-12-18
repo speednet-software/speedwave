@@ -196,7 +196,7 @@ impl ProjectPolicy {
         }
     }
 
-    /// The sensitive pages the extension gets.
+    /// The sensitive pages and the show-actions switch the extension gets.
     pub fn session_pages(&self) -> SessionPagesBody {
         SessionPagesBody {
             sensitive_pages: self
@@ -204,6 +204,7 @@ impl ProjectPolicy {
                 .iter()
                 .map(|page| page.pattern().clone())
                 .collect(),
+            show_actions: self.show_actions,
         }
     }
 
@@ -416,6 +417,21 @@ mod tests {
             view.level(),
             BrowserLevel::View,
             "a cap never raises the level"
+        );
+    }
+
+    #[test]
+    fn the_session_pages_carry_the_show_actions_switch() {
+        let shown = ProjectPolicy::new(&act(ConsentMode::Careful, &[], &[]), false);
+        assert!(shown.session_pages().show_actions);
+        let hidden = BrowserSettings {
+            show_actions: false,
+            ..act(ConsentMode::Careful, &[], &[])
+        };
+        assert!(
+            !ProjectPolicy::new(&hidden, false)
+                .session_pages()
+                .show_actions
         );
     }
 

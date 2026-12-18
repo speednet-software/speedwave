@@ -54,6 +54,7 @@ export interface SessionState {
   level: Level;
   sites: SitesPolicy;
   sensitivePages: string[] | null;
+  showActions: boolean;
   groupId: number | null;
   nextRef: number;
   tabs: SessionTab[];

@@ -119,6 +119,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       level: body.level,
       sites: body.sites,
       sensitivePages: null,
+      showActions: true,
       groupId: null,
       nextRef: 1,
       tabs: [],
@@ -156,6 +157,7 @@ export function updatePages(id: string, body: Bodies["session.pages"]): Promise<
       return;
     }
     session.sensitivePages = body.sensitive_pages;
+    session.showActions = body.show_actions;
     await setSession(session);
   });
 }

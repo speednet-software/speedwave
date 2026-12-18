@@ -52,6 +52,7 @@ pub(crate) const MAX_WAIT_TEXT_CHARS: usize = 512;
 pub(crate) const MAX_WAIT_MS: u32 = 60_000;
 pub(crate) const MAX_UPLOAD_FILES: usize = 10;
 pub(crate) const MAX_HOST_PATH_CHARS: usize = 4096;
+pub(crate) const MAX_FRAME_ORIGINS: usize = 64;
 
 /// Current protocol version.
 pub const PROTOCOL_CURRENT: u32 = 1;

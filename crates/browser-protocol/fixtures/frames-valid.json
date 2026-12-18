@@ -109,7 +109,7 @@
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"session.pages\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"]}\",\"mac\":\"Cxx7VJn6lW0py9GZaFjofT4I-P7EqsAfwppiw11wIBc\"}",
+    "frame": "{\"v\":1,\"type\":\"session.pages\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"],\\\"show_actions\\\":true}\",\"mac\":\"DvarwF_puk8loXQPN9n58bRnMlcguKeGUWd5G9mzXJ8\"}",
     "key": "k_d2e",
     "name": "session.pages"
   },
@@ -190,6 +190,12 @@
     "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"# Example Domain\\\\n[More information](#e12)\\\",\\\"cursor\\\":42,\\\"skipped_frames\\\":[{\\\"origin\\\":\\\"https://ads.example\\\",\\\"reason\\\":\\\"ad\\\"},{\\\"origin\\\":\\\"https://other.example\\\",\\\"reason\\\":\\\"origin_not_allowed\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"}]},\\\"error\\\":null}\",\"mac\":\"TVuOkqsnKC6mBLiqwFHuq8Cf_9woP9mjjZjwuXFFuU4\"}",
     "key": "k_e2d",
     "name": "op.result read_page with a cursor and skipped frames"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Report\\\\n[Frame 1: https://euc-excel.officeapps.live.com]\\\\nfield [Name Box](#e3)\\\",\\\"cursor\\\":null,\\\"skipped_frames\\\":[],\\\"frame_origins\\\":[\\\"https://euc-excel.officeapps.live.com\\\"]},\\\"error\\\":null}\",\"mac\":\"n9LFgho-t1uXTVSOzURyLkg6f9_d17EG5V4Ec6Gt1ak\"}",
+    "key": "k_e2d",
+    "name": "op.result read_page in an act session with frame origins"
   },
   {
     "direction": "extension_to_desktop",

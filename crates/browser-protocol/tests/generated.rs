@@ -645,6 +645,7 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                     .into_iter()
                     .map(|p| PagePattern::new(p).unwrap())
                     .collect(),
+                show_actions: true,
             }),
         ),
         (
@@ -750,6 +751,7 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                     text: "Example Domain".into(),
                     cursor: None,
                     skipped_frames: vec![],
+                    frame_origins: vec![],
                 })),
                 error: None,
             }),
@@ -778,6 +780,23 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                             reason: SkipReason::Unavailable,
                         },
                     ],
+                    frame_origins: vec![],
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result read_page in an act session with frame origins",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::ReadPage(ReadPageOutput {
+                    tab: tab(),
+                    origin: origin(),
+                    text: "Report\n[Frame 1: https://euc-excel.officeapps.live.com]\nfield [Name Box](#e3)".into(),
+                    cursor: None,
+                    skipped_frames: vec![],
+                    frame_origins: vec![Origin::new("https://euc-excel.officeapps.live.com").unwrap()],
                 })),
                 error: None,
             }),
@@ -1307,6 +1326,10 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
         "\"skipped_frames\":[{}]",
         vec!["{\"origin\":null,\"reason\":\"unavailable\"}"; MAX_SKIPPED_FRAMES + 1].join(",")
     );
+    let too_many_frame_origins = format!(
+        "\"frame_origins\":[{}]",
+        vec!["\"https://frame.example\""; 65].join(",")
+    );
     let act_cases = [
         (
             "press_key with Tab",
@@ -1793,6 +1816,18 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
                 ToDesktop,
                 "\"skipped_frames\":[]",
                 &too_many_skipped,
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "more than 64 frame origins",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![changed(
+                "op.result read_page in an act session with frame origins",
+                ToDesktop,
+                "\"frame_origins\":[\"https://euc-excel.officeapps.live.com\"]",
+                &too_many_frame_origins,
             )],
             ErrorCode::BadFrame,
         ),

@@ -22,6 +22,7 @@ import {
   MAX_SESSION_SENSITIVE_PAGES,
   MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
+  MAX_FRAME_ORIGINS,
   negotiate,
   ProtocolError,
   TITLE_MAX_LENGTH,
@@ -72,7 +73,7 @@ const BODIES: Record<string, unknown> = {
   "session.request": { project_label: "speedwave" },
   "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] } },
   "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] } },
-  "session.pages": { sensitive_pages: ["gitlab.example.com/-/user_settings/*", "*.bank.example"] },
+  "session.pages": { sensitive_pages: ["gitlab.example.com/-/user_settings/*", "*.bank.example"], show_actions: true },
   "session.close": { reason: "closed" },
   "op.call": { op: "read_page", tab: "t1", cursor: null, link: null, url: null, direction: null },
   "op.result": {
@@ -484,7 +485,7 @@ test("a sites policy has at most 100 rules", async () => {
 });
 
 test("session.pages takes at most 200 host and path patterns, as SensitivePage and PagePattern define them", async () => {
-  const pages = (patterns: string[]) => envelope("session.pages", { sensitive_pages: patterns });
+  const pages = (patterns: string[]) => envelope("session.pages", { sensitive_pages: patterns, show_actions: true });
   const many = (n: number) => Array.from({ length: n }, (_, i) => `s${i}.example/admin/*`);
   assert.equal((await decodeValue(pages(many(MAX_SESSION_SENSITIVE_PAGES)))).type, "session.pages");
   assert.equal(await code(() => decodeValue(pages(many(MAX_SESSION_SENSITIVE_PAGES + 1)))), "BAD_FRAME");
@@ -508,7 +509,7 @@ test("session.pages takes at most 200 host and path patterns, as SensitivePage a
   ]) {
     assert.equal(await code(() => decodeValue(pages([bad]))), "BAD_FRAME", bad);
   }
-  assert.equal(await code(() => decodeValue(envelope("session.pages", { sensitive_pages: ["a.example"] }, { session: null }))), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("session.pages", { sensitive_pages: ["a.example"], show_actions: true }, { session: null }))), "BAD_FRAME");
 });
 
 test("a read_page result has at most 48 000 code points of text and 64 skipped frames", async () => {
@@ -524,6 +525,17 @@ test("a read_page result has at most 48 000 code points of text and 64 skipped f
   assert.equal(await opResultCode({ ...PAGE, skipped_frames: [{ reason: "ad" }] }), "BAD_FRAME");
   const { cursor: _cursor, ...noCursor } = PAGE;
   assert.equal(await opResultCode(noCursor), "BAD_FRAME");
+});
+
+test("a read_page result may carry up to 64 frame origins, and session.pages carries the show-actions switch", async () => {
+  const origins = (n: number) => Array.from({ length: n }, (_, i) => `https://f${i}.example`);
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: origins(MAX_FRAME_ORIGINS) }), null);
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: [] }), null);
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: origins(MAX_FRAME_ORIGINS + 1) }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: ["https://a.example/path"] }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: null }), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("session.pages", { sensitive_pages: [] }))), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("session.pages", { sensitive_pages: [], show_actions: "yes" }))), "BAD_FRAME");
 });
 
 test("a screenshot result carries a base64url JPEG and unsigned sizes", async () => {
