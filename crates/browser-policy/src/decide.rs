@@ -46,6 +46,7 @@ const BROWSE_DISABLED_HINT: &str = "This project lets the agent only read the ta
 const READ_ONLY_HINT: &str = "Read-only mode lets the agent only read the tabs the user adds. Ask the user to open the page and add the tab in the Speedwave panel in Chrome.";
 const TAB_NOT_OPENED_BY_AGENT_HINT: &str =
     "closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab.";
+const ACTION_UNCONFIRMED_HINT: &str = "The action was sent to the page, but its result did not arrive in time, so it may have run. Call readPage to see the page before you repeat it.";
 const ACT_DISABLED_HINT: &str = "This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.";
 const UPDATE_EXTENSION_HINT: &str = "The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.";
 const SENSITIVE_PAGES_UPDATE_HINT: &str = "This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.";
@@ -272,6 +273,19 @@ pub fn action_pending() -> Denial {
             received: None,
             correct_value_tool: None,
             next_step: ACTION_PENDING_HINT,
+        }),
+    }
+}
+
+/// The denial of a committed action whose result did not arrive.
+pub fn action_unconfirmed() -> Denial {
+    Denial {
+        code: ErrorCode::Timeout,
+        message: build_teaching_message(&TeachingMessage {
+            param_name: None,
+            received: None,
+            correct_value_tool: None,
+            next_step: ACTION_UNCONFIRMED_HINT,
         }),
     }
 }
@@ -1691,6 +1705,10 @@ mod tests {
             pending.message,
             "The user has to approve this action in the Speedwave panel in Chrome. Tell the user, wait, then call the tool again with the same arguments."
         );
+        let unconfirmed = action_unconfirmed();
+        assert_eq!(unconfirmed.code, ErrorCode::Timeout);
+        assert!(unconfirmed.message.contains("it may have run"));
+        assert_ne!(unconfirmed, failure(ErrorCode::Timeout));
         let step = user_step_denial(UserStep::Payment);
         assert_eq!(step.code, ErrorCode::UserStep);
         assert!(step

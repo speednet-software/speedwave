@@ -614,8 +614,10 @@ impl Tool {
                     "Attach files of this project to a file field of one Chrome tab of this project's \
                      Speedwave session. Pass tabRef, the ref of the file field and files, paths relative to \
                      the project directory such as docs/report.pdf. Speedwave refuses a path outside the \
-                     project (also through a link), a file with more than one hard link, .env files, .pem and \
-                     .key files, anything under .ssh, and more than {} MB in one upload. Returns tabRef, count \
+                     project (also through a link), a file with more than one hard link, credential files (.env, \
+                     .pem, .key, .p12, .pfx, SSH keys, .netrc, .npmrc, .pypirc, .git-credentials, \
+                     .aws/credentials, .docker/config.json, .kube/config, anything under .ssh), and more than \
+                     {} MB in one upload. Returns tabRef, count \
                      and bytes. {ACT_TERMS} {}",
                     MAX_UPLOAD_BYTES / (1024 * 1024),
                     when_not_in_session()

@@ -8,20 +8,28 @@ use speedwave_browser_protocol::{
 use crate::decide::Denial;
 use crate::teaching::{build_teaching_message, TeachingMessage};
 
+const MAX_STAGED_BYTES: u64 = 20 * MAX_UPLOAD_BYTES;
 const SECRET_DIRS: &[&str] = &[".ssh"];
-const SECRET_EXTENSIONS: &[&str] = &["pem", "key"];
+const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "p12", "pfx"];
+const SECRET_NAMES: &[&str] = &[".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials"];
+const SECRET_PREFIXES: &[&str] = &["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+const SECRET_IN_DIR: &[(&str, &str)] = &[
+    (".aws", "credentials"),
+    (".docker", "config.json"),
+    (".kube", "config"),
+];
 const ENV_FILE: &str = ".env";
 
 const RELATIVE_HINT: &str = "Pass paths relative to the project directory, such as docs/report.pdf, without .. and without a leading / or drive letter.";
 const OUTSIDE_HINT: &str = "The path leads outside the project directory, through .. or a link. Upload only files that are inside the project.";
-const SECRET_HINT: &str = "Speedwave does not upload .env files, .pem and .key files or anything under .ssh. Ask the user to attach such a file themselves.";
+const SECRET_HINT: &str = "Speedwave does not upload credential files: .env files, .pem, .key, .p12 and .pfx files, SSH keys (id_rsa, id_ed25519, id_ecdsa, id_dsa), .netrc, .npmrc, .pypirc, .git-credentials, .aws/credentials, .docker/config.json, .kube/config or anything under .ssh. Ask the user to attach such a file themselves.";
+const STAGING_FULL_HINT: &str = "Speedwave holds too many uploaded files for this browser session. Ask the user to end the session in Speedwave Desktop and start a new one, then try again.";
 const HARD_LINKS_HINT: &str = "The file has more than one hard link, so it can be the same file as one outside the project. Copy it to a new file in the project first.";
 const NOT_A_FILE_HINT: &str =
     "The path is not a regular file. Pass the path of a file in the project.";
 const MISSING_HINT: &str =
     "No file exists at this path. Check the path relative to the project directory.";
 const UNSUPPORTED_HINT: &str = "Speedwave cannot upload files of a project that lives inside WSL. Ask the user to attach the file themselves.";
-const TOO_LARGE_HINT: &str = "An upload takes at most 10 MB in all. Upload fewer or smaller files.";
 
 /// A file named by the agent, relative to the project directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +68,8 @@ pub enum UploadRefusal {
     TooLarge,
     /// The project directory cannot be checked.
     Unsupported,
+    /// The staged copies of the session reached their limit.
+    StagingFull,
 }
 
 impl ProjectFile {
@@ -139,18 +149,34 @@ pub fn upload_action(
     element: LinkRef,
     files: Vec<UploadFile>,
 ) -> Result<ActionArgs, UploadRefusal> {
-    let total = files
-        .iter()
-        .try_fold(0_u64, |total, file| total.checked_add(file.bytes));
-    if total.is_none_or(|total| total > MAX_UPLOAD_BYTES) {
-        return Err(UploadRefusal::TooLarge);
-    }
+    upload_total(files.iter().map(|file| file.bytes))?;
     Ok(ActionArgs::Upload(UploadArgs { element, files }))
+}
+
+/// The size of one upload, refused above the limit.
+pub fn upload_total(sizes: impl IntoIterator<Item = u64>) -> Result<u64, UploadRefusal> {
+    sizes
+        .into_iter()
+        .try_fold(0_u64, |total, bytes| total.checked_add(bytes))
+        .filter(|total| *total <= MAX_UPLOAD_BYTES)
+        .ok_or(UploadRefusal::TooLarge)
+}
+
+/// Whether `adding` bytes of copies fit next to `staged` bytes already copied.
+pub fn check_staging(staged: u64, adding: u64) -> Result<(), UploadRefusal> {
+    match staged.checked_add(adding) {
+        Some(total) if total <= MAX_STAGED_BYTES => Ok(()),
+        _ => Err(UploadRefusal::StagingFull),
+    }
 }
 
 impl UploadRefusal {
     /// The denial for a file the agent named.
     pub fn denial(self, received: &str) -> Denial {
+        let too_large = format!(
+            "An upload takes at most {} MB in all. Upload fewer or smaller files.",
+            MAX_UPLOAD_BYTES / (1024 * 1024)
+        );
         let (code, next_step) = match self {
             Self::NotRelative => (ErrorCode::InvalidArgument, RELATIVE_HINT),
             Self::OutsideProject => (ErrorCode::ActionBlockedByPolicy, OUTSIDE_HINT),
@@ -158,8 +184,9 @@ impl UploadRefusal {
             Self::HardLinks => (ErrorCode::ActionBlockedByPolicy, HARD_LINKS_HINT),
             Self::NotAFile => (ErrorCode::InvalidArgument, NOT_A_FILE_HINT),
             Self::Missing => (ErrorCode::InvalidArgument, MISSING_HINT),
-            Self::TooLarge => (ErrorCode::ActionBlockedByPolicy, TOO_LARGE_HINT),
+            Self::TooLarge => (ErrorCode::ActionBlockedByPolicy, too_large.as_str()),
             Self::Unsupported => (ErrorCode::ActionBlockedByPolicy, UNSUPPORTED_HINT),
+            Self::StagingFull => (ErrorCode::ActionBlockedByPolicy, STAGING_FULL_HINT),
         };
         let received = Value::String(received.to_string());
         Denial {
@@ -180,19 +207,29 @@ fn is_rooted(text: &str) -> bool {
     text.starts_with(['/', '\\', '~']) || drive
 }
 
-fn is_secret<'a>(mut names: impl DoubleEndedIterator<Item = &'a str> + Clone) -> bool {
-    let in_secret_dir = names
-        .clone()
-        .any(|name| SECRET_DIRS.iter().any(|dir| name.eq_ignore_ascii_case(dir)));
-    let Some(file) = names.next_back() else {
+fn is_secret<'a>(names: impl Iterator<Item = &'a str>) -> bool {
+    let lower: Vec<String> = names.map(str::to_ascii_lowercase).collect();
+    let in_secret_dir = lower
+        .iter()
+        .any(|name| SECRET_DIRS.contains(&name.as_str()));
+    let Some(file) = lower.last() else {
         return in_secret_dir;
     };
-    let lower = file.to_ascii_lowercase();
-    let env_file = lower == ENV_FILE || lower.starts_with(".env.");
-    let secret_extension = lower
+    let parent = lower.len().checked_sub(2).and_then(|i| lower.get(i));
+    let env_file = file == ENV_FILE || file.starts_with(".env.");
+    let secret_extension = file
         .rsplit_once('.')
         .is_some_and(|(_, extension)| SECRET_EXTENSIONS.contains(&extension));
-    in_secret_dir || env_file || secret_extension
+    let secret_name = SECRET_NAMES.contains(&file.as_str())
+        || SECRET_PREFIXES
+            .iter()
+            .any(|prefix| file.starts_with(prefix));
+    let secret_in_dir = parent.is_some_and(|parent| {
+        SECRET_IN_DIR
+            .iter()
+            .any(|(dir, name)| parent == dir && file == name)
+    });
+    in_secret_dir || env_file || secret_extension || secret_name || secret_in_dir
 }
 
 #[cfg(test)]
@@ -231,6 +268,19 @@ mod tests {
             ("home/.SSH/config", UploadRefusal::Secret),
             ("certs/server.pem", UploadRefusal::Secret),
             ("certs/server.KEY", UploadRefusal::Secret),
+            ("certs/client.p12", UploadRefusal::Secret),
+            ("certs/client.PFX", UploadRefusal::Secret),
+            ("backup/id_rsa", UploadRefusal::Secret),
+            ("backup/id_rsa.pub", UploadRefusal::Secret),
+            ("id_ed25519", UploadRefusal::Secret),
+            ("keys/id_ecdsa_work", UploadRefusal::Secret),
+            ("home/.netrc", UploadRefusal::Secret),
+            (".npmrc", UploadRefusal::Secret),
+            (".pypirc", UploadRefusal::Secret),
+            (".git-credentials", UploadRefusal::Secret),
+            ("home/.aws/credentials", UploadRefusal::Secret),
+            (".docker/config.json", UploadRefusal::Secret),
+            (".kube/config", UploadRefusal::Secret),
             ("/etc/passwd", UploadRefusal::NotRelative),
             ("C:\\Users\\ola\\a.txt", UploadRefusal::NotRelative),
             ("\\\\server\\share\\a.txt", UploadRefusal::NotRelative),
@@ -241,7 +291,16 @@ mod tests {
         ] {
             assert_eq!(ProjectFile::new(path), Err(refusal), "{path}");
         }
-        for allowed in [".envrc", "keys.txt", "notes.key.md", "environment/.envy"] {
+        for allowed in [
+            ".envrc",
+            "keys.txt",
+            "notes.key.md",
+            "environment/.envy",
+            "docs/config.json",
+            "aws/credentials",
+            "kube/config.md",
+            "my_id_rsa_notes.txt",
+        ] {
             assert!(ProjectFile::new(allowed).is_ok(), "{allowed}");
         }
     }
@@ -329,6 +388,31 @@ mod tests {
             ),
             Err(UploadRefusal::TooLarge)
         );
+    }
+
+    #[test]
+    fn the_staged_copies_of_a_session_have_a_limit() {
+        assert_eq!(check_staging(0, MAX_UPLOAD_BYTES), Ok(()));
+        assert_eq!(check_staging(MAX_STAGED_BYTES - 1, 1), Ok(()));
+        assert_eq!(
+            check_staging(MAX_STAGED_BYTES, 1),
+            Err(UploadRefusal::StagingFull)
+        );
+        assert_eq!(check_staging(u64::MAX, 1), Err(UploadRefusal::StagingFull));
+        assert_eq!(upload_total([1, 2]), Ok(3));
+        assert_eq!(
+            upload_total([MAX_UPLOAD_BYTES, 1]),
+            Err(UploadRefusal::TooLarge)
+        );
+        assert_eq!(upload_total([u64::MAX, 1]), Err(UploadRefusal::TooLarge));
+    }
+
+    #[test]
+    fn the_size_refusal_names_the_limit() {
+        assert!(UploadRefusal::TooLarge
+            .denial("big.bin")
+            .message
+            .ends_with("An upload takes at most 10 MB in all. Upload fewer or smaller files."));
     }
 
     #[test]

@@ -6268,6 +6268,7 @@ dependencies = [
  "psl",
  "serde",
  "serde_json",
+ "speedwave-browser-journal",
  "speedwave-browser-protocol",
  "url",
 ]

@@ -3,7 +3,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
-use speedwave_browser_policy::{check_resolved, FileFacts, ProjectFile, UploadRefusal};
+use speedwave_browser_policy::{
+    check_resolved, check_staging, upload_total, FileFacts, ProjectFile, UploadRefusal,
+};
 use speedwave_browser_protocol::{UploadFile, MAX_UPLOAD_BYTES};
 
 const UPLOADS_DIR: &str = "uploads";
@@ -12,12 +14,28 @@ const WSL_UNC_PREFIXES: &[&str] = &["\\\\wsl$\\", "\\\\wsl.localhost\\"];
 
 type Refused = (UploadRefusal, String);
 
+pub(super) struct StagedUpload {
+    pub(super) file: UploadFile,
+    pub(super) dir: PathBuf,
+    pub(super) content: Vec<u8>,
+}
+
+struct Opened {
+    handle: File,
+    path: PathBuf,
+    bytes: u64,
+}
+
+pub(super) fn uploads_root(browser_dir: &Path) -> PathBuf {
+    browser_dir.join(UPLOADS_DIR)
+}
+
 pub(super) fn stage(
     browser_dir: &Path,
     project: &str,
     project_dir: &Path,
     files: &[ProjectFile],
-) -> Result<Vec<UploadFile>, Refused> {
+) -> Result<Vec<StagedUpload>, Refused> {
     let first = files
         .first()
         .map(|f| f.as_str().to_string())
@@ -25,56 +43,49 @@ pub(super) fn stage(
     if is_wsl_unc(project_dir) {
         return Err((UploadRefusal::Unsupported, first));
     }
-    let root = std::fs::canonicalize(project_dir).map_err(|_| (UploadRefusal::Missing, first))?;
-    let staging = browser_dir.join(UPLOADS_DIR).join(project);
+    let root =
+        std::fs::canonicalize(project_dir).map_err(|_| (UploadRefusal::Missing, first.clone()))?;
+    let opened = files
+        .iter()
+        .map(|file| open_checked(&root, file).map_err(|r| (r, file.as_str().to_string())))
+        .collect::<Result<Vec<_>, _>>()?;
+    upload_total(opened.iter().map(|o| o.bytes)).map_err(|r| (r, first))?;
+    let dir = uploads_root(browser_dir).join(project);
     files
         .iter()
-        .map(|file| {
-            stage_one(&root, &staging, file).map_err(|refusal| (refusal, file.as_str().to_string()))
-        })
+        .zip(opened)
+        .map(|(file, opened)| read_staged(&dir, opened).map_err(|r| (r, file.as_str().to_string())))
         .collect()
 }
 
-pub(super) fn clear(browser_dir: &Path) {
-    let dir = browser_dir.join(UPLOADS_DIR);
-    match std::fs::remove_dir_all(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => log::warn!("the staged browser uploads could not be removed"),
+pub(super) fn write_staged(staged: &[StagedUpload]) -> Result<(), UploadRefusal> {
+    let Some(dir) = staged.first().map(|s| &s.dir) else {
+        return Ok(());
+    };
+    let adding = staged
+        .iter()
+        .filter(|s| !Path::new(&s.file.path).is_file())
+        .map(|s| s.file.bytes)
+        .sum();
+    check_staging(staged_bytes(dir), adding)?;
+    for upload in staged {
+        write_one(&upload.dir, Path::new(&upload.file.path), &upload.content).map_err(|_| {
+            log::warn!(
+                "a browser upload could not be staged ({} bytes)",
+                upload.content.len()
+            );
+            UploadRefusal::Missing
+        })?;
     }
+    Ok(())
 }
 
-fn stage_one(root: &Path, staging: &Path, file: &ProjectFile) -> Result<UploadFile, UploadRefusal> {
-    let resolved = std::fs::canonicalize(file.under(root)).map_err(|_| UploadRefusal::Missing)?;
-    let mut handle = File::open(&resolved).map_err(|_| UploadRefusal::Missing)?;
-    let meta = handle.metadata().map_err(|_| UploadRefusal::Missing)?;
-    let facts = FileFacts {
-        is_file: meta.is_file(),
-        links: link_count(&handle, &meta).map_err(|_| UploadRefusal::NotAFile)?,
-        bytes: meta.len(),
-    };
-    let bytes = check_resolved(root, &resolved, facts)?;
-    let mut content = Vec::new();
-    Read::by_ref(&mut handle)
-        .take(MAX_UPLOAD_BYTES + 1)
-        .read_to_end(&mut content)
-        .map_err(|_| UploadRefusal::Missing)?;
-    if u64::try_from(content.len()).ok() != Some(bytes) {
-        return Err(UploadRefusal::Missing);
-    }
-    let name = resolved.file_name().ok_or(UploadRefusal::NotAFile)?;
-    let staged = staging.join(content_key(&content)).join(name);
-    write_staged(&staged, &content).map_err(|_| {
-        log::warn!(
-            "a browser upload could not be staged ({} bytes)",
-            content.len()
-        );
-        UploadRefusal::Missing
-    })?;
-    Ok(UploadFile {
-        path: staged.to_string_lossy().into_owned(),
-        bytes,
-    })
+pub(super) fn clear(browser_dir: &Path) {
+    remove(&uploads_root(browser_dir));
+}
+
+pub(super) fn clear_project(uploads: &Path, project: &str) {
+    remove(&uploads.join(project));
 }
 
 fn is_wsl_unc(dir: &Path) -> bool {
@@ -84,30 +95,42 @@ fn is_wsl_unc(dir: &Path) -> bool {
         .any(|prefix| text.starts_with(prefix))
 }
 
-#[cfg(unix)]
-fn link_count(_: &File, meta: &std::fs::Metadata) -> std::io::Result<u64> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(meta.nlink())
+fn open_checked(root: &Path, file: &ProjectFile) -> Result<Opened, UploadRefusal> {
+    let handle = File::open(file.under(root)).map_err(|_| UploadRefusal::Missing)?;
+    let path = speedwave_fs::opened_path(&handle).map_err(|_| UploadRefusal::Missing)?;
+    let meta = handle.metadata().map_err(|_| UploadRefusal::Missing)?;
+    let facts = FileFacts {
+        is_file: meta.is_file(),
+        links: speedwave_fs::link_count(&handle).map_err(|_| UploadRefusal::NotAFile)?,
+        bytes: meta.len(),
+    };
+    let bytes = check_resolved(root, &path, facts)?;
+    Ok(Opened {
+        handle,
+        path,
+        bytes,
+    })
 }
 
-#[cfg(windows)]
-#[expect(
-    unsafe_code,
-    reason = "GetFileInformationByHandle FFI; the block has a SAFETY comment"
-)]
-fn link_count(file: &File, _: &std::fs::Metadata) -> std::io::Result<u64> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    };
-    // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers, for which all zero bytes are a valid value.
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: the handle belongs to `file`, which outlives the call, and `info` is a valid out pointer.
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
+fn read_staged(dir: &Path, mut opened: Opened) -> Result<StagedUpload, UploadRefusal> {
+    let mut content = Vec::new();
+    Read::by_ref(&mut opened.handle)
+        .take(MAX_UPLOAD_BYTES + 1)
+        .read_to_end(&mut content)
+        .map_err(|_| UploadRefusal::Missing)?;
+    if u64::try_from(content.len()).ok() != Some(opened.bytes) {
+        return Err(UploadRefusal::Missing);
     }
-    Ok(u64::from(info.nNumberOfLinks))
+    let name = opened.path.file_name().ok_or(UploadRefusal::NotAFile)?;
+    let staged = dir.join(content_key(&content)).join(name);
+    Ok(StagedUpload {
+        file: UploadFile {
+            path: staged.to_string_lossy().into_owned(),
+            bytes: opened.bytes,
+        },
+        dir: dir.to_path_buf(),
+        content,
+    })
 }
 
 fn content_key(content: &[u8]) -> String {
@@ -122,16 +145,32 @@ fn content_key(content: &[u8]) -> String {
     hex
 }
 
-fn write_staged(staged: &Path, content: &[u8]) -> anyhow::Result<()> {
+fn staged_bytes(dir: &Path) -> u64 {
+    let files = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|key| {
+            std::fs::read_dir(key.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        });
+    files
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|meta| meta.len())
+        .sum()
+}
+
+fn write_one(dir: &Path, staged: &Path, content: &[u8]) -> anyhow::Result<()> {
     if staged.is_file() {
         return Ok(());
     }
-    let dir = staged
+    let key = staged
         .parent()
         .ok_or_else(|| anyhow::anyhow!("a staged upload has no parent directory"))?;
-    let mut owned: Vec<&Path> = dir.ancestors().take(3).collect();
-    owned.reverse();
-    for level in owned {
+    for level in [dir.parent().unwrap_or(dir), dir, key] {
         speedwave_fs::ensure_owner_only_dir(level)?;
     }
     let mut out = File::create(staged)?;
@@ -139,6 +178,14 @@ fn write_staged(staged: &Path, content: &[u8]) -> anyhow::Result<()> {
     out.sync_all()?;
     speedwave_fs::set_owner_only(staged).map_err(anyhow::Error::msg)?;
     Ok(())
+}
+
+fn remove(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => log::warn!("the staged browser uploads could not be removed"),
+    }
 }
 
 #[cfg(test)]
@@ -167,33 +214,44 @@ mod tests {
         }
     }
 
-    fn staged(p: &Project, path: &str) -> Result<Vec<UploadFile>, Refused> {
-        let file = ProjectFile::new(path).map_err(|r| (r, path.to_string()))?;
-        stage(&p.browser, "demo", &p.dir, &[file])
+    fn staged(p: &Project, paths: &[&str]) -> Result<Vec<StagedUpload>, Refused> {
+        let files = paths
+            .iter()
+            .map(|path| ProjectFile::new(path).map_err(|r| (r, (*path).to_string())))
+            .collect::<Result<Vec<_>, _>>()?;
+        stage(&p.browser, "demo", &p.dir, &files)
     }
 
     fn refusal(p: &Project, path: &str) -> UploadRefusal {
-        staged(p, path).unwrap_err().0
+        staged(p, &[path]).err().unwrap().0
     }
 
     #[test]
-    fn a_project_file_is_copied_out_of_the_project_and_named_by_its_content() {
+    fn a_project_file_is_read_now_and_copied_only_when_written() {
         let p = project();
-        let first = staged(&p, "docs/raport.pdf").unwrap();
+        let first = staged(&p, &["docs/raport.pdf"]).unwrap();
         assert_eq!(first.len(), 1);
-        assert_eq!(first[0].bytes, 15);
-        let path = PathBuf::from(&first[0].path);
-        assert!(path.starts_with(p.browser.join(UPLOADS_DIR).join("demo")));
+        assert_eq!(first[0].file.bytes, 15);
+        let path = PathBuf::from(&first[0].file.path);
+        assert!(path.starts_with(uploads_root(&p.browser).join("demo")));
         assert_eq!(path.file_name().unwrap(), "raport.pdf");
-        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7 report");
-        assert_eq!(staged(&p, "docs/raport.pdf").unwrap(), first);
-        std::fs::write(p.dir.join("docs").join("raport.pdf"), b"changed").unwrap();
-        assert_ne!(
-            staged(&p, "docs/raport.pdf").unwrap()[0].path,
-            first[0].path
+        assert!(!path.exists(), "nothing is copied before the decision");
+        std::fs::write(p.dir.join("docs").join("raport.pdf"), b"swapped").unwrap();
+        write_staged(&first).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"%PDF-1.7 report",
+            "the copy holds what was checked"
         );
+        assert_ne!(
+            staged(&p, &["docs/raport.pdf"]).unwrap()[0].file.path,
+            first[0].file.path
+        );
+        clear_project(&uploads_root(&p.browser), "demo");
+        assert!(!uploads_root(&p.browser).join("demo").exists());
+        write_staged(&first).unwrap();
         clear(&p.browser);
-        assert!(!p.browser.join(UPLOADS_DIR).exists());
+        assert!(!uploads_root(&p.browser).exists());
     }
 
     #[test]
@@ -213,22 +271,53 @@ mod tests {
             refusal(&p, "docs"),
             UploadRefusal::NotAFile | UploadRefusal::Missing
         ));
-        assert!(!p.browser.join(UPLOADS_DIR).exists(), "nothing staged");
+    }
+
+    #[test]
+    fn files_that_together_pass_ten_megabytes_are_refused_before_any_read() {
+        let p = project();
+        for name in ["a.bin", "b.bin"] {
+            File::create(p.dir.join(name))
+                .unwrap()
+                .set_len(6 * 1024 * 1024)
+                .unwrap();
+        }
+        assert_eq!(
+            staged(&p, &["a.bin", "b.bin"]).err().unwrap().0,
+            UploadRefusal::TooLarge
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_link_out_of_the_project_and_a_hard_linked_file_are_refused() {
+    fn the_checked_path_is_the_one_the_opened_file_has() {
         let p = project();
         let outside = p.dir.parent().unwrap().join("poza.txt");
         std::os::unix::fs::symlink(&outside, p.dir.join("link.txt")).unwrap();
-        std::os::unix::fs::symlink(p.dir.join(".ssh"), p.dir.join("keys")).unwrap();
         std::fs::create_dir_all(p.dir.join(".ssh")).unwrap();
         std::fs::write(p.dir.join(".ssh").join("id_rsa"), b"key").unwrap();
+        std::os::unix::fs::symlink(p.dir.join(".ssh"), p.dir.join("keys")).unwrap();
+        std::os::unix::fs::symlink(p.dir.join(".ssh").join("id_rsa"), p.dir.join("note.txt"))
+            .unwrap();
         std::fs::hard_link(&outside, p.dir.join("twin.txt")).unwrap();
         assert_eq!(refusal(&p, "link.txt"), UploadRefusal::OutsideProject);
         assert_eq!(refusal(&p, "keys/id_rsa"), UploadRefusal::Secret);
+        assert_eq!(refusal(&p, "note.txt"), UploadRefusal::Secret);
         assert_eq!(refusal(&p, "twin.txt"), UploadRefusal::HardLinks);
+    }
+
+    #[test]
+    fn the_copies_of_a_session_stop_at_their_limit() {
+        let p = project();
+        let upload = staged(&p, &["docs/raport.pdf"]).unwrap();
+        let dir = upload[0].dir.clone();
+        std::fs::create_dir_all(dir.join("k")).unwrap();
+        File::create(dir.join("k").join("filler.bin"))
+            .unwrap()
+            .set_len(20 * MAX_UPLOAD_BYTES)
+            .unwrap();
+        assert_eq!(write_staged(&upload), Err(UploadRefusal::StagingFull));
+        assert!(!Path::new(&upload[0].file.path).exists());
     }
 
     #[test]
@@ -237,7 +326,7 @@ mod tests {
         let file = ProjectFile::new("a.txt").unwrap();
         let wsl = Path::new("\\\\wsl.localhost\\Ubuntu\\home\\ola\\demo");
         assert_eq!(
-            stage(&p.browser, "demo", wsl, &[file]).unwrap_err().0,
+            stage(&p.browser, "demo", wsl, &[file]).err().unwrap().0,
             UploadRefusal::Unsupported
         );
     }

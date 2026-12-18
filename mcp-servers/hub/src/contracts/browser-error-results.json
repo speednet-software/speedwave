@@ -17,6 +17,15 @@
     ],
     "isError": true
   },
+  "actionUnconfirmed": {
+    "content": [
+      {
+        "text": "Error: The action was sent to the page, but its result did not arrive in time, so it may have run. Call readPage to see the page before you repeat it.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "auditUnavailable": {
     "content": [
       {
@@ -299,7 +308,7 @@
   "uploadSecret": {
     "content": [
       {
-        "text": "Error: Invalid files (received: \".ssh/id_rsa\"). Speedwave does not upload .env files, .pem and .key files or anything under .ssh. Ask the user to attach such a file themselves.",
+        "text": "Error: Invalid files (received: \".ssh/id_rsa\"). Speedwave does not upload credential files: .env files, .pem, .key, .p12 and .pfx files, SSH keys (id_rsa, id_ed25519, id_ecdsa, id_dsa), .netrc, .npmrc, .pypirc, .git-credentials, .aws/credentials, .docker/config.json, .kube/config or anything under .ssh. Ask the user to attach such a file themselves.",
         "type": "text"
       }
     ],

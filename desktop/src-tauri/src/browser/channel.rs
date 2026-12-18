@@ -11,11 +11,11 @@ use speedwave_browser_journal::{
     ActionName, ActionRecord, DecisionSource, Event, Outcome, RevokedBy,
 };
 use speedwave_browser_policy::{
-    act_output, action_pending, closed_tab_output, decide, error_result, failure, list_tabs_output,
-    read_page_output, screenshot_result, success_result, tab_output, upload_action,
-    user_step_denial, Access, ActCall, ActionCheck, ActionVerdict, Arrival, BrowserLevel,
-    ConsentSource, Decision, Denial, Navigation, PlannedAction, ProjectConsents, ProjectFile,
-    ProjectPolicy, Reach, ScreenshotAccess, Session, Settlement, Tool, ToolCaller, UploadRefusal,
+    act_output, action_pending, action_unconfirmed, closed_tab_output, decide, error_result,
+    failure, list_tabs_output, read_page_output, screenshot_result, success_result, tab_output,
+    upload_action, user_step_denial, Access, ActCall, ActionCheck, ActionVerdict, Arrival,
+    BrowserLevel, CallTime, Decision, Denial, Navigation, PlannedAction, ProjectConsents,
+    ProjectFile, ProjectPolicy, Reach, ScreenshotAccess, Session, Settlement, Tool, UploadRefusal,
 };
 use speedwave_browser_protocol::{
     instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentRequestBody, EcdhKeyPair,
@@ -23,17 +23,18 @@ use speedwave_browser_protocol::{
     OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, Origin, PairRevokeBody,
     PairingId, PrepareId, PreparedReport, ProjectActiveBody, SessionCloseBody, SessionCloseReason,
     SessionId, SessionOpenBody, SessionPagesBody, SessionPolicyBody, SitesPolicy, TabRef,
-    UploadFile, INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
+    INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
 };
 use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
 use super::journal::Journal;
 use super::pairing::{ConfirmError, PairingRecord, PairingStore, PairingWindows, StartError};
+use super::upload::{self, StagedUpload};
 
 const MAX_CONNECTIONS: usize = 8;
 pub(super) const OP_TIMEOUT: Duration = Duration::from_secs(30);
-const COMMIT_TIMEOUT: Duration = Duration::from_secs(90);
+const MIN_COMMIT_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) type InstallSecret =
     Arc<dyn Fn(&str, &[u8]) -> Result<Zeroizing<[u8; 32]>, String> + Send + Sync>;
@@ -47,7 +48,9 @@ pub(super) type ApproveSite = Arc<dyn Fn(&str, &Origin) -> bool + Send + Sync>;
 pub(super) type ConsentWaiting = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub(super) type StageUpload = Arc<
-    dyn Fn(&str, &[ProjectFile]) -> Result<Vec<UploadFile>, (UploadRefusal, String)> + Send + Sync,
+    dyn Fn(&str, &[ProjectFile]) -> Result<Vec<StagedUpload>, (UploadRefusal, String)>
+        + Send
+        + Sync,
 >;
 
 pub(super) enum LinkCommand {
@@ -155,7 +158,7 @@ struct CallDone {
 type CallFailed = (Denial, Option<TabRef>, Option<Origin>);
 
 enum Step {
-    Commit(Option<ConsentSource>),
+    Commit(Option<DecisionSource>, Option<ConsentId>),
     Wait(ConsentId),
 }
 
@@ -165,7 +168,7 @@ pub(super) struct Hooks {
     pub(super) approve_site: ApproveSite,
     pub(super) consent_waiting: ConsentWaiting,
     pub(super) stage_upload: StageUpload,
-    pub(super) answer_wait: Duration,
+    pub(super) call_time: CallTime,
 }
 
 pub(super) struct Channel {
@@ -175,7 +178,8 @@ pub(super) struct Channel {
     approve_site: ApproveSite,
     consent_waiting: ConsentWaiting,
     stage_upload: StageUpload,
-    answer_wait: Duration,
+    call_time: CallTime,
+    uploads: PathBuf,
     answers: Notify,
     journal: Journal,
     store: PairingStore,
@@ -193,7 +197,8 @@ impl Channel {
             approve_site: hooks.approve_site,
             consent_waiting: hooks.consent_waiting,
             stage_upload: hooks.stage_upload,
-            answer_wait: hooks.answer_wait,
+            call_time: hooks.call_time,
+            uploads: upload::uploads_root(&browser_dir),
             answers: Notify::new(),
             journal: Journal::new(browser_dir.clone()),
             store: PairingStore::new(browser_dir),
@@ -775,19 +780,21 @@ impl Channel {
     }
 
     pub(super) async fn call(&self, caller: &Caller, tool: &str, args: &Value) -> Value {
+        let started = Instant::now();
         let project = caller.project.as_str();
         if self.journal.ready(project).is_err() {
             return error_result(&failure(ErrorCode::AuditUnavailable));
         }
-        let (outcome, tab, origin, result) = match self.call_inner(caller, tool, args).await {
-            Ok(done) => (Outcome::Ok, done.tab, done.origin, done.result),
-            Err((denial, tab, origin)) => (
-                Outcome::Error(denial.code),
-                tab,
-                origin,
-                error_result(&denial),
-            ),
-        };
+        let (outcome, tab, origin, result) =
+            match self.call_inner(caller, tool, args, started).await {
+                Ok(done) => (Outcome::Ok, done.tab, done.origin, done.result),
+                Err((denial, tab, origin)) => (
+                    Outcome::Error(denial.code),
+                    tab,
+                    origin,
+                    error_result(&denial),
+                ),
+            };
         let recorded = self.journal.project(
             project,
             Event::ToolCall {
@@ -808,6 +815,7 @@ impl Channel {
         caller: &Caller,
         tool: &str,
         args: &Value,
+        started: Instant,
     ) -> Result<CallDone, CallFailed> {
         let project = caller.project.as_str();
         let active = self.lock().active.as_deref() == Some(project);
@@ -820,14 +828,12 @@ impl Channel {
             let held = state
                 .sessions
                 .iter()
-                .find(|(_, o)| o.session.project() == project);
-            let act_capable = held
-                .and_then(|(pairing, _)| state.links.get(pairing))
-                .is_some_and(|link| link.level == Level::Act);
-            let reach = match held {
-                Some((pairing, open)) if state.links.contains_key(pairing) => {
-                    Reach::Session(&open.session)
-                }
+                .find(|(_, o)| o.session.project() == project)
+                .map(|(pairing, _)| *pairing);
+            let link = held.and_then(|pairing| state.links.get(&pairing));
+            let act_capable = link.is_some_and(|link| link.level == Level::Act);
+            let reach = match held.and_then(|pairing| state.sessions.get(&pairing)) {
+                Some(open) if link.is_some() => Reach::Session(&open.session),
                 Some(_) => Reach::NotConnected,
                 None if state.links.is_empty() => Reach::NotConnected,
                 None if state
@@ -845,30 +851,21 @@ impl Channel {
                 act_capable,
             };
             let decision = decide(tool, args, reach, access);
-            if let (Decision::Allow(body), Some((_, open))) = (&decision, held) {
-                let moves = matches!(
-                    body.op,
-                    Op::Navigate | Op::OpenTab | Op::CloseTab | Op::Scroll
-                );
-                if let (true, Some(tab)) = (moves, body.tab.clone()) {
-                    let session = open.session.id().clone();
-                    if let Some((_, open)) = session_of(&mut state, project, &session) {
-                        open.consents.invalidate_tab(&tab);
+            let open = held.and_then(|pairing| state.sessions.get_mut(&pairing));
+            if let (Decision::Allow(body), Some(open)) = (&decision, open) {
+                if let Some(tab) = &body.tab {
+                    if !open.consents.follow_op(body.op, tab).is_empty() {
                         self.answers.notify_waiters();
                     }
                 }
             }
-            let held = state
-                .sessions
-                .iter()
-                .find(|(_, o)| o.session.project() == project);
             match decision {
                 Decision::Deny(denial) => return Err((denial, None, None)),
                 Decision::Act(call) => Err(call),
                 Decision::Allow(body) => {
-                    let Some((link, open)) = held
-                        .and_then(|(pairing, open)| state.links.get(pairing).map(|l| (l, open)))
-                    else {
+                    let Some((link, open)) = held.and_then(|pairing| {
+                        Some((state.links.get(&pairing)?, state.sessions.get(&pairing)?))
+                    }) else {
                         return Err((failure(ErrorCode::NoSession), None, None));
                     };
                     let origin = body
@@ -885,7 +882,7 @@ impl Channel {
         };
         let (tx, session_id, body, origin) = match routed {
             Ok(routed) => routed,
-            Err(call) => return self.act(caller, call).await,
+            Err(call) => return self.act(caller, call, started).await,
         };
         let op = body.op;
         let tab = body.tab.clone();
@@ -967,19 +964,30 @@ impl Channel {
         })
     }
 
-    async fn act(&self, caller: &Caller, call: ActCall) -> Result<CallDone, CallFailed> {
+    async fn act(
+        &self,
+        caller: &Caller,
+        call: ActCall,
+        started: Instant,
+    ) -> Result<CallDone, CallFailed> {
         let project = caller.project.as_str();
-        let deadline = Instant::now() + self.answer_wait;
+        let answer_deadline = self.call_time.answer_deadline(started);
+        let deadline = self.call_time.deadline(started);
         let tab = call.tab.clone();
         let refused = |denial: Denial, origin: Option<Origin>| (denial, Some(tab.clone()), origin);
+        let named_file = match &call.action {
+            PlannedAction::Upload { files, .. } => files.first().map_or("", ProjectFile::as_str),
+            PlannedAction::Ready(_) => "",
+        };
+        let mut staged = Vec::new();
         let action = match &call.action {
             PlannedAction::Ready(action) => action.clone(),
             PlannedAction::Upload { element, files } => {
-                let staged = (self.stage_upload)(project, files)
+                staged = (self.stage_upload)(project, files)
                     .map_err(|(refusal, received)| refused(refusal.denial(&received), None))?;
-                let received = files.first().map_or("", ProjectFile::as_str);
-                upload_action(element.clone(), staged)
-                    .map_err(|refusal| refused(refusal.denial(received), None))?
+                let planned = staged.iter().map(|s| s.file.clone()).collect();
+                upload_action(element.clone(), planned)
+                    .map_err(|refusal| refused(refusal.denial(named_file), None))?
             }
         };
         let prepare_id =
@@ -1002,7 +1010,9 @@ impl Channel {
         if sent.is_err() {
             return Err(refused(failure(ErrorCode::BrowserNotConnected), None));
         }
-        let prepared = match tokio::time::timeout(OP_TIMEOUT, answer).await {
+        let prepare_wait =
+            OP_TIMEOUT.min(answer_deadline.saturating_duration_since(Instant::now()));
+        let prepared = match tokio::time::timeout(prepare_wait, answer).await {
             Err(_) => return Err(refused(failure(ErrorCode::Timeout), None)),
             Ok(Err(_)) => return Err(refused(failure(ErrorCode::BrowserNotConnected), None)),
             Ok(Ok(prepared)) => prepared,
@@ -1013,18 +1023,12 @@ impl Channel {
             _ => return Err(refused(failure(ErrorCode::Internal), None)),
         };
         let origin = Some(report.top_origin.clone());
-        let mut asked = None;
         let (source, consent) = loop {
             match self.decide_action(caller, &prepare, &report, &session) {
-                Ok(Step::Commit(source)) => {
-                    let by_answer =
-                        matches!(source, Some(ConsentSource::Once | ConsentSource::Task));
-                    break (source, asked.filter(|_| by_answer));
-                }
+                Ok(Step::Commit(source, consent)) => break (source, consent),
                 Ok(Step::Wait(consent)) => {
-                    asked = Some(consent.clone());
                     let answered = self
-                        .await_answer(project, &session, &consent, deadline)
+                        .await_answer(project, &session, &consent, answer_deadline)
                         .await;
                     if let Err(denial) = answered {
                         if denial.code == ErrorCode::UserDenied {
@@ -1045,7 +1049,15 @@ impl Channel {
                 Err(denial) => return Err(refused(denial, origin)),
             }
         };
-        let record = decided(&prepare, &report, consent, source.map(decision_source));
+        if let Err(code) = self.still_acting(project, &session) {
+            self.drop_action(project, &session, &prepare);
+            return Err(refused(failure(code), origin));
+        }
+        if let Err(refusal) = upload::write_staged(&staged) {
+            self.drop_action(project, &session, &prepare);
+            return Err(refused(refusal.denial(named_file), origin));
+        }
+        let record = decided(&prepare, &report, consent, source);
         if self.journal.project(project, record).is_err() {
             self.drop_action(project, &session, &prepare);
             return Err(refused(failure(ErrorCode::AuditUnavailable), origin));
@@ -1062,9 +1074,12 @@ impl Channel {
         if sent.is_err() {
             return Err(refused(failure(ErrorCode::BrowserNotConnected), origin));
         }
-        let body = match tokio::time::timeout(COMMIT_TIMEOUT, answer).await {
-            Err(_) => return Err(refused(failure(ErrorCode::Timeout), origin)),
-            Ok(Err(_)) => return Err(refused(failure(ErrorCode::BrowserNotConnected), origin)),
+        let commit_wait = deadline
+            .saturating_duration_since(Instant::now())
+            .max(MIN_COMMIT_WAIT);
+        let body = match tokio::time::timeout(commit_wait, answer).await {
+            Err(_) => return Err(refused(action_unconfirmed(), origin)),
+            Ok(Err(_)) => return Err(refused(action_unconfirmed(), origin)),
             Ok(Ok(body)) => body,
         };
         let output = match (body.error, body.result) {
@@ -1123,6 +1138,18 @@ impl Channel {
         Ok((link.tx.clone(), open.session.id().clone()))
     }
 
+    fn still_acting(&self, project: &str, session: &SessionId) -> Result<(), ErrorCode> {
+        let mut state = self.lock();
+        let (_, open) = session_of(&mut state, project, session).ok_or(ErrorCode::NoSession)?;
+        if open.stopped {
+            Err(ErrorCode::StoppedByUser)
+        } else if open.level != Level::Act {
+            Err(ErrorCode::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
     fn decide_action(
         &self,
         caller: &Caller,
@@ -1144,7 +1171,6 @@ impl Channel {
                 policy: &open.policy,
                 session: &open.session,
                 pii_policy_active: caller.screenshot == ScreenshotAccess::BlockedByPiiPolicy,
-                caller: ToolCaller::Cli,
             };
             let mut cancel = Vec::new();
             let step = if open.stopped {
@@ -1159,14 +1185,14 @@ impl Channel {
                     Ok(replaced) => {
                         cancel.extend(replaced);
                         match open.consents.decide(&check, now) {
-                            ActionVerdict::Commit(source) => {
+                            ActionVerdict::Commit(source, consent) => {
                                 cancel.extend(
                                     open.consents
                                         .invalidate_tab(&prepare.tab)
                                         .into_iter()
                                         .filter(|id| *id != prepare.prepare_id),
                                 );
-                                Ok(Step::Commit(source))
+                                Ok(Step::Commit(source, consent))
                             }
                             ActionVerdict::UserStep(step) => {
                                 cancel.extend(open.consents.invalidate_tab(&prepare.tab));
@@ -1250,7 +1276,7 @@ impl Channel {
                 open.consents.take_settlement(consent)
             };
             match settled {
-                Some(Settlement::Answered(ConsentSource::Denied)) => {
+                Some(Settlement::Answered(DecisionSource::Denied)) => {
                     return Err(failure(ErrorCode::UserDenied))
                 }
                 Some(Settlement::Answered(_)) => return Ok(()),
@@ -1370,6 +1396,7 @@ impl Channel {
     fn journal_closed(&self, closed: impl IntoIterator<Item = Closed>) {
         self.answers.notify_waiters();
         for (project, session, reason) in closed {
+            upload::clear_project(&self.uploads, &project);
             self.journal_project(&project, Event::SessionClosed { session, reason });
         }
     }
@@ -1456,8 +1483,7 @@ fn new_session(
     policy: ProjectPolicy,
     announced: Level,
 ) -> Result<(SessionId, OpenSession), ErrorCode> {
-    let id = SessionId::new(format!("s{}", uuid::Uuid::new_v4().simple()))
-        .map_err(|_| ErrorCode::Internal)?;
+    let id = SessionId::new(new_id('s')).map_err(|_| ErrorCode::Internal)?;
     let open = OpenSession {
         session: Session::new(id.clone(), project),
         level: policy.wire(announced).0,
@@ -1480,17 +1506,6 @@ fn send_cancels(link: &Link, session: &SessionId, prepared: Vec<PrepareId>) {
 
 fn new_id(prefix: char) -> String {
     format!("{prefix}{}", uuid::Uuid::new_v4().simple())
-}
-
-fn decision_source(source: ConsentSource) -> DecisionSource {
-    match source {
-        ConsentSource::Once => DecisionSource::Once,
-        ConsentSource::Task => DecisionSource::Task,
-        ConsentSource::Trusted => DecisionSource::Trusted,
-        ConsentSource::Relaxed => DecisionSource::Relaxed,
-        ConsentSource::UserStep => DecisionSource::UserStep,
-        ConsentSource::Denied => DecisionSource::Denied,
-    }
 }
 
 fn decided(
@@ -1534,11 +1549,12 @@ pub(super) mod tests {
     use crate::browser::pairing::tests::record;
     use serde_json::json;
     use speedwave_browser_policy::{
-        BrowserSettings, ConsentMode, SensitivePage, SiteRule, ANSWER_WAIT,
+        BrowserSettings, ConsentMode, SensitivePage, SiteRule, CALL_TIME,
     };
     use speedwave_browser_protocol::{
         ActionKind, ActionOutput, ClosedTabOutput, ConsentAnswer, ExtensionId, JpegImage,
-        ReadPageOutput, ScreenshotOutput, SitesMode, SkipReason, SkippedFrame, TabOutput, UserStep,
+        ReadPageOutput, ScreenshotOutput, SitesMode, SkipReason, SkippedFrame, TabOutput,
+        UploadFile, UserStep,
     };
     use std::sync::Mutex as StdMutex;
 
@@ -1558,7 +1574,7 @@ pub(super) mod tests {
                 approve_site: Arc::new(|_: &str, _: &Origin| false),
                 consent_waiting: Arc::new(|_: &str| {}),
                 stage_upload: no_uploads(),
-                answer_wait: ANSWER_WAIT,
+                call_time: CALL_TIME,
             },
         )
     }
@@ -2598,7 +2614,7 @@ pub(super) mod tests {
                 }),
                 consent_waiting: Arc::new(|_: &str| {}),
                 stage_upload: no_uploads(),
-                answer_wait: ANSWER_WAIT,
+                call_time: CALL_TIME,
             },
         );
         Browsing {
@@ -3227,6 +3243,7 @@ pub(super) mod tests {
         kind: ActionKind,
         user_step: Option<UserStep>,
         output: Option<OpOutput>,
+        silent_commit: bool,
     }
 
     fn script(kind: ActionKind) -> Script {
@@ -3234,6 +3251,7 @@ pub(super) mod tests {
             kind,
             user_step: None,
             output: None,
+            silent_commit: false,
         }
     }
 
@@ -3244,6 +3262,7 @@ pub(super) mod tests {
         let counter = Arc::clone(&asked);
         let staged = Arc::new(StdMutex::new(Vec::new()));
         let staging = Arc::clone(&staged);
+        let uploads = upload::uploads_root(&tmp.join("browser")).join("demo");
         let channel = channel_with(
             tmp,
             Hooks {
@@ -3262,14 +3281,25 @@ pub(super) mod tests {
                             if f.as_str() == "big.bin" {
                                 return Err((UploadRefusal::TooLarge, f.as_str().to_string()));
                             }
-                            Ok(UploadFile {
-                                path: format!("/data/browser/uploads/demo/k/{}", f.as_str()),
-                                bytes: 52_311,
+                            Ok(StagedUpload {
+                                file: UploadFile {
+                                    path: uploads
+                                        .join("k")
+                                        .join(f.as_str().replace('/', "_"))
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                    bytes: 52_311,
+                                },
+                                dir: uploads.clone(),
+                                content: vec![7; 52_311],
                             })
                         })
                         .collect()
                 }),
-                answer_wait: Duration::from_secs(2),
+                call_time: CallTime {
+                    total: Duration::from_secs(3),
+                    commit_reserve: Duration::from_secs(1),
+                },
             },
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -3316,6 +3346,7 @@ pub(super) mod tests {
         requests: mpsc::UnboundedSender<ConsentRequestBody>,
     ) {
         let origin = Origin::new(ACT_SITE).unwrap();
+        let mut unanswered = Vec::new();
         while let Some(command) = rx.recv().await {
             match command {
                 LinkCommand::Prepare { body, reply, .. } => {
@@ -3338,6 +3369,10 @@ pub(super) mod tests {
                 }
                 LinkCommand::Commit { reply, .. } => {
                     seen.lock().unwrap().push("op.commit".into());
+                    if script.silent_commit {
+                        unanswered.push(reply);
+                        continue;
+                    }
                     let output = script.output.clone().unwrap_or_else(|| {
                         OpOutput::Action(ActionOutput {
                             tab: TabRef::new("t1").unwrap(),
@@ -3540,6 +3575,53 @@ pub(super) mod tests {
         assert_eq!(done["structuredContent"]["effect"], "none");
         assert_eq!(a.count("op.commit"), 1);
         assert_eq!(a.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            audit(tmp.path(), "demo").contains(&format!(
+                "\"consent\":\"{}\",\"decision\":\"once\"",
+                request.consent_id.as_str()
+            )),
+            "the retry journals the consent that allowed it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_commit_without_a_result_says_the_action_may_have_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            act_policy(ConsentMode::Relaxed, false, &[]),
+            Script {
+                silent_commit: true,
+                ..script(ActionKind::Interact)
+            },
+        );
+        let result = a.call("click", click_args()).await.unwrap();
+        assert_eq!(text(&result), text(&error_result(&action_unconfirmed())));
+        assert_eq!(a.count("op.commit"), 1, "never sent again");
+    }
+
+    #[tokio::test]
+    async fn a_stop_or_a_lower_level_after_the_decision_keeps_the_commit_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            act_policy(ConsentMode::Careful, false, &[]),
+            script(ActionKind::Interact),
+        );
+        assert_eq!(a.channel.still_acting("demo", &a.session), Ok(()));
+        *a.policy.lock().unwrap() = browse(&[ACT_SITE]);
+        a.channel.refresh_policies();
+        assert_eq!(
+            a.channel.still_acting("demo", &a.session),
+            Err(ErrorCode::Cancelled)
+        );
+        *a.policy.lock().unwrap() = act_policy(ConsentMode::Careful, false, &[]);
+        a.channel.refresh_policies();
+        a.channel.stop_session(&pairing(1)).unwrap();
+        assert_eq!(
+            a.channel.still_acting("demo", &a.session),
+            Err(ErrorCode::StoppedByUser)
+        );
     }
 
     #[tokio::test]
@@ -3704,15 +3786,15 @@ pub(super) mod tests {
         );
         let request = a.requests.recv().await.unwrap();
         let prepared = a.prepares.lock().unwrap()[0].clone();
-        match prepared.action {
-            speedwave_browser_protocol::ActionArgs::Upload(upload) => {
-                assert_eq!(
-                    upload.files[0].path,
-                    "/data/browser/uploads/demo/k/docs/raport.pdf"
-                );
-            }
+        let staged_path = match prepared.action {
+            speedwave_browser_protocol::ActionArgs::Upload(upload) => upload.files[0].path.clone(),
             other => panic!("expected an upload, got {other:?}"),
-        }
+        };
+        assert!(staged_path.ends_with("docs_raport.pdf"));
+        assert!(
+            !std::path::Path::new(&staged_path).exists(),
+            "nothing is copied while the person decides"
+        );
         a.answer(&request, ConsentAnswer::Once);
         let result = call.await.unwrap();
         assert_eq!(
@@ -3722,6 +3804,11 @@ pub(super) mod tests {
         let lines = audit(tmp.path(), "demo");
         assert!(lines.contains("\"files\":1,\"bytes\":52311"));
         assert!(!lines.contains("raport"), "no file name in the journal");
+        assert_eq!(
+            std::fs::read(&staged_path).unwrap().len(),
+            52_311,
+            "the checked content is copied right before the commit"
+        );
 
         let refused = a
             .call(
@@ -3751,6 +3838,11 @@ pub(super) mod tests {
             *a.staged.lock().unwrap(),
             ["docs/raport.pdf", "big.bin"],
             "a path refused before the disk is never staged"
+        );
+        a.channel.end_session(&pairing(1));
+        assert!(
+            !std::path::Path::new(&staged_path).exists(),
+            "the copies go with the session"
         );
     }
 

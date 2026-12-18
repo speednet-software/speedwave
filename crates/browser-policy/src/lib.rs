@@ -12,15 +12,15 @@ mod upload;
 
 pub use catalogue::{tools_list, Tool};
 pub use consent::{
-    ActionCheck, ActionVerdict, AnswerRefused, ConsentAsk, ConsentSource, ProjectConsents,
-    Settlement, ToolCaller, ANSWER_WAIT,
+    ActionCheck, ActionVerdict, AnswerRefused, CallTime, ConsentAsk, ProjectConsents, Settlement,
+    CALL_TIME,
 };
 pub use decide::{
-    act_output, action_pending, closed_tab_output, decide, failure, list_tabs_output,
-    read_page_output, screenshot_access, tab_output, user_step_denial, Access, ActCall, Decision,
-    Denial, PlannedAction, Reach, ScreenshotAccess,
+    act_output, action_pending, action_unconfirmed, closed_tab_output, decide, failure,
+    list_tabs_output, read_page_output, screenshot_access, tab_output, user_step_denial, Access,
+    ActCall, Decision, Denial, PlannedAction, Reach, ScreenshotAccess,
 };
-pub use policy::{announced_level, OrganizationLimits, ProjectPolicy};
+pub use policy::{announced_level, OrganizationLimits, ProjectPolicy, SettingsLocks};
 pub use result::{error_result, screenshot_result, success_result};
 pub use session::{Arrival, Navigation, Session, SessionTab};
 pub use settings::{
@@ -28,4 +28,7 @@ pub use settings::{
     SensitivePage, SiteRule,
 };
 pub use speedwave_browser_protocol::SitesMode;
-pub use upload::{check_resolved, upload_action, FileFacts, ProjectFile, UploadRefusal};
+pub use upload::{
+    check_resolved, check_staging, upload_action, upload_total, FileFacts, ProjectFile,
+    UploadRefusal,
+};

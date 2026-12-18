@@ -77,6 +77,12 @@ export interface BrowserOrganizationLimits {
   sensitive_pages: string[];
 }
 
+/** What the organization keeps the person from turning on. */
+export interface BrowserSettingsLocks {
+  relaxed: boolean;
+  trusted_sites: string[];
+}
+
 /** Browser settings with the level that applies. */
 export interface BrowserSettingsView {
   settings: BrowserSettings;
@@ -84,5 +90,6 @@ export interface BrowserSettingsView {
   read_only: BrowserReadOnlyCause | null;
   pii_policy_active: boolean;
   organization: BrowserOrganizationLimits;
+  locks: BrowserSettingsLocks;
   act_available: boolean;
 }

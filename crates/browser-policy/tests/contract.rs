@@ -4,9 +4,9 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use speedwave_browser_policy::{
-    action_pending, decide, error_result, failure, tools_list, user_step_denial, Access,
-    BrowserLevel, BrowserSettings, Decision, ProjectPolicy, Reach, ScreenshotAccess, SensitivePage,
-    Session, SiteRule, UploadRefusal,
+    action_pending, action_unconfirmed, decide, error_result, failure, tools_list,
+    user_step_denial, Access, BrowserLevel, BrowserSettings, Decision, ProjectPolicy, Reach,
+    ScreenshotAccess, SensitivePage, Session, SiteRule, UploadRefusal,
 };
 use speedwave_browser_protocol::{ErrorCode, Origin, SessionId, TabRef, UserStep};
 
@@ -146,6 +146,7 @@ fn the_hub_error_samples_are_current() {
         "uploadSecret": error_result(&UploadRefusal::Secret.denial(".ssh/id_rsa")),
         "uploadTooLarge": error_result(&UploadRefusal::TooLarge.denial("big.bin")),
         "actionPending": error_result(&action_pending()),
+        "actionUnconfirmed": error_result(&action_unconfirmed()),
         "userStep": error_result(&user_step_denial(UserStep::Password)),
         "userDenied": error_result(&failure(ErrorCode::UserDenied)),
         "consentExpired": error_result(&failure(ErrorCode::ConsentExpired)),

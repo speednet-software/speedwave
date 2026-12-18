@@ -18,7 +18,8 @@ use speedwave_access_policy::AccessMode;
 use speedwave_browser_journal::{Event, RevokedBy};
 use speedwave_browser_policy::{
     read_only_cause, screenshot_access, BrowserLevel, BrowserSettings, OrganizationLimits,
-    ProjectFile, ProjectPolicy, ReadOnlyCause, ScreenshotAccess, UploadRefusal, ANSWER_WAIT,
+    ProjectFile, ProjectPolicy, ReadOnlyCause, ScreenshotAccess, SettingsLocks, UploadRefusal,
+    CALL_TIME,
 };
 use speedwave_browser_protocol::{ErrorCode, Origin, PairingId};
 use speedwave_runtime::api::access_policy::read_only_state;
@@ -62,6 +63,7 @@ pub(crate) struct BrowserSettingsView {
     read_only: Option<ReadOnlyCause>,
     pii_policy_active: bool,
     organization: OrganizationLimits,
+    locks: SettingsLocks,
     act_available: bool,
 }
 
@@ -139,7 +141,7 @@ impl BrowserService {
                 approve_site: approve_site(data_dir),
                 consent_waiting: Arc::new(crate::notifications::notify_browser_consent),
                 stage_upload: stage_upload(data_dir),
-                answer_wait: ANSWER_WAIT,
+                call_time: CALL_TIME,
             },
         );
         channel.set_projects(active, enabled);
@@ -381,6 +383,7 @@ fn settings_view(
     let organization = organization_limits(managed);
     Ok(BrowserSettingsView {
         effective_level: limited_policy(&settings, read_only, &organization).level(),
+        locks: organization.locks(&settings),
         settings,
         read_only,
         pii_policy_active,
@@ -669,6 +672,10 @@ mod tests {
             read_only: Some(ReadOnlyCause::Organization),
             pii_policy_active: false,
             organization: OrganizationLimits::default(),
+            locks: SettingsLocks {
+                relaxed: true,
+                trusted_sites: vec!["*.example.org".into()],
+            },
             act_available: true,
         }
     }
@@ -712,6 +719,10 @@ mod tests {
         assert_eq!(
             rust_fields(&view.organization),
             ts_interface_fields(TS, "BrowserOrganizationLimits")
+        );
+        assert_eq!(
+            rust_fields(&view.locks),
+            ts_interface_fields(TS, "BrowserSettingsLocks")
         );
         assert_eq!(
             serde_names(&[BrowserLevel::View, BrowserLevel::Browse, BrowserLevel::Act]),

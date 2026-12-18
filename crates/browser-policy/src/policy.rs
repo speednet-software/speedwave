@@ -26,6 +26,15 @@ pub struct ProjectPolicy {
     show_actions: bool,
 }
 
+/// What a project's settings keep the person from turning on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SettingsLocks {
+    /// Relaxed cannot be chosen.
+    pub relaxed: bool,
+    /// Sites that cannot be marked trusted.
+    pub trusted_sites: Vec<String>,
+}
+
 /// What the organization allows at most.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OrganizationLimits {
@@ -220,6 +229,24 @@ impl ProjectPolicy {
 }
 
 impl OrganizationLimits {
+    /// The fields of `stored` the person cannot turn on.
+    pub fn locks(&self, stored: &BrowserSettings) -> SettingsLocks {
+        SettingsLocks {
+            relaxed: !self.relaxed && stored.consent != ConsentMode::Relaxed,
+            trusted_sites: stored
+                .allowlist
+                .iter()
+                .filter(|rule| !rule.trusted)
+                .filter(|rule| {
+                    !self.trusted_sites
+                        || Site::new(rule.site.as_str())
+                            .is_ok_and(|s| s.wildcard_domain().is_some())
+                })
+                .map(|rule| rule.site.clone())
+                .collect(),
+        }
+    }
+
     /// Refuses a change that moves a locked field past these limits.
     pub fn check_change(
         &self,
@@ -395,6 +422,42 @@ mod tests {
         assert_eq!(policy.wire(Level::Act).0, Level::Act);
         assert_eq!(policy.wire(Level::Browse).0, Level::Browse);
         assert_eq!(policy.wire(Level::View).0, Level::View);
+    }
+
+    #[test]
+    fn the_locks_name_what_the_write_check_would_refuse() {
+        let mut stored = act(ConsentMode::Careful, &["https://wiki.example.com"], &[]);
+        stored.allowlist.push(SiteRule {
+            site: "*.example.org".into(),
+            build_urls: false,
+            trusted: false,
+        });
+        let open = OrganizationLimits::default().locks(&stored);
+        assert!(!open.relaxed);
+        assert_eq!(open.trusted_sites, ["*.example.org"]);
+        let strict = OrganizationLimits {
+            relaxed: false,
+            trusted_sites: false,
+            ..OrganizationLimits::default()
+        };
+        let locks = strict.locks(&stored);
+        assert!(locks.relaxed);
+        assert_eq!(
+            locks.trusted_sites,
+            ["https://jira.example.com", "*.example.org"]
+        );
+        for site in &locks.trusted_sites {
+            let mut next = stored.clone();
+            for rule in &mut next.allowlist {
+                rule.trusted |= rule.site == *site;
+            }
+            assert!(strict.check_change(&stored, &next).is_err() || site.starts_with("*."));
+        }
+        let relaxed = act(ConsentMode::Relaxed, &[], &[]);
+        assert!(
+            !strict.locks(&relaxed).relaxed,
+            "a stored value stays editable"
+        );
     }
 
     #[test]
