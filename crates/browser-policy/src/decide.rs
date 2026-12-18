@@ -7,7 +7,7 @@ use speedwave_browser_protocol::{
 };
 
 use crate::catalogue::{Tool, ACTION_PENDING_HINT};
-use crate::policy::ProjectPolicy;
+use crate::policy::{is_start_address, ProjectPolicy};
 use crate::session::Session;
 use crate::settings::BrowserLevel;
 use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
@@ -35,6 +35,7 @@ const NAVIGATE_TARGET_HINT: &str =
 const URL_HINT: &str = "Pass a full http or https address without spaces.";
 const DIRECTION_HINT: &str = "Call scroll with direction up or down.";
 const URL_NOT_FROM_PAGE_HINT: &str = "Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop.";
+const BUILT_URL_PII_HINT: &str = "This project has a PII policy, so an address the agent builds needs the user's consent, which only the Browse and act level asks for. Pass the linkRef of a link from readPage, or ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.";
 const ORIGIN_NOT_ALLOWED_HINT: &str = "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.";
 const ORIGIN_DENIED_FIXED_HINT: &str = "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.";
 const CONSENT_PENDING_HINT: &str = "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.";
@@ -110,7 +111,7 @@ pub struct ActCall {
     pub action: PlannedAction,
 }
 
-/// An action, or an upload whose files Desktop still resolves.
+/// A planned action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlannedAction {
     /// The action as it is prepared.
@@ -212,9 +213,22 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
     if reads && !access.act_capable && !access.policy.sensitive_pages().is_empty() {
         return Decision::Deny(sensitive_pages_unchecked());
     }
+    let acts = access.policy.level() == BrowserLevel::Act && access.act_capable;
     if let Some(url) = call_url(&call) {
         if let Err(code) = access.policy.url_target(url) {
             return Decision::Deny(failure(code));
+        }
+        let pii_policy_active = access.screenshot == ScreenshotAccess::BlockedByPiiPolicy;
+        if pii_policy_active && !acts && !is_start_address(url) {
+            return deny(
+                ErrorCode::UrlNotFromPage,
+                &TeachingMessage {
+                    param_name: None,
+                    received: None,
+                    correct_value_tool: None,
+                    next_step: BUILT_URL_PII_HINT,
+                },
+            );
         }
     }
     let session = match reach {
@@ -238,7 +252,6 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
         (_, Some(tab)) if session.tab(tab).is_some() => session.tab(tab),
         _ => return add_tab_denial(ErrorCode::TabNotInSession),
     };
-    let acts = access.policy.level() == BrowserLevel::Act && access.act_capable;
     if tool == Tool::CloseTab && !acts && !held.is_some_and(|t| t.opened_by_agent) {
         return Decision::Deny(failure(ErrorCode::TabNotOpenedByAgent));
     }
@@ -1854,6 +1867,59 @@ mod tests {
         let mut session = session_with(&["t1"]);
         session.mark_opened_by_agent(tab("t2"), origin());
         session
+    }
+
+    #[test]
+    fn without_act_a_built_address_under_a_pii_policy_is_refused() {
+        let session = agent_session();
+        let built = json!({"tabRef": "t1", "url": "https://jira.example.com/issues/?jql=x"});
+        let start = json!({"tabRef": "t1", "url": "https://jira.example.com/"});
+        for (level, act_capable) in [
+            (BrowserLevel::Browse, false),
+            (BrowserLevel::Browse, true),
+            (BrowserLevel::Act, false),
+        ] {
+            let policy = browse_policy(false, level);
+            let pii = Access {
+                screenshot: ScreenshotAccess::BlockedByPiiPolicy,
+                act_capable,
+                ..browsing(&policy)
+            };
+            let d = denial(decide("navigate", &built, Reach::Session(&session), pii));
+            assert_eq!(d.code, ErrorCode::UrlNotFromPage, "{level:?}");
+            assert!(d.message.contains("Browse and act"), "{}", d.message);
+            assert!(d.message.contains("linkRef"), "{}", d.message);
+            assert!(matches!(
+                decide("navigate", &start, Reach::Session(&session), pii),
+                Decision::Allow(_)
+            ));
+            assert!(matches!(
+                decide(
+                    "navigate",
+                    &built,
+                    Reach::Session(&session),
+                    Access {
+                        act_capable,
+                        ..browsing(&policy)
+                    }
+                ),
+                Decision::Allow(_)
+            ));
+        }
+        let policy = browse_policy(false, BrowserLevel::Act);
+        let acting_under_pii = Access {
+            screenshot: ScreenshotAccess::BlockedByPiiPolicy,
+            ..acting(&policy)
+        };
+        assert!(matches!(
+            decide(
+                "navigate",
+                &built,
+                Reach::Session(&session),
+                acting_under_pii
+            ),
+            Decision::Act(_)
+        ));
     }
 
     #[test]

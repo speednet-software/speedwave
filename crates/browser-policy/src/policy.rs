@@ -170,7 +170,7 @@ impl ProjectPolicy {
         self.consent
     }
 
-    /// Whether the agent acts on the origin without asking.
+    /// Whether the origin is trusted.
     pub fn trusts(&self, origin: &Origin) -> bool {
         self.trusted
             .iter()
@@ -247,7 +247,7 @@ impl OrganizationLimits {
         }
     }
 
-    /// Refuses a change that moves a locked field past these limits.
+    /// Checks a settings change.
     pub fn check_change(
         &self,
         stored: &BrowserSettings,

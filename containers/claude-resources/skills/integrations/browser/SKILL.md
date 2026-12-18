@@ -63,7 +63,7 @@ The user turns this level on per project in Speedwave Desktop. Without it the ac
 - `hover({ tabRef, ref })` opens a menu or tooltip; read the page afterwards.
 - `wait({ tabRef, text })`, `wait({ tabRef, navigation: true })` or `wait({ tabRef, ms })` (at most 60000) waits without changing anything and needs no approval.
 - `dialogRespond({ tabRef, accept, promptText })` answers an alert, confirm, prompt or leave-page dialog. While a dialog is open, other actions fail with `DIALOG_OPEN`.
-- `upload({ tabRef, ref, files })` attaches project files by paths relative to the project directory. Paths outside the project, files with more than one hard link, credential files (`.env`, keys, `.ssh`, `.netrc` and similar) and more than 10 MB in one upload are refused.
+- `upload({ tabRef, ref, files })` attaches project files by paths relative to the project directory. Paths outside the project, files with more than one hard link, credential files (`.env`, keys, `.ssh`, `.netrc` and similar) and more than 10 MiB in one upload are refused.
 - `navigate({ tabRef, history })` (`back`, `forward`, `reload`) and `closeTab` on a tab the user added work at this level, with approval.
 
 ### Approval

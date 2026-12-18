@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use speedwave_browser_protocol::{ErrorCode, Level, Op, Origin, SessionId, TabRef};
+use speedwave_browser_protocol::{ErrorCode, Level, Op, Origin, SessionId, TabInfo, TabRef};
 
 use crate::policy::ProjectPolicy;
 
@@ -157,9 +157,18 @@ impl Session {
         }
     }
 
-    /// Remembers the frame origins a kept `readPage` result read.
+    /// Records frame reads.
     pub fn read_frames(&mut self, origins: &[Origin]) {
         self.read_origins.extend(origins.iter().cloned());
+    }
+
+    /// Records listed tabs as reads.
+    pub fn read_titles(&mut self, listed: &[TabInfo]) {
+        let shown = listed
+            .iter()
+            .filter(|info| self.tabs.contains_key(&info.tab))
+            .map(|info| info.origin.clone());
+        self.read_origins.extend(shown.collect::<Vec<_>>());
     }
 
     /// Looks up `tab`.

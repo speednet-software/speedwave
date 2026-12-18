@@ -29,9 +29,9 @@ const NOT_A_FILE_HINT: &str =
     "The path is not a regular file. Pass the path of a file in the project.";
 const MISSING_HINT: &str =
     "No file exists at this path. Check the path relative to the project directory.";
-const UNSUPPORTED_HINT: &str = "Speedwave cannot upload files of a project that lives inside WSL. Ask the user to attach the file themselves.";
+const UNSUPPORTED_HINT: &str = "Speedwave does not upload files of a project that lives inside WSL: from Windows it cannot resolve reliably where a link in such a path leads, so it cannot check that the file stays inside the project. Ask the user to attach the file themselves.";
 
-/// A file named by the agent, relative to the project directory.
+/// A project file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectFile {
     text: String,
@@ -111,7 +111,7 @@ impl ProjectFile {
     }
 }
 
-/// Checks a file Desktop resolved under the canonical project directory.
+/// Checks a resolved project file.
 pub fn check_resolved(
     root: &Path,
     resolved: &Path,
@@ -153,7 +153,7 @@ pub fn upload_action(
     Ok(ActionArgs::Upload(UploadArgs { element, files }))
 }
 
-/// The size of one upload, refused above the limit.
+/// The size of one upload.
 pub fn upload_total(sizes: impl IntoIterator<Item = u64>) -> Result<u64, UploadRefusal> {
     sizes
         .into_iter()
@@ -162,7 +162,7 @@ pub fn upload_total(sizes: impl IntoIterator<Item = u64>) -> Result<u64, UploadR
         .ok_or(UploadRefusal::TooLarge)
 }
 
-/// Whether `adding` bytes of copies fit next to `staged` bytes already copied.
+/// Whether the copies fit.
 pub fn check_staging(staged: u64, adding: u64) -> Result<(), UploadRefusal> {
     match staged.checked_add(adding) {
         Some(total) if total <= MAX_STAGED_BYTES => Ok(()),
@@ -174,7 +174,7 @@ impl UploadRefusal {
     /// The denial for a file the agent named.
     pub fn denial(self, received: &str) -> Denial {
         let too_large = format!(
-            "An upload takes at most {} MB in all. Upload fewer or smaller files.",
+            "An upload takes at most {} MiB in all. Upload fewer or smaller files.",
             MAX_UPLOAD_BYTES / (1024 * 1024)
         );
         let (code, next_step) = match self {
@@ -412,7 +412,14 @@ mod tests {
         assert!(UploadRefusal::TooLarge
             .denial("big.bin")
             .message
-            .ends_with("An upload takes at most 10 MB in all. Upload fewer or smaller files."));
+            .ends_with("An upload takes at most 10 MiB in all. Upload fewer or smaller files."));
+    }
+
+    #[test]
+    fn the_wsl_refusal_says_why() {
+        let message = UploadRefusal::Unsupported.denial("a.txt").message;
+        assert!(message.contains("inside WSL"), "{message}");
+        assert!(message.contains("cannot check"), "{message}");
     }
 
     #[test]

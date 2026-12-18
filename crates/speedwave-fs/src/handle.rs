@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::path::PathBuf;
 
-/// The path an open file has now, with every link resolved.
+/// The path of an open file.
 pub fn opened_path(file: &File) -> std::io::Result<PathBuf> {
     platform::opened_path(file)
 }

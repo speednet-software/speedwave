@@ -17,7 +17,7 @@ const TASK_CONSENT: Duration = Duration::from_secs(15 * 60);
 const CONSENT_WAIT: Duration = Duration::from_secs(10 * 60);
 const MAX_SETTLED: usize = 64;
 
-/// The time of an act tool call: 90 s to wait for an answer, then 20 s for the commit.
+/// Time budget of one act tool call.
 pub const CALL_TIME: CallTime = CallTime {
     total: Duration::from_secs(110),
     commit_reserve: Duration::from_secs(20),
@@ -271,6 +271,7 @@ impl ProjectConsents {
             .ok_or(AnswerRefused::Unknown)?;
         let request = held.request.take().ok_or(AnswerRefused::Unknown)?;
         if request.deadline <= now {
+            self.settle(request.id, Settlement::Ended(ErrorCode::ConsentExpired));
             return Err(AnswerRefused::Expired);
         }
         if request.ask.digest != *digest {
@@ -317,7 +318,7 @@ impl ProjectConsents {
         self.settled.remove(at).map(|(_, settlement)| settlement)
     }
 
-    /// Drops every prepared action and open request after a stop.
+    /// Applies a stop.
     pub fn stop(&mut self) -> Vec<PrepareId> {
         mem::take(&mut self.tabs)
             .into_values()
@@ -325,7 +326,7 @@ impl ProjectConsents {
             .collect()
     }
 
-    /// Drops the prepared actions whose request or once consent ran out.
+    /// Drops expired actions.
     pub fn expire(&mut self, now: Instant) -> Vec<PrepareId> {
         let expired: Vec<TabRef> = self
             .tabs
@@ -354,7 +355,7 @@ impl ProjectConsents {
             .collect()
     }
 
-    /// Drops the prepared action of a tab that `op` moves or closes.
+    /// Applies `op` on `tab`.
     pub fn follow_op(&mut self, op: Op, tab: &TabRef) -> Vec<PrepareId> {
         match op {
             Op::Navigate | Op::OpenTab | Op::CloseTab | Op::Scroll => self.invalidate_tab(tab),
@@ -575,7 +576,7 @@ mod tests {
     use super::*;
     use speedwave_browser_protocol::{
         ClickArgs, EmptyBody, HistoryStep, LinkRef, MouseButton, PageUrl, PressKeyArgs, SessionId,
-        SitesMode, TypeArgs, UploadArgs, UploadFile, WaitArgs,
+        SitesMode, TabInfo, TypeArgs, UploadArgs, UploadFile, WaitArgs,
     };
 
     use crate::settings::{BrowserSettings, SiteRule};
@@ -1180,6 +1181,158 @@ mod tests {
         );
         late.later(10);
         assert!(is_question(&late.decide("t1", &click(), &action)));
+    }
+
+    struct Ac1Case {
+        name: &'static str,
+        tab: &'static str,
+        action: ActionArgs,
+        kind: ActionKind,
+        frame: &'static str,
+        read_first: Option<(&'static str, &'static str)>,
+    }
+
+    fn every_category() -> Vec<Ac1Case> {
+        let on_jira = |name, action, kind| Ac1Case {
+            name,
+            tab: "t1",
+            action,
+            kind,
+            frame: JIRA,
+            read_first: None,
+        };
+        vec![
+            on_jira("click", click(), ActionKind::Interact),
+            on_jira("type", typing(), ActionKind::Input),
+            on_jira("submit", click(), ActionKind::Submit),
+            on_jira("delete", click(), ActionKind::Delete),
+            on_jira("upload", upload(), ActionKind::Upload),
+            Ac1Case {
+                name: "built address after a read",
+                tab: "t3",
+                action: navigate_url("https://jira.example.com/issues/?jql=text~secret"),
+                kind: ActionKind::Navigate,
+                frame: WIKI,
+                read_first: Some(("t3", WIKI)),
+            },
+        ]
+    }
+
+    impl Ac1Case {
+        fn start(&self) -> Case {
+            let mut case = Case::new(ConsentMode::Careful, &[]);
+            if let Some((tab_name, page)) = self.read_first {
+                case.read(tab_name, page);
+            }
+            case
+        }
+
+        fn report(&self, n: u8) -> PreparedReport {
+            report(self.kind, self.frame, n)
+        }
+    }
+
+    #[test]
+    fn a_once_consent_of_every_category_does_not_run_an_action_with_another_digest() {
+        for c in every_category() {
+            let mut case = c.start();
+            assert_eq!(
+                case.ask_and_answer(c.tab, &c.action, &c.report(1), ConsentAnswer::Once),
+                Ok(DecisionSource::Once),
+                "{}",
+                c.name
+            );
+            assert!(
+                is_question(&case.decide(c.tab, &c.action, &c.report(2))),
+                "{}",
+                c.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_and_a_once_consent_of_every_category_expire() {
+        for c in every_category() {
+            let mut case = c.start();
+            let (body, bound) = case.bound(c.tab, &c.action, &c.report(1), "p");
+            let ask = asked(case.run(&body, &bound).1);
+            assert!(case
+                .consents
+                .request(&tab(c.tab), consent_id("c1"), ask, case.now));
+            case.later(10);
+            assert_eq!(
+                case.consents.answer(
+                    &consent_id("c1"),
+                    &bound.action_digest,
+                    ConsentAnswer::Once,
+                    case.now
+                ),
+                Err(AnswerRefused::Expired),
+                "{}",
+                c.name
+            );
+
+            let mut late = c.start();
+            assert_eq!(
+                late.ask_and_answer(c.tab, &c.action, &c.report(1), ConsentAnswer::Once),
+                Ok(DecisionSource::Once),
+                "{}",
+                c.name
+            );
+            late.later(10);
+            assert!(
+                is_question(&late.decide(c.tab, &c.action, &c.report(1))),
+                "{}",
+                c.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_late_answer_settles_as_expired_and_grants_nothing() {
+        for answer in [ConsentAnswer::Once, ConsentAnswer::Task] {
+            let mut case = Case::new(ConsentMode::Careful, &[]);
+            let bound = open_request(&mut case, 1, "c1");
+            case.later(10);
+            assert_eq!(
+                case.consents
+                    .answer(&consent_id("c1"), &bound.action_digest, answer, case.now),
+                Err(AnswerRefused::Expired)
+            );
+            assert_eq!(
+                case.consents.take_settlement(&consent_id("c1")),
+                Some(Settlement::Ended(ErrorCode::ConsentExpired))
+            );
+            assert!(is_question(&case.decide(
+                "t1",
+                &click(),
+                &report(ActionKind::Interact, JIRA, 1)
+            )));
+            assert!(is_question(&case.decide(
+                "t1",
+                &click(),
+                &report(ActionKind::Interact, JIRA, 2)
+            )));
+        }
+    }
+
+    #[test]
+    fn tab_titles_from_list_tabs_count_as_a_read_for_the_flow_rule() {
+        let mut case = Case::new(ConsentMode::Careful, &[JIRA]);
+        assert_eq!(
+            commits(&case.decide("t1", &typing(), &report(ActionKind::Input, JIRA, 1))),
+            Some(Some(DecisionSource::Trusted))
+        );
+        case.session.read_titles(&[TabInfo {
+            tab: tab("t3"),
+            title: "Wiki".into(),
+            origin: origin(WIKI),
+        }]);
+        assert!(is_question(&case.decide(
+            "t1",
+            &typing(),
+            &report(ActionKind::Input, JIRA, 2)
+        )));
     }
 
     #[test]

@@ -317,7 +317,7 @@
   "uploadTooLarge": {
     "content": [
       {
-        "text": "Error: Invalid files (received: \"big.bin\"). An upload takes at most 10 MB in all. Upload fewer or smaller files.",
+        "text": "Error: Invalid files (received: \"big.bin\"). An upload takes at most 10 MiB in all. Upload fewer or smaller files.",
         "type": "text"
       }
     ],

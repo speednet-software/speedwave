@@ -18,7 +18,7 @@ pub enum BrowserLevel {
     View,
     /// Also load pages on allowed sites.
     Browse,
-    /// Also act on pages, with consent.
+    /// Browse and act.
     Act,
 }
 
@@ -26,14 +26,14 @@ pub enum BrowserLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConsentMode {
-    /// Ask on the first action on a site in a task.
+    /// Careful.
     #[default]
     Careful,
-    /// Ask only for typing, submitting, deleting and uploading.
+    /// Relaxed.
     Relaxed,
 }
 
-/// A host and path pattern of pages where the agent never acts.
+/// A sensitive page pattern.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SensitivePage(PagePattern);
@@ -47,7 +47,7 @@ pub struct SiteRule {
     /// The agent may build page addresses.
     #[serde(default)]
     pub build_urls: bool,
-    /// The agent acts here without asking.
+    /// Trusted.
     #[serde(default)]
     pub trusted: bool,
 }
