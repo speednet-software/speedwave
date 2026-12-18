@@ -4,6 +4,8 @@ use serde_json::{Map, Value};
 use crate::body::Body;
 use crate::frame::Envelope;
 
+const OPTIONAL_KEY: &str = "x-optional";
+
 /// JSON Schema of protocol v1.
 pub fn protocol_schema() -> Value {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
@@ -23,8 +25,17 @@ pub fn protocol_schema() -> Value {
 fn require_every_property(value: &mut Value) {
     match value {
         Value::Object(object) => {
-            if let Some(Value::Object(properties)) = object.get("properties") {
-                let mut names: Vec<Value> = properties.keys().cloned().map(Value::String).collect();
+            if let Some(Value::Object(properties)) = object.get_mut("properties") {
+                let mut names: Vec<Value> = properties
+                    .iter_mut()
+                    .filter_map(|(name, property)| {
+                        let optional = property
+                            .as_object_mut()
+                            .and_then(|p| p.remove(OPTIONAL_KEY))
+                            .is_some();
+                        (!optional).then(|| Value::String(name.clone()))
+                    })
+                    .collect();
                 names.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
                 object.insert("required".into(), Value::Array(names));
             }
@@ -61,6 +72,28 @@ mod tests {
                 "{frame_type}"
             );
         }
+    }
+
+    #[test]
+    fn a_key_left_out_when_empty_is_not_required_and_a_stage_one_read_validates() {
+        let schema = protocol_schema();
+        let page = &schema["$defs"]["ReadPageOutput"];
+        let required: Vec<&str> = page["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            required,
+            ["cursor", "origin", "skipped_frames", "tab", "text"]
+        );
+        assert!(page["properties"]["frame_origins"].is_object());
+        assert!(!schema.to_string().contains(OPTIONAL_KEY));
+        let stage_one = serde_json::json!({
+            "tab": "t1", "origin": "https://example.com", "text": "x", "cursor": null, "skipped_frames": []
+        });
+        assert!(required.iter().all(|key| stage_one.get(key).is_some()));
     }
 
     #[test]

@@ -1469,7 +1469,6 @@
       },
       "required": [
         "cursor",
-        "frame_origins",
         "origin",
         "skipped_frames",
         "tab",

@@ -142,6 +142,7 @@ interface SchemaProperty {
 }
 
 interface SchemaDef {
+  required?: string[];
   enum?: string[];
   pattern?: string;
   maxLength?: number;
@@ -405,3 +406,18 @@ test("the crypto vector reproduces through the extension's WebCrypto code", asyn
   assert.ok(!(await verifyFrameMac(keys.extensionToDesktop, macFrame)));
 });
 
+
+test("every read_page result among the valid fixtures carries every key the schema requires, a stage 1 one without frame_origins included", () => {
+  const required = schema.$defs["ReadPageOutput"]?.required ?? [];
+  assert.ok(!required.includes("frame_origins"));
+  const reads = validCases
+    .map((c) => JSON.parse(c.frame) as { type: string; body: string })
+    .filter((f) => f.type === "op.result")
+    .map((f) => (JSON.parse(f.body) as { result: Record<string, unknown> | null }).result)
+    .filter((r): r is Record<string, unknown> => r !== null && "text" in r);
+  assert.ok(reads.some((r) => !("frame_origins" in r)));
+  assert.ok(reads.some((r) => "frame_origins" in r));
+  for (const read of reads) {
+    assert.deepEqual(required.filter((key) => !(key in read)), []);
+  }
+});

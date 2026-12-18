@@ -304,7 +304,7 @@ pub struct ReadPageOutput {
     pub skipped_frames: Vec<SkippedFrame>,
     /// Frame origins read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = MAX_FRAME_ORIGINS))]
+    #[schemars(length(max = MAX_FRAME_ORIGINS), extend("x-optional" = true))]
     pub frame_origins: Vec<Origin>,
 }
 
