@@ -1,0 +1,4 @@
+body { font-family: system-ui, sans-serif; margin: 16px; max-width: 760px; }
+button, input, textarea, select { font-size: 16px; margin: 4px 0; }
+#event-log { background: #f3f3f3; padding: 8px; font-size: 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; }
+.note { color: #555; font-size: 14px; }

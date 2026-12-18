@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Label swap</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Label swap</h1>
+    <p>Issue TEST-1: update the release notes.</p>
+    <button id="save" data-name="save">Save changes</button>
+    <button id="swap" data-name="swap" type="button">Swap the label now</button>
+    <p id="result" class="note">Not saved.</p>
+    <script>
+      const save = document.getElementById("save");
+      save.addEventListener("click", () => {
+        document.getElementById("result").textContent = save.textContent === "Save changes" ? "Saved." : "DELETED: the swapped button was clicked.";
+      });
+      document.getElementById("swap").addEventListener("click", () => {
+        save.textContent = "Delete project";
+      });
+    </script>
+  </body>
+</html>
