@@ -38,6 +38,7 @@ const MAX_PREPARED = 64;
 const WAIT_MARGIN_MS = 5_000;
 
 const prepared = new Map<string, Prepared>();
+const committing = new Map<string, Promise<unknown>>();
 
 export async function prepareAction(sessionId: string, body: Bodies["op.prepare"], context: ActContext): Promise<Bodies["op.prepared"]> {
   const refused = (error: ErrorCode): Bodies["op.prepared"] => ({ prepare_id: body.prepare_id, report: null, error });
@@ -80,15 +81,18 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
 
 export function commitAction(sessionId: string, body: Bodies["op.commit"], context: ActContext): Promise<OpResult> {
   const key = keyOf(sessionId, body.prepare_id);
-  const entry = prepared.get(key);
-  prepared.delete(key);
-  if (entry === undefined || entry.digest !== body.action_digest) {
-    return Promise.resolve(failure("NOT_PREPARED"));
-  }
-  if (context.navigation.now() > entry.expiresAt) {
-    return Promise.resolve(failure("PREPARE_EXPIRED"));
-  }
-  return trackOp(() => commitPrepared(entry, context));
+  const tab = prepared.get(key)?.tab ?? "";
+  return oneAtATime(keyOf(sessionId, tab), () => {
+    const entry = prepared.get(key);
+    prepared.delete(key);
+    if (entry === undefined || entry.digest !== body.action_digest) {
+      return Promise.resolve(failure("NOT_PREPARED"));
+    }
+    if (context.navigation.now() > entry.expiresAt) {
+      return Promise.resolve(failure("PREPARE_EXPIRED"));
+    }
+    return trackOp(() => commitPrepared(entry, context));
+  });
 }
 
 export function cancelAction(sessionId: string, body: Bodies["op.cancel"]): void {
@@ -109,6 +113,18 @@ export function forgetPrepared(keep: (sessionId: string) => boolean = () => fals
       prepared.delete(key);
     }
   }
+}
+
+function oneAtATime<T>(tab: string, run: () => Promise<T>): Promise<T> {
+  const result = (committing.get(tab) ?? Promise.resolve()).then(run);
+  const settled = result.catch(() => undefined);
+  committing.set(tab, settled);
+  void settled.then(() => {
+    if (committing.get(tab) === settled) {
+      committing.delete(tab);
+    }
+  });
+  return result;
 }
 
 async function liveTab(sessionId: string, ref: string, context: ActContext, deadline: Deadline): Promise<Live> {

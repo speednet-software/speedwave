@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
+import { commitAction } from "../src/sw/act.ts";
 import { actionDigest } from "../src/sw/action-digest.ts";
 import { base64urlDecode } from "../src/sw/bytes.ts";
 import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
 import { ACT_CDP_METHODS, SELECT_OPTIONS, type CdpMethod } from "../src/sw/debugger.ts";
+import { FrameSessions } from "../src/sw/frame-sessions.ts";
+import { PageWatch } from "../src/sw/page-watch.ts";
 import { serialized } from "../src/sw/session.ts";
 import type { Bodies } from "../src/sw/protocol.ts";
 import type { LinkStatus, SessionState } from "../src/shared/types.ts";
@@ -702,4 +705,34 @@ test("wait for a text finds it in a frame session of an allowed origin, not in o
   fake.frameTargets.set(7, [{ sessionId: "S2", targetId: "T-S2", type: "iframe", url: "https://evil.example/x", parent: null }]);
   const elsewhere = commit(desktop, await prepare(desktop, { wait: { ms: null, text: "Evil marker", navigation: null } }, "p2"));
   assert.deepEqual(await elsewhere, { result: { tab: "t1", met: false }, error: null });
+});
+
+test("two commits on one tab run one after the other, and the second meets the first's invalidation", async () => {
+  const desktop = await savePage();
+  const first = await prepare(desktop, CLICK_SAVE, "p1");
+  const second = await prepare(desktop, { click: { element: "e2", button: "left", click_count: 1 } }, "p2");
+  let release: () => void = () => undefined;
+  stage.onRelease = () => {
+    stage.onRelease = null;
+    return new Promise((resolve) => {
+      release = () => resolve({});
+    });
+  };
+  const clock = { setTimeout: (run: () => void, ms: number) => setTimeout(run, ms), clearTimeout: (h: unknown) => clearTimeout(h as number) };
+  const context = {
+    frames: new FrameSessions(),
+    navigation: { clock, now: () => now },
+    watch: new PageWatch(),
+    env: { link: null, clock },
+  };
+  const digest = (report: Bodies["op.prepared"]) => ({ prepare_id: report.prepare_id, action_digest: report.report?.action_digest ?? "" });
+  const one = commitAction("s1", digest(first), context);
+  const two = commitAction("s1", digest(second), context);
+  await waitFor(() => inputs().length === 2);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(inputs().length, 2, "the second commit waits for the first");
+  release();
+  assert.equal((await one).error, null);
+  assert.deepEqual(await two, { result: null, error: "NOT_PREPARED" });
+  assert.equal(inputs().length, 2);
 });
