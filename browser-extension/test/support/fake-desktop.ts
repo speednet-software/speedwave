@@ -128,6 +128,7 @@ export class FakeDesktop {
   readonly events: Record<string, unknown>[] = [];
   readonly results = new Map<string, Record<string, unknown>>();
   readonly prepared = new Map<string, Record<string, unknown>>();
+  readonly answers: Record<string, unknown>[] = [];
   readonly pairings = new Map<string, PairingRecord>();
   readonly errors: string[] = [];
   readonly closes: { session: string | null; reason: string }[] = [];
@@ -347,6 +348,9 @@ export class FakeDesktop {
         return;
       case "op.prepared":
         this.prepared.set(env.re ?? "", body);
+        return;
+      case "consent.answer":
+        this.answers.push({ session: env.session, ...body });
         return;
       case "error":
         this.errors.push(String(body["code"]));

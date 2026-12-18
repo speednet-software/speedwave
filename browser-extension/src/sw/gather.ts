@@ -151,6 +151,9 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     destinationUrl,
     historyEntry,
     passwords,
+    name: located === null ? "" : located.node.name || located.node.text,
+    row: located?.nearbyText ?? "",
+    fields: located?.form?.fields.map((f) => ({ name: f.name, length: [...f.value].length })) ?? [],
   };
 }
 
@@ -186,6 +189,9 @@ async function pageAction(action: ActionArgs, context: GatherContext): Promise<G
     destinationUrl: null,
     historyEntry: null,
     passwords: [],
+    name: "",
+    row: "",
+    fields: [],
   };
 }
 

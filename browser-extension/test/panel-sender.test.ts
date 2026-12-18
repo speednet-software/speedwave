@@ -41,6 +41,9 @@ test("only the panel's commands are accepted as requests", () => {
   assert.equal(isPanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" }), true);
   assert.equal(isPanelRequest({ cmd: "consent", origin: "https://example.com", allow: true }), true);
   assert.equal(isPanelRequest({ cmd: "consent", origin: "http://localhost:3000", allow: false }), true);
+  for (const answer of ["deny", "once", "task"]) {
+    assert.equal(isPanelRequest({ cmd: "answer", consentId: "k1", digest: "d", answer }), true, answer);
+  }
   for (const request of [
     { cmd: "add_tab" },
     { cmd: "remove_tab" },
@@ -55,6 +58,10 @@ test("only the panel's commands are accepted as requests", () => {
     { cmd: "consent", origin: "https://example.com/path", allow: true },
     { cmd: "consent", origin: "https://example.com", allow: "yes" },
     { cmd: "consent", origin: 1, allow: true },
+    { cmd: "answer", consentId: "k1", digest: "d", answer: "always" },
+    { cmd: "answer", consentId: "k1", answer: "once" },
+    { cmd: "answer", consentId: 1, digest: "d", answer: "once" },
+    { cmd: "answer", consentId: "k1", digest: null, answer: "deny" },
   ]) {
     assert.equal(isPanelRequest(request), false, JSON.stringify(request));
   }

@@ -51,8 +51,14 @@ test("known error codes read as sentences with the code, unknown ones still show
   assert.equal(errorText(""), "Something went wrong ().");
 });
 
-test("the stop text names Chrome's Cancel bar only when that bar stopped the session", () => {
-  assert.match(stopText("chrome_bar"), /Cancel was pressed on Chrome's debugging bar/);
-  assert.doesNotMatch(stopText("person"), /Cancel/);
-  assert.equal(stopText(null), stopText("person"));
+test("the stop text names Chrome's Cancel bar or Speedwave Desktop by the cause, and acting at the act level", () => {
+  assert.match(stopText("chrome_bar", "browse"), /Cancel was pressed on Chrome's debugging bar/);
+  assert.doesNotMatch(stopText("person", "browse"), /Cancel/);
+  assert.equal(stopText(null, "view"), stopText("person", "view"));
+  assert.equal(stopText("person", "browse"), "Paused. The agent cannot read the tabs until you resume.");
+  assert.equal(stopText("person", "act"), "Paused. The agent cannot read or act in the tabs until you resume.");
+  assert.equal(
+    stopText("desktop", "act"),
+    "Paused in Speedwave Desktop. The agent cannot read or act in the tabs until you resume here.",
+  );
 });

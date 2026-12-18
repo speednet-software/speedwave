@@ -34,3 +34,12 @@ test("the badge title says what waits: a paused session, the first site to appro
   assert.equal(badgeTitle(session(false, [tab("t1", false)]), 1), "Speedwave: the agent is working in p");
   assert.equal(badgeTitle(session(false, []), 0), "Speedwave: p");
 });
+
+test("a waiting action consent puts ? on the badge and names the project in the title, after a stop", () => {
+  assert.equal(badgeText(session(false, [tab("t1", true)]), 1, 1), "?");
+  assert.equal(badgeText(null, 0, 1), "?");
+  assert.equal(badgeText(session(true, [tab("t1", false)]), 0, 1), "!");
+  assert.equal(badgeTitle(session(false, [tab("t1", false)]), 0, 1), "Speedwave: approve an action in p");
+  assert.equal(badgeTitle(session(false, [tab("t1", false)], 2), 0, 2), "Speedwave: approve an action in p and 3 more");
+  assert.equal(badgeTitle(session(true, [tab("t1", false)]), 0, 1), "Speedwave: p is paused");
+});

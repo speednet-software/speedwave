@@ -1,4 +1,5 @@
-import { cancelAction, commitAction, forgetPrepared, prepareAction, type ActContext } from "./act.ts";
+import { answerConsent, cancelAction, commitAction, forgetPrepared, prepareAction, requestConsent, type ActContext } from "./act.ts";
+import { resetActPanel } from "./act-panel.ts";
 import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { decideConsent } from "./consent.ts";
@@ -11,7 +12,7 @@ import { openNativePort } from "./native.ts";
 import { mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
 import { runOp } from "./ops.ts";
 import { PageWatch } from "./page-watch.ts";
-import { isOrigin, type Channel, type ErrorCode } from "./protocol.ts";
+import { CONSENT_ANSWERS, isOrigin, type Channel, type ConsentAnswer, type ErrorCode } from "./protocol.ts";
 import {
   abandonSession,
   addTab,
@@ -106,7 +107,18 @@ export function createController(deps: ControllerDeps): Controller {
     },
     clock,
   };
-  const act: ActContext = { frames, navigation, watch, env };
+  const act: ActContext = {
+    frames,
+    navigation,
+    watch,
+    env,
+    answer: async (session, body) => {
+      if (link === null || !link.isReady) {
+        throw new Error("Not connected to Speedwave Desktop.");
+      }
+      await link.sendConsentAnswer(session, body);
+    },
+  };
 
   let opening: Promise<Link> | null = null;
 
@@ -169,6 +181,7 @@ export function createController(deps: ControllerDeps): Controller {
         onOpPrepare: (session, body) => trackOp(() => prepareAction(session, body, act)),
         onOpCommit: (session, body) => commitAction(session, body, act),
         onOpCancel: (session, body) => cancelAction(session, body),
+        onConsentRequest: (session, body) => requestConsent(session, body, act),
         onDesktopError: () => clearPendingTabs(),
         onClosed: async () => {
           await forgetActiveProject();
@@ -205,6 +218,7 @@ export function createController(deps: ControllerDeps): Controller {
     async start() {
       await forgetActiveProject();
       await abandonSession();
+      await resetActPanel();
       await showSession(null);
       await setLinkStatus({ state: "disconnected", code: null, error: (await getLinkStatus()).error });
       await connect("worker_start");
@@ -242,6 +256,9 @@ export function createController(deps: ControllerDeps): Controller {
         case "consent":
           await decideConsent(request.origin, request.allow, env);
           return { ok: true, detail: request.allow ? "allowed" : "denied" };
+        case "answer":
+          await answerConsent(request.consentId, request.digest, request.answer, act);
+          return { ok: true, detail: request.answer };
       }
     },
     tabRemoved: async (tabId) => {
@@ -280,6 +297,10 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   if (cmd === "consent") {
     const { origin, allow } = value as { origin?: unknown; allow?: unknown };
     return typeof origin === "string" && isOrigin(origin) && typeof allow === "boolean";
+  }
+  if (cmd === "answer") {
+    const { consentId, digest, answer } = value as { consentId?: unknown; digest?: unknown; answer?: unknown };
+    return typeof consentId === "string" && typeof digest === "string" && CONSENT_ANSWERS.includes(answer as ConsentAnswer);
   }
   return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
 }

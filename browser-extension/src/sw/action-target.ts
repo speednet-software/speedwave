@@ -1,6 +1,7 @@
 import type { Classification } from "./classify.ts";
 import type { CdpTarget } from "./debugger.ts";
 import { field, stringField } from "./unknown.ts";
+import type { FieldLength } from "../shared/types.ts";
 
 export interface SelectOption {
   label: string;
@@ -28,6 +29,9 @@ export interface Gathered {
   destinationUrl: string | null;
   historyEntry: number | null;
   passwords: string[];
+  name: string;
+  row: string;
+  fields: FieldLength[];
 }
 
 export function isFocused(axNode: unknown): boolean {

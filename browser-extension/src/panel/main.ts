@@ -1,29 +1,12 @@
-import {
-  SESSION_KEYS,
-  type LinkStatus,
-  type PanelRequest,
-  type PanelResponse,
-  type PendingConsent,
-  type SessionState,
-} from "../shared/types.ts";
-import { consentCopy, errorText, FLASH_MS, linkText, sessionSummary, stopText } from "./view.ts";
+import { actionCard, button, el, nowLine, oneLine, originLine, siteCard, stepCard, waitingSection } from "./components.ts";
+import { errorText, FLASH_MS, linkText, sessionSummary, stopText } from "./view.ts";
+import { SESSION_KEYS, type ActState, type LinkStatus, type PanelRequest, type PanelResponse, type SessionState } from "../shared/types.ts";
 
-type Tone = "primary" | "secondary";
+const ANSWER_TEXT = { deny: "Action denied.", once: "Action allowed once.", task: "Allowed on this site until the task ends." } as const;
 
 const root = document.getElementById("app");
 let message: { text: string; error: boolean } | null = null;
 let flashTimer: ReturnType<typeof setTimeout> | null = null;
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (text !== undefined) {
-    node.textContent = text;
-  }
-  if (className !== undefined) {
-    node.className = className;
-  }
-  return node;
-}
 
 async function request(req: PanelRequest): Promise<PanelResponse> {
   const response = (await chrome.runtime.sendMessage(req)) as PanelResponse | undefined;
@@ -65,18 +48,6 @@ async function addThisTab(projectLabel?: string): Promise<void> {
   await addTab(tab.id, projectLabel);
 }
 
-function button(label: string, enabled: boolean, tone: Tone, onClick: () => Promise<void>): HTMLButtonElement {
-  const node = el("button", label, tone);
-  node.type = "button";
-  node.disabled = !enabled;
-  node.addEventListener("click", (event) => {
-    if (event.isTrusted) {
-      void onClick();
-    }
-  });
-  return node;
-}
-
 function formatCode(code: string): string {
   return `${code.slice(0, 3)} ${code.slice(3)}`;
 }
@@ -90,31 +61,41 @@ async function render(): Promise<void> {
     SESSION_KEYS.session,
     SESSION_KEYS.pendingTabs,
     SESSION_KEYS.activeProject,
+    SESSION_KEYS.act,
   ]);
   const link = (items[SESSION_KEYS.link] as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
   const session = (items[SESSION_KEYS.session] as SessionState | undefined) ?? null;
   const waiting = session === null && items[SESSION_KEYS.pendingTabs] !== undefined;
   const active = items[SESSION_KEYS.activeProject] as string | null | undefined;
+  const act = (items[SESSION_KEYS.act] as ActState | undefined) ?? { requests: [], steps: [], now: null };
   const ready = link.state === "ready";
 
-  const children: HTMLElement[] = [header(link, session)];
+  const body = el("div", undefined, "panel-body");
+  body.append(header(link, session));
   if (!ready) {
-    children.push(connection(link));
+    body.append(connection(link));
   } else if (link.error !== null) {
-    children.push(el("p", errorText(link.error), "error"));
+    body.append(el("p", errorText(link.error), "error"));
   }
-  if (session !== null && session.consents.length > 0) {
-    children.push(consents(session, ready));
-  }
+  const dock = el("div", undefined, "dock");
   if (session === null) {
-    children.push(noSession(link, active, waiting));
+    body.append(noSession(link, active, waiting));
   } else {
-    children.push(...sessionSections(session, ready));
+    body.append(...actSections(session, act, ready), ...sessionSections(session, ready));
+    if (act.now?.session === session.id) {
+      dock.append(nowLine(act.now.view));
+    }
+    dock.append(sessionControls(session));
   }
   if (message !== null) {
-    children.push(el("p", message.text, message.error ? "error" : "flash"));
+    body.append(el("p", message.text, message.error ? "error" : "flash"));
   }
-  root.replaceChildren(...children);
+  const panel = el("div", undefined, "panel");
+  panel.append(body);
+  if (session !== null) {
+    panel.append(dock);
+  }
+  root.replaceChildren(panel);
 }
 
 function header(link: LinkStatus, session: SessionState | null): HTMLElement {
@@ -126,7 +107,7 @@ function header(link: LinkStatus, session: SessionState | null): HTMLElement {
   }
   node.append(title);
   if (session !== null) {
-    node.append(el("p", sessionSummary(session), "muted"));
+    node.append(oneLine("p", sessionSummary(session), "muted"));
   }
   return node;
 }
@@ -150,28 +131,37 @@ function connection(link: LinkStatus): HTMLElement {
   return section;
 }
 
-function consents(session: SessionState, ready: boolean): HTMLElement {
-  const section = el("section", undefined, "attention");
-  section.append(el("h2", "Waiting for your decision"));
-  for (const consent of session.consents) {
-    section.append(consentCard(consent, session.projectLabel, ready));
+function actSections(session: SessionState, act: ActState, ready: boolean): HTMLElement[] {
+  const sections: HTMLElement[] = [];
+  const requests = act.requests.filter((r) => r.session === session.id);
+  const total = requests.length + session.consents.length;
+  const place = { index: 1, total };
+  const [request] = requests;
+  const [site] = session.consents;
+  if (request !== undefined) {
+    const card = actionCard(request, session.projectLabel, place, ready, (answer) =>
+      run({ cmd: "answer", consentId: request.consentId, digest: request.digest, answer }, ANSWER_TEXT[answer]),
+    );
+    sections.push(waitingSection(card, total));
+  } else if (site !== undefined) {
+    const card = siteCard(site, session.projectLabel, place, ready, (allow) =>
+      run({ cmd: "consent", origin: site.origin, allow }, allow ? "Site allowed." : "Site denied for this session."),
+    );
+    sections.push(waitingSection(card, total));
   }
-  return section;
-}
-
-function consentCard(consent: PendingConsent, projectLabel: string, ready: boolean): HTMLElement {
-  const copy = consentCopy(consent, projectLabel);
-  const card = el("div", undefined, "card");
-  card.append(el("div", copy.host, "consent-host"), el("div", consent.origin, "muted"), el("p", copy.body));
-  const controls = el("div", undefined, "controls");
-  controls.append(
-    button(copy.allow, ready, "primary", () => run({ cmd: "consent", origin: consent.origin, allow: true }, `${copy.host} allowed.`)),
-    button(copy.deny, true, "secondary", () =>
-      run({ cmd: "consent", origin: consent.origin, allow: false }, `${copy.host} denied for this session.`),
-    ),
-  );
-  card.append(controls);
-  return card;
+  const steps = act.steps.filter((s) => s.session === session.id);
+  if (steps.length > 0) {
+    const section = el("section", undefined, "attention");
+    section.append(el("h2", "Your step"));
+    for (const step of steps) {
+      const tab = session.tabs.find((t) => t.ref === step.tab);
+      if (tab !== undefined) {
+        section.append(stepCard(step, tab.title === "" ? tab.origin : tab.title));
+      }
+    }
+    sections.push(section);
+  }
+  return sections;
 }
 
 function noSession(link: LinkStatus, active: string | null | undefined, waiting: boolean): HTMLElement {
@@ -194,7 +184,7 @@ function noSession(link: LinkStatus, active: string | null | undefined, waiting:
 function sessionSections(session: SessionState, ready: boolean): HTMLElement[] {
   const sections: HTMLElement[] = [];
   if (session.halted) {
-    sections.push(el("p", stopText(session.stoppedBy), "error"));
+    sections.push(el("p", stopText(session.stoppedBy, session.level), "error"));
   }
 
   const tabs = el("section");
@@ -206,7 +196,9 @@ function sessionSections(session: SessionState, ready: boolean): HTMLElement[] {
   for (const tab of session.tabs) {
     const item = el("li", undefined, "row");
     const text = el("div", undefined, "grow");
-    text.append(el("div", tab.title === "" ? tab.origin : tab.title, "tab-title"), el("div", tab.origin, "muted"));
+    const where = el("div", undefined, "muted");
+    where.append(originLine(tab.origin));
+    text.append(oneLine("div", tab.title === "" ? tab.origin : tab.title), where);
     if (tab.paused) {
       text.append(el("div", "Paused by another extension", "error"));
     }
@@ -248,15 +240,19 @@ function sessionSections(session: SessionState, ready: boolean): HTMLElement[] {
     sections.push(offered);
   }
 
-  const controls = el("div", undefined, "controls footer");
+  sections.push(el("p", "Change what the agent can do and the site list in Speedwave Desktop.", "muted small"));
+  return sections;
+}
+
+function sessionControls(session: SessionState): HTMLElement {
+  const controls = el("div", undefined, "controls");
   controls.append(
     session.halted
       ? button("Resume agent", true, "primary", () => run({ cmd: "resume" }, "Resumed."))
       : button("Pause agent", true, "secondary", () => run({ cmd: "stop" }, "Paused.")),
     button("End session", true, "secondary", () => run({ cmd: "end" }, "Session ended.")),
   );
-  sections.push(controls, el("p", "Change what the agent can do and the site list in Speedwave Desktop.", "muted small"));
-  return sections;
+  return controls;
 }
 
 function addRefusal(link: LinkStatus, active: string | null | undefined): string | null {

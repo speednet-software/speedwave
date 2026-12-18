@@ -1,4 +1,5 @@
 import { actionDigest } from "./action-digest.ts";
+import { clearStep, closeRequests, forgetSteps, showNow, showRequest, showStep, shownRequest } from "./act-panel.ts";
 import { trackOp } from "./badge.ts";
 import { base64urlEncode } from "./bytes.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
@@ -9,17 +10,18 @@ import type { ActionTarget, Gathered } from "./action-target.ts";
 import { gather, type GatherContext } from "./gather.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import type { PageWatch } from "./page-watch.ts";
-import { failure, type Bodies, type ErrorCode, type OpResult } from "./protocol.ts";
-import { confirmRead, describeTab, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
+import { failure, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
+import { confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getConfirmedOrigins, getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
-import type { SessionState, SessionTab } from "../shared/types.ts";
+import type { ActionRequest, ActionView, SessionState, SessionTab } from "../shared/types.ts";
 
 export interface ActContext {
   frames: FrameSessions;
   navigation: NavigationEnv;
   watch: PageWatch;
   env: SessionEnv;
+  answer(session: string, body: Bodies["consent.answer"]): Promise<void>;
 }
 
 interface Prepared {
@@ -30,6 +32,8 @@ interface Prepared {
   digest: string;
   expiresAt: number;
   target: ActionTarget | null;
+  userStep: UserStep | null;
+  view: ActionView;
 }
 
 type Live = { session: SessionState; tab: SessionTab } | { error: ErrorCode };
@@ -53,6 +57,12 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
     return refused(gathered);
   }
   await recordPasswords(sessionId, body.tab, gathered.passwords);
+  const userStep = gathered.classification.userStep;
+  if (userStep === null) {
+    await clearStep(sessionId, body.tab);
+  } else {
+    await showStep({ session: sessionId, tab: body.tab, step: userStep, origin: gathered.topOrigin });
+  }
   const basis = base64urlEncode(gathered.basis);
   const digest = base64urlEncode(await actionDigest(sessionId, body, gathered.basis));
   remember({
@@ -63,6 +73,8 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
     digest,
     expiresAt: context.navigation.now() + body.ttl_ms,
     target: gathered.target,
+    userStep,
+    view: actionView(body, gathered, live.tab),
   });
   return {
     prepare_id: body.prepare_id,
@@ -85,6 +97,7 @@ export function commitAction(sessionId: string, body: Bodies["op.commit"], conte
   return oneAtATime(keyOf(sessionId, tab), () => {
     const entry = prepared.get(key);
     prepared.delete(key);
+    closeStale();
     if (entry === undefined || entry.digest !== body.action_digest) {
       return Promise.resolve(failure("NOT_PREPARED"));
     }
@@ -97,6 +110,7 @@ export function commitAction(sessionId: string, body: Bodies["op.commit"], conte
 
 export function cancelAction(sessionId: string, body: Bodies["op.cancel"]): void {
   prepared.delete(keyOf(sessionId, body.prepare_id));
+  closeStale();
 }
 
 export function invalidateTab(sessionId: string, tab: string): void {
@@ -105,6 +119,7 @@ export function invalidateTab(sessionId: string, tab: string): void {
       prepared.delete(key);
     }
   }
+  closeStale();
 }
 
 export function forgetPrepared(keep: (sessionId: string) => boolean = () => false): void {
@@ -113,6 +128,39 @@ export function forgetPrepared(keep: (sessionId: string) => boolean = () => fals
       prepared.delete(key);
     }
   }
+  closeStale();
+  void forgetSteps(keep);
+}
+
+export async function requestConsent(sessionId: string, body: Bodies["consent.request"], context: ActContext): Promise<void> {
+  dropExpired(context.navigation.now());
+  const entry = prepared.get(keyOf(sessionId, body.prepare_id));
+  if (entry === undefined || entry.digest !== body.action_digest || entry.userStep !== null) {
+    return;
+  }
+  await showRequest({
+    consentId: body.consent_id,
+    session: sessionId,
+    prepareId: body.prepare_id,
+    tab: entry.tab,
+    digest: entry.digest,
+    taskAllowed: body.task_allowed && entry.view.kind !== "delete",
+    view: entry.view,
+  });
+  await notify(context.env, sessionId, event("consent.pending", entry.tab));
+}
+
+export async function answerConsent(consentId: string, digest: string, answer: ConsentAnswer, context: ActContext): Promise<void> {
+  dropExpired(context.navigation.now());
+  const request = shownRequest(consentId);
+  if (request === null || request.digest !== digest) {
+    throw new Error("This request is no longer waiting for your decision.");
+  }
+  if (answer === "task" && !request.taskAllowed) {
+    throw new Error("This action can only be allowed once.");
+  }
+  await context.answer(request.session, { consent_id: consentId, action_digest: digest, answer });
+  await closeRequests((r) => r.consentId !== consentId);
 }
 
 function oneAtATime<T>(tab: string, run: () => Promise<T>): Promise<T> {
@@ -171,11 +219,27 @@ async function gatherContext(session: SessionState, tab: SessionTab, context: Ac
   };
 }
 
+function actionView(body: Bodies["op.prepare"], gathered: Gathered, tab: SessionTab): ActionView {
+  return {
+    action: body.action,
+    kind: gathered.classification.kind,
+    name: gathered.name,
+    topOrigin: gathered.topOrigin,
+    frameOrigin: gathered.frameOrigin,
+    destinationOrigin: gathered.destinationOrigin,
+    address: "navigate" in body.action ? gathered.destinationUrl : null,
+    pageTitle: tab.title,
+    row: gathered.row,
+    fields: gathered.fields,
+  };
+}
+
 function remember(entry: Prepared): void {
   prepared.set(keyOf(entry.session, entry.body.prepare_id), entry);
   for (const key of [...prepared.keys()].slice(0, Math.max(0, prepared.size - MAX_PREPARED))) {
     prepared.delete(key);
   }
+  closeStale();
 }
 
 function dropExpired(now: number): void {
@@ -184,6 +248,11 @@ function dropExpired(now: number): void {
       prepared.delete(key);
     }
   }
+  closeStale();
+}
+
+function closeStale(): void {
+  void closeRequests((request: ActionRequest) => prepared.get(keyOf(request.session, request.prepareId))?.digest === request.digest);
 }
 
 function keyOf(sessionId: string, prepareId: string): string {
@@ -214,6 +283,7 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
     return fresh.classification.userStep === null ? fresh : "USER_STEP";
   };
   await openDownloadWindow(context.navigation.now());
+  await showNow(entry.session, entry.view);
   try {
     return await execute({
       sessionId: entry.session,
@@ -228,6 +298,7 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
       check,
     });
   } finally {
+    await showNow(entry.session, null);
     await closeDownloadWindow(context.navigation.now());
   }
 }

@@ -1,6 +1,6 @@
 import { hostOf } from "../sw/origin.ts";
-import type { Level, SitesMode } from "../sw/protocol.ts";
-import type { LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
+import type { Level, SitesMode, UserStep } from "../sw/protocol.ts";
+import type { ActionView, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
 
 interface ConsentCopy {
   host: string;
@@ -26,6 +26,64 @@ const STATE_TEXT: Record<LinkState, string> = {
   failed: "The connection to Speedwave Desktop failed.",
 };
 
+interface RequestCopy {
+  verb: string;
+  name: string | null;
+}
+
+interface OriginParts {
+  scheme: string;
+  sub: string;
+  domain: string;
+  port: string;
+}
+
+const MULTI_PART_SUFFIXES: ReadonlySet<string> = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.pl",
+  "net.pl",
+  "org.pl",
+  "edu.pl",
+  "gov.pl",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.nz",
+  "co.jp",
+  "com.br",
+  "co.za",
+  "co.in",
+  "com.cn",
+  "com.tr",
+  "com.mx",
+  "github.io",
+  "gitlab.io",
+  "herokuapp.com",
+  "appspot.com",
+  "blogspot.com",
+  "cloudfront.net",
+  "azurewebsites.net",
+  "vercel.app",
+  "netlify.app",
+  "pages.dev",
+  "web.app",
+  "firebaseapp.com",
+]);
+
+const STEP_REASON: Record<UserStep, string> = {
+  password: "signing in",
+  one_time_code: "entering a one-time code",
+  payment: "a payment",
+  captcha: "a CAPTCHA",
+  grant: "granting access",
+  show_password: "showing a password",
+  credential_page: "a page with credentials",
+  sensitive_page: "a sensitive page",
+};
+
 const LEVEL_TEXT: Record<Level, string> = {
   view: "View only",
   browse: "Browse",
@@ -37,10 +95,6 @@ const SITES_TEXT: Record<SitesMode, string> = {
   ask: "asks about new sites",
 };
 
-const STOP_TEXT: Record<StopCause, string> = {
-  person: "Paused. The agent cannot read the tabs until you resume.",
-  chrome_bar: "Paused because Cancel was pressed on Chrome's debugging bar. The agent cannot read the tabs until you resume.",
-};
 
 const ERROR_TEXT: Record<string, string> = {
   NO_PROJECT: "The project in Speedwave Desktop changed. Check the project below and add the tab again.",
@@ -76,8 +130,16 @@ export function sessionSummary(session: Pick<SessionState, "projectLabel" | "lev
   return `${session.projectLabel} · ${LEVEL_TEXT[session.level]} · ${SITES_TEXT[session.sites.mode]}`;
 }
 
-export function stopText(cause: StopCause | null): string {
-  return STOP_TEXT[cause ?? "person"];
+export function stopText(cause: StopCause | null, level: Level): string {
+  const reach = level === "act" ? "read or act in the tabs" : "read the tabs";
+  switch (cause ?? "person") {
+    case "chrome_bar":
+      return `Paused because Cancel was pressed on Chrome's debugging bar. The agent cannot ${reach} until you resume.`;
+    case "desktop":
+      return `Paused in Speedwave Desktop. The agent cannot ${reach} until you resume here.`;
+    case "person":
+      return `Paused. The agent cannot ${reach} until you resume.`;
+  }
 }
 
 export function consentCopy(consent: PendingConsent, projectLabel: string): ConsentCopy {
@@ -96,4 +158,154 @@ export function consentCopy(consent: PendingConsent, projectLabel: string): Cons
     allow: "Allow and add to project",
     deny: "Deny for this session",
   };
+}
+
+export function originParts(origin: string): OriginParts {
+  const match = /^([a-z][a-z0-9+.-]*:\/\/)(\[[0-9a-f:]+\]|[^:/]+)(:[0-9]+)?$/i.exec(origin);
+  if (match === null) {
+    return { scheme: "", sub: "", domain: origin, port: "" };
+  }
+  const [, scheme = "", host = "", port = ""] = match;
+  const labels = host.split(".");
+  if (host.startsWith("[") || /^[0-9.]+$/.test(host) || labels.length <= 2) {
+    return { scheme, sub: "", domain: host, port };
+  }
+  const kept = MULTI_PART_SUFFIXES.has(labels.slice(-2).join(".")) ? 3 : 2;
+  const domain = labels.slice(-kept).join(".");
+  return { scheme, sub: host.slice(0, host.length - domain.length), domain, port };
+}
+
+export function requestCopy(view: ActionView): RequestCopy {
+  const { action } = view;
+  const named = (verb: string, unnamed: string): RequestCopy =>
+    view.name === "" ? { verb: `${verb} ${unnamed}`, name: null } : { verb, name: view.name };
+  if ("click" in action) {
+    return named(clickVerb(view, action.click.button, action.click.click_count), "an unnamed element");
+  }
+  if ("type" in action) {
+    return named(`type ${count(action.type.text, "character")} in`, "an unnamed field");
+  }
+  if ("select" in action) {
+    return named(`choose ${plural(action.select.values.length, "option")} in`, "an unnamed field");
+  }
+  if ("press_key" in action) {
+    const key = action.press_key.key;
+    return view.name === "" ? { verb: `press ${key}`, name: null } : { verb: `press ${key} in`, name: view.name };
+  }
+  if ("hover" in action) {
+    return named("point at", "an unnamed element");
+  }
+  if ("upload" in action) {
+    return named(`upload ${plural(action.upload.files.length, "file")} to`, "an unnamed field");
+  }
+  return { verb: pageVerb(view), name: null };
+}
+
+export function actionDescription(view: ActionView): string {
+  const { action } = view;
+  const target = (unnamed: string): string => (view.name === "" ? unnamed : `"${view.name}"`);
+  if ("click" in action) {
+    return `Clicking ${target("an unnamed element")}`;
+  }
+  if ("type" in action) {
+    return `Typing ${count(action.type.text, "character")} in ${target("an unnamed field")}`;
+  }
+  if ("select" in action) {
+    return `Choosing ${plural(action.select.values.length, "option")} in ${target("an unnamed field")}`;
+  }
+  if ("press_key" in action) {
+    return `Pressing ${action.press_key.key}`;
+  }
+  if ("hover" in action) {
+    return `Pointing at ${target("an unnamed element")}`;
+  }
+  if ("upload" in action) {
+    return `Uploading ${plural(action.upload.files.length, "file")} to ${target("an unnamed field")}`;
+  }
+  if ("wait" in action) {
+    return "Waiting for the page";
+  }
+  if ("dialog_respond" in action) {
+    return "Answering the page dialog";
+  }
+  if ("navigate" in action) {
+    const history = action.navigate.history;
+    if (history !== null) {
+      return { back: "Going back", forward: "Going forward", reload: "Reloading the page" }[history];
+    }
+    return view.address === null ? "Opening a page" : `Opening ${hostOfAddress(view.address)}`;
+  }
+  return "Closing the tab";
+}
+
+export function stepReason(step: UserStep): string {
+  return STEP_REASON[step];
+}
+
+export function lengthText(length: number): string {
+  return plural(length, "character");
+}
+
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) {
+    return plural(bytes, "byte");
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+function clickVerb(view: ActionView, button: string, clicks: number): string {
+  if (view.kind === "delete") {
+    return "delete with";
+  }
+  if (view.kind === "submit") {
+    return "submit the form with";
+  }
+  if (clicks > 1) {
+    return "double-click";
+  }
+  return button === "right" ? "right-click" : "click";
+}
+
+function pageVerb(view: ActionView): string {
+  const { action } = view;
+  if ("wait" in action) {
+    return "wait for the page";
+  }
+  if ("dialog_respond" in action) {
+    return action.dialog_respond.accept ? "accept the page dialog" : "dismiss the page dialog";
+  }
+  if ("navigate" in action) {
+    const { url, history } = action.navigate;
+    if (history === "reload") {
+      return "reload the page";
+    }
+    if (history !== null) {
+      return `go ${history} to this address`;
+    }
+    return url === null ? "follow a link to this address" : "open this address";
+  }
+  return "close the tab";
+}
+
+function count(text: string, noun: string): string {
+  return plural([...text].length, noun);
+}
+
+function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+function hostOfAddress(address: string): string {
+  try {
+    return new URL(address).host;
+  } catch {
+    return address;
+  }
 }

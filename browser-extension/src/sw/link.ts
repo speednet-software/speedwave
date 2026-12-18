@@ -67,6 +67,7 @@ export interface LinkHandlers {
   onOpPrepare(session: string, body: Bodies["op.prepare"]): Promise<Bodies["op.prepared"]>;
   onOpCommit(session: string, body: Bodies["op.commit"]): Promise<OpResult>;
   onOpCancel(session: string, body: Bodies["op.cancel"]): void;
+  onConsentRequest(session: string, body: Bodies["consent.request"]): Promise<void>;
   onDesktopError(code: ErrorCode): Promise<void>;
   onClosed(): Promise<void>;
 }
@@ -211,6 +212,11 @@ export class Link {
     await this.send("event", body, { session });
   }
 
+  async sendConsentAnswer(session: string, body: Bodies["consent.answer"]): Promise<void> {
+    this.requireReady();
+    await this.send("consent.answer", body, { session });
+  }
+
   async sendSessionClose(session: string, reason: SessionCloseReason): Promise<void> {
     this.requireReady();
     await this.send("session.close", { reason }, { session });
@@ -341,6 +347,10 @@ export class Link {
         }
         if (frame.type === "op.cancel" && frame.envelope.session !== null) {
           this.deps.handlers.onOpCancel(frame.envelope.session, frame.body);
+          return;
+        }
+        if (frame.type === "consent.request" && frame.envelope.session !== null) {
+          this.outsideInbound(this.deps.handlers.onConsentRequest(frame.envelope.session, frame.body));
           return;
         }
         if (frame.type === "pair.revoke") {

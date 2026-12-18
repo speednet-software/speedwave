@@ -10,7 +10,7 @@ import { FrameSessions } from "../src/sw/frame-sessions.ts";
 import { PageWatch } from "../src/sw/page-watch.ts";
 import { serialized } from "../src/sw/session.ts";
 import type { Bodies } from "../src/sw/protocol.ts";
-import type { LinkStatus, SessionState } from "../src/shared/types.ts";
+import type { ActState, LinkStatus, SessionState } from "../src/shared/types.ts";
 import { domSnapshot, type DomNode } from "./support/dom.ts";
 import { RecordingCanvas } from "./support/fake-canvas.ts";
 import { installFakeChrome, MemoryKeyStore, waitFor, type CdpCall, type FakeChrome } from "./support/fake-chrome.ts";
@@ -750,4 +750,216 @@ test("a history step to a site the session does not allow is refused before the 
   const report = await prepare(desktop, { navigate: { url: null, link: null, history: "back" } });
   assert.deepEqual(await commit(desktop, report), { result: null, error: "ORIGIN_NOT_ALLOWED" });
   assert.ok(!fake.cdpCalls.some((c) => c.method === "Page.navigateToHistoryEntry"));
+});
+
+function actState(): ActState {
+  return (fake.session.data.get("act") as ActState | undefined) ?? { requests: [], steps: [], now: null };
+}
+
+function askConsent(desktop: FakeDesktop, report: Bodies["op.prepared"], consentId = "k1", taskAllowed = true, digest?: string): void {
+  desktop.send(
+    "consent.request",
+    { consent_id: consentId, prepare_id: report.prepare_id, action_digest: digest ?? report.report?.action_digest, task_allowed: taskAllowed },
+    { session: "s1" },
+  );
+}
+
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+test("a consent request shows the extension's own prepared action in the panel, puts ? on the badge and tells Desktop the tab waits", async () => {
+  const desktop = await actSession();
+  page(["FORM", { action: "/issues", method: "post" }, ["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40, $value: "draft" }]]);
+  stage.ax = { 40: { role: "textbox", name: "Comment" } };
+  await readPage(desktop);
+  const report = await prepare(desktop, { type: { element: "e1", text: "Gotowe, PR #12" } });
+  const events = desktop.events.length;
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  const [request] = actState().requests;
+  assert.deepEqual(
+    { ...request, digest: request?.digest === report.report?.action_digest },
+    {
+      consentId: "k1",
+      session: "s1",
+      prepareId: "p1",
+      tab: "t1",
+      digest: true,
+      taskAllowed: true,
+      view: {
+        action: { type: { element: "e1", text: "Gotowe, PR #12" } },
+        kind: "input",
+        name: "Comment",
+        topOrigin: "https://example.com",
+        frameOrigin: "https://example.com",
+        destinationOrigin: null,
+        address: null,
+        pageTitle: "Example page",
+        row: "Comment",
+        fields: [{ name: "Comment", length: 5 }],
+      },
+    },
+  );
+  assert.equal(fake.badge, "?");
+  await waitFor(() => desktop.events.length > events);
+  assert.deepEqual(desktop.events.slice(events), [{ kind: "consent.pending", tab: "t1", origin: null, title: null, blocker: null }]);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /Gotowe|draft/);
+});
+
+test("the panel's answer goes to Desktop with the digest the panel showed, closes the window and clears the badge", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  const digest = report.report?.action_digest ?? "";
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "task" }), {
+    ok: true,
+    detail: "task",
+  });
+  await waitFor(() => desktop.answers.length === 1);
+  assert.deepEqual(desktop.answers, [{ session: "s1", consent_id: "k1", action_digest: digest, answer: "task" }]);
+  assert.deepEqual(actState().requests, []);
+  assert.equal(fake.badge, "");
+  assert.equal((await commit(desktop, report))["error"], null, "an answer leaves the prepared action to Desktop's commit");
+});
+
+test("an answer with another digest, a task answer Desktop did not offer, or one for a closed window sends nothing", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  askConsent(desktop, report, "k1", false);
+  await waitFor(() => actState().requests.length === 1);
+  const digest = report.report?.action_digest ?? "";
+  const other = Buffer.alloc(32, 7).toString("base64url");
+  await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest: other, answer: "once" }), /no longer waiting/);
+  await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "task" }), /only be allowed once/);
+  await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: "k9", digest, answer: "deny" }), /no longer waiting/);
+  assert.equal(actState().requests.length, 1);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "deny" }), { ok: true, detail: "deny" });
+  await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "once" }), /no longer waiting/);
+  await settle();
+  assert.deepEqual(
+    desktop.answers.map((a) => a["answer"]),
+    ["deny"],
+  );
+});
+
+test("a delete never offers the task answer, even when Desktop allows it", async () => {
+  const desktop = await actSession();
+  page(["TR", {}, ["TD", {}, "Row 12 of the report"], ["TD", {}, ["BUTTON", { $id: 31 }, "Delete comment"]]]);
+  stage.ax = { 31: { role: "button", name: "Delete comment" } };
+  await readPage(desktop);
+  const report = await prepare(desktop, { click: { element: "e1", button: "left", click_count: 1 } });
+  assert.equal(report.report?.kind, "delete");
+  askConsent(desktop, report, "k1", true);
+  await waitFor(() => actState().requests.length === 1);
+  const [request] = actState().requests;
+  assert.equal(request?.taskAllowed, false);
+  assert.equal(request?.view.row, "Row 12 of the report Delete comment");
+  const digest = report.report?.action_digest ?? "";
+  await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "task" }), /only be allowed once/);
+});
+
+test("a consent request for an unknown prepare, another digest or an expired prepare opens no window and gets no answer", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE, "p1", 1_000);
+  const events = desktop.events.length;
+  askConsent(desktop, { ...report, prepare_id: "never" });
+  askConsent(desktop, report, "k2", true, Buffer.alloc(32, 7).toString("base64url"));
+  now += 1_001;
+  askConsent(desktop, report, "k3");
+  await settle();
+  assert.deepEqual(actState().requests, []);
+  assert.equal(desktop.events.length, events);
+  assert.deepEqual(desktop.answers, []);
+  assert.deepEqual(desktop.errors, []);
+  assert.equal(status().state, "ready");
+});
+
+test("op.cancel, another action on the tab and Stop close the window without an answer", async () => {
+  const desktop = await savePage();
+  const first = await prepare(desktop, CLICK_SAVE, "p1");
+  askConsent(desktop, first, "k1");
+  await waitFor(() => actState().requests.length === 1);
+  desktop.send("op.cancel", { prepare_id: "p1" }, { session: "s1" });
+  await waitFor(() => actState().requests.length === 0);
+
+  const second = await prepare(desktop, CLICK_SAVE, "p2");
+  const cancel = await prepare(desktop, { click: { element: "e2", button: "left", click_count: 1 } }, "p3");
+  askConsent(desktop, second, "k2");
+  await waitFor(() => actState().requests.length === 1);
+  assert.equal((await commit(desktop, cancel))["error"], null);
+  assert.deepEqual(actState().requests, []);
+
+  const third = await prepare(desktop, CLICK_SAVE, "p4");
+  askConsent(desktop, third, "k3");
+  await waitFor(() => actState().requests.length === 1);
+  await controller.handlePanelRequest({ cmd: "stop" });
+  assert.deepEqual(actState().requests, []);
+  assert.equal(fake.badge, "!");
+  assert.deepEqual(desktop.answers, []);
+});
+
+test("a repeated request with the same consent id replaces the window, a second one queues behind it", async () => {
+  const desktop = await savePage();
+  const first = await prepare(desktop, CLICK_SAVE, "p1");
+  askConsent(desktop, first, "k1");
+  await waitFor(() => actState().requests.length === 1);
+  const again = await prepare(desktop, CLICK_SAVE, "p2");
+  askConsent(desktop, again, "k1");
+  const cancel = await prepare(desktop, { click: { element: "e2", button: "left", click_count: 1 } }, "p3");
+  askConsent(desktop, cancel, "k2");
+  await waitFor(() => actState().requests.length === 2);
+  assert.deepEqual(
+    actState().requests.map((r) => [r.consentId, r.prepareId, r.view.name]),
+    [
+      ["k1", "p2", "Save changes"],
+      ["k2", "p3", "Cancel"],
+    ],
+  );
+});
+
+test("a prepare with a user step shows the step for its tab until the next prepare there without one", async () => {
+  const desktop = await actSession();
+  page(["INPUT", { type: "password", "aria-label": "Password", $id: 43 }], ["BUTTON", { $id: 44 }, "Next"]);
+  stage.ax = { 43: { role: "textbox", name: "Password" }, 44: { role: "button", name: "Next" } };
+  await readPage(desktop);
+  const step = await prepare(desktop, { type: { element: "e1", text: "x" } });
+  assert.equal(step.report?.user_step, "password");
+  assert.deepEqual(actState().steps, [{ session: "s1", tab: "t1", step: "password", origin: "https://example.com" }]);
+  askConsent(desktop, step);
+  await settle();
+  assert.deepEqual(actState().requests, [], "a user step never gets a consent window");
+  await prepare(desktop, { click: { element: "e2", button: "left", click_count: 1 } }, "p2");
+  assert.deepEqual(actState().steps, []);
+});
+
+test("while a commit runs the panel shows the action it carries out, and nothing after it", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  let shown: ActState["now"] = null;
+  stage.onRelease = async () => {
+    shown = actState().now;
+    return {};
+  };
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    (shown as ActState["now"]) === null ? null : { session: shown!.session, name: shown!.view.name, action: shown!.view.action },
+    { session: "s1", name: "Save changes", action: CLICK_SAVE },
+  );
+  assert.equal(actState().now, null);
+});
+
+test("an answer after the prepared action expired closes the window and sends nothing", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE, "p1", 1_000);
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  now += 1_001;
+  const digest = report.report?.action_digest ?? "";
+  await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "once" }), /no longer waiting/);
+  assert.deepEqual(actState().requests, []);
+  assert.equal(fake.badge, "");
+  await settle();
+  assert.deepEqual(desktop.answers, []);
 });

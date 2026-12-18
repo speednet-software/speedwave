@@ -1,4 +1,4 @@
-import type { Level, SitesPolicy } from "../sw/protocol.ts";
+import type { ActionArgs, ActionKind, ConsentAnswer, Level, SitesPolicy, UserStep } from "../sw/protocol.ts";
 
 export const LINK_STATES = [
   "disconnected",
@@ -46,7 +46,7 @@ export interface ElementRef {
   link: boolean;
 }
 
-export type StopCause = "person" | "chrome_bar";
+export type StopCause = "person" | "chrome_bar" | "desktop";
 
 export interface PendingConsent {
   origin: string;
@@ -78,6 +78,47 @@ export interface SessionState {
   sitesNotAdded: string[];
 }
 
+export interface FieldLength {
+  name: string;
+  length: number;
+}
+
+export interface ActionView {
+  action: ActionArgs;
+  kind: ActionKind;
+  name: string;
+  topOrigin: string;
+  frameOrigin: string;
+  destinationOrigin: string | null;
+  address: string | null;
+  pageTitle: string;
+  row: string;
+  fields: FieldLength[];
+}
+
+export interface ActionRequest {
+  consentId: string;
+  session: string;
+  prepareId: string;
+  tab: string;
+  digest: string;
+  taskAllowed: boolean;
+  view: ActionView;
+}
+
+export interface UserStepNote {
+  session: string;
+  tab: string;
+  step: UserStep;
+  origin: string;
+}
+
+export interface ActState {
+  requests: ActionRequest[];
+  steps: UserStepNote[];
+  now: { session: string; view: ActionView } | null;
+}
+
 export type PanelRequest =
   | { cmd: "open" }
   | { cmd: "connect" }
@@ -87,7 +128,8 @@ export type PanelRequest =
   | { cmd: "stop" }
   | { cmd: "resume" }
   | { cmd: "end" }
-  | { cmd: "consent"; origin: string; allow: boolean };
+  | { cmd: "consent"; origin: string; allow: boolean }
+  | { cmd: "answer"; consentId: string; digest: string; answer: ConsentAnswer };
 
 export type PanelResponse = { ok: true; detail: string } | { ok: false; error: string };
 
@@ -100,6 +142,7 @@ export const SESSION_KEYS = {
   activeProject: "active_project",
   agentNavigations: "agent_navigations",
   downloadWindow: "download_window",
+  act: "act",
 } as const;
 
 export const LOCAL_KEYS = {
