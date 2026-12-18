@@ -7,7 +7,7 @@ import { elementOf, fieldKey } from "./elements.ts";
 import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { OpenDialog } from "./page-watch.ts";
-import { resolveLink } from "./links.ts";
+import { resolveHref, resolveLink } from "./links.ts";
 import { webOrigin } from "./origin.ts";
 import type { ActionArgs, ErrorCode } from "./protocol.ts";
 import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
@@ -328,7 +328,7 @@ async function describe(
     form: formIndex === null ? null : facts.form(formIndex, base, frameUrl),
     frameUrl,
     frameOrigin,
-    linkUrl: href === null ? null : resolved(href, base),
+    linkUrl: href === null ? null : resolveHref(href, base),
     nearbyText: around === null ? "" : view.visibleText(around, MAX_NEARBY_TEXT),
   };
 }
@@ -399,7 +399,7 @@ class FieldReader {
     const submit = this.view.descendants(index).find((i) => this.isSubmit(i));
     return {
       method: (this.view.attribute(index, "method") ?? "get").toLowerCase(),
-      actionUrl: resolved(this.view.attribute(index, "action") ?? "", base) ?? documentUrl,
+      actionUrl: resolveHref(this.view.attribute(index, "action") ?? "", base) ?? documentUrl,
       search: this.view.attribute(index, "role")?.toLowerCase() === "search" || fields.some((i) => this.view.inputType(i) === "search"),
       defaultButtonName:
         submit === undefined
@@ -474,8 +474,4 @@ async function destination(
     throw new Refusal("NOT_ACTIONABLE");
   }
   return { destinationUrl: url, historyEntry: navigate.history === "reload" ? null : id };
-}
-
-function resolved(href: string, base: string): string | null {
-  return URL.canParse(href, base) ? new URL(href, base).href : null;
 }

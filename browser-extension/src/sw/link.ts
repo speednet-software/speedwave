@@ -329,21 +329,14 @@ export class Link {
           return;
         }
         if (frame.type === "op.prepare" && frame.envelope.session !== null) {
-          const session = frame.envelope.session;
-          const body = frame.body;
-          this.queueAct(frame.envelope, async (address) => {
-            const prepared = await this.deps.handlers.onOpPrepare(session, body);
-            await this.sendOr("op.prepared", prepared, { prepare_id: body.prepare_id, report: null, error: "INTERNAL" }, address);
-          });
+          const [session, body] = [frame.envelope.session, frame.body];
+          const fallback = { prepare_id: body.prepare_id, report: null, error: "INTERNAL" as const };
+          this.queueAct(frame.envelope, "op.prepared", () => this.deps.handlers.onOpPrepare(session, body), fallback);
           return;
         }
         if (frame.type === "op.commit" && frame.envelope.session !== null) {
-          const session = frame.envelope.session;
-          const body = frame.body;
-          this.queueAct(frame.envelope, async (address) => {
-            const result = await this.deps.handlers.onOpCommit(session, body);
-            await this.sendOr("op.result", result, failure("INTERNAL"), address);
-          });
+          const [session, body] = [frame.envelope.session, frame.body];
+          this.queueAct(frame.envelope, "op.result", () => this.deps.handlers.onOpCommit(session, body), failure("INTERNAL"));
           return;
         }
         if (frame.type === "op.cancel" && frame.envelope.session !== null) {
@@ -581,30 +574,29 @@ export class Link {
     this.ops = this.ops.then(() => this.answerOpCall(call, body)).catch((error: unknown) => this.failWith(error));
   }
 
-  private queueAct(call: Envelope, answer: (address: { re: string; session: string | null }) => Promise<void>): void {
+  private queueAct<T extends "op.prepared" | "op.result">(
+    call: Envelope,
+    type: T,
+    answer: () => Promise<Bodies[T]>,
+    fallback: Bodies[T],
+  ): void {
     this.ops = this.ops
       .then(async () => {
-        if (this.phase !== "closed") {
-          await answer({ re: call.id, session: call.session });
+        if (this.phase === "closed") {
+          return;
+        }
+        const address = { re: call.id, session: call.session };
+        const body = await answer();
+        try {
+          await this.send(type, body, address);
+        } catch (error) {
+          if (!(error instanceof ProtocolError)) {
+            throw error;
+          }
+          await this.send(type, fallback, address);
         }
       })
       .catch((error: unknown) => this.failWith(error));
-  }
-
-  private async sendOr<T extends FrameType>(
-    type: T,
-    body: Bodies[T],
-    fallback: Bodies[T],
-    address: { re: string; session: string | null },
-  ): Promise<void> {
-    try {
-      await this.send(type, body, address);
-    } catch (error) {
-      if (!(error instanceof ProtocolError)) {
-        throw error;
-      }
-      await this.send(type, fallback, address);
-    }
   }
 
   private async answerOpCall(call: Envelope, body: Bodies["op.call"]): Promise<void> {

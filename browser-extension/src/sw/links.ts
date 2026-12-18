@@ -41,8 +41,9 @@ export function linkUrl(snapshot: Snapshot, backendNodeId: number): string | nul
   const attributes = field(nodes, "attributes");
   const href = attributeValue(Array.isArray(attributes) ? attributes[index] : undefined, snapshot.strings, "href");
   const base = stringAt(snapshot.strings, field(doc, "baseURL")) || stringAt(snapshot.strings, field(doc, "documentURL"));
-  if (href === null || !URL.canParse(href, base)) {
-    return null;
-  }
-  return new URL(href, base).href;
+  return href === null ? null : resolveHref(href, base);
+}
+
+export function resolveHref(href: string, base: string): string | null {
+  return URL.canParse(href, base) ? new URL(href, base).href : null;
 }
