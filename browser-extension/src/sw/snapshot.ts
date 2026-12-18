@@ -1,4 +1,7 @@
+import { webOrigin } from "./origin.ts";
 import { field } from "./unknown.ts";
+
+const INHERITING_URL = /^about:(blank|srcdoc)([?#]|$)/;
 
 export interface Snapshot {
   strings: string[];
@@ -39,4 +42,38 @@ export function numbers(value: unknown): number[] {
 
 export function stringAt(strings: string[], index: unknown): string {
   return typeof index === "number" ? (strings[index] ?? "") : "";
+}
+
+export function documentOrigins(snapshot: Snapshot): (string | null)[] {
+  const holder = new Map<number, number>();
+  snapshot.documents.forEach((doc, index) => {
+    for (const content of rare(doc, "contentDocumentIndex").values()) {
+      holder.set(content, index);
+    }
+  });
+  const resolved = new Map<number, string | null>();
+  const originOf = (index: number, seen: Set<number>): string | null => {
+    const known = resolved.get(index);
+    if (known !== undefined) {
+      return known;
+    }
+    const url = stringAt(snapshot.strings, field(snapshot.documents[index], "documentURL"));
+    let origin: string | null;
+    if (INHERITING_URL.test(url)) {
+      const parent = holder.get(index);
+      origin = parent === undefined || seen.has(parent) ? null : originOf(parent, seen.add(index));
+    } else {
+      origin = webOrigin(url);
+    }
+    resolved.set(index, origin);
+    return origin;
+  };
+  return snapshot.documents.map((_, index) => originOf(index, new Set()));
+}
+
+export function rare(doc: unknown, key: string): Map<number, number> {
+  const data = field(field(doc, "nodes"), key);
+  const index = numbers(field(data, "index"));
+  const value = numbers(field(data, "value"));
+  return new Map(index.map((node, i) => [node, value[i] ?? -1]));
 }
