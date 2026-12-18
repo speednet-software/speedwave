@@ -10,7 +10,7 @@ const UPLOADS_DIR: &str = "uploads";
 const STAGED_NAME_HEX: usize = 32;
 const WSL_UNC_PREFIXES: &[&str] = &["\\\\wsl$\\", "\\\\wsl.localhost\\"];
 
-pub(super) type Refused = (UploadRefusal, String);
+type Refused = (UploadRefusal, String);
 
 pub(super) fn stage(
     browser_dir: &Path,

@@ -126,7 +126,7 @@ pub enum DecisionSource {
     Denied,
 }
 
-/// What a decision record says about an action, without its values.
+/// A decision record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecord {
@@ -141,7 +141,7 @@ pub struct ActionRecord {
     /// The consent request.
     #[serde(deserialize_with = "nullable")]
     pub consent: Option<ConsentId>,
-    /// Decision source, `None` for an action that needs no consent.
+    /// Decision source.
     #[serde(deserialize_with = "nullable")]
     pub decision: Option<DecisionSource>,
     /// The action digest.
@@ -304,7 +304,7 @@ impl ActionName {
 }
 
 impl ActionRecord {
-    /// The sizes of `action`: characters typed, files and bytes uploaded.
+    /// Sizes of `action`.
     pub fn sizes(action: &ActionArgs) -> (Option<u32>, Option<u32>, Option<u64>) {
         let count = |n: usize| Some(u32::try_from(n).unwrap_or(u32::MAX));
         match action {

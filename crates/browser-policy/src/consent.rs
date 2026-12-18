@@ -18,7 +18,7 @@ const CLI_TASK_CONSENT: Duration = Duration::from_secs(15 * 60);
 const CONSENT_WAIT: Duration = Duration::from_secs(10 * 60);
 const MAX_SETTLED: usize = 64;
 
-/// How long a call waits for an answer before it returns `CONSENT_PENDING`.
+/// How long a call waits for an answer.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(90);
 
 /// Where the decision on an action came from.

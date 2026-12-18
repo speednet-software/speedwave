@@ -703,7 +703,7 @@ pub fn tab_output(output: &TabOutput) -> Value {
     json!({ "tabRef": output.tab.as_str(), "origin": output.origin.as_str() })
 }
 
-/// `structuredContent` of a committed action, or `None` when the output is not of it.
+/// `structuredContent` of a committed action.
 pub fn act_output(call: &ActCall, action: &ActionArgs, output: &OpOutput) -> Option<Value> {
     let tab = call.tab.as_str();
     let effect = |out: &ActionOutput| {
