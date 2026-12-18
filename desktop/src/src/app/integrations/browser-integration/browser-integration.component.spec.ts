@@ -35,6 +35,7 @@ const SETTINGS: BrowserSettingsView = {
   read_only: 'project',
   pii_policy_active: true,
   organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+  locks: { relaxed: false, trusted_sites: [] },
   act_available: false,
 };
 

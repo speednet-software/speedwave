@@ -46,6 +46,7 @@ function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView
     read_only: null,
     pii_policy_active: false,
     organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+    locks: { relaxed: false, trusted_sites: [] },
     act_available: true,
     ...overrides,
   };
@@ -449,6 +450,7 @@ describe('BrowserSettingsComponent', () => {
           { site: '*.example.org', build_urls: false, trusted: false },
         ],
       }),
+      locks: { relaxed: false, trusted_sites: ['*.example.org'] },
     });
     await render();
     expect(el('browser-consent')?.textContent).toContain('Careful (recommended)');
@@ -485,6 +487,7 @@ describe('BrowserSettingsComponent', () => {
         trusted_sites: false,
         sensitive_pages: ['*.bank.example/admin/*'],
       },
+      locks: { relaxed: true, trusted_sites: ['https://jira.example.com'] },
     });
     await render();
     expect((el('browser-consent-relaxed') as HTMLInputElement).disabled).toBe(true);

@@ -551,19 +551,11 @@ export class BrowserSettingsComponent {
   }
 
   protected relaxedLocked(mode: BrowserConsentMode): boolean {
-    const current = this.view();
-    return (
-      mode === 'relaxed' &&
-      !!current &&
-      !current.organization.relaxed &&
-      current.settings.consent !== 'relaxed'
-    );
+    return mode === 'relaxed' && !!this.view()?.locks.relaxed;
   }
 
   protected trustedLocked(rule: BrowserSiteRule): boolean {
-    const current = this.view();
-    if (this.isWildcard(rule)) return !rule.trusted;
-    return !!current && !current.organization.trusted_sites && !rule.trusted;
+    return !!this.view()?.locks.trusted_sites.includes(rule.site);
   }
 
   protected onLevel(level: BrowserLevel): void {
