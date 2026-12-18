@@ -567,7 +567,8 @@
         "PROJECT_NOT_ACTIVE",
         "URL_NOT_FROM_PAGE",
         "BROWSE_DISABLED",
-        "TAB_NOT_OPENED_BY_AGENT"
+        "TAB_NOT_OPENED_BY_AGENT",
+        "ACT_DISABLED"
       ],
       "type": "string"
     },

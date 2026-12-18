@@ -236,7 +236,8 @@ impl ActionArgs {
         }
     }
 
-    fn is_consistent(&self) -> bool {
+    /// Whether the arguments are within the protocol's limits.
+    pub fn is_consistent(&self) -> bool {
         match self {
             Self::Click(a) => (1..=2).contains(&a.click_count),
             Self::Type(a) => !a.text.is_empty() && fits(&a.text, MAX_ACTION_TEXT_CHARS),

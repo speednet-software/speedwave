@@ -8,15 +8,17 @@ mod result;
 mod session;
 mod settings;
 mod teaching;
+mod upload;
 
 pub use catalogue::{tools_list, Tool};
 pub use consent::{
     ActionCheck, ActionVerdict, AnswerRefused, ConsentAsk, ConsentSource, ProjectConsents,
-    ToolCaller,
+    Settlement, ToolCaller, ANSWER_WAIT,
 };
 pub use decide::{
-    closed_tab_output, decide, failure, list_tabs_output, read_page_output, screenshot_access,
-    tab_output, Access, Decision, Denial, Reach, ScreenshotAccess,
+    act_output, action_pending, closed_tab_output, decide, failure, list_tabs_output,
+    read_page_output, screenshot_access, tab_output, user_step_denial, Access, ActCall, Decision,
+    Denial, PlannedAction, Reach, ScreenshotAccess,
 };
 pub use policy::{OrganizationLimits, ProjectPolicy};
 pub use result::{error_result, screenshot_result, success_result};
@@ -26,3 +28,4 @@ pub use settings::{
     SensitivePage, SiteRule,
 };
 pub use speedwave_browser_protocol::SitesMode;
+pub use upload::{check_resolved, upload_action, FileFacts, ProjectFile, UploadRefusal};

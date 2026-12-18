@@ -143,6 +143,7 @@ export const ERROR_CODES = [
   "URL_NOT_FROM_PAGE",
   "BROWSE_DISABLED",
   "TAB_NOT_OPENED_BY_AGENT",
+  "ACT_DISABLED",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

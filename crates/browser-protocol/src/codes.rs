@@ -173,6 +173,7 @@ wire_enum!(
         UrlNotFromPage => "URL_NOT_FROM_PAGE",
         BrowseDisabled => "BROWSE_DISABLED",
         TabNotOpenedByAgent => "TAB_NOT_OPENED_BY_AGENT",
+        ActDisabled => "ACT_DISABLED",
     }
 );
 
@@ -461,6 +462,7 @@ mod tests {
             "URL_NOT_FROM_PAGE",
             "BROWSE_DISABLED",
             "TAB_NOT_OPENED_BY_AGENT",
+            "ACT_DISABLED",
         ] {
             assert!(ErrorCode::from_wire(required).is_some(), "{required}");
         }

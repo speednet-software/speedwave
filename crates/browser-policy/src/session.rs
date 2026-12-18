@@ -157,6 +157,11 @@ impl Session {
         }
     }
 
+    /// Remembers the frame origins a kept `readPage` result read.
+    pub fn read_frames(&mut self, origins: &[Origin]) {
+        self.read_origins.extend(origins.iter().cloned());
+    }
+
     /// Looks up `tab`.
     pub fn tab(&self, tab: &TabRef) -> Option<&SessionTab> {
         self.tabs.get(tab)
@@ -208,6 +213,19 @@ mod tests {
             SessionId::new("s1").unwrap_or_else(|_| panic!("id")),
             "demo",
         )
+    }
+
+    #[test]
+    fn the_frame_origins_of_a_read_join_the_reads() {
+        let mut s = session();
+        s.read_frames(&[
+            origin("https://frame.example"),
+            origin("https://other.example"),
+        ]);
+        assert_eq!(
+            s.reads().iter().map(Origin::as_str).collect::<Vec<_>>(),
+            ["https://frame.example", "https://other.example"]
+        );
     }
 
     #[test]

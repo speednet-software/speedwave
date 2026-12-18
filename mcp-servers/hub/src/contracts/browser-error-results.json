@@ -1,4 +1,22 @@
 {
+  "actDisabled": {
+    "content": [
+      {
+        "text": "Error: This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "actionPending": {
+    "content": [
+      {
+        "text": "Error: The user has to approve this action in the Speedwave panel in Chrome. Tell the user, wait, then call the tool again with the same arguments.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "auditUnavailable": {
     "content": [
       {
@@ -26,10 +44,28 @@
     ],
     "isError": true
   },
+  "cancelled": {
+    "content": [
+      {
+        "text": "Error: The action was dropped before it ran: another action on the tab, a change of the project's browser level or a Stop came first. Read the page again before you act.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "consentDenied": {
     "content": [
       {
         "text": "Error: The user declined this site in the Speedwave panel in Chrome. Do not open it or read a tab on it again in this session; close such a tab if you opened it, or move it with navigate and a url.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "consentExpired": {
+    "content": [
+      {
+        "text": "Error: The user did not answer in time. Ask the user whether to try again, then call the tool again.",
         "type": "text"
       }
     ],
@@ -125,6 +161,15 @@
     ],
     "isError": true
   },
+  "pressKeyTab": {
+    "content": [
+      {
+        "text": "Error: Invalid key (received: \"Tab\"). Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "projectNotActive": {
     "content": [
       {
@@ -156,6 +201,15 @@
     "content": [
       {
         "text": "Error: Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "sensitivePagesUnchecked": {
+    "content": [
+      {
+        "text": "Error: This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.",
         "type": "text"
       }
     ],
@@ -215,10 +269,73 @@
     ],
     "isError": true
   },
+  "targetChanged": {
+    "content": [
+      {
+        "text": "Error: The page changed between the preparation and the action, so nothing was done. Call readPage again and repeat the action with a ref from the new text.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "updateExtension": {
+    "content": [
+      {
+        "text": "Error: The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "uploadOutsideProject": {
+    "content": [
+      {
+        "text": "Error: Invalid files (received: \"../poza.txt\"). The path leads outside the project directory, through .. or a link. Upload only files that are inside the project.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "uploadSecret": {
+    "content": [
+      {
+        "text": "Error: Invalid files (received: \".ssh/id_rsa\"). Speedwave does not upload .env files, .pem and .key files or anything under .ssh. Ask the user to attach such a file themselves.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "uploadTooLarge": {
+    "content": [
+      {
+        "text": "Error: Invalid files (received: \"big.bin\"). An upload takes at most 10 MB in all. Upload fewer or smaller files.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "urlNotFromPage": {
     "content": [
       {
         "text": "Error: Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "userDenied": {
+    "content": [
+      {
+        "text": "Error: The user refused this action in the Speedwave panel in Chrome. Do not repeat it; ask the user how to continue.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "userStep": {
+    "content": [
+      {
+        "text": "Error: This step is the user's: signing in. Ask the user to do it in the tab, then read the page again and continue.",
         "type": "text"
       }
     ],

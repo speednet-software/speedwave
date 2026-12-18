@@ -47,6 +47,14 @@ describe('browser tools contract', () => {
       'openTab',
       'closeTab',
       'scroll',
+      'click',
+      'type',
+      'select',
+      'pressKey',
+      'hover',
+      'wait',
+      'dialogRespond',
+      'upload',
     ]);
     for (const m of metadata) {
       expect(validateMergeResult(SERVICE, m.name, m)).toEqual([]);
@@ -55,7 +63,7 @@ describe('browser tools contract', () => {
     }
   });
 
-  it('lets read-only mode call the view tools and blocks the browse tools', () => {
+  it('lets read-only mode call the view tools and blocks the browse and act tools', () => {
     const allowed = merged()
       .filter((m) => decideAccess(ALL_READ_ONLY, m).allowed)
       .map((m) => m.name);
@@ -226,5 +234,58 @@ describe('browser browse-level error results', () => {
     ],
   ])('teaches the next step of %s', (sample, nextStep) => {
     expect(teachingText(errors[sample])).toBe(buildTeachingMessage({ nextStep }));
+  });
+});
+
+describe('browser act-level error results', () => {
+  it.each([
+    [
+      'actDisabled',
+      "This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.",
+    ],
+    [
+      'updateExtension',
+      'The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.',
+    ],
+    [
+      'sensitivePagesUnchecked',
+      'This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.',
+    ],
+    [
+      'actionPending',
+      'The user has to approve this action in the Speedwave panel in Chrome. Tell the user, wait, then call the tool again with the same arguments.',
+    ],
+    [
+      'userStep',
+      "This step is the user's: signing in. Ask the user to do it in the tab, then read the page again and continue.",
+    ],
+    [
+      'userDenied',
+      'The user refused this action in the Speedwave panel in Chrome. Do not repeat it; ask the user how to continue.',
+    ],
+  ])('teaches the next step of %s', (sample, nextStep) => {
+    expect(teachingText(errors[sample])).toBe(buildTeachingMessage({ nextStep }));
+  });
+
+  it('names a key pressKey refuses and the keys it takes', () => {
+    expect(teachingText(errors.pressKeyTab)).toBe(
+      buildTeachingMessage({
+        paramName: 'key',
+        received: 'Tab',
+        nextStep:
+          'Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.',
+      })
+    );
+  });
+
+  it('names an upload path outside the project', () => {
+    expect(teachingText(errors.uploadOutsideProject)).toBe(
+      buildTeachingMessage({
+        paramName: 'files',
+        received: '../poza.txt',
+        nextStep:
+          'The path leads outside the project directory, through .. or a link. Upload only files that are inside the project.',
+      })
+    );
   });
 });

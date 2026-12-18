@@ -558,6 +558,7 @@ test("the new error codes follow NO_PROJECT in the schema's order", () => {
   const codes = schema.$defs.ErrorCode.enum;
   const tail = codes.slice(codes.indexOf("NO_PROJECT"));
   assert.deepEqual(tail.slice(1).sort(), [
+    "ACT_DISABLED",
     "AUDIT_UNAVAILABLE",
     "BLOCKED_BY_OTHER_EXTENSION",
     "BROWSE_DISABLED",

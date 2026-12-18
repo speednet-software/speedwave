@@ -45,12 +45,14 @@ pub const MAX_PREPARE_TTL_MS: u32 = 600_000;
 /// Upload limit, in bytes.
 pub const MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024;
 
+/// Files in one upload.
+pub const MAX_UPLOAD_FILES: usize = 10;
+
 pub(crate) const MAX_ACTION_TEXT_CHARS: usize = 65_536;
 pub(crate) const MAX_OPTION_CHARS: usize = 512;
 pub(crate) const MAX_OPTIONS: usize = 100;
 pub(crate) const MAX_WAIT_TEXT_CHARS: usize = 512;
 pub(crate) const MAX_WAIT_MS: u32 = 60_000;
-pub(crate) const MAX_UPLOAD_FILES: usize = 10;
 pub(crate) const MAX_HOST_PATH_CHARS: usize = 4096;
 pub(crate) const MAX_FRAME_ORIGINS: usize = 64;
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,10 @@ use crate::settings::{BrowserLevel, ConsentMode};
 const TASK_CONSENT: Duration = Duration::from_secs(30 * 60);
 const CLI_TASK_CONSENT: Duration = Duration::from_secs(15 * 60);
 const CONSENT_WAIT: Duration = Duration::from_secs(10 * 60);
+const MAX_SETTLED: usize = 64;
+
+/// How long a call waits for an answer before it returns `CONSENT_PENDING`.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(90);
 
 /// Where the decision on an action came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +90,15 @@ pub struct ConsentAsk {
     reads: BTreeSet<Origin>,
 }
 
+/// How an open request ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settlement {
+    /// The person answered.
+    Answered(ConsentSource),
+    /// The request ended without an answer.
+    Ended(ErrorCode),
+}
+
 /// Why an answer is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnswerRefused {
@@ -104,6 +117,7 @@ pub enum AnswerRefused {
 pub struct ProjectConsents {
     tabs: BTreeMap<TabRef, TabAction>,
     task: BTreeMap<Origin, TaskGrant>,
+    settled: VecDeque<(ConsentId, Settlement)>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,9 +185,8 @@ impl ProjectConsents {
             Some(held) if held.digest == digest => {
                 Some(mem::replace(&mut held.prepare_id, prepare_id.clone()))
             }
-            _ => self
-                .tabs
-                .insert(
+            _ => {
+                let old = self.tabs.insert(
                     tab.clone(),
                     TabAction {
                         prepare_id: prepare_id.clone(),
@@ -181,8 +194,9 @@ impl ProjectConsents {
                         request: None,
                         once_until: None,
                     },
-                )
-                .map(|old| old.prepare_id),
+                );
+                old.map(|old| self.end(old, ErrorCode::Cancelled))
+            }
         };
         Ok(replaced
             .into_iter()
@@ -270,11 +284,11 @@ impl ProjectConsents {
             held.request = Some(request);
             return Err(AnswerRefused::OtherAction);
         }
-        match (answer, request.ask.task_origin.clone()) {
-            (ConsentAnswer::Deny, _) => Ok(ConsentSource::Denied),
+        let source = match (answer, request.ask.task_origin.clone()) {
+            (ConsentAnswer::Deny, _) => ConsentSource::Denied,
             (ConsentAnswer::Once, _) => {
                 held.once_until = Some(request.deadline);
-                Ok(ConsentSource::Once)
+                ConsentSource::Once
             }
             (ConsentAnswer::Task, Some(origin)) => {
                 self.task.insert(
@@ -284,20 +298,64 @@ impl ProjectConsents {
                         reads: request.ask.reads,
                     },
                 );
-                Ok(ConsentSource::Task)
+                ConsentSource::Task
             }
             (ConsentAnswer::Task, None) => {
                 held.request = Some(request);
-                Err(AnswerRefused::NotOffered)
+                return Err(AnswerRefused::NotOffered);
+            }
+        };
+        self.settle(request.id, Settlement::Answered(source));
+        Ok(source)
+    }
+
+    /// Whether the open request offers the task answer.
+    pub fn task_allowed(&self, consent_id: &ConsentId) -> bool {
+        self.tabs
+            .values()
+            .filter_map(|held| held.request.as_ref())
+            .any(|r| r.id == *consent_id && r.ask.task_allowed())
+    }
+
+    /// Takes how a request ended, once.
+    pub fn take_settlement(&mut self, consent_id: &ConsentId) -> Option<Settlement> {
+        let at = self.settled.iter().position(|(id, _)| id == consent_id)?;
+        self.settled.remove(at).map(|(_, settlement)| settlement)
+    }
+
+    /// Drops every prepared action and open request after a stop.
+    pub fn stop(&mut self) -> Vec<PrepareId> {
+        mem::take(&mut self.tabs)
+            .into_values()
+            .map(|held| self.end(held, ErrorCode::StoppedByUser))
+            .collect()
+    }
+
+    /// Drops the prepared actions whose request or once consent ran out.
+    pub fn expire(&mut self, now: Instant) -> Vec<PrepareId> {
+        let expired: Vec<TabRef> = self
+            .tabs
+            .iter()
+            .filter(|(_, held)| {
+                held.request.as_ref().is_some_and(|r| r.deadline <= now)
+                    || held.once_until.is_some_and(|until| until <= now)
+            })
+            .map(|(tab, _)| tab.clone())
+            .collect();
+        let mut dropped = Vec::new();
+        for tab in expired {
+            if let Some(held) = self.tabs.remove(&tab) {
+                dropped.push(self.end(held, ErrorCode::ConsentExpired));
             }
         }
+        dropped
     }
 
     /// Drops the prepared action of a tab.
     pub fn invalidate_tab(&mut self, tab: &TabRef) -> Vec<PrepareId> {
         self.tabs
             .remove(tab)
-            .map(|held| held.prepare_id)
+            .map(|held| self.end(held, ErrorCode::Cancelled))
             .into_iter()
             .collect()
     }
@@ -310,8 +368,22 @@ impl ProjectConsents {
         self.task.clear();
         mem::take(&mut self.tabs)
             .into_values()
-            .map(|held| held.prepare_id)
+            .map(|held| self.end(held, ErrorCode::Cancelled))
             .collect()
+    }
+
+    fn end(&mut self, held: TabAction, code: ErrorCode) -> PrepareId {
+        if let Some(request) = held.request {
+            self.settle(request.id, Settlement::Ended(code));
+        }
+        held.prepare_id
+    }
+
+    fn settle(&mut self, consent_id: ConsentId, settlement: Settlement) {
+        if self.settled.len() == MAX_SETTLED {
+            self.settled.pop_front();
+        }
+        self.settled.push_back((consent_id, settlement));
     }
 
     fn held(&mut self, tab: &TabRef, digest: &Digest) -> Option<&mut TabAction> {
@@ -1152,6 +1224,163 @@ mod tests {
             commits(&case.run(&again, &bound).1),
             Some(Some(ConsentSource::Once))
         );
+    }
+
+    fn open_request(case: &mut Case, n: u8, id: &str) -> PreparedReport {
+        let (body, bound) =
+            case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, n), "p1");
+        let ask = asked(case.run(&body, &bound).1);
+        assert!(ask.task_allowed());
+        assert!(case
+            .consents
+            .request(&tab("t1"), consent_id(id), ask, case.now));
+        bound
+    }
+
+    #[test]
+    fn an_answer_settles_its_request_once_and_once_runs_one_commit() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let bound = open_request(&mut case, 1, "c1");
+        assert!(case.consents.task_allowed(&consent_id("c1")));
+        assert_eq!(case.consents.take_settlement(&consent_id("c1")), None);
+        assert_eq!(
+            case.consents.answer(
+                &consent_id("c1"),
+                &bound.action_digest,
+                ConsentAnswer::Once,
+                case.now
+            ),
+            Ok(ConsentSource::Once)
+        );
+        assert!(!case.consents.task_allowed(&consent_id("c1")));
+        assert_eq!(
+            case.consents.take_settlement(&consent_id("c1")),
+            Some(Settlement::Answered(ConsentSource::Once))
+        );
+        assert_eq!(case.consents.take_settlement(&consent_id("c1")), None);
+        let (again, bound) =
+            case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, 1), "p2");
+        let commits_of = |verdicts: &[ActionVerdict]| {
+            verdicts
+                .iter()
+                .filter(|v| **v == ActionVerdict::Commit(Some(ConsentSource::Once)))
+                .count()
+        };
+        let verdicts: Vec<ActionVerdict> = (0..3).map(|_| case.run(&again, &bound).1).collect();
+        assert_eq!(commits_of(&verdicts), 1);
+        assert!(is_question(&verdicts[2]));
+    }
+
+    #[test]
+    fn a_denial_settles_as_denied() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let bound = open_request(&mut case, 1, "c1");
+        assert_eq!(
+            case.consents.answer(
+                &consent_id("c1"),
+                &bound.action_digest,
+                ConsentAnswer::Deny,
+                case.now
+            ),
+            Ok(ConsentSource::Denied)
+        );
+        assert_eq!(
+            case.consents.take_settlement(&consent_id("c1")),
+            Some(Settlement::Answered(ConsentSource::Denied))
+        );
+    }
+
+    #[test]
+    fn a_request_that_ends_unanswered_settles_with_the_reason_and_names_its_prepare() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        open_request(&mut case, 1, "c1");
+        let (second, other) =
+            case.bound("t1", &click(), &report(ActionKind::Interact, JIRA, 2), "p2");
+        assert_eq!(case.run(&second, &other).0, Ok(vec![prepare_id("p1")]));
+        assert_eq!(
+            case.consents.take_settlement(&consent_id("c1")),
+            Some(Settlement::Ended(ErrorCode::Cancelled))
+        );
+
+        let mut stopped = Case::new(ConsentMode::Careful, &[]);
+        open_request(&mut stopped, 1, "c1");
+        assert_eq!(stopped.consents.stop(), [prepare_id("p1")]);
+        assert_eq!(
+            stopped.consents.take_settlement(&consent_id("c1")),
+            Some(Settlement::Ended(ErrorCode::StoppedByUser))
+        );
+        assert!(stopped.consents.stop().is_empty());
+
+        let mut lowered = Case::new(ConsentMode::Careful, &[]);
+        open_request(&mut lowered, 1, "c1");
+        assert_eq!(
+            lowered.consents.follow_level(BrowserLevel::Browse),
+            [prepare_id("p1")]
+        );
+        assert_eq!(
+            lowered.consents.take_settlement(&consent_id("c1")),
+            Some(Settlement::Ended(ErrorCode::Cancelled))
+        );
+
+        let mut late = Case::new(ConsentMode::Careful, &[]);
+        open_request(&mut late, 1, "c1");
+        late.later(9);
+        assert!(late.consents.expire(late.now).is_empty());
+        late.later(1);
+        assert_eq!(late.consents.expire(late.now), [prepare_id("p1")]);
+        assert_eq!(
+            late.consents.take_settlement(&consent_id("c1")),
+            Some(Settlement::Ended(ErrorCode::ConsentExpired))
+        );
+    }
+
+    #[test]
+    fn a_stop_keeps_the_task_consents_and_an_unused_once_consent_expires() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let bound = open_request(&mut case, 1, "c1");
+        assert_eq!(
+            case.consents.answer(
+                &consent_id("c1"),
+                &bound.action_digest,
+                ConsentAnswer::Task,
+                case.now
+            ),
+            Ok(ConsentSource::Task)
+        );
+        case.consents.stop();
+        assert_eq!(
+            commits(&case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 3))),
+            Some(Some(ConsentSource::Task))
+        );
+
+        let mut once = Case::new(ConsentMode::Careful, &[]);
+        let bound = open_request(&mut once, 1, "c1");
+        assert_eq!(
+            once.consents.answer(
+                &consent_id("c1"),
+                &bound.action_digest,
+                ConsentAnswer::Once,
+                once.now
+            ),
+            Ok(ConsentSource::Once)
+        );
+        once.later(10);
+        assert_eq!(once.consents.expire(once.now), [prepare_id("p1")]);
+    }
+
+    #[test]
+    fn the_settled_requests_stay_bounded() {
+        let mut consents = ProjectConsents::default();
+        for n in 0..=MAX_SETTLED {
+            consents.settle(
+                consent_id(&format!("c{n}")),
+                Settlement::Ended(ErrorCode::Cancelled),
+            );
+        }
+        assert_eq!(consents.take_settlement(&consent_id("c0")), None);
+        assert!(consents
+            .take_settlement(&consent_id(&format!("c{MAX_SETTLED}")))
+            .is_some());
     }
 
     #[test]

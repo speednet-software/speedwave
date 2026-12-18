@@ -1,14 +1,17 @@
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
-    ErrorCode, Level, LinkRef, OpCallBody, PageUrl, ReadPageOutput, ScrollDirection, TabInfo,
-    TabOutput, TabRef,
+    ActionArgs, ActionEffect, ActionOutput, ClickArgs, DialogRespondArgs, EmptyBody, ErrorCode,
+    HistoryStep, HoverArgs, Key, Level, LinkRef, MouseButton, NavigateArgs, Op, OpCallBody,
+    OpOutput, PageUrl, PressKeyArgs, ReadPageOutput, ScrollDirection, SelectArgs, TabInfo,
+    TabOutput, TabRef, TypeArgs, UserStep, WaitArgs, MAX_UPLOAD_FILES,
 };
 
-use crate::catalogue::Tool;
+use crate::catalogue::{Tool, ACTION_PENDING_HINT};
 use crate::policy::ProjectPolicy;
 use crate::session::Session;
 use crate::settings::BrowserLevel;
 use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
+use crate::upload::ProjectFile;
 
 const NOT_CONNECTED_HINT: &str = "Chrome is not connected to Speedwave. Ask the user to open Chrome with the Speedwave extension and connect it in the Speedwave panel, then call the tool again.";
 const TIMEOUT_HINT: &str = "The browser did not answer in time. Call the tool again; when it fails again, ask the user to check the Speedwave panel in Chrome.";
@@ -43,6 +46,31 @@ const BROWSE_DISABLED_HINT: &str = "This project lets the agent only read the ta
 const READ_ONLY_HINT: &str = "Read-only mode lets the agent only read the tabs the user adds. Ask the user to open the page and add the tab in the Speedwave panel in Chrome.";
 const TAB_NOT_OPENED_BY_AGENT_HINT: &str =
     "closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab.";
+const ACT_DISABLED_HINT: &str = "This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.";
+const UPDATE_EXTENSION_HINT: &str = "The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.";
+const SENSITIVE_PAGES_UPDATE_HINT: &str = "This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.";
+const USER_DENIED_HINT: &str = "The user refused this action in the Speedwave panel in Chrome. Do not repeat it; ask the user how to continue.";
+const CONSENT_EXPIRED_HINT: &str =
+    "The user did not answer in time. Ask the user whether to try again, then call the tool again.";
+const CANCELLED_HINT: &str = "The action was dropped before it ran: another action on the tab, a change of the project's browser level or a Stop came first. Read the page again before you act.";
+const TARGET_CHANGED_HINT: &str = "The page changed between the preparation and the action, so nothing was done. Call readPage again and repeat the action with a ref from the new text.";
+const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. Call readPage again and pick another element, or ask the user.";
+const DIALOG_OPEN_HINT: &str = "The page shows a dialog. Answer it with dialogRespond first.";
+const ACTION_BLOCKED_HINT: &str =
+    "Speedwave does not let the agent take this action. Ask the user to do it.";
+const FRAME_OUT_OF_SCOPE_HINT: &str = "The element is in a frame of a site this project does not allow. Ask the user to add that site in Speedwave Desktop, or to take the step.";
+const ELEMENT_HINT: &str =
+    "Pass the part after # of an element in the readPage text of the tab, such as e31.";
+const HISTORY_HINT: &str = "Call navigate with history back, forward or reload.";
+const BUTTON_HINT: &str = "Call click with button left or right.";
+const CLICK_COUNT_HINT: &str = "Call click with clickCount 1 or 2.";
+const TEXT_HINT: &str = "Pass the text to type, at most 65536 characters.";
+const VALUES_HINT: &str = "Pass values, a list of the option texts to choose.";
+const KEY_HINT: &str = "Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.";
+const WAIT_HINT: &str = "Call wait with exactly one of text (the text to wait for), navigation: true, or ms from 1 to 60000.";
+const DIALOG_HINT: &str =
+    "Call dialogRespond with accept true or false; promptText, a string, only with accept: true.";
+const FILES_HINT: &str = "Pass files, a list of 1 to 10 paths relative to the project directory.";
 const CAPTURE_HINT: &str = "The screenshot could not be taken with form fields painted over, so none was returned. Read the page with readPage, or call screenshot again.";
 
 /// What the calling project reaches.
@@ -63,8 +91,35 @@ pub enum Reach<'a> {
 pub enum Decision {
     /// Send the operation to the extension.
     Allow(OpCallBody),
+    /// Prepare the action in the extension.
+    Act(ActCall),
     /// Refuse the call.
     Deny(Denial),
+}
+
+/// An action the call asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActCall {
+    /// Tool.
+    pub tool: Tool,
+    /// Tab.
+    pub tab: TabRef,
+    /// The action.
+    pub action: PlannedAction,
+}
+
+/// An action, or an upload whose files Desktop still resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlannedAction {
+    /// The action as it is prepared.
+    Ready(ActionArgs),
+    /// An upload of project files.
+    Upload {
+        /// The file field.
+        element: LinkRef,
+        /// The files the agent named.
+        files: Vec<ProjectFile>,
+    },
 }
 
 /// A refused call.
@@ -103,6 +158,13 @@ pub struct Access<'a> {
     pub screenshot: ScreenshotAccess,
     /// Browser policy.
     pub policy: &'a ProjectPolicy,
+    /// The extension announced `level.act`.
+    pub act_capable: bool,
+}
+
+enum Call {
+    Op(OpCallBody),
+    Act(TabRef, PlannedAction),
 }
 
 /// Decides one tool call.
@@ -141,14 +203,14 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
             }
         }
     }
-    if tool.level() == Level::Browse && access.policy.level() < BrowserLevel::Browse {
-        return Decision::Deny(failure(if access.policy.read_only() {
-            ErrorCode::ReadOnly
-        } else {
-            ErrorCode::BrowseDisabled
-        }));
+    if let Err(denial) = level_check(tool, &call, access) {
+        return Decision::Deny(denial);
     }
-    if let Some(url) = &call.url {
+    let reads = matches!(tool, Tool::ReadPage | Tool::Screenshot);
+    if reads && !access.act_capable && !access.policy.sensitive_pages().is_empty() {
+        return Decision::Deny(sensitive_pages_unchecked());
+    }
+    if let Some(url) = call_url(&call) {
         if let Err(code) = access.policy.url_target(url) {
             return Decision::Deny(failure(code));
         }
@@ -165,20 +227,130 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
             _ => ErrorCode::TabNotInSession,
         });
     };
-    let held = match (tool, &call.tab) {
+    let tab = match &call {
+        Call::Op(body) => body.tab.as_ref(),
+        Call::Act(tab, _) => Some(tab),
+    };
+    let held = match (tool, tab) {
         (Tool::ListTabs, _) => None,
         (_, Some(tab)) if session.tab(tab).is_some() => session.tab(tab),
         _ => return add_tab_denial(ErrorCode::TabNotInSession),
     };
-    if tool == Tool::CloseTab && !held.is_some_and(|t| t.opened_by_agent) {
+    let acts = access.policy.level() == BrowserLevel::Act && access.act_capable;
+    if tool == Tool::CloseTab && !acts && !held.is_some_and(|t| t.opened_by_agent) {
         return Decision::Deny(failure(ErrorCode::TabNotOpenedByAgent));
     }
-    Decision::Allow(call)
+    match call {
+        Call::Act(tab, action) => Decision::Act(ActCall { tool, tab, action }),
+        Call::Op(body) if acts => match (tool, body.tab.clone()) {
+            (Tool::Navigate, Some(tab)) => Decision::Act(ActCall {
+                tool,
+                tab,
+                action: PlannedAction::Ready(ActionArgs::Navigate(NavigateArgs {
+                    url: body.url,
+                    link: body.link,
+                    history: None,
+                })),
+            }),
+            (Tool::CloseTab, Some(tab)) => Decision::Act(ActCall {
+                tool,
+                tab,
+                action: PlannedAction::Ready(ActionArgs::CloseTab(EmptyBody {})),
+            }),
+            _ => Decision::Allow(body),
+        },
+        Call::Op(body) => Decision::Allow(body),
+    }
 }
 
-fn arguments(tool: Tool, args: &Value) -> Result<OpCallBody, Decision> {
+/// The denial of an action that waits for the person's answer.
+pub fn action_pending() -> Denial {
+    Denial {
+        code: ErrorCode::ConsentPending,
+        message: build_teaching_message(&TeachingMessage {
+            param_name: None,
+            received: None,
+            correct_value_tool: None,
+            next_step: ACTION_PENDING_HINT,
+        }),
+    }
+}
+
+/// The denial of a step the person takes.
+pub fn user_step_denial(step: UserStep) -> Denial {
+    let what = match step {
+        UserStep::Password | UserStep::OneTimeCode => "signing in",
+        UserStep::Payment => "a payment",
+        UserStep::Captcha => "a CAPTCHA",
+        UserStep::Grant => "granting access or creating a token, key or invitation",
+        UserStep::ShowPassword => "showing a password",
+        UserStep::CredentialPage => "an action on a page with credentials",
+        UserStep::SensitivePage => "an action on a page the project marks as sensitive",
+    };
+    let next_step = format!(
+        "This step is the user's: {what}. Ask the user to do it in the tab, then read the page again and continue."
+    );
+    Denial {
+        code: ErrorCode::UserStep,
+        message: build_teaching_message(&TeachingMessage {
+            param_name: None,
+            received: None,
+            correct_value_tool: None,
+            next_step: &next_step,
+        }),
+    }
+}
+
+fn level_check(tool: Tool, call: &Call, access: Access<'_>) -> Result<(), Denial> {
+    let level = access.policy.level();
+    let off = |code| {
+        failure(if access.policy.read_only() {
+            ErrorCode::ReadOnly
+        } else {
+            code
+        })
+    };
+    let history = matches!(
+        call,
+        Call::Act(_, PlannedAction::Ready(ActionArgs::Navigate(_)))
+    );
+    if tool.level() == Level::Browse && level < BrowserLevel::Browse {
+        return Err(off(ErrorCode::BrowseDisabled));
+    }
+    if tool.level() == Level::Act || history {
+        if level < BrowserLevel::Act {
+            return Err(off(ErrorCode::ActDisabled));
+        }
+        if !access.act_capable {
+            return Err(failure(ErrorCode::UpdateExtension));
+        }
+    }
+    Ok(())
+}
+
+fn sensitive_pages_unchecked() -> Denial {
+    Denial {
+        code: ErrorCode::UpdateExtension,
+        message: build_teaching_message(&TeachingMessage {
+            param_name: None,
+            received: None,
+            correct_value_tool: None,
+            next_step: SENSITIVE_PAGES_UPDATE_HINT,
+        }),
+    }
+}
+
+fn call_url(call: &Call) -> Option<&PageUrl> {
+    match call {
+        Call::Op(body) => body.url.as_ref(),
+        Call::Act(_, PlannedAction::Ready(ActionArgs::Navigate(args))) => args.url.as_ref(),
+        Call::Act(..) => None,
+    }
+}
+
+fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
     let mut call = OpCallBody {
-        op: tool.op(),
+        op: Op::ListTabs,
         tab: None,
         cursor: None,
         link: None,
@@ -186,7 +358,7 @@ fn arguments(tool: Tool, args: &Value) -> Result<OpCallBody, Decision> {
         direction: None,
     };
     if tool == Tool::ListTabs {
-        return Ok(call);
+        return Ok(Call::Op(call));
     }
     let received = args.get("tabRef");
     let Some(text) = received.and_then(Value::as_str) else {
@@ -204,8 +376,16 @@ fn arguments(tool: Tool, args: &Value) -> Result<OpCallBody, Decision> {
             },
         ));
     };
-    call.tab = TabRef::new(text).ok();
+    let tab = TabRef::new(text).ok();
     let given = |name: &str| args.get(name).filter(|v| !v.is_null());
+    let Some(op) = tool.op() else {
+        let Some(tab) = tab else {
+            return Err(add_tab_denial(ErrorCode::TabNotInSession));
+        };
+        return act_arguments(tool, args).map(|action| Call::Act(tab, action));
+    };
+    call.op = op;
+    call.tab = tab;
     match tool {
         Tool::ReadPage => {
             if let Some(received) = given("cursor") {
@@ -219,9 +399,26 @@ fn arguments(tool: Tool, args: &Value) -> Result<OpCallBody, Decision> {
                 );
             }
         }
-        Tool::Navigate => match (given("linkRef"), given("url")) {
-            (Some(link), None) => call.link = Some(link_ref(link)?),
-            (None, Some(url)) => call.url = Some(page_url(url)?),
+        Tool::Navigate => match (given("linkRef"), given("url"), given("history")) {
+            (Some(link), None, None) => call.link = Some(link_ref("linkRef", link)?),
+            (None, Some(url), None) => call.url = Some(page_url(url)?),
+            (None, None, Some(step)) => {
+                let history = step
+                    .as_str()
+                    .and_then(HistoryStep::from_wire)
+                    .ok_or_else(|| invalid("history", step, None, HISTORY_HINT))?;
+                let Some(tab) = call.tab else {
+                    return Err(add_tab_denial(ErrorCode::TabNotInSession));
+                };
+                return Ok(Call::Act(
+                    tab,
+                    PlannedAction::Ready(ActionArgs::Navigate(NavigateArgs {
+                        url: None,
+                        link: None,
+                        history: Some(history),
+                    })),
+                ));
+            }
             _ => {
                 return Err(deny(
                     ErrorCode::InvalidArgument,
@@ -236,7 +433,7 @@ fn arguments(tool: Tool, args: &Value) -> Result<OpCallBody, Decision> {
         },
         Tool::OpenTab => {
             let link = given("linkRef").ok_or_else(|| missing("linkRef", LINK_HINT))?;
-            call.link = Some(link_ref(link)?);
+            call.link = Some(link_ref("linkRef", link)?);
         }
         Tool::Scroll => {
             let direction =
@@ -248,18 +445,179 @@ fn arguments(tool: Tool, args: &Value) -> Result<OpCallBody, Decision> {
                     .ok_or_else(|| invalid("direction", direction, None, DIRECTION_HINT))?,
             );
         }
-        Tool::ListTabs | Tool::Screenshot | Tool::CloseTab => {}
+        _ => {}
     }
-    Ok(call)
+    Ok(Call::Op(call))
 }
 
-fn link_ref(received: &Value) -> Result<LinkRef, Decision> {
+fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
+    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
+    let element = || -> Result<LinkRef, Decision> {
+        let received = given("ref").ok_or_else(|| missing("ref", ELEMENT_HINT))?;
+        link_ref("ref", received)
+    };
+    let text = |name: &str, hint: &str| -> Result<String, Decision> {
+        let received = given(name).ok_or_else(|| missing(name, hint))?;
+        received
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| invalid(name, received, None, hint))
+    };
+    let action = match tool {
+        Tool::Click => {
+            let button = match given("button") {
+                None => MouseButton::Left,
+                Some(received) => received
+                    .as_str()
+                    .and_then(MouseButton::from_wire)
+                    .ok_or_else(|| invalid("button", received, None, BUTTON_HINT))?,
+            };
+            let click_count = match given("clickCount") {
+                None => 1,
+                Some(received) => received
+                    .as_u64()
+                    .filter(|n| (1..=2).contains(n))
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or_else(|| invalid("clickCount", received, None, CLICK_COUNT_HINT))?,
+            };
+            ActionArgs::Click(ClickArgs {
+                element: element()?,
+                button,
+                click_count,
+            })
+        }
+        Tool::Type => ActionArgs::Type(TypeArgs {
+            element: element()?,
+            text: text("text", TEXT_HINT)?,
+        }),
+        Tool::Select => {
+            let received = given("values").ok_or_else(|| missing("values", VALUES_HINT))?;
+            let values: Option<Vec<String>> = received
+                .as_array()
+                .filter(|values| !values.is_empty())
+                .map(|values| {
+                    values
+                        .iter()
+                        .map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .and_then(|values: Option<Vec<String>>| values);
+            ActionArgs::Select(SelectArgs {
+                element: element()?,
+                values: values.ok_or_else(|| invalid("values", received, None, VALUES_HINT))?,
+            })
+        }
+        Tool::PressKey => {
+            let received = given("key").ok_or_else(|| missing("key", KEY_HINT))?;
+            ActionArgs::PressKey(PressKeyArgs {
+                key: received
+                    .as_str()
+                    .and_then(Key::from_wire)
+                    .ok_or_else(|| invalid("key", received, None, KEY_HINT))?,
+            })
+        }
+        Tool::Hover => ActionArgs::Hover(HoverArgs {
+            element: element()?,
+        }),
+        Tool::Wait => {
+            let ms = match given("ms") {
+                None => None,
+                Some(received) => Some(
+                    received
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| invalid("ms", received, None, WAIT_HINT))?,
+                ),
+            };
+            let text = match given("text") {
+                None => None,
+                Some(_) => Some(text("text", WAIT_HINT)?),
+            };
+            let navigation = match given("navigation") {
+                None => None,
+                Some(received) => Some(
+                    received
+                        .as_bool()
+                        .filter(|on| *on)
+                        .ok_or_else(|| invalid("navigation", received, None, WAIT_HINT))?,
+                ),
+            };
+            ActionArgs::Wait(WaitArgs {
+                ms,
+                text,
+                navigation,
+            })
+        }
+        Tool::DialogRespond => {
+            let received = given("accept").ok_or_else(|| missing("accept", DIALOG_HINT))?;
+            let accept = received
+                .as_bool()
+                .ok_or_else(|| invalid("accept", received, None, DIALOG_HINT))?;
+            let prompt_text = match given("promptText") {
+                None => None,
+                Some(received) => Some(
+                    received
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| invalid("promptText", received, None, DIALOG_HINT))?,
+                ),
+            };
+            ActionArgs::DialogRespond(DialogRespondArgs {
+                accept,
+                prompt_text,
+            })
+        }
+        Tool::Upload => {
+            let element = element()?;
+            let received = given("files").ok_or_else(|| missing("files", FILES_HINT))?;
+            let texts = received
+                .as_array()
+                .filter(|files| (1..=MAX_UPLOAD_FILES).contains(&files.len()))
+                .ok_or_else(|| invalid("files", received, None, FILES_HINT))?;
+            let mut files = Vec::new();
+            for text in texts {
+                let path = text
+                    .as_str()
+                    .ok_or_else(|| invalid("files", text, None, FILES_HINT))?;
+                files.push(
+                    ProjectFile::new(path)
+                        .map_err(|refusal| Decision::Deny(refusal.denial(path)))?,
+                );
+            }
+            return Ok(PlannedAction::Upload { element, files });
+        }
+        _ => return Err(Decision::Deny(failure(ErrorCode::Internal))),
+    };
+    if action.is_consistent() {
+        Ok(PlannedAction::Ready(action))
+    } else {
+        Err(invalid(
+            "arguments",
+            args,
+            None,
+            match tool {
+                Tool::Wait => WAIT_HINT,
+                Tool::DialogRespond => DIALOG_HINT,
+                Tool::Select => VALUES_HINT,
+                _ => TEXT_HINT,
+            },
+        ))
+    }
+}
+
+fn link_ref(param: &str, received: &Value) -> Result<LinkRef, Decision> {
     let text = received.as_str().unwrap_or_default();
     let bare = text.strip_prefix('#').unwrap_or(text);
     if is_frame_link(bare) {
-        return Err(invalid("linkRef", received, None, FRAME_LINK_HINT));
+        return Err(invalid(param, received, None, FRAME_LINK_HINT));
     }
-    LinkRef::new(bare).map_err(|_| invalid("linkRef", received, Some("readPage"), LINK_HINT))
+    let hint = if param == "ref" {
+        ELEMENT_HINT
+    } else {
+        LINK_HINT
+    };
+    LinkRef::new(bare).map_err(|_| invalid(param, received, Some("readPage"), hint))
 }
 
 fn is_frame_link(text: &str) -> bool {
@@ -345,6 +703,57 @@ pub fn tab_output(output: &TabOutput) -> Value {
     json!({ "tabRef": output.tab.as_str(), "origin": output.origin.as_str() })
 }
 
+/// `structuredContent` of a committed action, or `None` when the output is not of it.
+pub fn act_output(call: &ActCall, action: &ActionArgs, output: &OpOutput) -> Option<Value> {
+    let tab = call.tab.as_str();
+    let effect = |out: &ActionOutput| {
+        let mut value = json!({
+            "tabRef": tab,
+            "origin": out.origin.as_str(),
+            "effect": out.effect.as_str(),
+        });
+        if let Some(dialog) = out.dialog {
+            value["dialog"] = json!(dialog.as_str());
+        }
+        value
+    };
+    match (call.tool, action, output) {
+        (_, _, OpOutput::Action(out)) if out.tab != call.tab => None,
+        (Tool::Click | Tool::Navigate, _, OpOutput::Action(out)) => Some(effect(out)),
+        (_, _, OpOutput::Action(out)) if out.effect == ActionEffect::Dialog => Some(effect(out)),
+        (Tool::Type, ActionArgs::Type(args), OpOutput::Action(out)) => Some(json!({
+            "tabRef": tab,
+            "origin": out.origin.as_str(),
+            "length": args.text.chars().count(),
+        })),
+        (Tool::Select, _, OpOutput::Action(out)) => Some(json!({
+            "tabRef": tab,
+            "origin": out.origin.as_str(),
+            "selected": out.selected.clone().unwrap_or_default(),
+        })),
+        (Tool::PressKey | Tool::Hover, _, OpOutput::Action(out)) => Some(json!({
+            "tabRef": tab,
+            "origin": out.origin.as_str(),
+        })),
+        (Tool::DialogRespond, _, OpOutput::Action(out)) => out
+            .dialog
+            .map(|dialog| json!({ "tabRef": tab, "type": dialog.as_str() })),
+        (Tool::Upload, ActionArgs::Upload(args), OpOutput::Action(_)) => Some(json!({
+            "tabRef": tab,
+            "count": args.files.len(),
+            "bytes": args.files.iter().map(|f| f.bytes).sum::<u64>(),
+        })),
+        (Tool::Wait, _, OpOutput::Wait(out)) if out.tab == call.tab => {
+            Some(json!({ "tabRef": tab, "met": out.met }))
+        }
+        (Tool::Navigate, _, OpOutput::Tab(out)) if out.tab == call.tab => Some(tab_output(out)),
+        (Tool::CloseTab, _, OpOutput::ClosedTab(out)) if out.tab == call.tab => {
+            Some(closed_tab_output(&out.tab))
+        }
+        _ => None,
+    }
+}
+
 /// `structuredContent` of `closeTab`.
 pub fn closed_tab_output(tab: &TabRef) -> Value {
     json!({ "tabRef": tab.as_str() })
@@ -379,6 +788,18 @@ pub fn failure(code: ErrorCode) -> Denial {
         ErrorCode::BrowseDisabled => BROWSE_DISABLED_HINT,
         ErrorCode::ReadOnly => READ_ONLY_HINT,
         ErrorCode::TabNotOpenedByAgent => TAB_NOT_OPENED_BY_AGENT_HINT,
+        ErrorCode::ActDisabled => ACT_DISABLED_HINT,
+        ErrorCode::UpdateExtension => UPDATE_EXTENSION_HINT,
+        ErrorCode::UserDenied => USER_DENIED_HINT,
+        ErrorCode::ConsentExpired => CONSENT_EXPIRED_HINT,
+        ErrorCode::Cancelled => CANCELLED_HINT,
+        ErrorCode::NotPrepared | ErrorCode::PrepareExpired | ErrorCode::TargetChanged => {
+            TARGET_CHANGED_HINT
+        }
+        ErrorCode::NotActionable => NOT_ACTIONABLE_HINT,
+        ErrorCode::DialogOpen => DIALOG_OPEN_HINT,
+        ErrorCode::ActionBlockedByPolicy => ACTION_BLOCKED_HINT,
+        ErrorCode::FrameOutOfScope => FRAME_OUT_OF_SCOPE_HINT,
         _ => RETRY_HINT,
     };
     Denial {
@@ -417,7 +838,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use speedwave_browser_protocol::{
-        Op, Origin, SessionId, SkipReason, SkippedFrame, MAX_PAGE_TEXT_CHARS,
+        DialogKind, Origin, SessionId, SkipReason, SkippedFrame, MAX_PAGE_TEXT_CHARS,
     };
 
     static VIEW: LazyLock<ProjectPolicy> = LazyLock::new(ProjectPolicy::default);
@@ -426,6 +847,7 @@ mod tests {
         Access {
             screenshot,
             policy: &VIEW,
+            act_capable: false,
         }
     }
 
@@ -466,7 +888,7 @@ mod tests {
     fn denial(decision: Decision) -> Denial {
         match decision {
             Decision::Deny(denial) => denial,
-            Decision::Allow(_) => panic!("expected a denial"),
+            other => panic!("expected a denial: {other:?}"),
         }
     }
 
@@ -621,7 +1043,7 @@ mod tests {
         assert_eq!(d.code, ErrorCode::UnknownOp);
         assert_eq!(
             d.message,
-            "The browser service has the tools listTabs, readPage, screenshot, navigate, openTab, closeTab and scroll."
+            "The browser service has the tools listTabs, readPage, screenshot, navigate, openTab, closeTab, scroll, click, type, select, pressKey, hover, wait, dialogRespond and upload."
         );
     }
 
@@ -810,7 +1232,11 @@ mod tests {
             failure(ErrorCode::ScreenshotBlockedByPiiPolicy).message,
             "Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage."
         );
-        assert_eq!(failure(ErrorCode::DialogOpen).message, RETRY_HINT);
+        assert_eq!(failure(ErrorCode::DialogOpen).message, DIALOG_OPEN_HINT);
+        assert_eq!(
+            failure(ErrorCode::HumanTakeoverRequired).message,
+            RETRY_HINT
+        );
         assert_eq!(failure(ErrorCode::Internal).code, ErrorCode::Internal);
     }
 
@@ -909,14 +1335,458 @@ mod tests {
         Access {
             screenshot: ScreenshotAccess::Disabled,
             policy,
+            act_capable: false,
+        }
+    }
+
+    fn acting(policy: &ProjectPolicy) -> Access<'_> {
+        Access {
+            act_capable: true,
+            ..browsing(policy)
         }
     }
 
     fn body(decision: Decision) -> OpCallBody {
         match decision {
             Decision::Allow(body) => body,
-            Decision::Deny(denial) => panic!("expected an allow: {denial:?}"),
+            other => panic!("expected an allow: {other:?}"),
         }
+    }
+
+    fn acted(decision: Decision) -> ActCall {
+        match decision {
+            Decision::Act(call) => call,
+            other => panic!("expected an action: {other:?}"),
+        }
+    }
+
+    fn ready(decision: Decision) -> ActionArgs {
+        match acted(decision).action {
+            PlannedAction::Ready(action) => action,
+            other => panic!("expected a ready action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_act_tools_need_the_act_level_and_an_extension_that_announced_it() {
+        let session = agent_session();
+        let args = json!({"tabRef": "t1", "ref": "e31"});
+        let browse = browse_policy(false, BrowserLevel::Browse);
+        let act = browse_policy(false, BrowserLevel::Act);
+        let read_only = browse_policy(true, BrowserLevel::Act);
+        for (policy, capable, code) in [
+            (&browse, true, ErrorCode::ActDisabled),
+            (&read_only, true, ErrorCode::ReadOnly),
+            (&act, false, ErrorCode::UpdateExtension),
+        ] {
+            let access = Access {
+                act_capable: capable,
+                ..browsing(policy)
+            };
+            let d = denial(decide("click", &args, Reach::Session(&session), access));
+            assert_eq!(d, failure(code), "{code:?}");
+        }
+        assert!(failure(ErrorCode::ActDisabled)
+            .message
+            .contains("choose Browse and act"));
+        assert!(failure(ErrorCode::UpdateExtension)
+            .message
+            .contains("update the Speedwave extension"));
+        let history = json!({"tabRef": "t1", "history": "back"});
+        let d = denial(decide(
+            "navigate",
+            &history,
+            Reach::Session(&session),
+            acting(&browse),
+        ));
+        assert_eq!(d.code, ErrorCode::ActDisabled);
+    }
+
+    #[test]
+    fn a_click_takes_the_left_button_once_unless_told_otherwise() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        let call = acted(decide(
+            "click",
+            &json!({"tabRef": "t1", "ref": "#e31"}),
+            Reach::Session(&session),
+            acting(&act),
+        ));
+        assert_eq!((call.tool, call.tab.as_str()), (Tool::Click, "t1"));
+        assert_eq!(
+            call.action,
+            PlannedAction::Ready(ActionArgs::Click(ClickArgs {
+                element: LinkRef::new("e31").unwrap_or_else(|_| panic!("ref")),
+                button: MouseButton::Left,
+                click_count: 1,
+            }))
+        );
+        let right = ready(decide(
+            "click",
+            &json!({"tabRef": "t1", "ref": "e31", "button": "right", "clickCount": 2}),
+            Reach::Session(&session),
+            acting(&act),
+        ));
+        assert!(matches!(
+            right,
+            ActionArgs::Click(ClickArgs {
+                button: MouseButton::Right,
+                click_count: 2,
+                ..
+            })
+        ));
+        for args in [
+            json!({"tabRef": "t1"}),
+            json!({"tabRef": "t1", "ref": "e31", "button": "middle"}),
+            json!({"tabRef": "t1", "ref": "e31", "clickCount": 3}),
+            json!({"tabRef": "t1", "ref": "f1e2"}),
+        ] {
+            let d = denial(decide(
+                "click",
+                &args,
+                Reach::Session(&session),
+                acting(&act),
+            ));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{args}");
+        }
+    }
+
+    #[test]
+    fn press_key_refuses_tab_letters_and_shortcuts() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        for key in ["Tab", "a", "Control+a", "Meta+c"] {
+            let d = denial(decide(
+                "pressKey",
+                &json!({"tabRef": "t1", "key": key}),
+                Reach::Session(&session),
+                acting(&act),
+            ));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{key}");
+            assert!(d.message.ends_with(KEY_HINT), "{key}");
+        }
+        assert_eq!(
+            ready(decide(
+                "pressKey",
+                &json!({"tabRef": "t1", "key": "Enter"}),
+                Reach::Session(&session),
+                acting(&act),
+            )),
+            ActionArgs::PressKey(PressKeyArgs { key: Key::Enter })
+        );
+    }
+
+    #[test]
+    fn type_select_wait_and_dialog_respond_check_their_arguments() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        let call =
+            |tool: &str, args: Value| decide(tool, &args, Reach::Session(&session), acting(&act));
+        assert_eq!(
+            ready(call(
+                "type",
+                json!({"tabRef": "t1", "ref": "e40", "text": "Gotowe, PR #12"})
+            )),
+            ActionArgs::Type(TypeArgs {
+                element: LinkRef::new("e40").unwrap_or_else(|_| panic!("ref")),
+                text: "Gotowe, PR #12".into(),
+            })
+        );
+        assert!(matches!(
+            ready(call(
+                "select",
+                json!({"tabRef": "t1", "ref": "e22", "values": ["Code Review"]})
+            )),
+            ActionArgs::Select(_)
+        ));
+        assert!(matches!(
+            ready(call("wait", json!({"tabRef": "t1", "text": "Saved"}))),
+            ActionArgs::Wait(WaitArgs {
+                text: Some(_),
+                ms: None,
+                navigation: None
+            })
+        ));
+        assert!(matches!(
+            ready(call(
+                "dialogRespond",
+                json!({"tabRef": "t1", "accept": true, "promptText": "tak"})
+            )),
+            ActionArgs::DialogRespond(DialogRespondArgs { accept: true, .. })
+        ));
+        for (tool, args) in [
+            ("type", json!({"tabRef": "t1", "ref": "e40", "text": ""})),
+            ("type", json!({"tabRef": "t1", "ref": "e40"})),
+            (
+                "select",
+                json!({"tabRef": "t1", "ref": "e22", "values": []}),
+            ),
+            (
+                "select",
+                json!({"tabRef": "t1", "ref": "e22", "values": [1]}),
+            ),
+            ("wait", json!({"tabRef": "t1"})),
+            ("wait", json!({"tabRef": "t1", "ms": 10, "text": "Saved"})),
+            ("wait", json!({"tabRef": "t1", "ms": 60001})),
+            ("wait", json!({"tabRef": "t1", "navigation": false})),
+            ("dialogRespond", json!({"tabRef": "t1"})),
+            (
+                "dialogRespond",
+                json!({"tabRef": "t1", "accept": false, "promptText": "x"}),
+            ),
+        ] {
+            assert_eq!(
+                denial(call(tool, args.clone())).code,
+                ErrorCode::InvalidArgument,
+                "{tool} {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_upload_names_project_files_and_refuses_the_acceptance_paths_before_the_disk() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        let call = |files: Value| {
+            decide(
+                "upload",
+                &json!({"tabRef": "t1", "ref": "e50", "files": files}),
+                Reach::Session(&session),
+                acting(&act),
+            )
+        };
+        match acted(call(json!(["docs/raport.pdf"]))).action {
+            PlannedAction::Upload { element, files } => {
+                assert_eq!(element.as_str(), "e50");
+                assert_eq!(files.len(), 1);
+                assert_eq!(files[0].as_str(), "docs/raport.pdf");
+            }
+            other => panic!("expected an upload: {other:?}"),
+        }
+        for path in ["../poza.txt", ".env", ".ssh/id_rsa"] {
+            assert_eq!(
+                denial(call(json!([path]))).code,
+                ErrorCode::ActionBlockedByPolicy,
+                "{path}"
+            );
+        }
+        assert_eq!(denial(call(json!([]))).code, ErrorCode::InvalidArgument);
+        assert_eq!(
+            denial(call(json!(vec!["a.txt"; MAX_UPLOAD_FILES + 1]))).code,
+            ErrorCode::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn at_the_act_level_navigate_and_close_tab_are_prepared_and_close_any_session_tab() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        let call =
+            |tool: &str, args: Value| decide(tool, &args, Reach::Session(&session), acting(&act));
+        assert_eq!(
+            ready(call("navigate", json!({"tabRef": "t1", "linkRef": "e12"}))),
+            ActionArgs::Navigate(NavigateArgs {
+                url: None,
+                link: Some(LinkRef::new("e12").unwrap_or_else(|_| panic!("ref"))),
+                history: None,
+            })
+        );
+        assert_eq!(
+            ready(call(
+                "navigate",
+                json!({"tabRef": "t1", "history": "reload"})
+            )),
+            ActionArgs::Navigate(NavigateArgs {
+                url: None,
+                link: None,
+                history: Some(HistoryStep::Reload),
+            })
+        );
+        assert_eq!(
+            denial(call("navigate", json!({"tabRef": "t1", "history": "up"}))).code,
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            denial(call(
+                "navigate",
+                json!({"tabRef": "t1", "url": "https://jira.example.com/x", "history": "back"})
+            ))
+            .code,
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            ready(call("closeTab", json!({"tabRef": "t1"}))),
+            ActionArgs::CloseTab(EmptyBody {})
+        );
+        assert!(matches!(
+            call("scroll", json!({"tabRef": "t1", "direction": "down"})),
+            Decision::Allow(_)
+        ));
+        assert_eq!(
+            denial(call(
+                "navigate",
+                json!({"tabRef": "t1", "url": "https://elsewhere.example.com/"})
+            ))
+            .code,
+            ErrorCode::UrlNotFromPage
+        );
+    }
+
+    #[test]
+    fn an_old_extension_reads_no_page_while_the_project_lists_sensitive_pages() {
+        let session = agent_session();
+        let policy = ProjectPolicy::new(
+            &crate::settings::BrowserSettings {
+                level: BrowserLevel::Browse,
+                sensitive_pages: vec![crate::settings::SensitivePage::new(
+                    "gitlab.example.com/-/user_settings/*",
+                )
+                .unwrap_or_else(|e| panic!("{e}"))],
+                ..crate::settings::BrowserSettings::default()
+            },
+            false,
+        );
+        let access = Access {
+            screenshot: ScreenshotAccess::Enabled,
+            ..browsing(&policy)
+        };
+        for tool in ["readPage", "screenshot"] {
+            let d = denial(decide(
+                tool,
+                &json!({"tabRef": "t1"}),
+                Reach::Session(&session),
+                access,
+            ));
+            assert_eq!(d.code, ErrorCode::UpdateExtension, "{tool}");
+            assert!(d.message.contains("sensitive pages"), "{tool}");
+        }
+        assert!(matches!(
+            decide(
+                "readPage",
+                &json!({"tabRef": "t1"}),
+                Reach::Session(&session),
+                Access {
+                    act_capable: true,
+                    ..access
+                }
+            ),
+            Decision::Allow(_)
+        ));
+        assert!(matches!(
+            decide(
+                "readPage",
+                &json!({"tabRef": "t1"}),
+                Reach::Session(&session),
+                browsing(&browse_policy(false, BrowserLevel::Browse))
+            ),
+            Decision::Allow(_)
+        ));
+    }
+
+    #[test]
+    fn a_pending_action_and_a_user_step_teach_what_to_do() {
+        let pending = action_pending();
+        assert_eq!(pending.code, ErrorCode::ConsentPending);
+        assert_eq!(
+            pending.message,
+            "The user has to approve this action in the Speedwave panel in Chrome. Tell the user, wait, then call the tool again with the same arguments."
+        );
+        let step = user_step_denial(UserStep::Payment);
+        assert_eq!(step.code, ErrorCode::UserStep);
+        assert!(step
+            .message
+            .starts_with("This step is the user's: a payment."));
+    }
+
+    #[test]
+    fn the_output_of_an_action_follows_the_tool() {
+        let tab = TabRef::new("t1").unwrap_or_else(|_| panic!("tab"));
+        let call = |tool: Tool| ActCall {
+            tool,
+            tab: tab.clone(),
+            action: PlannedAction::Ready(ActionArgs::CloseTab(EmptyBody {})),
+        };
+        let out = |effect: ActionEffect, dialog: Option<DialogKind>| {
+            OpOutput::Action(ActionOutput {
+                tab: tab.clone(),
+                origin: origin(),
+                effect,
+                selected: Some(vec!["Code Review".into()]),
+                dialog,
+            })
+        };
+        let typing = ActionArgs::Type(TypeArgs {
+            element: LinkRef::new("e40").unwrap_or_else(|_| panic!("ref")),
+            text: "Gotowe, PR #12".into(),
+        });
+        let none = out(ActionEffect::None, None);
+        assert_eq!(
+            act_output(
+                &call(Tool::Click),
+                &typing,
+                &out(ActionEffect::Navigated, None)
+            ),
+            Some(json!({"tabRef": "t1", "origin": "https://example.com", "effect": "navigated"}))
+        );
+        assert_eq!(
+            act_output(&call(Tool::Type), &typing, &none),
+            Some(json!({"tabRef": "t1", "origin": "https://example.com", "length": 14}))
+        );
+        assert_eq!(
+            act_output(&call(Tool::Select), &typing, &none),
+            Some(
+                json!({"tabRef": "t1", "origin": "https://example.com", "selected": ["Code Review"]})
+            )
+        );
+        assert_eq!(
+            act_output(
+                &call(Tool::DialogRespond),
+                &typing,
+                &out(ActionEffect::None, Some(DialogKind::Confirm))
+            ),
+            Some(json!({"tabRef": "t1", "type": "confirm"}))
+        );
+        assert_eq!(
+            act_output(
+                &call(Tool::Navigate),
+                &typing,
+                &out(ActionEffect::Dialog, Some(DialogKind::BeforeUnload))
+            ),
+            Some(
+                json!({"tabRef": "t1", "origin": "https://example.com", "effect": "dialog", "dialog": "beforeunload"})
+            )
+        );
+        let upload = ActionArgs::Upload(speedwave_browser_protocol::UploadArgs {
+            element: LinkRef::new("e50").unwrap_or_else(|_| panic!("ref")),
+            files: vec![speedwave_browser_protocol::UploadFile {
+                path: "/p/docs/raport.pdf".into(),
+                bytes: 52311,
+            }],
+        });
+        assert_eq!(
+            act_output(&call(Tool::Upload), &upload, &none),
+            Some(json!({"tabRef": "t1", "count": 1, "bytes": 52311}))
+        );
+        assert_eq!(
+            act_output(
+                &call(Tool::Wait),
+                &typing,
+                &OpOutput::Wait(speedwave_browser_protocol::WaitOutput {
+                    tab: tab.clone(),
+                    met: true
+                })
+            ),
+            Some(json!({"tabRef": "t1", "met": true}))
+        );
+        let other_tab = OpOutput::Action(ActionOutput {
+            tab: TabRef::new("t2").unwrap_or_else(|_| panic!("tab")),
+            origin: origin(),
+            effect: ActionEffect::None,
+            selected: None,
+            dialog: None,
+        });
+        assert_eq!(act_output(&call(Tool::Hover), &typing, &other_tab), None);
+        assert_eq!(act_output(&call(Tool::Wait), &typing, &none), None);
     }
 
     fn agent_session() -> Session {
