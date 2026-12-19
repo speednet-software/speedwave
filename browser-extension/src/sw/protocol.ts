@@ -403,6 +403,7 @@ export interface Bodies {
     link: string | null;
     url: string | null;
     direction: ScrollDirection | null;
+    new_site?: boolean;
   };
   "op.result": { result: OpOutput | null; error: ErrorCode | null };
   "op.prepare": { prepare_id: string; tab: string; action: ActionArgs; ttl_ms: number };
@@ -729,11 +730,14 @@ const opCall: Check = (value, path) => {
     link: nullable(linkRef),
     url: nullable(pageUrl),
     direction: nullable(oneOf(SCROLL_DIRECTIONS)),
-  })(value, path);
+  }, { new_site: bool })(value, path);
   const body = value as JsonObject;
   const given = OP_ARGUMENTS.filter((key) => body[key] !== null).join(",");
   if (!OP_FIELDS[body["op"] as Op].some((fields) => fields.join(",") === given)) {
     badFrame(`${path} has arguments its op does not take`);
+  }
+  if (body["new_site"] === true && body["url"] === null) {
+    badFrame(`${path}.new_site needs a url`);
   }
 };
 

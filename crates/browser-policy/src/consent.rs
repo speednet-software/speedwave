@@ -507,7 +507,7 @@ fn built_address(check: &ActionCheck<'_>) -> Result<Option<Origin>, ErrorCode> {
     url_origin(url).map(Some).ok_or(ErrorCode::UrlNotFromPage)
 }
 
-pub(crate) fn url_origin(url: &PageUrl) -> Option<Origin> {
+fn url_origin(url: &PageUrl) -> Option<Origin> {
     let parsed = Url::parse(url.as_str()).ok()?;
     Origin::new(parsed.origin().ascii_serialization()).ok()
 }

@@ -6,8 +6,9 @@ import { getSession, setSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
 
 const MAX_DENIED_ORIGINS = 100;
+const MAX_ALLOWED_ADDRESSES = 20;
 
-export function checkTarget(url: string, address: string | null): Promise<ErrorCode | null> {
+export function checkTarget(url: string, address: string | null, exactAddress = false): Promise<ErrorCode | null> {
   return serialized(async () => {
     const session = await getSession();
     if (session === null) {
@@ -17,9 +18,13 @@ export function checkTarget(url: string, address: string | null): Promise<ErrorC
     if (origin === null) {
       return "ORIGIN_DENIED_FIXED";
     }
-    const { refusal, consent } = targetVerdict(session, origin, address);
+    const { refusal, consent } = targetVerdict(session, origin, address, exactAddress);
     if (consent !== null) {
       session.consents = withConsent(session.consents, consent);
+      await setSession(session);
+    }
+    if (refusal === null && exactAddress) {
+      session.allowedAddresses = session.allowedAddresses.filter((a) => a !== address);
       await setSession(session);
     }
     return refusal;
@@ -46,6 +51,9 @@ export function decideConsent(origin: string, address: string | null, allow: boo
       session.sites = { ...session.sites, rules: [...session.sites.rules, origin] };
     }
     session.unsettledSites = [...session.unsettledSites.filter((o) => o !== origin), origin];
+    if (address !== null) {
+      session.allowedAddresses = [...session.allowedAddresses.filter((a) => a !== address), address].slice(-MAX_ALLOWED_ADDRESSES);
+    }
     await setSession(session);
     await notify(env, session.id, event("site.approved", null, { origin }));
   });

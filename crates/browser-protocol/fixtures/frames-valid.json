@@ -163,6 +163,12 @@
   },
   {
     "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"navigate\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":\\\"https://new.example/search?q=1\\\",\\\"direction\\\":null,\\\"new_site\\\":true}\",\"mac\":\"Z_vbgNMHT97f41xqm_iHbt1ClyPk6yJGeErEsSI-ctg\"}",
+    "key": "k_d2e",
+    "name": "op.call navigate to an address on a new site"
+  },
+  {
+    "direction": "desktop_to_extension",
     "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"open_tab\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e12\\\",\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"69AeqOzwBIbQ8Tu9Cw10qaoExzKs2tZHjeyvyOpzxaU\"}",
     "key": "k_d2e",
     "name": "op.call open_tab"

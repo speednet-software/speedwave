@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use speedwave_browser_protocol::{ErrorCode, Origin, PageUrl};
+use speedwave_browser_protocol::PageUrl;
 
-use crate::consent::{url_origin, CONSENT_WAIT};
+use crate::consent::CONSENT_WAIT;
 use crate::policy::{ProjectPolicy, UrlTarget};
 
 const MAX_HELD: usize = 64;
@@ -13,7 +13,6 @@ const MAX_HELD: usize = 64;
 pub struct SiteApprovals {
     waits: VecDeque<(String, Instant)>,
     shown: VecDeque<(PageUrl, Instant)>,
-    granted: VecDeque<(PageUrl, Instant)>,
     approved: u64,
 }
 
@@ -52,36 +51,18 @@ impl SiteApprovals {
     /// Records an address on its way to the extension.
     pub fn send(&mut self, url: &PageUrl, policy: &ProjectPolicy, now: Instant) {
         self.expire(now);
-        match policy.url_target(url) {
-            Ok(UrlTarget::NewSite) => push_bounded(&mut self.shown, (url.clone(), now)),
-            Err(ErrorCode::UrlNotFromPage) => {
-                if let Some(at) = self.granted.iter().position(|(held, _)| held == url) {
-                    self.granted.remove(at);
-                }
-            }
-            _ => {}
+        if policy.url_target(url) == Ok(UrlTarget::NewSite) && !self.shows(url) {
+            push_bounded(&mut self.shown, (url.clone(), now));
         }
     }
 
-    /// Applies the person's approval of the site `origin`.
-    pub fn approve(&mut self, origin: &Origin, now: Instant) {
-        self.expire(now);
+    /// Applies the person's approval of a site.
+    pub fn approve(&mut self) {
         self.approved += 1;
-        let mut shown: Vec<PageUrl> = Vec::new();
-        self.shown.retain(|(url, _)| {
-            let on_site = url_origin(url).as_ref() == Some(origin);
-            if on_site && !shown.contains(url) {
-                shown.push(url.clone());
-            }
-            !on_site
-        });
-        if let [only] = shown.as_slice() {
-            push_bounded(&mut self.granted, (only.clone(), now));
-        }
     }
 
-    pub(crate) fn grants(&self, url: &PageUrl) -> bool {
-        self.granted.iter().any(|(held, _)| held == url)
+    pub(crate) fn shows(&self, url: &PageUrl) -> bool {
+        self.shown.iter().any(|(held, _)| held == url)
     }
 
     /// The approvals so far.
@@ -91,9 +72,7 @@ impl SiteApprovals {
 
     /// Drops what outlived a request.
     pub fn expire(&mut self, now: Instant) {
-        let live = |(_, at): &(PageUrl, Instant)| *at + CONSENT_WAIT > now;
-        self.shown.retain(live);
-        self.granted.retain(live);
+        self.shown.retain(|(_, at)| *at + CONSENT_WAIT > now);
     }
 }
 
@@ -115,10 +94,6 @@ mod tests {
 
     fn url(text: &str) -> PageUrl {
         PageUrl::new(text).unwrap_or_else(|e| panic!("{text}: {e}"))
-    }
-
-    fn origin(text: &str) -> Origin {
-        Origin::new(text).unwrap_or_else(|e| panic!("{text}: {e}"))
     }
 
     fn ask(sites: &[&str]) -> ProjectPolicy {
@@ -156,49 +131,19 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_grants_the_one_address_the_prompt_showed_once() {
-        let now = Instant::now();
-        let mut approvals = SiteApprovals::default();
-        let built = url("https://new.example/search?q=1");
-        approvals.send(&built, &ask(&[]), now);
-        assert!(!approvals.grants(&built));
-        approvals.approve(&origin("https://other.example"), now);
-        assert!(!approvals.grants(&built));
-        approvals.approve(&origin("https://new.example"), now);
-        assert_eq!(approvals.approvals(), 2);
-        assert!(approvals.grants(&built));
-        assert!(!approvals.grants(&url("https://new.example/search?q=2")));
-        approvals.send(&built, &ask(&["https://new.example"]), now);
-        assert!(!approvals.grants(&built));
-    }
-
-    #[test]
-    fn two_addresses_for_one_new_site_get_no_grant() {
-        let now = Instant::now();
+    fn an_address_sent_to_a_new_site_is_shown_until_ten_minutes_pass() {
+        let start = Instant::now();
         let mut approvals = SiteApprovals::default();
         let first = url("https://new.example/a?q=1");
         let second = url("https://new.example/b?q=2");
-        approvals.send(&first, &ask(&[]), now);
-        approvals.send(&second, &ask(&[]), now);
-        approvals.send(&first, &ask(&[]), now);
-        approvals.approve(&origin("https://new.example"), now);
-        assert!(!approvals.grants(&first));
-        assert!(!approvals.grants(&second));
-    }
-
-    #[test]
-    fn an_address_shown_or_granted_ten_minutes_ago_is_forgotten() {
-        let start = Instant::now();
-        let mut approvals = SiteApprovals::default();
-        let old = url("https://new.example/a?q=1");
-        approvals.send(&old, &ask(&[]), start);
-        let later = start + Duration::from_secs(10 * 60);
-        let fresh = url("https://new.example/b?q=2");
-        approvals.send(&fresh, &ask(&[]), later);
-        approvals.approve(&origin("https://new.example"), later);
-        assert!(approvals.grants(&fresh));
-        approvals.expire(later + Duration::from_secs(10 * 60));
-        assert!(!approvals.grants(&fresh));
+        approvals.send(&first, &ask(&[]), start);
+        approvals.send(&second, &ask(&[]), start);
+        approvals.approve();
+        assert!(approvals.shows(&first));
+        assert!(approvals.shows(&second));
+        assert!(!approvals.shows(&url("https://new.example/c?q=3")));
+        approvals.expire(start + Duration::from_secs(10 * 60));
+        assert!(!approvals.shows(&first));
     }
 
     #[test]
@@ -207,7 +152,6 @@ mod tests {
         let mut approvals = SiteApprovals::default();
         let listed = url("https://wiki.example.com/");
         approvals.send(&listed, &ask(&["https://wiki.example.com"]), now);
-        approvals.approve(&origin("https://wiki.example.com"), now);
-        assert!(!approvals.grants(&listed));
+        assert!(!approvals.shows(&listed));
     }
 }

@@ -73,6 +73,7 @@ export interface SessionState {
   stoppedBy: StopCause | null;
   denied: string[];
   consents: PendingConsent[];
+  allowedAddresses: string[];
   downloadBlocked: boolean;
   unsettledSites: string[];
   sitesNotAdded: string[];

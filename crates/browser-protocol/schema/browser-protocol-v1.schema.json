@@ -1023,6 +1023,10 @@
           ],
           "description": "Link to follow."
         },
+        "new_site": {
+          "description": "`url` is on a site the person approves first.",
+          "type": "boolean"
+        },
         "op": {
           "$ref": "#/$defs/Op",
           "description": "Operation."

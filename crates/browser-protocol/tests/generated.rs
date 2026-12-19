@@ -106,6 +106,7 @@ fn call(op: Op, tab: Option<TabRef>) -> OpCallBody {
         link: None,
         url: None,
         direction: None,
+        new_site: false,
     }
 }
 
@@ -704,6 +705,16 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Some(session()),
             Body::OpCall(OpCallBody {
                 url: Some(PageUrl::new("https://example.com/").unwrap()),
+                ..call(Op::Navigate, Some(tab()))
+            }),
+        ),
+        (
+            "op.call navigate to an address on a new site",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::OpCall(OpCallBody {
+                url: Some(PageUrl::new("https://new.example/search?q=1").unwrap()),
+                new_site: true,
                 ..call(Op::Navigate, Some(tab()))
             }),
         ),
@@ -1911,6 +1922,30 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
                 ToExt,
                 "\"url\":null",
                 "\"url\":\"https://example.com/\"",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "new_site on a navigate to a link",
+            ToExt,
+            Some("k_d2e"),
+            vec![changed(
+                "op.call navigate to a link",
+                ToExt,
+                "\"direction\":null",
+                "\"direction\":null,\"new_site\":true",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "new_site that is not a boolean",
+            ToExt,
+            Some("k_d2e"),
+            vec![changed(
+                "op.call navigate to an address on a new site",
+                ToExt,
+                "\"new_site\":true",
+                "\"new_site\":\"yes\"",
             )],
             ErrorCode::BadFrame,
         ),

@@ -289,6 +289,7 @@ fn a_full_handshake_authenticates_both_directions() {
                 link: None,
                 url: None,
                 direction: None,
+                new_site: false,
             }),
         };
         let text = desktop_out
@@ -348,6 +349,7 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
             link: None,
             url: None,
             direction: None,
+            new_site: false,
         }),
     );
     assert_eq!(
@@ -542,6 +544,7 @@ fn a_cursor_travels_only_with_read_page() {
             link: None,
             url: None,
             direction: None,
+            new_site: false,
         })
     };
     let to_ext = Direction::DesktopToExtension;
@@ -736,6 +739,7 @@ fn each_browse_op_carries_exactly_its_own_arguments() {
             link,
             url,
             direction,
+            new_site: false,
         })
     };
     let to_ext = Direction::DesktopToExtension;
@@ -766,6 +770,30 @@ fn each_browse_op_carries_exactly_its_own_arguments() {
     ] {
         assert!(!accepted(&body, to_ext), "{body:?}");
     }
+}
+
+#[test]
+fn new_site_is_left_out_when_false_and_marks_only_a_navigate_to_a_url() {
+    let to_ext = Direction::DesktopToExtension;
+    let navigate = |link: Option<LinkRef>, url: Option<PageUrl>, new_site| OpCallBody {
+        op: Op::Navigate,
+        tab: Some(tab()),
+        cursor: None,
+        link,
+        url,
+        direction: None,
+        new_site,
+    };
+    let url = || Some(PageUrl::new("https://new.example/a?q=1").unwrap());
+    let plain = serde_json::to_string(&navigate(None, url(), false)).unwrap();
+    assert!(!plain.contains("new_site"), "{plain}");
+    let marked = navigate(None, url(), true);
+    let text = serde_json::to_string(&marked).unwrap();
+    assert!(text.ends_with(",\"new_site\":true}"), "{text}");
+    assert_eq!(serde_json::from_str::<OpCallBody>(&text).unwrap(), marked);
+    assert!(accepted(&Body::OpCall(marked), to_ext));
+    let link = Some(LinkRef::new("e12").unwrap());
+    assert!(!accepted(&Body::OpCall(navigate(link, None, true)), to_ext));
 }
 
 #[test]

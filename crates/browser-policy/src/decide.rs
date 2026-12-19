@@ -196,7 +196,7 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
             },
         );
     };
-    let call = match arguments(tool, args) {
+    let mut call = match arguments(tool, args) {
         Ok(call) => call,
         Err(denial) => return denial,
     };
@@ -221,7 +221,7 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
     let acts = access.policy.level() == BrowserLevel::Act && access.act_capable;
     let mut asks_in_chrome = false;
     if let Some(url) = call_url(&call) {
-        let approved = matches!(reach, Reach::Session(session) if session.approvals().grants(url));
+        let shown = matches!(reach, Reach::Session(session) if session.approvals().shows(url));
         match access.policy.url_target(url) {
             Ok(UrlTarget::Listed) => {
                 let pii_policy_active = access.screenshot == ScreenshotAccess::BlockedByPiiPolicy;
@@ -237,10 +237,16 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
                     );
                 }
             }
+            Ok(UrlTarget::NewSite) if !access.act_capable => {
+                return Decision::Deny(failure(ErrorCode::UpdateExtension))
+            }
             Ok(UrlTarget::NewSite) => asks_in_chrome = true,
-            Err(ErrorCode::UrlNotFromPage) if approved => asks_in_chrome = true,
+            Err(ErrorCode::UrlNotFromPage) if shown => asks_in_chrome = true,
             Err(code) => return Decision::Deny(refusal_in(code, access.policy)),
         }
+    }
+    if let Call::Op(body) = &mut call {
+        body.new_site = asks_in_chrome;
     }
     let session = match reach {
         Reach::NotConnected => return Decision::Deny(failure(ErrorCode::BrowserNotConnected)),
@@ -387,6 +393,7 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
         link: None,
         url: None,
         direction: None,
+        new_site: false,
     };
     if tool == Tool::ListTabs {
         return Ok(Call::Op(call));
@@ -923,6 +930,7 @@ mod tests {
             link: None,
             url: None,
             direction: None,
+            new_site: false,
         })
     }
 
@@ -2024,8 +2032,34 @@ mod tests {
                     Some("https://new.example/search?q=secret"),
                     "{level:?} {screenshot:?}"
                 );
+                assert!(call.new_site, "{level:?} {screenshot:?}");
             }
         }
+        let listed_start = json!({"tabRef": "t1", "url": "https://wiki.example.com/"});
+        let policy = listed(SitesMode::Ask, BrowserLevel::Browse);
+        let call = body(decide(
+            "navigate",
+            &listed_start,
+            Reach::Session(&session),
+            acting(&policy),
+        ));
+        assert!(!call.new_site);
+    }
+
+    #[test]
+    fn an_extension_without_the_act_level_gets_no_address_on_a_new_site() {
+        let session = agent_session();
+        let built = json!({"tabRef": "t1", "url": "https://new.example/search?q=1"});
+        let policy = listed(SitesMode::Ask, BrowserLevel::Browse);
+        assert_eq!(
+            denial(decide(
+                "navigate",
+                &built,
+                Reach::Session(&session),
+                browsing(&policy)
+            )),
+            failure(ErrorCode::UpdateExtension)
+        );
     }
 
     #[test]
@@ -2059,10 +2093,9 @@ mod tests {
     }
 
     #[test]
-    fn an_approved_address_goes_once_as_an_op_at_every_level() {
+    fn an_address_a_prompt_showed_stays_marked_after_its_site_is_listed() {
         let mut session = agent_session();
         let url = PageUrl::new("https://new.example/search?q=1").unwrap_or_else(|_| panic!("url"));
-        let args = json!({"tabRef": "t1", "url": url.as_str()});
         let now = std::time::Instant::now();
         session
             .approvals_mut()
@@ -2082,35 +2115,25 @@ mod tests {
                 },
                 false,
             );
+            let pii = Access {
+                screenshot: ScreenshotAccess::BlockedByPiiPolicy,
+                ..acting(&policy)
+            };
+            let shown = json!({"tabRef": "t1", "url": url.as_str()});
+            let call = body(decide("navigate", &shown, Reach::Session(&session), pii));
+            assert_eq!(call.url, Some(url.clone()), "{level:?}");
+            assert!(call.new_site, "{level:?}");
+            let never_shown = json!({"tabRef": "t1", "url": "https://new.example/export?q=2"});
             assert_eq!(
                 denial(decide(
                     "navigate",
-                    &args,
+                    &never_shown,
                     Reach::Session(&session),
                     acting(&policy)
                 )),
                 failure(ErrorCode::UrlNotFromPage),
                 "{level:?}"
             );
-        }
-        session.approvals_mut().approve(
-            &Origin::new("https://new.example").unwrap_or_else(|_| panic!("origin")),
-            now,
-        );
-        for level in [BrowserLevel::Browse, BrowserLevel::Act] {
-            let policy = ProjectPolicy::new(
-                &crate::settings::BrowserSettings {
-                    level,
-                    ..approved.clone()
-                },
-                false,
-            );
-            let pii = Access {
-                screenshot: ScreenshotAccess::BlockedByPiiPolicy,
-                ..acting(&policy)
-            };
-            let call = body(decide("navigate", &args, Reach::Session(&session), pii));
-            assert_eq!(call.url, Some(url.clone()), "{level:?}");
         }
     }
 

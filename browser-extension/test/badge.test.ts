@@ -8,8 +8,8 @@ function tab(ref: string, paused: boolean): SessionTab {
 }
 
 function session(halted: boolean, tabs: SessionTab[], waiting = 0): SessionState {
-  const consents = Array.from({ length: waiting }, (_, i) => ({ origin: `https://s${i}.example`, mode: "ask" as const }));
-  return { id: "s1", projectLabel: "p", level: "view", sites: { mode: "list", rules: [] }, groupId: 1, nextRef: 3, tabs, offered: [], halted, stoppedBy: halted ? "person" : null, denied: [], consents, downloadBlocked: false, unsettledSites: [], sitesNotAdded: [] };
+  const consents = Array.from({ length: waiting }, (_, i) => ({ origin: `https://s${i}.example`, address: null }));
+  return { id: "s1", projectLabel: "p", level: "view", sites: { mode: "list", rules: [] }, groupId: 1, nextRef: 3, tabs, offered: [], halted, stoppedBy: halted ? "person" : null, denied: [], consents, allowedAddresses: [], downloadBlocked: false, unsettledSites: [], sitesNotAdded: [] };
 }
 
 test("the badge shows a stop before a waiting consent before a pause before a running operation", () => {

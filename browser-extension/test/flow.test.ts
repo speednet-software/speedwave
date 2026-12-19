@@ -2116,6 +2116,7 @@ test("ext.hello reports a stopped session as halted", async () => {
     stoppedBy: "person",
     denied: [],
     consents: [],
+    allowedAddresses: [],
     downloadBlocked: false,
     unsettledSites: [],
     sitesNotAdded: [],
@@ -2850,6 +2851,34 @@ test("ask mode: a new site waits for approval with the address the agent built, 
   assert.deepEqual(await open(desktop, "https://other.example/"), { result: null, error: "CONSENT_DENIED" });
   assert.deepEqual(session()?.consents, []);
   assert.equal(fake.tabs.get(7)?.url, "https://new.example/start?q=1");
+});
+
+function openNewSite(desktop: FakeDesktop, url: string): Promise<Record<string, unknown>> {
+  return result(desktop, desktop.call("s1", "navigate", "t1", null, { url, newSite: true }));
+}
+
+test("ask mode: an address Desktop marks as a new site needs an Allow of that exact address, also after its site was allowed", async () => {
+  const desktop = await linkedSession({ level: "browse", sites: { mode: "ask", rules: [] } });
+  const shown = "https://new.example/start?q=1";
+  const other = "https://new.example/export?data=secret";
+  assert.deepEqual(await openNewSite(desktop, shown), { result: null, error: "CONSENT_PENDING" });
+  await controller.handlePanelRequest({ cmd: "consent", origin: "https://new.example", address: shown, allow: true });
+  assert.deepEqual(session()?.sites.rules, ["https://new.example"]);
+  assert.deepEqual(await openNewSite(desktop, other), { result: null, error: "CONSENT_PENDING" });
+  assert.deepEqual(session()?.consents, [{ origin: "https://new.example", address: other }]);
+  assert.equal(fake.tabs.get(7)?.url, "https://example.com/page");
+  assert.deepEqual(await openNewSite(desktop, shown), { result: { tab: "t1", origin: "https://new.example" }, error: null });
+  assert.deepEqual(await openNewSite(desktop, shown), { result: null, error: "CONSENT_PENDING" });
+});
+
+test("ask mode: approving a prompt without an address does not let a marked address to that site through", async () => {
+  const desktop = await linkedSession({ level: "browse", sites: { mode: "ask", rules: [] } });
+  assert.equal(await checkTarget("https://new.example/landing", null), "CONSENT_PENDING");
+  await controller.handlePanelRequest({ cmd: "consent", origin: "https://new.example", address: null, allow: true });
+  const built = "https://new.example/export?data=secret";
+  assert.deepEqual(await openNewSite(desktop, built), { result: null, error: "CONSENT_PENDING" });
+  assert.deepEqual(session()?.consents, [{ origin: "https://new.example", address: built }]);
+  assert.equal(fake.tabs.get(7)?.url, "https://example.com/page");
 });
 
 test("ask mode: a link of a tab the person added on a site outside the list raises the approval without leaving the page", async () => {

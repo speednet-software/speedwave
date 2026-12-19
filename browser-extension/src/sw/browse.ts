@@ -26,6 +26,7 @@ interface Destination {
   url: string;
   entry?: number | null;
   built?: boolean;
+  newSite?: boolean;
 }
 
 type Reached = { origin: string; title: string; error: null } | { origin: null; title: null; error: ErrorCode };
@@ -38,7 +39,7 @@ export async function navigate(sessionId: string, tab: SessionTab, body: Bodies[
   if (target.error !== null) {
     return failure(target.error);
   }
-  return goTo(sessionId, tab, { url: target.url, built: body.link === null }, context);
+  return goTo(sessionId, tab, { url: target.url, built: body.link === null, newSite: body.new_site === true }, context);
 }
 
 export async function goTo(
@@ -144,7 +145,7 @@ async function openIn(
 }
 
 async function follow(tabId: number, to: Destination, context: BrowseContext): Promise<Reached> {
-  const refused = await checkTarget(to.url, to.built === true ? to.url : null);
+  const refused = await checkTarget(to.url, to.built === true ? to.url : null, to.newSite === true);
   if (refused !== null) {
     return unreached(refused);
   }

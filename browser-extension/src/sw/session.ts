@@ -128,6 +128,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       stoppedBy: null,
       denied: [],
       consents: [],
+      allowedAddresses: [],
       downloadBlocked: false,
       unsettledSites: [],
       sitesNotAdded: [],

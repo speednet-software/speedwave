@@ -97,6 +97,7 @@ export interface OpArguments {
   link?: string;
   url?: string;
   direction?: "up" | "down";
+  newSite?: boolean;
 }
 
 export interface FakeDesktopOptions {
@@ -267,7 +268,15 @@ export class FakeDesktop {
   }
 
   call(session: string | null, op: string, tab: string | null, cursor: number | null = null, args: OpArguments = {}): string {
-    const body = { op, tab, cursor, link: args.link ?? null, url: args.url ?? null, direction: args.direction ?? null };
+    const body = {
+      op,
+      tab,
+      cursor,
+      link: args.link ?? null,
+      url: args.url ?? null,
+      direction: args.direction ?? null,
+      ...(args.newSite === true ? { new_site: true } : {}),
+    };
     return this.send("op.call", body, { session }).id;
   }
 

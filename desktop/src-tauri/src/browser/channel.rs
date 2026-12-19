@@ -796,7 +796,7 @@ impl Channel {
             .get_mut(pairing)
             .filter(|open| Some(open.session.id()) == session)
         {
-            open.session.approvals_mut().approve(origin, Instant::now());
+            open.session.approvals_mut().approve();
         }
         self.answers.notify_waiters();
     }
@@ -3071,16 +3071,10 @@ pub(super) mod tests {
 
     fn browse_link(
         channel: &Channel,
-        browse: bool,
+        announced: Level,
     ) -> (mpsc::UnboundedReceiver<LinkCommand>, SessionId) {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        channel.attach_link(
-            pairing(1),
-            1,
-            tx,
-            if browse { Level::Browse } else { Level::View },
-            &[],
-        );
+        channel.attach_link(pairing(1), 1, tx, announced, &[]);
         assert_eq!(drain(&mut rx), ["project.active"]);
         let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         channel.event(
@@ -3146,7 +3140,7 @@ pub(super) mod tests {
     fn a_changed_policy_reaches_every_open_session_once() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (mut rx, _) = browse_link(&b.channel, true);
+        let (mut rx, _) = browse_link(&b.channel, Level::Browse);
         b.channel.refresh_policies();
         assert!(policies(&mut rx).is_empty(), "nothing changed");
         *b.policy.lock().unwrap() = browse(&["*.example.com", "https://b.test"]);
@@ -3167,7 +3161,7 @@ pub(super) mod tests {
     async fn a_tool_call_sends_the_current_policy_before_the_op() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (mut rx, _) = browse_link(&b.channel, true);
+        let (mut rx, _) = browse_link(&b.channel, Level::Browse);
         *b.policy.lock().unwrap() = browse(&["*.example.com", "https://c.test"]);
         let caller = Arc::clone(&b.channel);
         let call = tokio::spawn(async move {
@@ -3219,7 +3213,7 @@ pub(super) mod tests {
             policy(BrowserLevel::View, SitesMode::List, &[]),
             false,
         );
-        let (mut rx, _) = browse_link(&b.channel, true);
+        let (mut rx, _) = browse_link(&b.channel, Level::Browse);
         let result = b
             .channel
             .call(
@@ -3256,7 +3250,7 @@ pub(super) mod tests {
     async fn a_navigation_moves_the_tab_to_an_allowed_origin() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (rx, _) = browse_link(&b.channel, true);
+        let (rx, _) = browse_link(&b.channel, Level::Browse);
         let (result, sent) = answered(
             &b,
             rx,
@@ -3280,7 +3274,7 @@ pub(super) mod tests {
     async fn a_navigation_that_ends_outside_the_allowed_sites_drops_the_tab() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (rx, _) = browse_link(&b.channel, true);
+        let (rx, _) = browse_link(&b.channel, Level::Browse);
         let (result, _) = answered(
             &b,
             rx,
@@ -3300,7 +3294,7 @@ pub(super) mod tests {
     async fn a_url_the_model_built_never_reaches_the_browser() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["https://a.example.com"]), false);
-        let (mut rx, _) = browse_link(&b.channel, true);
+        let (mut rx, _) = browse_link(&b.channel, Level::Browse);
         let result = b
             .channel
             .call(
@@ -3318,7 +3312,7 @@ pub(super) mod tests {
     async fn an_opened_tab_is_the_agent_s_and_close_tab_closes_only_it() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (rx, _) = browse_link(&b.channel, true);
+        let (rx, _) = browse_link(&b.channel, Level::Browse);
         let (opened, sent) = answered(
             &b,
             rx,
@@ -3358,7 +3352,7 @@ pub(super) mod tests {
     async fn an_opened_tab_on_a_site_that_is_not_allowed_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (rx, _) = browse_link(&b.channel, true);
+        let (rx, _) = browse_link(&b.channel, Level::Browse);
         let (result, _) = answered(
             &b,
             rx,
@@ -3375,7 +3369,7 @@ pub(super) mod tests {
     async fn a_scroll_that_ends_on_another_origin_drops_the_tab() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (rx, _) = browse_link(&b.channel, true);
+        let (rx, _) = browse_link(&b.channel, Level::Browse);
         let (result, _) = answered(
             &b,
             rx,
@@ -3424,7 +3418,7 @@ pub(super) mod tests {
     ) -> (Value, Option<Origin>, String) {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (mut rx, session) = browse_link(&b.channel, true);
+        let (mut rx, session) = browse_link(&b.channel, Level::Browse);
         let calling = Arc::clone(&b.channel);
         let call =
             tokio::spawn(
@@ -3560,7 +3554,7 @@ pub(super) mod tests {
     fn a_browse_session_keeps_a_tab_the_person_moves_to_an_allowed_site() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (_rx, session) = browse_link(&b.channel, true);
+        let (_rx, session) = browse_link(&b.channel, Level::Browse);
         let on = |body: EventBody| b.channel.event(&pairing(1), Some(&session), body);
         on(event(
             EventKind::NavNavigated,
@@ -3584,7 +3578,7 @@ pub(super) mod tests {
             policy(BrowserLevel::Browse, SitesMode::Ask, &[]),
             true,
         );
-        let (mut rx, session) = browse_link(&b.channel, true);
+        let (mut rx, session) = browse_link(&b.channel, Level::Browse);
         *b.policy.lock().unwrap() =
             policy(BrowserLevel::Browse, SitesMode::Ask, &["https://new.test"]);
         b.channel.event(
@@ -3639,7 +3633,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_site_in_ask_mode_waits_for_the_approval_notifies_once_and_runs_the_built_address_once(
+    async fn a_new_site_in_ask_mode_waits_for_the_approval_notifies_once_and_sends_the_built_address_marked_each_time(
     ) {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(
@@ -3651,7 +3645,7 @@ pub(super) mod tests {
             ),
             true,
         );
-        let (mut rx, session) = browse_link(&b.channel, true);
+        let (mut rx, session) = browse_link(&b.channel, Level::Act);
         let args = json!({"tabRef": "t1", "url": "https://new.test/search?q=1"});
         let caller = Arc::clone(&b.channel);
         let sent = args.clone();
@@ -3661,6 +3655,7 @@ pub(super) mod tests {
             first.url.as_ref().map(|u| u.as_str()),
             Some("https://new.test/search?q=1")
         );
+        assert!(first.new_site);
         reply.send(pending()).unwrap();
         while b.waits.load(std::sync::atomic::Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
@@ -3677,6 +3672,7 @@ pub(super) mod tests {
         );
         let (again, reply) = next_op(&mut rx).await;
         assert_eq!(again.url, first.url);
+        assert!(again.new_site, "the extension checks the Allow of this address");
         reply
             .send(OpResultBody {
                 result: Some(reached("t1", "https://new.test")),
@@ -3689,12 +3685,83 @@ pub(super) mod tests {
             json!({"tabRef": "t1", "origin": "https://new.test"})
         );
         assert_eq!(b.waits.load(std::sync::atomic::Ordering::SeqCst), 1);
-        let repeated = b.channel.call(&demo(), "navigate", &args).await;
+        let caller = Arc::clone(&b.channel);
+        let repeated = tokio::spawn(async move { caller.call(&demo(), "navigate", &args).await });
+        let (third, reply) = next_op(&mut rx).await;
+        assert!(third.new_site, "a repeat needs another Allow of the address");
+        reply
+            .send(OpResultBody {
+                result: None,
+                error: Some(ErrorCode::ConsentDenied),
+            })
+            .unwrap();
         assert_eq!(
-            text(&repeated),
-            refusal(ErrorCode::UrlNotFromPage),
-            "the approval runs the address once"
+            text(&repeated.await.unwrap()),
+            refusal(ErrorCode::ConsentDenied)
         );
+    }
+
+    #[tokio::test]
+    async fn addresses_in_flight_when_their_site_is_approved_are_sent_again_marked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(
+            tmp.path(),
+            policy(
+                BrowserLevel::Browse,
+                SitesMode::Ask,
+                &["https://a.example.com"],
+            ),
+            true,
+        );
+        let (mut rx, session) = browse_link(&b.channel, Level::Act);
+        let mut calls = Vec::new();
+        let mut replies = Vec::new();
+        for url in ["https://new.test/a?q=1", "https://new.test/export?d=2"] {
+            let caller = Arc::clone(&b.channel);
+            let args = json!({"tabRef": "t1", "url": url});
+            calls.push(tokio::spawn(async move {
+                caller.call(&demo(), "navigate", &args).await
+            }));
+            let (body, reply) = next_op(&mut rx).await;
+            assert!(body.new_site, "{url}");
+            replies.push(reply);
+        }
+        *b.policy.lock().unwrap() = policy(
+            BrowserLevel::Browse,
+            SitesMode::Ask,
+            &["https://a.example.com", "https://new.test"],
+        );
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            site_approval("https://new.test"),
+        );
+        for reply in replies {
+            reply.send(pending()).unwrap();
+        }
+        let mut retried = Vec::new();
+        for _ in 0..2 {
+            let (body, reply) = next_op(&mut rx).await;
+            assert!(body.new_site, "{:?}", body.url);
+            retried.push(body.url.map(|u| u.as_str().to_string()));
+            reply
+                .send(OpResultBody {
+                    result: None,
+                    error: Some(ErrorCode::ConsentDenied),
+                })
+                .unwrap();
+        }
+        retried.sort();
+        assert_eq!(
+            retried,
+            [
+                Some("https://new.test/a?q=1".to_string()),
+                Some("https://new.test/export?d=2".to_string())
+            ]
+        );
+        for call in calls {
+            call.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -3714,7 +3781,7 @@ pub(super) mod tests {
                 commit_reserve: Duration::from_millis(200),
             },
         );
-        let (mut rx, _session) = browse_link(&b.channel, true);
+        let (mut rx, _session) = browse_link(&b.channel, Level::Browse);
         let args = json!({"tabRef": "t1", "linkRef": "e3"});
         for round in 0..2 {
             let caller = Arc::clone(&b.channel);
@@ -3737,7 +3804,7 @@ pub(super) mod tests {
     ) {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["https://a.example.com"]), false);
-        let (mut rx, _session) = browse_link(&b.channel, true);
+        let (mut rx, _session) = browse_link(&b.channel, Level::Browse);
         let result = b
             .channel
             .call(
@@ -3759,7 +3826,7 @@ pub(super) mod tests {
     fn a_refused_approval_still_sends_the_policy_so_the_extension_withdraws_it() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["https://a.example.com"]), false);
-        let (mut rx, session) = browse_link(&b.channel, true);
+        let (mut rx, session) = browse_link(&b.channel, Level::Browse);
         let approval = |origin: &str| EventBody {
             kind: EventKind::SiteApproved,
             tab: None,
@@ -3787,7 +3854,7 @@ pub(super) mod tests {
     fn a_blocked_download_is_journaled_without_its_address() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (_rx, session) = browse_link(&b.channel, true);
+        let (_rx, session) = browse_link(&b.channel, Level::Browse);
         b.channel.event(
             &pairing(1),
             Some(&session),
@@ -4110,7 +4177,7 @@ pub(super) mod tests {
             ..Default::default()
         });
         let b = browsing(tmp.path(), start, false);
-        let (mut rx, _) = browse_link(&b.channel, true);
+        let (mut rx, _) = browse_link(&b.channel, Level::Browse);
         let result = b
             .channel
             .call(&demo(), "readPage", &json!({"tabRef": "t1"}))
@@ -4407,7 +4474,7 @@ pub(super) mod tests {
     fn a_stop_from_desktop_needs_an_act_extension() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
-        let (mut rx, _) = browse_link(&b.channel, true);
+        let (mut rx, _) = browse_link(&b.channel, Level::Browse);
         assert_eq!(
             b.channel.stop_session(&pairing(1)),
             Err(ErrorCode::UpdateExtension)

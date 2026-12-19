@@ -262,6 +262,10 @@ pub struct OpCallBody {
     /// Scroll direction.
     #[serde(deserialize_with = "nullable")]
     pub direction: Option<ScrollDirection>,
+    /// `url` is on a site the person approves first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(extend("x-optional" = true))]
+    pub new_site: bool,
 }
 
 /// A listed tab.
@@ -672,6 +676,9 @@ impl OpCallBody {
             self.url.is_some(),
             self.direction.is_some(),
         );
+        if self.new_site && self.url.is_none() {
+            return false;
+        }
         match self.op {
             Op::ListTabs => given == (false, false, false, false, false),
             Op::ReadPage => matches!(given, (true, _, false, false, false)),
@@ -702,6 +709,10 @@ impl EventBody {
         };
         title_ok && shape_ok
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn title_fits(title: &str) -> bool {

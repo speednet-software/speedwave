@@ -34,6 +34,7 @@ function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionStat
     stoppedBy: null,
     denied: [],
     consents: [],
+    allowedAddresses: [],
     downloadBlocked: false,
     unsettledSites: [],
     sitesNotAdded: [],
