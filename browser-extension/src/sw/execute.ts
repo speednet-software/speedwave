@@ -1,6 +1,6 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
-import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_OCCURRENCES, type CdpTarget } from "./debugger.ts";
+import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
@@ -311,7 +311,7 @@ async function typeText(run: Execution, keyboard: Keyboard, target: ActionTarget
     await keyboard.send("Input.insertText", { text });
     return null;
   }
-  const took = await insertionCheck(target, text, run.browse.deadline);
+  const took = await insertionCheck(target, run.browse.deadline);
   await keyboard.send("Input.insertText", { text });
   await sleep(INSERT_SETTLE_MS);
   if (!(await took())) {
@@ -320,7 +320,7 @@ async function typeText(run: Execution, keyboard: Keyboard, target: ActionTarget
   return null;
 }
 
-async function insertionCheck(target: ActionTarget, text: string, deadline: Deadline): Promise<() => Promise<boolean>> {
+async function insertionCheck(target: ActionTarget, deadline: Deadline): Promise<() => Promise<boolean>> {
   const before = await axValue(target, deadline);
   if (before !== null) {
     return async () => {
@@ -331,8 +331,16 @@ async function insertionCheck(target: ActionTarget, text: string, deadline: Dead
       return after !== before;
     };
   }
-  const shown = await occurrences(target, text, deadline);
-  return async () => (await occurrences(target, text, deadline)) > shown;
+  const shown = await textFingerprint(target, deadline);
+  return async () => (await textFingerprint(target, deadline)) !== shown;
+}
+
+async function textFingerprint(target: ActionTarget, deadline: Deadline): Promise<string> {
+  const fingerprint = await callInWorld(target, TEXT_FINGERPRINT, null, deadline);
+  if (typeof fingerprint !== "string") {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  return fingerprint;
 }
 
 async function typeKeys(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<void> {
@@ -409,15 +417,7 @@ async function selectInWorld(target: ActionTarget, values: string[], deadline: D
   }
 }
 
-async function occurrences(target: ActionTarget, text: string, deadline: Deadline): Promise<number> {
-  const count = await callInWorld(target, TEXT_OCCURRENCES, text, deadline);
-  if (typeof count !== "number") {
-    throw new Stop("NOT_ACTIONABLE");
-  }
-  return count;
-}
-
-async function callInWorld(target: ActionTarget, functionDeclaration: string, argument: string | string[], deadline: Deadline): Promise<unknown> {
+async function callInWorld(target: ActionTarget, functionDeclaration: string, argument: string[] | null, deadline: Deadline): Promise<unknown> {
   const session = target.session;
   const world = await sendCommand(
     session,
@@ -438,7 +438,7 @@ async function callInWorld(target: ActionTarget, functionDeclaration: string, ar
     const answer = await sendCommand(
       session,
       "Runtime.callFunctionOn",
-      { objectId, functionDeclaration, arguments: [{ value: argument }], returnByValue: true },
+      { objectId, functionDeclaration, arguments: argument === null ? [] : [{ value: argument }], returnByValue: true },
       deadline.left(),
     );
     return field(field(answer, "result"), "value");

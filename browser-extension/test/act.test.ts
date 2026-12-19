@@ -5,7 +5,7 @@ import { actionDigest } from "../src/sw/action-digest.ts";
 import { base64urlDecode } from "../src/sw/bytes.ts";
 import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
-import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_OPTIONS, TEXT_OCCURRENCES, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
+import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_OPTIONS, TEXT_FINGERPRINT, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
 import { FrameSessions } from "../src/sw/frame-sessions.ts";
 import { PageWatch } from "../src/sw/page-watch.ts";
 import { serialized } from "../src/sw/session.ts";
@@ -449,7 +449,7 @@ async function gridcell(desktop: FakeDesktop, value: string | undefined): Promis
   assert.equal(await readPage(desktop), "[12](#e1)");
 }
 
-function pageTextAfterInsert(occurrences: { before: number; after: number }): void {
+function pageTextAfterInsert(content: { before: string; after: string }): void {
   let inserted = false;
   fake.cdp.set("Input.insertText", () => {
     inserted = true;
@@ -457,9 +457,11 @@ function pageTextAfterInsert(occurrences: { before: number; after: number }): vo
   });
   fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 9 }));
   fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "obj-2" } }));
-  fake.cdp.set("Runtime.callFunctionOn", () => ({
-    result: { type: "number", value: inserted ? occurrences.after : occurrences.before },
-  }));
+  fake.cdp.set("Runtime.callFunctionOn", (call) => {
+    const declared = new Function(`return ${String(call.params["functionDeclaration"])}`)() as (...args: unknown[]) => unknown;
+    const args = (call.params["arguments"] as { value: unknown }[]).map((a) => a.value);
+    return { result: { value: declared.apply({ textContent: inserted ? content.after : content.before }, args) } };
+  });
 }
 
 test("typing into an element whose accessibility value changed after the insert sends no keys", async () => {
@@ -474,10 +476,10 @@ test("typing into an element whose accessibility value changed after the insert 
   assert.ok(!fake.cdpCalls.some((c) => c.method === "Runtime.callFunctionOn"));
 });
 
-test("typing into an element without an accessibility value checks the text in the isolated world and sends no keys when it is there", async () => {
+test("typing into an element without an accessibility value checks its text in the isolated world and sends no keys when the text changed", async () => {
   const desktop = await actSession();
   await gridcell(desktop, undefined);
-  pageTextAfterInsert({ before: 0, after: 1 });
+  pageTextAfterInsert({ before: "12", after: "1242" });
   assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })))["error"], null);
   assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
   const calls = fake.cdpCalls.filter((c) => c.method === "Runtime.callFunctionOn");
@@ -485,18 +487,18 @@ test("typing into an element without an accessibility value checks the text in t
   for (const call of calls) {
     assert.deepEqual(call.params, {
       objectId: "obj-2",
-      functionDeclaration: TEXT_OCCURRENCES,
-      arguments: [{ value: "42" }],
+      functionDeclaration: TEXT_FINGERPRINT,
+      arguments: [],
       returnByValue: true,
     });
   }
   assert.doesNotMatch(JSON.stringify(desktop.received), /"42"/);
 });
 
-test("typing into an element without an accessibility value sends keys when the inserted text is not there", async () => {
+test("typing into an element without an accessibility value sends keys when its text did not change", async () => {
   const desktop = await actSession();
   await gridcell(desktop, undefined);
-  pageTextAfterInsert({ before: 1, after: 1 });
+  pageTextAfterInsert({ before: "12", after: "12" });
   assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })))["error"], null);
   assert.deepEqual(keyEvents(), [
     ["Input.insertText", null, "42"],
@@ -505,6 +507,22 @@ test("typing into an element without an accessibility value sends keys when the 
     ["Input.dispatchKeyEvent", "keyDown", "2"],
     ["Input.dispatchKeyEvent", "keyUp", null],
   ]);
+});
+
+test("typing into an element without an accessibility value sends no keys when the editor replaced the spaces of the inserted text", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, undefined);
+  pageTextAfterInsert({ before: "Notes:", after: "Notes:see\u00a0PR\u00a012" });
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "see PR 12" } })))["error"], null);
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "see PR 12"]]);
+});
+
+test("typing into an element without an accessibility value sends no keys when the insert overlaps an earlier occurrence of the text", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, undefined);
+  pageTextAfterInsert({ before: "abc", after: "aabcbc" });
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "abc" } })))["error"], null);
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "abc"]]);
 });
 
 test("typing is refused before any input when neither the accessibility value nor the page text can be read", async () => {
