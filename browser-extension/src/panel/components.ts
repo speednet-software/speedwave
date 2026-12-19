@@ -1,18 +1,7 @@
-import {
-  actionDescription,
-  byAction,
-  consentCopy,
-  fileName,
-  lengthText,
-  originParts,
-  outcomeText,
-  requestCopy,
-  sizeText,
-  stepReason,
-  type PerAction,
-} from "./view.ts";
+import { consentCopy, fileName, originParts, outcomeText, requestCopy, sizeText, stepReason } from "./view.ts";
 import type { ConsentAnswer } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
+import { actionDescription, byAction, lengthText, type PerAction } from "../shared/descriptions.ts";
 import type { ActionRequest, ActionView, HistoryEntry, PendingConsent, UserStepNote } from "../shared/types.ts";
 
 type Tone = "primary" | "secondary";

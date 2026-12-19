@@ -13,7 +13,7 @@ import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
-import { opDescription } from "../panel/view.ts";
+import { opDescription } from "../shared/descriptions.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
 export interface OpContext {

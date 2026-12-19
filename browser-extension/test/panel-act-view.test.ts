@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actionDescription, fileName, lengthText, originParts, requestCopy, sizeText, stepReason } from "../src/panel/view.ts";
+import { fileName, originParts, requestCopy, sizeText, stepReason } from "../src/panel/view.ts";
+import { actionDescription, lengthText } from "../src/shared/descriptions.ts";
 import type { ActionView } from "../src/shared/types.ts";
 import type { ActionArgs } from "../src/sw/protocol.ts";
 

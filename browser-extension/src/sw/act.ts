@@ -15,7 +15,7 @@ import { failure, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult
 import { confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
-import { actionDescription } from "../panel/view.ts";
+import { actionDescription } from "../shared/descriptions.ts";
 import type { ActionRequest, ActionView, SessionState, SessionTab } from "../shared/types.ts";
 
 export interface ActContext {

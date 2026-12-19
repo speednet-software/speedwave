@@ -1,6 +1,7 @@
 import { hostOf } from "../sw/origin.ts";
-import type { Action, ActionArgs, Bodies, ConsentAnswer, Level, Op, SitesMode, UserStep } from "../sw/protocol.ts";
+import type { ConsentAnswer, Level, SitesMode, UserStep } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
+import { byAction, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
 import type { ActionView, HistoryOutcome, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
 
 interface ConsentCopy {
@@ -26,10 +27,6 @@ const STATE_TEXT: Record<LinkState, string> = {
   update_desktop: "Update Speedwave Desktop to work with this extension.",
   failed: "The connection to Speedwave Desktop failed.",
 };
-
-type ArgsOf<A extends Action> = Extract<ActionArgs, Record<A, unknown>>[A];
-
-export type PerAction<T> = { [A in Action]: (args: ArgsOf<A>, view: ActionView) => T };
 
 interface RequestCopy {
   verb: string;
@@ -105,34 +102,6 @@ const REQUEST_COPY: PerAction<RequestCopy> = {
   upload: (args, view) => named(view, `upload ${plural(args.files.length, "file")} to`, "an unnamed field"),
   navigate: (args) => ({ verb: navigateVerb(args.url, args.history), name: null }),
   close_tab: () => ({ verb: "close the tab", name: null }),
-};
-
-const DESCRIPTION: PerAction<string> = {
-  click: (_args, view) => `Clicking ${target(view, "an unnamed element")}`,
-  type: (args, view) => `Typing ${lengthText(charCount(args.text))} in ${target(view, "an unnamed field")}`,
-  select: (args, view) => `Choosing ${plural(args.values.length, "option")} in ${target(view, "an unnamed field")}`,
-  press_key: (args) => `Pressing ${args.key}`,
-  hover: (_args, view) => `Pointing at ${target(view, "an unnamed element")}`,
-  wait: () => "Waiting for the page",
-  dialog_respond: () => "Answering the page dialog",
-  upload: (args, view) => `Uploading ${plural(args.files.length, "file")} to ${target(view, "an unnamed field")}`,
-  navigate: (args, view) => {
-    if (args.history !== null) {
-      return { back: "Going back", forward: "Going forward", reload: "Reloading the page" }[args.history];
-    }
-    return view.address === null ? "Opening a page" : `Opening ${hostOf(view.address)}`;
-  },
-  close_tab: () => "Closing the tab",
-};
-
-const OP_DESCRIPTION: Record<Op, (body: Bodies["op.call"]) => string> = {
-  list_tabs: () => "Listing tabs",
-  read_page: () => "Reading the page",
-  screenshot: () => "Taking a screenshot",
-  navigate: (body) => (body.url === null ? "Following a link" : `Opening ${hostOf(body.url)}`),
-  open_tab: () => "Opening a link in a new tab",
-  close_tab: () => "Closing the tab",
-  scroll: () => "Scrolling the page",
 };
 
 const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
@@ -273,20 +242,6 @@ export function requestCopy(view: ActionView): RequestCopy {
   return byAction(REQUEST_COPY, view);
 }
 
-export function actionDescription(view: ActionView): string {
-  return byAction(DESCRIPTION, view);
-}
-
-export function byAction<T>(table: PerAction<T>, view: ActionView): T {
-  const action = Object.keys(view.action)[0] as Action;
-  const entry = table[action] as (args: unknown, view: ActionView) => T;
-  return entry((view.action as Record<string, unknown>)[action], view);
-}
-
-export function opDescription(body: Bodies["op.call"]): string {
-  return OP_DESCRIPTION[body.op](body);
-}
-
 export function outcomeText(outcome: HistoryOutcome): string {
   return OUTCOME_TEXT[outcome] ?? `failed (${outcome})`;
 }
@@ -301,10 +256,6 @@ export function siteFlash(allow: boolean): string {
 
 export function stepReason(step: UserStep): string {
   return STEP_REASON[step];
-}
-
-export function lengthText(length: number): string {
-  return plural(length, "character");
 }
 
 export function sizeText(bytes: number): string {
@@ -355,12 +306,4 @@ function navigateVerb(url: string | null, history: string | null): string {
 
 function named(view: ActionView, verb: string, unnamed: string): RequestCopy {
   return view.name === "" ? { verb: `${verb} ${unnamed}`, name: null } : { verb, name: view.name };
-}
-
-function target(view: ActionView, unnamed: string): string {
-  return view.name === "" ? unnamed : `"${view.name}"`;
-}
-
-function plural(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
