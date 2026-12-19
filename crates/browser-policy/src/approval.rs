@@ -2,9 +2,8 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use speedwave_browser_protocol::{ErrorCode, Origin, PageUrl};
-use url::Url;
 
-use crate::consent::CONSENT_WAIT;
+use crate::consent::{url_origin, CONSENT_WAIT};
 use crate::policy::{ProjectPolicy, UrlTarget};
 
 const MAX_HELD: usize = 64;
@@ -70,7 +69,7 @@ impl SiteApprovals {
         self.approved += 1;
         let mut shown: Vec<PageUrl> = Vec::new();
         self.shown.retain(|(url, _)| {
-            let on_site = origin_of(url).as_deref() == Some(origin.as_str());
+            let on_site = url_origin(url).as_ref() == Some(origin);
             if on_site && !shown.contains(url) {
                 shown.push(url.clone());
             }
@@ -103,12 +102,6 @@ fn push_bounded<T>(queue: &mut VecDeque<T>, item: T) {
         queue.pop_front();
     }
     queue.push_back(item);
-}
-
-fn origin_of(url: &PageUrl) -> Option<String> {
-    Url::parse(url.as_str())
-        .ok()
-        .map(|parsed| parsed.origin().ascii_serialization())
 }
 
 #[cfg(test)]
