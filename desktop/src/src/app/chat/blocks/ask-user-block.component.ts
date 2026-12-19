@@ -182,7 +182,6 @@ export class AskUserBlockComponent {
     return v === 'single-freeform' || v === 'freeform';
   });
 
-  /** Typed text is greyed out and not sent because an option was clicked afterwards. */
   readonly freeformSilenced = computed(
     () => this.selected().size > 0 && this.freeformText().trim().length > 0
   );
@@ -266,7 +265,7 @@ export class AskUserBlockComponent {
     });
   }
 
-  /** Emits the user's answer for the active question; multi-select labels join with `", "` (Agent SDK contract). The active answer wins: a selected option, otherwise the freeform text. */
+  /** Emits the user's answer for the active question; multi-select labels join with `", "` (Agent SDK contract). */
   submit(): void {
     const q = this.activeQuestion();
     if (!q) return;

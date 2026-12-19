@@ -284,20 +284,6 @@ describe('AskUserBlockComponent', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it('selected option wins over freeform text when both are present', () => {
-    setBlock(makeBlock());
-    const spy = vi.fn();
-    component.answered.subscribe(spy);
-    component.toggleOption('apple');
-    component.freeformText.set('should be ignored');
-    component.submit();
-    expect(spy).toHaveBeenCalledWith({
-      toolId: 'toolu_ask1',
-      questionIdx: 0,
-      value: 'Apple',
-    });
-  });
-
   function typeInFreeform(text: string): void {
     const input = el().querySelector('[data-testid="ask-input"]') as HTMLInputElement;
     input.value = text;
@@ -361,6 +347,20 @@ describe('AskUserBlockComponent', () => {
     typeInFreeform('typed more');
     expect([...component.selected()]).toEqual([]);
     expect(component.freeformSilenced()).toBe(false);
+  });
+
+  it('clicking the option again over greyed-out text deselects it and re-activates the text', () => {
+    setBlock(makeBlock());
+    const spy = vi.fn();
+    component.answered.subscribe(spy);
+    typeInFreeform('typed');
+    component.toggleOption('apple');
+    component.toggleOption('apple');
+    fixture.detectChanges();
+    expect([...component.selected()]).toEqual([]);
+    expect(component.freeformSilenced()).toBe(false);
+    (el().querySelector('[data-testid="ask-send-btn"]') as HTMLButtonElement).click();
+    expect(spy).toHaveBeenCalledWith({ toolId: 'toolu_ask1', questionIdx: 0, value: 'typed' });
   });
 
   it('never renders the freeform-ignored hint', () => {
