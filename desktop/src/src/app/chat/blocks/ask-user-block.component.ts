@@ -102,10 +102,18 @@ import type { AskUserQuestionBlock, AskUserQuestionItem } from '../../models/cha
                   class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-2)] px-3 py-1 text-[12px] text-[var(--ink)] placeholder-[var(--ink-mute)] focus:outline-none"
                   [class]="freeformSilenced() ? 'border-[var(--line-strong)] opacity-50' : ''"
                   placeholder="or type your own answer..."
+                  [attr.aria-describedby]="notSentId"
                   [value]="freeformText()"
                   (input)="onFreeformInput($event)"
                   (keydown.enter)="onFreeformEnter($event)"
                 />
+                <span
+                  data-testid="ask-not-sent"
+                  [id]="notSentId"
+                  aria-live="polite"
+                  class="mono mt-1 block text-[11px] text-[var(--ink-dim)]"
+                  >{{ notSentHint() }}</span
+                >
               </div>
             }
 
@@ -185,6 +193,15 @@ export class AskUserBlockComponent {
   readonly freeformSilenced = computed(
     () => this.selected().size > 0 && this.freeformText().trim().length > 0
   );
+
+  readonly notSentId = `${this.freeformId}-not-sent`;
+
+  readonly notSentHint = computed(() => {
+    if (!this.freeformSilenced()) return '';
+    const selected = this.selected();
+    const label = this.activeQuestion()?.options.find((o) => selected.has(o.value))?.label ?? '';
+    return `Not sent: "${label}" is selected. Type to send your text instead.`;
+  });
 
   /** Whether the Send button may fire. */
   readonly canSend = computed(() => {

@@ -371,6 +371,71 @@ describe('AskUserBlockComponent', () => {
     expect(el().querySelector('[data-testid="ask-freeform-hint"]')).toBeNull();
   });
 
+  describe('not-sent line', () => {
+    const notSent = () => el().querySelector('[data-testid="ask-not-sent"]') as HTMLElement;
+
+    it('shows the selected option label when an option is selected over typed text', () => {
+      setBlock(makeBlock());
+      typeInFreeform('typed');
+      (el().querySelectorAll('[data-testid="ask-option-btn"]')[1] as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(notSent().textContent?.trim()).toBe(
+        'Not sent: "Banana" is selected. Type to send your text instead.'
+      );
+    });
+
+    it('is empty with no selection, with a selection and no text, and with whitespace-only text', () => {
+      setBlock(makeBlock());
+      expect(notSent().textContent?.trim()).toBe('');
+      component.toggleOption('apple');
+      fixture.detectChanges();
+      expect(notSent().textContent?.trim()).toBe('');
+      typeInFreeform('   ');
+      expect(notSent().textContent?.trim()).toBe('');
+    });
+
+    it('disappears when a character is typed', () => {
+      setBlock(makeBlock());
+      typeInFreeform('typed');
+      component.toggleOption('apple');
+      fixture.detectChanges();
+      typeInFreeform('typed more');
+      expect(notSent().textContent?.trim()).toBe('');
+    });
+
+    it('disappears when the option is deselected', () => {
+      setBlock(makeBlock());
+      typeInFreeform('typed');
+      component.toggleOption('apple');
+      component.toggleOption('apple');
+      fixture.detectChanges();
+      expect(notSent().textContent?.trim()).toBe('');
+    });
+
+    it('disappears when the field is cleared', () => {
+      setBlock(makeBlock());
+      typeInFreeform('typed');
+      component.toggleOption('apple');
+      fixture.detectChanges();
+      component.freeformText.set('');
+      fixture.detectChanges();
+      expect(notSent().textContent?.trim()).toBe('');
+    });
+
+    it('is linked to the field with aria-describedby and announces politely', () => {
+      setBlock(makeBlock());
+      const input = el().querySelector('[data-testid="ask-input"]') as HTMLInputElement;
+      expect(notSent().id).not.toBe('');
+      expect(input.getAttribute('aria-describedby')).toBe(notSent().id);
+      expect(notSent().getAttribute('aria-live')).toBe('polite');
+    });
+
+    it('is not rendered for multi-select questions', () => {
+      setBlock(makeBlock({ questions: [makeQuestion({ multi_select: true })] }));
+      expect(notSent()).toBeNull();
+    });
+  });
+
   it('onFreeformEnter submits on plain Enter', () => {
     setBlock(makeBlock({ questions: [makeQuestion({ options: [] })] }));
     const spy = vi.fn();
