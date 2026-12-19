@@ -221,7 +221,7 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
     let acts = access.policy.level() == BrowserLevel::Act && access.act_capable;
     let mut asks_in_chrome = false;
     if let Some(url) = call_url(&call) {
-        let shown = matches!(reach, Reach::Session(session) if session.approvals().shows(url));
+        let shown = matches!(reach, Reach::Session(session) if session.shows_address(url));
         match access.policy.url_target(url) {
             Ok(UrlTarget::Listed) => {
                 let pii_policy_active = access.screenshot == ScreenshotAccess::BlockedByPiiPolicy;
@@ -2097,9 +2097,7 @@ mod tests {
         let mut session = agent_session();
         let url = PageUrl::new("https://new.example/search?q=1").unwrap_or_else(|_| panic!("url"));
         let now = std::time::Instant::now();
-        session
-            .approvals_mut()
-            .send(&url, &listed(SitesMode::Ask, BrowserLevel::Act), now);
+        session.send_address(&url, &listed(SitesMode::Ask, BrowserLevel::Act), now);
         let mut approved = browse_settings();
         approved.sites = SitesMode::Ask;
         approved.allowlist.push(crate::settings::SiteRule {

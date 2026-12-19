@@ -12,7 +12,7 @@ mod teaching;
 mod untrusted;
 mod upload;
 
-pub use approval::{SiteApprovals, SiteWait};
+pub use approval::SiteWait;
 pub use catalogue::{tools_list, Tool};
 pub use consent::{
     ActionCheck, ActionVerdict, AnswerRefused, CallTime, ConsentAsk, ProjectConsents, Settlement,

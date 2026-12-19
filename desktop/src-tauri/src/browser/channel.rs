@@ -157,11 +157,17 @@ struct CallDone {
     origin: Option<Origin>,
 }
 
-type CallFailed = (Denial, Option<TabRef>, Option<Origin>);
+type CallFailure = (Denial, Option<TabRef>, Option<Origin>);
 
-enum Failed {
-    Call(CallFailed),
-    SitePending(CallFailed),
+enum AttemptFailure {
+    Final(CallFailure),
+    AwaitsSite(CallFailure),
+}
+
+enum SiteWaitEnd {
+    Answered,
+    DeadlinePassed,
+    Refused(ErrorCode),
 }
 
 enum Step {
@@ -195,9 +201,9 @@ pub(super) struct Channel {
     next_conn: AtomicU64,
 }
 
-impl From<CallFailed> for Failed {
-    fn from(failed: CallFailed) -> Self {
-        Failed::Call(failed)
+impl From<CallFailure> for AttemptFailure {
+    fn from(failed: CallFailure) -> Self {
+        AttemptFailure::Final(failed)
     }
 }
 
@@ -796,7 +802,7 @@ impl Channel {
             .get_mut(pairing)
             .filter(|open| Some(open.session.id()) == session)
         {
-            open.session.approvals_mut().approve();
+            open.session.answer_site();
         }
         self.answers.notify_waiters();
     }
@@ -858,27 +864,27 @@ impl Channel {
         tool: &str,
         args: &Value,
         started: Instant,
-    ) -> Result<CallDone, CallFailed> {
+    ) -> Result<CallDone, CallFailure> {
         let project = caller.project.as_str();
         let call = format!("{tool} {args}");
         loop {
-            let seen = self.site_approvals(project);
+            let seen = self.site_answers(project);
             let pending = match self.attempt(caller, tool, args, started).await {
                 Ok(done) => {
                     self.end_site_wait(project, &call);
                     return Ok(done);
                 }
-                Err(Failed::Call((denial, tab, origin))) => {
+                Err(AttemptFailure::Final((denial, tab, origin))) => {
                     self.end_site_wait(project, &call);
                     return Err((self.explained(project, denial), tab, origin));
                 }
-                Err(Failed::SitePending(pending)) => pending,
+                Err(AttemptFailure::AwaitsSite(pending)) => pending,
             };
             let deadline = self.call_time.answer_deadline(started);
             match self.wait_for_site(project, &call, seen, deadline).await {
-                Ok(true) => {}
-                Ok(false) => return Err(pending),
-                Err(code) => {
+                SiteWaitEnd::Answered => {}
+                SiteWaitEnd::DeadlinePassed => return Err(pending),
+                SiteWaitEnd::Refused(code) => {
                     self.end_site_wait(project, &call);
                     return Err((failure(code), pending.1, pending.2));
                 }
@@ -892,7 +898,7 @@ impl Channel {
         tool: &str,
         args: &Value,
         started: Instant,
-    ) -> Result<CallDone, Failed> {
+    ) -> Result<CallDone, AttemptFailure> {
         let project = caller.project.as_str();
         let active = self.lock().active.as_deref() == Some(project);
         if !active && (self.ner_gate)(project) {
@@ -901,13 +907,9 @@ impl Channel {
         let policy = self.refresh(project, false);
         let routed = {
             let mut state = self.lock();
-            let held = state
-                .sessions
-                .iter()
-                .find(|(_, o)| o.session.project() == project)
-                .map(|(pairing, _)| *pairing);
-            if let Some(open) = held.and_then(|pairing| state.sessions.get_mut(&pairing)) {
-                open.session.approvals_mut().expire(Instant::now());
+            let held = state.project_pairing(project);
+            if let Some(open) = state.project_session_mut(project) {
+                open.session.expire_addresses(Instant::now());
             }
             let link = held.and_then(|pairing| state.links.get(&pairing));
             let act_capable = link.is_some_and(|link| link.level == Level::Act);
@@ -938,9 +940,7 @@ impl Channel {
                     }
                 }
                 if let Some(url) = &body.url {
-                    open.session
-                        .approvals_mut()
-                        .send(url, &policy, Instant::now());
+                    open.session.send_address(url, &policy, Instant::now());
                 }
             }
             match decision {
@@ -992,16 +992,14 @@ impl Channel {
         };
         let result = match (body.error, body.result) {
             (Some(ErrorCode::ConsentPending), _) => {
-                return Err(Failed::SitePending(failed(ErrorCode::ConsentPending)))
+                return Err(AttemptFailure::AwaitsSite(failed(
+                    ErrorCode::ConsentPending,
+                )))
             }
             (Some(code), _) => return Err(failed(code).into()),
             (None, Some(OpOutput::ListTabs(list))) if op == Op::ListTabs => {
                 let mut state = self.lock();
-                let Some(open) = state
-                    .sessions
-                    .values_mut()
-                    .find(|o| o.session.project() == project)
-                else {
+                let Some(open) = state.project_session_mut(project) else {
                     return Err(failed(ErrorCode::NoSession).into());
                 };
                 open.session.read_titles(&list.tabs);
@@ -1067,7 +1065,7 @@ impl Channel {
         caller: &Caller,
         call: ActCall,
         started: Instant,
-    ) -> Result<CallDone, Failed> {
+    ) -> Result<CallDone, AttemptFailure> {
         let project = caller.project.as_str();
         let answer_deadline = self.call_time.answer_deadline(started);
         let tab = call.tab.clone();
@@ -1086,7 +1084,7 @@ impl Channel {
             .prepared(project, &tx, &session, &prepare, answer_deadline)
             .await
             .map_err(|denial| match denial.code {
-                ErrorCode::ConsentPending => Failed::SitePending(refused(denial, None)),
+                ErrorCode::ConsentPending => AttemptFailure::AwaitsSite(refused(denial, None)),
                 _ => refused(denial, None).into(),
             })?;
         let origin = Some(report.top_origin.clone());
@@ -1124,22 +1122,15 @@ impl Channel {
         })
     }
 
-    fn site_approvals(&self, project: &str) -> u64 {
+    fn site_answers(&self, project: &str) -> u64 {
         self.lock()
-            .sessions
-            .values()
-            .find(|open| open.session.project() == project)
-            .map_or(0, |open| open.session.approvals().approvals())
+            .project_session(project)
+            .map_or(0, |open| open.session.site_answers())
     }
 
     fn end_site_wait(&self, project: &str, call: &str) {
-        if let Some(open) = self
-            .lock()
-            .sessions
-            .values_mut()
-            .find(|open| open.session.project() == project)
-        {
-            open.session.approvals_mut().end(call);
+        if let Some(open) = self.lock().project_session_mut(project) {
+            open.session.end_site_wait(call);
         }
     }
 
@@ -1147,12 +1138,7 @@ impl Channel {
         if denial.code != ErrorCode::OriginNotAllowed {
             return denial;
         }
-        let state = self.lock();
-        match state
-            .sessions
-            .values()
-            .find(|open| open.session.project() == project)
-        {
+        match self.lock().project_session(project) {
             Some(open) => refusal_in(denial.code, &open.policy),
             None => denial,
         }
@@ -1164,21 +1150,19 @@ impl Channel {
         call: &str,
         seen: u64,
         deadline: Instant,
-    ) -> Result<bool, ErrorCode> {
+    ) -> SiteWaitEnd {
         let asked = {
             let mut state = self.lock();
-            let open = state
-                .sessions
-                .values_mut()
-                .find(|open| open.session.project() == project)
-                .ok_or(ErrorCode::NoSession)?;
-            if open.session.approvals().approvals() != seen {
-                return Ok(true);
+            let Some(open) = state.project_session_mut(project) else {
+                return SiteWaitEnd::Refused(ErrorCode::NoSession);
+            };
+            if open.session.site_answers() != seen {
+                return SiteWaitEnd::Answered;
             }
-            match open.session.approvals_mut().wait(call, Instant::now()) {
+            match open.session.wait_for_site(call, Instant::now()) {
                 SiteWait::Asked => true,
                 SiteWait::Waiting => false,
-                SiteWait::Expired => return Err(ErrorCode::ConsentExpired),
+                SiteWait::Expired => return SiteWaitEnd::Refused(ErrorCode::ConsentExpired),
             }
         };
         if asked {
@@ -1190,21 +1174,19 @@ impl Channel {
             notified.as_mut().enable();
             {
                 let state = self.lock();
-                let open = state
-                    .sessions
-                    .values()
-                    .find(|open| open.session.project() == project)
-                    .ok_or(ErrorCode::NoSession)?;
+                let Some(open) = state.project_session(project) else {
+                    return SiteWaitEnd::Refused(ErrorCode::NoSession);
+                };
                 if open.stopped {
-                    return Err(ErrorCode::StoppedByUser);
+                    return SiteWaitEnd::Refused(ErrorCode::StoppedByUser);
                 }
-                if open.session.approvals().approvals() != seen {
-                    return Ok(true);
+                if open.session.site_answers() != seen {
+                    return SiteWaitEnd::Answered;
                 }
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || tokio::time::timeout(left, notified).await.is_err() {
-                return Ok(false);
+                return SiteWaitEnd::DeadlinePassed;
             }
         }
     }
@@ -1397,14 +1379,11 @@ impl Channel {
         project: &str,
     ) -> Result<(mpsc::UnboundedSender<LinkCommand>, SessionId), ErrorCode> {
         let state = self.lock();
-        let (pairing, open) = state
-            .sessions
-            .iter()
-            .find(|(_, open)| open.session.project() == project)
-            .ok_or(ErrorCode::NoSession)?;
+        let pairing = state.project_pairing(project).ok_or(ErrorCode::NoSession)?;
+        let open = state.project_session(project).ok_or(ErrorCode::NoSession)?;
         let link = state
             .links
-            .get(pairing)
+            .get(&pairing)
             .ok_or(ErrorCode::BrowserNotConnected)?;
         if open.stopped {
             return Err(ErrorCode::StoppedByUser);
@@ -1611,9 +1590,7 @@ impl Channel {
     ) -> Result<(), ErrorCode> {
         let arrival = self
             .lock()
-            .sessions
-            .values_mut()
-            .find(|o| o.session.project() == project)
+            .project_session_mut(project)
             .map(|open| open.session.arrive(op, tab, origin.clone(), &open.policy))
             .unwrap_or(Arrival::Refused {
                 code: ErrorCode::NoSession,
@@ -1631,12 +1608,7 @@ impl Channel {
     }
 
     fn read_frames(&self, project: &str, origins: &[Origin]) {
-        if let Some(open) = self
-            .lock()
-            .sessions
-            .values_mut()
-            .find(|o| o.session.project() == project)
-        {
+        if let Some(open) = self.lock().project_session_mut(project) {
             open.session.read_frames(origins);
         }
     }
@@ -1644,9 +1616,7 @@ impl Channel {
     fn drop_tab(&self, project: &str, tab: &TabRef) {
         let removed = self
             .lock()
-            .sessions
-            .values_mut()
-            .find(|o| o.session.project() == project)
+            .project_session_mut(project)
             .is_some_and(|open| open.session.remove_tab(tab));
         if removed {
             self.journal_project(project, Event::TabRemoved { tab: tab.clone() });
@@ -1709,6 +1679,27 @@ impl Channel {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl State {
+    fn project_pairing(&self, project: &str) -> Option<PairingId> {
+        self.sessions
+            .iter()
+            .find(|(_, open)| open.session.project() == project)
+            .map(|(pairing, _)| *pairing)
+    }
+
+    fn project_session(&self, project: &str) -> Option<&OpenSession> {
+        self.sessions
+            .values()
+            .find(|open| open.session.project() == project)
+    }
+
+    fn project_session_mut(&mut self, project: &str) -> Option<&mut OpenSession> {
+        self.sessions
+            .values_mut()
+            .find(|open| open.session.project() == project)
     }
 }
 
@@ -3672,7 +3663,10 @@ pub(super) mod tests {
         );
         let (again, reply) = next_op(&mut rx).await;
         assert_eq!(again.url, first.url);
-        assert!(again.new_site, "the extension checks the Allow of this address");
+        assert!(
+            again.new_site,
+            "the extension checks the Allow of this address"
+        );
         reply
             .send(OpResultBody {
                 result: Some(reached("t1", "https://new.test")),
@@ -3688,7 +3682,10 @@ pub(super) mod tests {
         let caller = Arc::clone(&b.channel);
         let repeated = tokio::spawn(async move { caller.call(&demo(), "navigate", &args).await });
         let (third, reply) = next_op(&mut rx).await;
-        assert!(third.new_site, "a repeat needs another Allow of the address");
+        assert!(
+            third.new_site,
+            "a repeat needs another Allow of the address"
+        );
         reply
             .send(OpResultBody {
                 result: None,

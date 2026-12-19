@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
-use speedwave_browser_protocol::{ErrorCode, Level, Op, Origin, SessionId, TabInfo, TabRef};
+use speedwave_browser_protocol::{
+    ErrorCode, Level, Op, Origin, PageUrl, SessionId, TabInfo, TabRef,
+};
 
-use crate::approval::SiteApprovals;
+use crate::approval::{SiteApprovals, SiteWait};
 use crate::policy::ProjectPolicy;
 
 /// An added tab.
@@ -184,14 +187,38 @@ impl Session {
         self.tabs.iter()
     }
 
-    /// Site approvals in Chrome.
-    pub fn approvals(&self) -> &SiteApprovals {
-        &self.approvals
+    /// Starts or continues the wait of `call` for a site answer.
+    pub fn wait_for_site(&mut self, call: &str, now: Instant) -> SiteWait {
+        self.approvals.wait(call, now)
     }
 
-    /// Site approvals in Chrome, to change.
-    pub fn approvals_mut(&mut self) -> &mut SiteApprovals {
-        &mut self.approvals
+    /// Ends the wait of `call`.
+    pub fn end_site_wait(&mut self, call: &str) {
+        self.approvals.end(call);
+    }
+
+    /// Records an address on its way to the extension.
+    pub fn send_address(&mut self, url: &PageUrl, policy: &ProjectPolicy, now: Instant) {
+        self.approvals.send(url, policy, now);
+    }
+
+    /// Forgets the addresses sent longer ago than a request lives.
+    pub fn expire_addresses(&mut self, now: Instant) {
+        self.approvals.expire(now);
+    }
+
+    /// Records the person's answer to a site prompt.
+    pub fn answer_site(&mut self) {
+        self.approvals.answer();
+    }
+
+    /// How many site prompts the person answered.
+    pub fn site_answers(&self) -> u64 {
+        self.approvals.answers()
+    }
+
+    pub(crate) fn shows_address(&self, url: &PageUrl) -> bool {
+        self.approvals.shows(url)
     }
 
     pub(crate) fn reads(&self) -> &BTreeSet<Origin> {

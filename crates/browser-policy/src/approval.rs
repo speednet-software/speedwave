@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::fmt;
 use std::time::Instant;
 
 use speedwave_browser_protocol::PageUrl;
@@ -8,12 +9,11 @@ use crate::policy::{ProjectPolicy, UrlTarget};
 
 const MAX_HELD: usize = 64;
 
-/// The site approvals in Chrome that the calls of one session wait for.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SiteApprovals {
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct SiteApprovals {
     waits: VecDeque<(String, Instant)>,
     shown: VecDeque<(PageUrl, Instant)>,
-    approved: u64,
+    answers: u64,
 }
 
 /// Where a call waiting for a site approval stands.
@@ -28,8 +28,7 @@ pub enum SiteWait {
 }
 
 impl SiteApprovals {
-    /// Starts or continues the wait of `call`.
-    pub fn wait(&mut self, call: &str, now: Instant) -> SiteWait {
+    pub(crate) fn wait(&mut self, call: &str, now: Instant) -> SiteWait {
         match self.waits.iter().position(|(held, _)| held == call) {
             Some(at) if self.waits[at].1 + CONSENT_WAIT <= now => {
                 self.waits.remove(at);
@@ -43,36 +42,41 @@ impl SiteApprovals {
         }
     }
 
-    /// Ends the wait of `call`.
-    pub fn end(&mut self, call: &str) {
+    pub(crate) fn end(&mut self, call: &str) {
         self.waits.retain(|(held, _)| held != call);
     }
 
-    /// Records an address on its way to the extension.
-    pub fn send(&mut self, url: &PageUrl, policy: &ProjectPolicy, now: Instant) {
+    pub(crate) fn send(&mut self, url: &PageUrl, policy: &ProjectPolicy, now: Instant) {
         self.expire(now);
         if policy.url_target(url) == Ok(UrlTarget::NewSite) && !self.shows(url) {
             push_bounded(&mut self.shown, (url.clone(), now));
         }
     }
 
-    /// Applies the person's approval of a site.
-    pub fn approve(&mut self) {
-        self.approved += 1;
+    pub(crate) fn answer(&mut self) {
+        self.answers += 1;
     }
 
     pub(crate) fn shows(&self, url: &PageUrl) -> bool {
         self.shown.iter().any(|(held, _)| held == url)
     }
 
-    /// The approvals so far.
-    pub fn approvals(&self) -> u64 {
-        self.approved
+    pub(crate) fn answers(&self) -> u64 {
+        self.answers
     }
 
-    /// Drops what outlived a request.
-    pub fn expire(&mut self, now: Instant) {
+    pub(crate) fn expire(&mut self, now: Instant) {
         self.shown.retain(|(_, at)| *at + CONSENT_WAIT > now);
+    }
+}
+
+impl fmt::Debug for SiteApprovals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SiteApprovals")
+            .field("waits", &self.waits.len())
+            .field("shown", &self.shown.len())
+            .field("answers", &self.answers)
+            .finish()
     }
 }
 
@@ -138,12 +142,29 @@ mod tests {
         let second = url("https://new.example/b?q=2");
         approvals.send(&first, &ask(&[]), start);
         approvals.send(&second, &ask(&[]), start);
-        approvals.approve();
+        approvals.answer();
         assert!(approvals.shows(&first));
         assert!(approvals.shows(&second));
         assert!(!approvals.shows(&url("https://new.example/c?q=3")));
         approvals.expire(start + Duration::from_secs(10 * 60));
         assert!(!approvals.shows(&first));
+    }
+
+    #[test]
+    fn the_debug_text_holds_no_call_and_no_address() {
+        let mut approvals = SiteApprovals::default();
+        approvals.wait(
+            "navigate {\"url\":\"https://new.example/?q=secret\"}",
+            Instant::now(),
+        );
+        approvals.send(
+            &url("https://new.example/?q=secret"),
+            &ask(&[]),
+            Instant::now(),
+        );
+        let text = format!("{approvals:?}");
+        assert!(!text.contains("secret"), "{text}");
+        assert!(!text.contains("new.example"), "{text}");
     }
 
     #[test]
