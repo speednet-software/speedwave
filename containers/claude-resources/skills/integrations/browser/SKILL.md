@@ -55,7 +55,7 @@ Speedwave cancels a file download that a page starts while you work in the tab, 
 
 The user turns this level on per project in Speedwave Desktop. Without it the act tools fail with `ACT_DISABLED`, in read-only mode with `READ_ONLY`, and with an old extension with `UPDATE_EXTENSION`. You act in the user's own signed-in browser: every action is real.
 
-- At this level `readPage` gives references to buttons, fields and other elements as well as links: `[Save changes](#e31)`, `field [Comment](#e40)`. Pass the part after `#` as `ref`, with the `tabRef` of the tab whose latest text holds it. After the page changes, read it again: an old reference fails with `STALE_REF`, a changed target with `TARGET_CHANGED`, and nothing is done.
+- At this level `readPage` gives references to buttons, fields and other elements as well as links: `[Save changes](#e31)`, `field [Comment](#e40)`. Pass the part after `#` as `ref`, with the `tabRef` of the tab whose latest text holds it. After the page changes, read it again: an old reference fails with `STALE_REF`, a changed target with `TARGET_CHANGED`, and nothing is done. `TARGET_OBSCURED` means another element (an overlay, a banner, a cookie notice) lies over the target: close it or scroll past it, read the page again, then retry.
 - `click({ tabRef, ref })` (`button` left or right, `clickCount` 1 or 2) returns `effect`: `none`, `navigated`, `new_tab`, or `dialog` when the page opened a dialog.
 - `type({ tabRef, ref, text })` inserts the text where the field's cursor is. Letters and digits go only through `type`; to replace a value, clear the field first with `pressKey` Backspace.
 - `select({ tabRef, ref, values })` chooses options by their text; `selected` comes back between untrusted-content markers.
