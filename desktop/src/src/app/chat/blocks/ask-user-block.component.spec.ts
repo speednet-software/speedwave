@@ -81,6 +81,13 @@ describe('AskUserBlockComponent', () => {
     expect([...component.selected()]).toEqual(['banana']);
   });
 
+  it('single-select: clicking the selected option deselects it', () => {
+    setBlock(makeBlock());
+    component.toggleOption('apple');
+    component.toggleOption('apple');
+    expect([...component.selected()]).toEqual([]);
+  });
+
   it('Send emits single-select label with toolId, questionIdx, value', () => {
     setBlock(makeBlock());
     const spy = vi.fn();
@@ -291,13 +298,77 @@ describe('AskUserBlockComponent', () => {
     });
   });
 
-  it('shows freeform-silenced hint when option is selected and freeform is non-empty', () => {
+  function typeInFreeform(text: string): void {
+    const input = el().querySelector('[data-testid="ask-input"]') as HTMLInputElement;
+    input.value = text;
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  }
+
+  it('typing text deselects the selected option and Send emits the text', () => {
+    setBlock(makeBlock());
+    const spy = vi.fn();
+    component.answered.subscribe(spy);
+    component.toggleOption('apple');
+    typeInFreeform('my own answer');
+    expect([...component.selected()]).toEqual([]);
+    expect(component.freeformSilenced()).toBe(false);
+    component.submit();
+    expect(spy).toHaveBeenCalledWith({
+      toolId: 'toolu_ask1',
+      questionIdx: 0,
+      value: 'my own answer',
+    });
+  });
+
+  it('whitespace-only typing keeps the selected option', () => {
     setBlock(makeBlock());
     component.toggleOption('apple');
-    component.freeformText.set('typed text');
+    typeInFreeform('   ');
+    expect([...component.selected()]).toEqual(['apple']);
+  });
+
+  it('Enter in the field sends the typed text after an option was deselected by typing', () => {
+    setBlock(makeBlock());
+    const spy = vi.fn();
+    component.answered.subscribe(spy);
+    component.toggleOption('apple');
+    typeInFreeform('typed');
+    const input = el().querySelector('[data-testid="ask-input"]') as HTMLInputElement;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+    expect(spy).toHaveBeenCalledWith({ toolId: 'toolu_ask1', questionIdx: 0, value: 'typed' });
+  });
+
+  it('clicking an option while text is typed keeps the text, greys it out and sends the option', () => {
+    setBlock(makeBlock());
+    const spy = vi.fn();
+    component.answered.subscribe(spy);
+    typeInFreeform('typed');
+    (el().querySelectorAll('[data-testid="ask-option-btn"]')[0] as HTMLButtonElement).click();
     fixture.detectChanges();
+    const input = el().querySelector('[data-testid="ask-input"]') as HTMLInputElement;
+    expect(input.value).toBe('typed');
     expect(component.freeformSilenced()).toBe(true);
-    expect(el().querySelector('[data-testid="ask-freeform-hint"]')).toBeTruthy();
+    expect(input.className).toContain('opacity-50');
+    component.submit();
+    expect(spy).toHaveBeenCalledWith({ toolId: 'toolu_ask1', questionIdx: 0, value: 'Apple' });
+  });
+
+  it('typing again after an option click deselects the option and re-activates the text', () => {
+    setBlock(makeBlock());
+    typeInFreeform('typed');
+    component.toggleOption('apple');
+    typeInFreeform('typed more');
+    expect([...component.selected()]).toEqual([]);
+    expect(component.freeformSilenced()).toBe(false);
+  });
+
+  it('never renders the freeform-ignored hint', () => {
+    setBlock(makeBlock());
+    typeInFreeform('typed');
+    component.toggleOption('apple');
+    fixture.detectChanges();
+    expect(el().querySelector('[data-testid="ask-freeform-hint"]')).toBeNull();
   });
 
   it('onFreeformEnter submits on plain Enter', () => {

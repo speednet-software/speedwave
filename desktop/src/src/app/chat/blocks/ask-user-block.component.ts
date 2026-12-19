@@ -106,14 +106,6 @@ import type { AskUserQuestionBlock, AskUserQuestionItem } from '../../models/cha
                   (input)="onFreeformInput($event)"
                   (keydown.enter)="onFreeformEnter($event)"
                 />
-                @if (freeformSilenced()) {
-                  <span
-                    data-testid="ask-freeform-hint"
-                    class="mono mt-1 block text-[11px] text-[var(--ink-mute)]"
-                  >
-                    freeform input ignored when option selected
-                  </span>
-                }
               </div>
             }
 
@@ -190,7 +182,7 @@ export class AskUserBlockComponent {
     return v === 'single-freeform' || v === 'freeform';
   });
 
-  /** Freeform value will be silently dropped on submit because an option is also selected. */
+  /** Typed text is greyed out and not sent because an option was clicked afterwards. */
   readonly freeformSilenced = computed(
     () => this.selected().size > 0 && this.freeformText().trim().length > 0
   );
@@ -266,14 +258,15 @@ export class AskUserBlockComponent {
           next.add(value);
         }
       } else {
+        const wasSelected = next.has(value);
         next.clear();
-        next.add(value);
+        if (!wasSelected) next.add(value);
       }
       return next;
     });
   }
 
-  /** Emits the user's answer for the active question; multi-select labels join with `", "` (Agent SDK contract). Selection wins over freeform when both are populated. */
+  /** Emits the user's answer for the active question; multi-select labels join with `", "` (Agent SDK contract). The active answer wins: a selected option, otherwise the freeform text. */
   submit(): void {
     const q = this.activeQuestion();
     if (!q) return;
@@ -299,7 +292,9 @@ export class AskUserBlockComponent {
    */
   onFreeformInput(event: Event): void {
     const target = event.target as HTMLInputElement | null;
-    this.freeformText.set(target?.value ?? '');
+    const text = target?.value ?? '';
+    this.freeformText.set(text);
+    if (text.trim().length > 0) this.selected.set(new Set());
   }
 
   /**
