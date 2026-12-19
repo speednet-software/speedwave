@@ -32,6 +32,7 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
     const attributes: number[][] = [];
     const inputValue = { index: [] as number[], value: [] as number[] };
     const rare: Record<string, { index: number[] }> = { inputChecked: { index: [] }, optionSelected: { index: [] } };
+    const shadowRootType = { index: [] as number[], value: [] as number[] };
     const layout = { nodeIndex: [] as number[], bounds: [] as number[][] };
     const push = (parent: number, type: number, name: string, value: string | null, id: number | null): number => {
       const index = nodeType.length;
@@ -43,9 +44,16 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
       attributes.push([]);
       return index;
     };
-    const add = (node: DomNode, parent: number, hidden: boolean): void => {
+    const add = (node: DomNode, parent: number, hidden: boolean, shadow: boolean): void => {
+      const mark = (index: number, inShadow: boolean): void => {
+        if (inShadow) {
+          shadowRootType.index.push(index);
+          shadowRootType.value.push(string("open"));
+        }
+      };
       if (typeof node === "string") {
         const index = push(parent, 3, "#text", node, null);
+        mark(index, shadow);
         if (!hidden) {
           layout.nodeIndex.push(index);
           layout.bounds.push([0, 0, 10, 10]);
@@ -55,6 +63,8 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
       const [name, attrs = {}, ...children] = node;
       const id = typeof attrs["$id"] === "number" ? attrs["$id"] : null;
       const index = push(parent, 1, name, null, id);
+      const inShadow = shadow || attrs["$shadow"] === true;
+      mark(index, inShadow);
       const pairs: number[] = [];
       for (const [key, value] of Object.entries(attrs)) {
         if (!key.startsWith("$")) {
@@ -77,12 +87,12 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
         const box = typeof attrs["$box"] === "string" ? attrs["$box"].split(",").map(Number) : [0, 0, 10, 10];
         layout.bounds.push(box);
       }
-      children.forEach((child) => add(child, index, isHidden));
+      children.forEach((child) => add(child, index, isHidden, inShadow));
     };
     const root = push(-1, 9, "#document", null, null);
     layout.nodeIndex.push(root);
     layout.bounds.push([0, 0, 10, 10]);
-    add(["HTML", {}, ["BODY", {}, ...document.body]], root, false);
+    add(["HTML", {}, ["BODY", {}, ...document.body]], root, false, false);
     return {
       documentURL: string(document.url),
       baseURL: string(document.url),
@@ -98,6 +108,7 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
         ...rare,
         contentDocumentIndex: { index: [], value: [] },
         originURL: { index: [], value: [] },
+        shadowRootType,
       },
       layout,
     };

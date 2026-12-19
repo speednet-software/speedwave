@@ -499,6 +499,28 @@ test("a label whose for names an earlier element with the same id is not a hit o
   assert.deepEqual(inputs(), []);
 });
 
+test("a label whose for names an id that an earlier shadow root also uses is a hit on the checkbox in its own tree", async () => {
+  const { desktop, ref } = await labelPage(
+    ["DIV", {}, ["SPAN", { $shadow: true }, ["INPUT", { type: "checkbox", id: "size-42", "aria-label": "Gift wrap", $id: 45 }]]],
+    ["LABEL", { for: "size-42", $id: 40 }, ["SPAN", { $id: 41 }, "EU 42"]],
+    ["INPUT", { type: "checkbox", id: "size-42", $id: 42 }],
+  );
+  stage.hit = () => 41;
+  assert.equal((await commit(desktop, await prepare(desktop, clickOn(ref))))["error"], null);
+});
+
+test("a label around a shadow host with a field inside is a hit on the field of its own tree", async () => {
+  const { desktop, ref } = await labelPage([
+    "LABEL",
+    { $id: 40 },
+    ["DIV", {}, ["SPAN", { $shadow: true }, ["INPUT", { type: "checkbox", "aria-label": "Gift wrap", $id: 45 }]]],
+    ["INPUT", { type: "checkbox", $id: 42 }],
+    ["SPAN", { $id: 41 }, "EU 42"],
+  ]);
+  stage.hit = () => 41;
+  assert.equal((await commit(desktop, await prepare(desktop, clickOn(ref))))["error"], null);
+});
+
 test("a label around two fields is not a hit on the second one", async () => {
   const { desktop, ref } = await labelPage([
     "LABEL",

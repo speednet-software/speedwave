@@ -1,4 +1,4 @@
-import { attributeValue, numbers } from "./snapshot.ts";
+import { attributeValue, numbers, rare } from "./snapshot.ts";
 import { field } from "./unknown.ts";
 
 export const TEXT_NODE = 3;
@@ -40,6 +40,7 @@ export class DocView {
   private readonly values: number[];
   private readonly parents: number[];
   private readonly attributes: unknown;
+  private readonly shadowed: ReadonlySet<number>;
   private children: number[][] | null = null;
   private ids: Map<string, number> | null = null;
   private labels: Map<string, number> | null = null;
@@ -53,6 +54,7 @@ export class DocView {
     this.values = numbers(field(nodes, "nodeValue"));
     this.parents = numbers(field(nodes, "parentIndex"));
     this.attributes = field(nodes, "attributes");
+    this.shadowed = new Set(rare(doc, "shadowRootType").keys());
   }
 
   attribute(index: number, name: string): string | null {
@@ -86,11 +88,11 @@ export class DocView {
         : this.short(
             labelledBy
               .split(/\s+/)
-              .map((id) => this.textOf(this.idIndex().get(id)))
+              .map((id) => this.textOf(this.inTree(this.idIndex(), index, id)))
               .join(" "),
           );
     const id = this.attribute(index, "id");
-    const forId = id === null ? undefined : this.labelIndex().get(id);
+    const forId = id === null ? undefined : this.inTree(this.labelIndex(), index, id);
     return (
       (byIds || null) ??
       this.firstOf(index, ["aria-label"]) ??
@@ -194,9 +196,10 @@ export class DocView {
   private controlOf(label: number): number | undefined {
     const named = this.attribute(label, "for");
     if (named !== null) {
-      return this.idIndex().get(named);
+      return this.inTree(this.idIndex(), label, named);
     }
-    return this.descendants(label).find((node) => this.labelable(node));
+    const tree = this.treeOf(label);
+    return this.descendants(label).find((node) => this.labelable(node) && this.treeOf(node) === tree);
   }
 
   private labelable(index: number): boolean {
@@ -227,6 +230,10 @@ export class DocView {
     return this.children;
   }
 
+  private inTree(index: Map<string, number>, at: number, value: string): number | undefined {
+    return index.get(`${this.treeOf(at)} ${value}`);
+  }
+
   private idIndex(): Map<string, number> {
     this.ids ??= this.indexBy("id", () => true);
     return this.ids;
@@ -241,10 +248,15 @@ export class DocView {
     const found = new Map<string, number>();
     this.names.forEach((_, i) => {
       const value = this.attribute(i, attribute);
-      if (value !== null && keep(i) && !found.has(value)) {
-        found.set(value, i);
+      const key = `${this.treeOf(i)} ${value}`;
+      if (value !== null && keep(i) && !found.has(key)) {
+        found.set(key, i);
       }
     });
     return found;
+  }
+
+  private treeOf(index: number): number {
+    return this.shadowed.has(index) ? (this.ancestor(index, (at) => !this.shadowed.has(at)) ?? -1) : -1;
   }
 }
