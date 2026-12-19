@@ -26,12 +26,9 @@ pub struct ProjectPolicy {
     show_actions: bool,
 }
 
-/// Where an address the agent built goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UrlTarget {
-    /// A site on the list.
+pub(crate) enum UrlTarget {
     Listed,
-    /// A site the person approves in Chrome first.
     NewSite,
 }
 
@@ -200,8 +197,7 @@ impl ProjectPolicy {
         self.show_actions
     }
 
-    /// Where the address the agent built may go.
-    pub fn url_target(&self, url: &PageUrl) -> Result<UrlTarget, ErrorCode> {
+    pub(crate) fn url_target(&self, url: &PageUrl) -> Result<UrlTarget, ErrorCode> {
         let parsed = Url::parse(url.as_str()).map_err(|_| ErrorCode::UrlNotFromPage)?;
         let origin = Origin::new(parsed.origin().ascii_serialization())
             .map_err(|_| ErrorCode::UrlNotFromPage)?;
