@@ -810,10 +810,10 @@ function main(workbook: ExcelScript.Workbook) {
       </div>
     </div>
 
-    <h2>Site consent (stage 1)</h2>
+    <h2>Site consent</h2>
     <div class="proto-grid">
-      <div class="state" id="state-site-first-use-long" data-state="site-consent">
-        <h3>First use of a site on the list, long values</h3>
+      <div class="state" id="state-site-ask-long" data-state="site-consent">
+        <h3>Site outside the list (ask mode), long values</h3>
         <p class="small muted">origin-long, project-60</p>
         <div class="frame">
           <div class="panel">
@@ -825,10 +825,10 @@ function main(workbook: ExcelScript.Workbook) {
                 </div>
                 <p
                   class="muted one-line"
-                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · only sites on the list"
+                  title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites"
                 >
                   Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act ·
-                  only sites on the list
+                  asks about new sites
                 </p>
               </header>
               <section class="attention">
@@ -845,13 +845,13 @@ function main(workbook: ExcelScript.Workbook) {
                     https://ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk
                   </div>
                   <p>
-                    The agent wants to open
                     ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk
-                    for the first time in this browser. It is on the site list of Core Ledger
-                    Migration and Reconciliation Pilot for Retail Q1. You approve each site once.
+                    is not on the site list of Core Ledger Migration and Reconciliation Pilot for
+                    Retail Q1. Allowing adds it to that list in Speedwave Desktop. Read the site name
+                    before you approve.
                   </p>
                   <div class="decision">
-                    <button type="button" class="primary">Allow</button>
+                    <button type="button" class="primary">Allow and add to project</button>
                     <button type="button" class="secondary">Deny for this session</button>
                   </div>
                 </div>
