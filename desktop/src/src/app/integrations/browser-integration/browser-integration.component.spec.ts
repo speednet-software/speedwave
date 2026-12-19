@@ -37,6 +37,7 @@ const SETTINGS: BrowserSettingsView = {
   organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
   locks: { relaxed: false, trusted_sites: [] },
   act_available: false,
+  shortened_sites: [],
 };
 
 function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {

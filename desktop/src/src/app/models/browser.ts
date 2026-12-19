@@ -83,6 +83,12 @@ export interface BrowserSettingsLocks {
   trusted_sites: string[];
 }
 
+/** An allowlist address stored as its origin. */
+export interface BrowserShortenedSite {
+  site: string;
+  path_dropped: boolean;
+}
+
 /** Browser settings with the level that applies. */
 export interface BrowserSettingsView {
   settings: BrowserSettings;
@@ -92,4 +98,5 @@ export interface BrowserSettingsView {
   organization: BrowserOrganizationLimits;
   locks: BrowserSettingsLocks;
   act_available: boolean;
+  shortened_sites: BrowserShortenedSite[];
 }

@@ -43,6 +43,10 @@ A project whose browser settings were never saved now gets the level `browse` an
 
 What does not change: every new site still asks in the panel before the agent opens it (point 6), the fixed denylist and the Public Suffix List rule still apply, read-only mode still forces `view` (`effective_level`), and a project whose settings cannot be read still gets the narrowest policy, `view` with no sites: `policy.rs::ProjectPolicy::default` no longer derives from the settings default, and `the_default_policy_is_view_with_no_sites_whatever_the_default_settings` pins it. Cost: a person who never opens the settings runs the agent at `browse`, where opening a page can change things on a site (the level's description in Desktop says so), and the flag lets the agent send any text to an added site in the address.
 
+## Amendment (2026-12-19): a pasted address is stored as its origin (RM-87493)
+
+Desktop accepts a site typed or pasted as a full address. Before validation, `set_browser_settings` stores every rule that is an `http` or `https` address but not yet a site as the origin of that address (`settings.rs::BrowserSettings::sites_as_origins`, the `url` crate's origin: path, query, fragment and a trailing slash dropped, the host lowercased, a default port dropped). An address with a user name or password is not shortened and stays refused as `InvalidSite`. The rule checks of point 3, 4 and 5 run on the stored origin. The settings view returned by the save lists each shortened rule (`shortened_sites`, the origin and whether a path, query or fragment was dropped), and the settings panel shows "Saved as <origin>." with a note that sites are saved without a path; the panel does not parse the address itself. Validation (`BrowserSettings::validate`) keeps refusing a rule with a path, so a hand-edited `config.json` is not rewritten.
+
 [^1]: Chrome DevTools Protocol, `Fetch` domain (`Fetch.enable`, `Fetch.requestPaused`, `Fetch.continueRequest`, `Fetch.failRequest`): https://chromedevtools.github.io/devtools-protocol/tot/Fetch/
 
 [^2]: Public Suffix List: https://publicsuffix.org/

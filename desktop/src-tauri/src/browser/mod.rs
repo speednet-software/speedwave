@@ -18,8 +18,8 @@ use speedwave_access_policy::AccessMode;
 use speedwave_browser_journal::{Event, RevokedBy};
 use speedwave_browser_policy::{
     read_only_cause, screenshot_access, BrowserLevel, BrowserSettings, OrganizationLimits,
-    ProjectFile, ProjectPolicy, ReadOnlyCause, ScreenshotAccess, SettingsLocks, UploadRefusal,
-    CALL_TIME,
+    ProjectFile, ProjectPolicy, ReadOnlyCause, ScreenshotAccess, SettingsLocks, ShortenedSite,
+    UploadRefusal, CALL_TIME,
 };
 use speedwave_browser_protocol::{ErrorCode, Origin, PairingId};
 use speedwave_runtime::api::access_policy::read_only_state;
@@ -65,6 +65,7 @@ pub(crate) struct BrowserSettingsView {
     organization: OrganizationLimits,
     locks: SettingsLocks,
     act_available: bool,
+    shortened_sites: Vec<ShortenedSite>,
 }
 
 struct BrowserService {
@@ -288,10 +289,15 @@ pub fn set_browser_settings(
     let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
     let view = config::with_config_lock(|| {
         let mut user_config = config::load_user_config()?;
-        store_settings(&mut user_config, &project, settings, managed.as_ref())
+        let shortened = store_settings(&mut user_config, &project, settings, managed.as_ref())
             .map_err(anyhow::Error::msg)?;
         config::save_user_config(&user_config)?;
-        settings_view(&user_config, &project, managed.as_ref()).map_err(anyhow::Error::msg)
+        let view =
+            settings_view(&user_config, &project, managed.as_ref()).map_err(anyhow::Error::msg)?;
+        Ok(BrowserSettingsView {
+            shortened_sites: shortened,
+            ..view
+        })
     })
     .map_err(|e| e.to_string())?;
     if let Some(running) = service().as_ref() {
@@ -397,6 +403,7 @@ fn settings_view(
         pii_policy_active,
         organization,
         act_available: false,
+        shortened_sites: Vec::new(),
     })
 }
 
@@ -413,7 +420,8 @@ fn store_settings(
     project: &str,
     settings: BrowserSettings,
     managed: Option<&ManagedConfig>,
-) -> Result<(), String> {
+) -> Result<Vec<ShortenedSite>, String> {
+    let (settings, shortened) = settings.sites_as_origins();
     settings.validate().map_err(|e| e.to_string())?;
     let settings =
         settings.under_pii_policy(project_pii_protection_active(user_config, project, managed));
@@ -425,7 +433,7 @@ fn store_settings(
         .check_change(&integrations.browser_settings(), &settings)
         .map_err(|e| e.to_string())?;
     integrations.set_browser_settings(settings);
-    Ok(())
+    Ok(shortened)
 }
 
 fn organization_limits(managed: Option<&ManagedConfig>) -> OrganizationLimits {
@@ -703,6 +711,10 @@ mod tests {
                 trusted_sites: vec!["*.example.org".into()],
             },
             act_available: true,
+            shortened_sites: vec![ShortenedSite {
+                site: "https://example.com".into(),
+                path_dropped: true,
+            }],
         }
     }
 
@@ -749,6 +761,10 @@ mod tests {
         assert_eq!(
             rust_fields(&view.locks),
             ts_interface_fields(TS, "BrowserSettingsLocks")
+        );
+        assert_eq!(
+            rust_fields(&view.shortened_sites[0]),
+            ts_interface_fields(TS, "BrowserShortenedSite")
         );
         assert_eq!(
             serde_names(&[BrowserLevel::View, BrowserLevel::Browse, BrowserLevel::Act]),
@@ -832,18 +848,42 @@ mod tests {
     }
 
     #[test]
+    fn a_pasted_address_is_stored_as_its_origin_and_reported() {
+        let mut cfg = settings_config(false, &[]);
+        let pasted = BrowserSettings {
+            allowlist: vec![speedwave_browser_policy::SiteRule {
+                site: "https://www.r-gol.com/buty?x=1#a".into(),
+                build_urls: true,
+                trusted: false,
+            }],
+            ..BrowserSettings::default()
+        };
+        let shortened = store_settings(&mut cfg, "proj", pasted, None).unwrap();
+        assert_eq!(
+            shortened,
+            [ShortenedSite {
+                site: "https://www.r-gol.com".into(),
+                path_dropped: true,
+            }]
+        );
+        let view = settings_view(&cfg, "proj", None).unwrap();
+        assert_eq!(view.settings.allowlist[0].site, "https://www.r-gol.com");
+        assert!(view.settings.allowlist[0].build_urls);
+    }
+
+    #[test]
     fn stored_settings_are_validated_and_a_pii_policy_turns_screenshots_off() {
         let mut cfg = settings_config(false, &[]);
         let bad = BrowserSettings {
             allowlist: vec![speedwave_browser_policy::SiteRule {
-                site: "https://example.com/path".into(),
+                site: "example.com/path".into(),
                 build_urls: false,
                 trusted: false,
             }],
             ..BrowserSettings::default()
         };
         let err = store_settings(&mut cfg, "proj", bad, None).unwrap_err();
-        assert!(err.contains("\"https://example.com/path\""), "{err}");
+        assert!(err.contains("\"example.com/path\""), "{err}");
         let shots = shots_on();
         store_settings(&mut cfg, "proj", shots.clone(), None).unwrap();
         let view = settings_view(&cfg, "proj", None).unwrap();

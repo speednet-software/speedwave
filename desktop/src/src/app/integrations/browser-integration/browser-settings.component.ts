@@ -350,6 +350,18 @@ const NOT_COVERED: readonly string[] = [
               Add
             </button>
           </div>
+          @for (shortened of current.shortened_sites; track shortened.site) {
+            <p
+              class="mt-1 text-[11px] text-[var(--ink-mute)]"
+              role="status"
+              data-testid="browser-site-saved-as"
+            >
+              Saved as {{ shortened.site }}.
+              @if (shortened.path_dropped) {
+                Sites are saved without a path, so the agent can open any page of this site.
+              }
+            </p>
+          }
         </div>
 
         <div data-testid="browser-screenshot-row">

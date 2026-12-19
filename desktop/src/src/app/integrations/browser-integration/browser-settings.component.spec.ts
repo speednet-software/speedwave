@@ -5,7 +5,11 @@ import { BrowserSettingsComponent } from './browser-settings.component';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
-import type { BrowserSettings, BrowserSettingsView } from '../../models/browser';
+import type {
+  BrowserSettings,
+  BrowserSettingsView,
+  BrowserShortenedSite,
+} from '../../models/browser';
 
 const NOT_COVERED = [
   'A page can contain text written to mislead the agent.',
@@ -48,6 +52,7 @@ function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView
     organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
     locks: { relaxed: false, trusted_sites: [] },
     act_available: true,
+    shortened_sites: [],
     ...overrides,
   };
 }
@@ -57,6 +62,7 @@ describe('BrowserSettingsComponent', () => {
   let current: BrowserSettingsView;
   let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
   let saveError: string | null;
+  let shorten: { from: string; to: BrowserShortenedSite } | null;
 
   async function settle(): Promise<void> {
     await fixture.whenStable();
@@ -92,6 +98,7 @@ describe('BrowserSettingsComponent', () => {
     current = view();
     calls = [];
     saveError = null;
+    shorten = null;
     const tauri = new MockTauriService();
     tauri.invokeHandler = async (cmd, args) => {
       calls.push({ cmd, args });
@@ -100,8 +107,24 @@ describe('BrowserSettingsComponent', () => {
           return current;
         case 'set_browser_settings': {
           if (saveError) throw new Error(saveError);
-          const next = args?.['settings'] as BrowserSettings;
-          current = view({ ...current, settings: next, effective_level: next.level });
+          const sent = args?.['settings'] as BrowserSettings;
+          const rule = shorten;
+          const next = rule
+            ? {
+                ...sent,
+                allowlist: sent.allowlist.map((r) =>
+                  r.site === rule.from ? { ...r, site: rule.to.site } : r
+                ),
+              }
+            : sent;
+          const shortened =
+            rule && sent.allowlist.some((r) => r.site === rule.from) ? [rule.to] : [];
+          current = view({
+            ...current,
+            settings: next,
+            effective_level: next.level,
+            shortened_sites: shortened,
+          });
           return current;
         }
         case 'get_integration_access':
@@ -286,6 +309,47 @@ describe('BrowserSettingsComponent', () => {
     await settle();
     expect(saved().at(-1)).toEqual(settings());
     expect(el('browser-site-row-https://example.com')).toBeNull();
+  });
+
+  it('says which origin it saved for a pasted address and that the path is not saved', async () => {
+    await render();
+    shorten = {
+      from: 'https://www.r-gol.com/buty?x=1#a',
+      to: { site: 'https://www.r-gol.com', path_dropped: true },
+    };
+    const input = el('browser-site-input') as HTMLInputElement;
+    input.value = 'https://www.r-gol.com/buty?x=1#a';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (el('browser-site-add') as HTMLButtonElement).click();
+    await settle();
+    expect(saved().at(-1)?.allowlist).toEqual([
+      { site: 'https://www.r-gol.com/buty?x=1#a', build_urls: true, trusted: false },
+    ]);
+    expect(el('browser-site-row-https://www.r-gol.com')).not.toBeNull();
+    expect(el('browser-site-saved-as')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Saved as https://www.r-gol.com. Sites are saved without a path, so the agent can open any page of this site.'
+    );
+
+    await check('browser-site-build-urls-https://www.r-gol.com', false);
+    expect(el('browser-site-saved-as')).toBeNull();
+  });
+
+  it('says which origin it saved for an address with only a trailing slash', async () => {
+    await render();
+    shorten = {
+      from: 'https://www.r-gol.com/',
+      to: { site: 'https://www.r-gol.com', path_dropped: false },
+    };
+    const input = el('browser-site-input') as HTMLInputElement;
+    input.value = 'https://www.r-gol.com/';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (el('browser-site-add') as HTMLButtonElement).click();
+    await settle();
+    expect(el('browser-site-saved-as')?.textContent?.trim()).toBe(
+      'Saved as https://www.r-gol.com.'
+    );
   });
 
   it('adds a wildcard without built addresses', async () => {

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use speedwave_browser_protocol::{
     denied, Origin, PagePattern, Site, SitesMode, SitesPolicy, MAX_SITE_RULES,
 };
+use url::Url;
 
 use crate::decide::{screenshot_access, ScreenshotAccess};
 
@@ -50,6 +51,15 @@ pub struct SiteRule {
     /// Trusted.
     #[serde(default)]
     pub trusted: bool,
+}
+
+/// An address of the allowlist stored as its origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShortenedSite {
+    /// The stored origin.
+    pub site: String,
+    /// The address had a path, a query or a fragment.
+    pub path_dropped: bool,
 }
 
 /// Browser settings of a project.
@@ -206,6 +216,18 @@ impl BrowserSettings {
         check_sensitive_pages(&self.sensitive_pages)
     }
 
+    /// Stores every address of the allowlist as its origin.
+    pub fn sites_as_origins(mut self) -> (Self, Vec<ShortenedSite>) {
+        let mut shortened = Vec::new();
+        for rule in &mut self.allowlist {
+            if let Some(site) = address_origin(&rule.site) {
+                rule.site.clone_from(&site.site);
+                shortened.push(site);
+            }
+        }
+        (self, shortened)
+    }
+
     /// Adds an origin the person approved in ask mode.
     pub fn approve(&mut self, origin: &Origin) -> bool {
         let allowed = SitesPolicy {
@@ -314,6 +336,20 @@ fn level_label(level: BrowserLevel) -> &'static str {
         BrowserLevel::Browse => "Browse",
         BrowserLevel::Act => "Browse and act",
     }
+}
+
+fn address_origin(text: &str) -> Option<ShortenedSite> {
+    if Site::new(text).is_ok() {
+        return None;
+    }
+    let url = Url::parse(text).ok()?;
+    let web = matches!(url.scheme(), "http" | "https");
+    if !web || !url.username().is_empty() || url.password().is_some() || url.host().is_none() {
+        return None;
+    }
+    let site = url.origin().ascii_serialization();
+    let path_dropped = url.path() != "/" || url.query().is_some() || url.fragment().is_some();
+    (site != text).then_some(ShortenedSite { site, path_dropped })
 }
 
 pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
@@ -587,6 +623,107 @@ mod tests {
         };
         assert!(!full.approve(&origin("https://new.test")));
         assert_eq!(full.allowlist.len(), MAX_SITE_RULES);
+    }
+
+    fn stored(sites: &[&str]) -> (Vec<String>, Vec<ShortenedSite>) {
+        let (settings, shortened) = with_sites(sites).sites_as_origins();
+        let stored = settings
+            .allowlist
+            .into_iter()
+            .map(|rule| rule.site)
+            .collect();
+        (stored, shortened)
+    }
+
+    #[test]
+    fn a_pasted_address_is_stored_as_its_origin() {
+        let (sites, shortened) = stored(&[
+            "https://www.r-gol.com/",
+            "https://www.r-gol.com/buty?x=1#a",
+            "https://shop.example?x=1",
+            "http://localhost:3000/#top",
+        ]);
+        assert_eq!(
+            sites,
+            [
+                "https://www.r-gol.com",
+                "https://www.r-gol.com",
+                "https://shop.example",
+                "http://localhost:3000",
+            ]
+        );
+        assert_eq!(
+            shortened,
+            [
+                ShortenedSite {
+                    site: "https://www.r-gol.com".into(),
+                    path_dropped: false,
+                },
+                ShortenedSite {
+                    site: "https://www.r-gol.com".into(),
+                    path_dropped: true,
+                },
+                ShortenedSite {
+                    site: "https://shop.example".into(),
+                    path_dropped: true,
+                },
+                ShortenedSite {
+                    site: "http://localhost:3000".into(),
+                    path_dropped: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn origins_wildcards_and_text_that_is_not_an_address_are_left_as_entered() {
+        let entered = [
+            "https://www.r-gol.com",
+            "*.example.com",
+            "*.co.uk",
+            "example.com/path",
+            "ftp://example.com/",
+            "",
+        ];
+        let (sites, shortened) = stored(&entered);
+        assert_eq!(sites, entered);
+        assert_eq!(shortened, []);
+    }
+
+    #[test]
+    fn an_address_with_a_user_or_password_is_refused_not_stripped() {
+        for site in [
+            "https://user:pass@www.r-gol.com/",
+            "https://user@www.r-gol.com",
+        ] {
+            let (settings, shortened) = with_sites(&[site]).sites_as_origins();
+            assert_eq!(shortened, [], "{site}");
+            assert_eq!(
+                settings.validate(),
+                Err(InvalidSettings::InvalidSite(site.into())),
+                "{site}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shortened_address_meets_the_denylist_and_the_duplicate_check() {
+        let (settings, _) =
+            with_sites(&["https://accounts.google.com/signin?x=1"]).sites_as_origins();
+        assert_eq!(
+            settings.validate(),
+            Err(InvalidSettings::DeniedSite(
+                "https://accounts.google.com".into()
+            ))
+        );
+        let (settings, _) =
+            with_sites(&["https://www.r-gol.com", "https://www.r-gol.com/buty"]).sites_as_origins();
+        assert_eq!(
+            settings.validate(),
+            Err(InvalidSettings::DuplicateSite(
+                "https://www.r-gol.com".into()
+            ))
+        );
     }
 
     #[test]

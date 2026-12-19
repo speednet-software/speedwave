@@ -26,7 +26,7 @@ pub use result::{error_result, screenshot_result, success_result};
 pub use session::{Arrival, Navigation, Session, SessionTab};
 pub use settings::{
     read_only_cause, BrowserLevel, BrowserSettings, ConsentMode, InvalidSettings, ReadOnlyCause,
-    SensitivePage, SiteRule,
+    SensitivePage, ShortenedSite, SiteRule,
 };
 pub use speedwave_browser_protocol::SitesMode;
 pub use untrusted::ContentNonce;
