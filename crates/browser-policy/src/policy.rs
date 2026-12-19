@@ -169,8 +169,7 @@ impl ProjectPolicy {
         self.sites.allows(origin)
     }
 
-    /// Sites mode.
-    pub fn sites_mode(&self) -> SitesMode {
+    pub(crate) fn sites_mode(&self) -> SitesMode {
         self.sites.mode
     }
 

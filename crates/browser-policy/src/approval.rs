@@ -81,8 +81,7 @@ impl SiteApprovals {
         }
     }
 
-    /// Whether `url` may go once to the site the person approved for it.
-    pub fn grants(&self, url: &PageUrl) -> bool {
+    pub(crate) fn grants(&self, url: &PageUrl) -> bool {
         self.granted.iter().any(|(held, _)| held == url)
     }
 
