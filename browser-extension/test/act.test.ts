@@ -488,6 +488,30 @@ test("a link inside the label, a label of another field and a label naming anoth
   assert.deepEqual(inputs(), []);
 });
 
+test("a label whose for names an earlier element with the same id is not a hit on the checkbox", async () => {
+  const { desktop, ref } = await labelPage(
+    ["INPUT", { type: "checkbox", id: "size-42", "aria-label": "Gift wrap", $id: 45 }],
+    ["LABEL", { for: "size-42", $id: 40 }, ["SPAN", { $id: 41 }, "EU 42"]],
+    ["INPUT", { type: "checkbox", id: "size-42", $id: 42 }],
+  );
+  stage.hit = () => 41;
+  assert.deepEqual(await commit(desktop, await prepare(desktop, clickOn(ref))), { result: null, error: "TARGET_OBSCURED" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a label around two fields is not a hit on the second one", async () => {
+  const { desktop, ref } = await labelPage([
+    "LABEL",
+    { $id: 46 },
+    ["INPUT", { type: "checkbox", "aria-label": "Gift wrap", $id: 47 }],
+    ["INPUT", { type: "checkbox", $id: 42 }],
+    ["SPAN", { $id: 48 }, "EU 42"],
+  ]);
+  stage.hit = () => 48;
+  assert.deepEqual(await commit(desktop, await prepare(desktop, clickOn(ref))), { result: null, error: "TARGET_OBSCURED" });
+  assert.deepEqual(inputs(), []);
+});
+
 function keyEvents(): unknown[][] {
   return inputs()
     .filter((c) => c.method.startsWith("Input."))
