@@ -441,7 +441,8 @@ impl Tool {
                      a comment box, a form field, a code editor or a spreadsheet cell. Pass tabRef, the ref \
                      of the field and text. The text is inserted where the field's cursor is; to replace a \
                      value, clear the field first (for example pressKey Backspace). Letters and digits go \
-                     only through this tool. The user sees the whole text before approving it. Returns tabRef, \
+                     only through this tool; text with line breaks or other control characters goes only \
+                     into native input and textarea fields. The user sees the whole text before approving it. Returns tabRef, \
                      origin and length, the number of characters typed. {act_terms} {}",
                     when_not_in_session()
                 ),
