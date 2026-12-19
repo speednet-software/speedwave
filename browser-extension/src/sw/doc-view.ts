@@ -191,17 +191,17 @@ export class DocView {
     return this.names.flatMap((_, at) => (this.nameOf(at) === "LABEL" && this.controlOf(at) === index ? [at] : []));
   }
 
-  private labelable(index: number): boolean {
-    const name = this.nameOf(index);
-    return LABELABLE.has(name) && !(name === "INPUT" && this.inputType(index) === "hidden");
-  }
-
   private controlOf(label: number): number | undefined {
     const named = this.attribute(label, "for");
     if (named !== null) {
       return this.idIndex().get(named);
     }
     return this.descendants(label).find((node) => this.labelable(node));
+  }
+
+  private labelable(index: number): boolean {
+    const name = this.nameOf(index);
+    return LABELABLE.has(name) && !(name === "INPUT" && this.inputType(index) === "hidden");
   }
 
   private withinInteractive(node: number, label: number): boolean {
