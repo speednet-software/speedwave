@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type { MessageBlock } from '../../models/chat';
 import { segmentBlocks, type WorkStepsGroup } from '../blocks/work-steps';
@@ -8,14 +8,14 @@ import { WorkStepsDrawerComponent } from './work-steps-drawer.component';
 @Component({
   imports: [WorkStepsDrawerComponent],
   template: `<app-work-steps-drawer
-    [group]="group"
-    [focusError]="focusError"
+    [group]="group()"
+    [focusError]="focusError()"
     (closed)="closedCount = closedCount + 1"
   />`,
 })
 class HostComponent {
-  group: WorkStepsGroup | null = null;
-  focusError = false;
+  readonly group = signal<WorkStepsGroup | null>(null);
+  readonly focusError = signal(false);
   closedCount = 0;
 }
 
@@ -63,13 +63,13 @@ describe('WorkStepsDrawerComponent', () => {
   });
 
   afterEach(() => {
-    host.group = null;
+    host.group.set(null);
     flush();
     fixture.destroy();
   });
 
   function show(group: WorkStepsGroup | null): void {
-    host.group = group;
+    host.group.set(group);
     flush();
   }
 
@@ -103,7 +103,7 @@ describe('WorkStepsDrawerComponent', () => {
   });
 
   it('expands the first failed step when asked to focus the error', () => {
-    host.focusError = true;
+    host.focusError.set(true);
     show(groupOf([read('a'), read('b', 'error'), read('c', 'error')]));
     const results = document.querySelectorAll('[data-testid="tool-result"]');
     expect(results).toHaveLength(1);

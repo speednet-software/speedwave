@@ -133,6 +133,7 @@ export class WorkStepsDrawerComponent {
       .pipe(filter((e) => e.key === 'Escape'))
       .subscribe((e) => {
         e.preventDefault();
+        e.stopPropagation();
         this.closed.emit();
       });
     this.overlayRef = overlayRef;

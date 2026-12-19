@@ -1710,6 +1710,7 @@ describe('ChatComponent', () => {
     const finishedTurn = {
       role: 'assistant' as const,
       timestamp: 7,
+      meta: {},
       blocks: [
         {
           type: 'tool_use' as const,
@@ -1830,6 +1831,7 @@ describe('ChatComponent', () => {
           {
             role: 'assistant',
             timestamp: 9,
+            meta: {},
             blocks: [thinking, finishedTurn.blocks[0], { type: 'text', content: 'done' }],
           },
         ],
@@ -1847,6 +1849,7 @@ describe('ChatComponent', () => {
           {
             role: 'assistant',
             timestamp: 9,
+            meta: {},
             blocks: [thinking, { type: 'text', content: 'done' }],
           },
         ],
