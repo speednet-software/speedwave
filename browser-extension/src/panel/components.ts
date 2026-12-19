@@ -181,15 +181,6 @@ export function historyLines(entries: readonly HistoryEntry[], waiting: boolean)
   return waiting ? [] : entries.map(historyLine);
 }
 
-function historyLine(entry: HistoryEntry): HTMLElement {
-  const what = entry.count > 1 ? `${entry.text} ×${entry.count}` : entry.text;
-  const outcome = outcomeText(entry.outcome);
-  const node = el("p", undefined, "history-entry small muted");
-  node.append(oneLine("span", what, "grow"), el("span", outcome, "history-outcome"));
-  node.title = `${what} · ${outcome}`;
-  return node;
-}
-
 function stepSentence(note: UserStepNote): (HTMLElement | string)[] {
   return [el("strong", `This step is yours: ${stepReason(note.step)}.`), STEP_FOLLOW_UP];
 }
@@ -267,4 +258,13 @@ function list(items: ListItem[]): HTMLElement {
   }
   holder.append(ul);
   return holder;
+}
+
+function historyLine(entry: HistoryEntry): HTMLElement {
+  const what = entry.count > 1 ? `${entry.text} ×${entry.count}` : entry.text;
+  const outcome = outcomeText(entry.outcome);
+  const node = el("p", undefined, "history-entry small muted");
+  node.append(oneLine("span", what, "grow"), el("span", outcome, "history-outcome"));
+  node.title = `${what} · ${outcome}`;
+  return node;
 }
