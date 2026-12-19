@@ -1,3 +1,4 @@
+import { DIALOG_KINDS, hasControlCharacter, type DialogKind, type Level } from "./protocol.ts";
 import { getSession } from "./state.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 
@@ -19,9 +20,74 @@ export const BROWSE_CDP_METHODS = [
   "Fetch.failRequest",
   "Input.dispatchMouseEvent",
 ] as const;
-export const CDP_METHODS = [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS] as const;
+const ACT_CDP_METHODS = [
+  "Page.bringToFront",
+  "Page.handleJavaScriptDialog",
+  "Page.getNavigationHistory",
+  "Page.navigateToHistoryEntry",
+  "Page.reload",
+  "Page.createIsolatedWorld",
+  "DOM.enable",
+  "DOM.disable",
+  "DOM.scrollIntoViewIfNeeded",
+  "DOM.getContentQuads",
+  "DOM.getNodeForLocation",
+  "DOM.focus",
+  "DOM.setFileInputFiles",
+  "DOM.resolveNode",
+  "Overlay.enable",
+  "Overlay.disable",
+  "Overlay.highlightNode",
+  "Overlay.highlightRect",
+  "Overlay.hideHighlight",
+  "Emulation.setFocusEmulationEnabled",
+  "Input.dispatchKeyEvent",
+  "Input.insertText",
+  "Accessibility.getPartialAXTree",
+  "Accessibility.getFullAXTree",
+  "Runtime.callFunctionOn",
+  "Runtime.releaseObject",
+] as const;
+export const CDP_METHODS = [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS, ...ACT_CDP_METHODS] as const;
 export type CdpMethod = (typeof CDP_METHODS)[number];
-const RELEASING_METHODS: readonly CdpMethod[] = ["Fetch.disable", "Fetch.continueRequest", "Fetch.failRequest"];
+const RELEASING_METHODS: readonly CdpMethod[] = [
+  "Fetch.disable",
+  "Fetch.continueRequest",
+  "Fetch.failRequest",
+  "Overlay.hideHighlight",
+  "Overlay.disable",
+  "DOM.disable",
+  "Runtime.releaseObject",
+];
+const LEVEL_ORDER: readonly Level[] = ["view", "browse", "act"];
+const MOUSE_EVENTS = new Set(["mouseMoved", "mousePressed", "mouseReleased"]);
+const KEY_EVENTS = new Set(["keyDown", "keyUp", "rawKeyDown"]);
+const isolatedWorlds = new Set<string>();
+const TAB_KEY_CODE = 9;
+export const ISOLATED_WORLD = "speedwave";
+export const SELECT_OPTIONS = `function (values) {
+  const wanted = new Set(values);
+  const options = Array.from(this.options);
+  const picked = options.filter((option) => wanted.has(option.value) || wanted.has(option.label));
+  if (picked.length === 0 || (picked.length > 1 && !this.multiple)) {
+    return false;
+  }
+  for (const option of options) {
+    option.selected = picked.includes(option);
+  }
+  this.dispatchEvent(new Event("input", { bubbles: true }));
+  this.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}`;
+export const TEXT_FINGERPRINT = `function () {
+  const text = this.textContent ?? "";
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  }
+  return text.length + ":" + (hash >>> 0);
+}`;
+const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_FINGERPRINT];
 export const CDP_COMMAND_TIMEOUT_MS = 20_000;
 const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
 const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;
@@ -32,7 +98,10 @@ export const CDP_EVENTS = [
   "Target.detachedFromTarget",
   "Fetch.requestPaused",
   "Page.frameNavigated",
+  "Page.loadEventFired",
   "Page.downloadWillBegin",
+  "Page.javascriptDialogOpening",
+  "Page.javascriptDialogClosed",
 ] as const;
 const ATTACHMENT = /^\s*attachment\b/i;
 export const CDP_SESSION_NOT_FOUND = -32001;
@@ -50,7 +119,10 @@ export type FrameEvent =
 export type PageEvent =
   | { kind: "paused"; requestId: string; frameId: string | null; url: string; stage: "request" | "response"; attachment: boolean }
   | { kind: "main_frame_navigated" }
-  | { kind: "download"; url: string };
+  | { kind: "main_frame_loaded" }
+  | { kind: "download"; url: string }
+  | { kind: "dialog_opened"; sessionId: string | null; type: DialogKind; message: string }
+  | { kind: "dialog_closed" };
 
 export type CdpEvent = FrameEvent | PageEvent;
 
@@ -83,25 +155,109 @@ export async function sendCommand(
   if (!(CDP_METHODS as readonly string[]).includes(method)) {
     throw new Error("CDP method not in the allowlist");
   }
-  if (needsBrowseLevel(method) && (await getSession())?.level !== "browse") {
-    throw new Error("CDP method needs a session at the browse level");
+  const needed = neededLevel(method, params);
+  if (needed !== null && !reaches((await getSession())?.level, needed)) {
+    throw new Error(`CDP method needs a session at the ${needed} level`);
   }
-  if (method === "Input.dispatchMouseEvent" && params["type"] !== "mouseWheel") {
-    throw new Error("Input.dispatchMouseEvent takes only mouseWheel");
+  checkParams(method, params);
+  if (method === "DOM.resolveNode" && !isolatedWorlds.has(worldKey(target, params["executionContextId"]))) {
+    throw new Error("DOM.resolveNode resolves a node only into the extension's isolated world of this session");
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new CdpTimeout(`${method} timed out`)), timeoutMs);
   });
   try {
-    return await Promise.race([chrome.debugger.sendCommand(debuggee(target), method, params), timeout]);
+    const answer = await Promise.race([chrome.debugger.sendCommand(debuggee(target), method, params), timeout]);
+    if (method === "Page.createIsolatedWorld") {
+      isolatedWorlds.add(worldKey(target, numberField(answer, "executionContextId")));
+    }
+    return answer;
   } finally {
     clearTimeout(timer);
   }
 }
 
-function needsBrowseLevel(method: CdpMethod): boolean {
-  return (BROWSE_CDP_METHODS as readonly string[]).includes(method) && !RELEASING_METHODS.includes(method);
+function worldKey(target: CdpTarget, context: unknown): string {
+  return `${target.tabId}:${target.sessionId ?? ""}:${String(context)}`;
+}
+
+function neededLevel(method: CdpMethod, params: Record<string, unknown>): Level | null {
+  if (RELEASING_METHODS.includes(method) || (method === "Emulation.setFocusEmulationEnabled" && params["enabled"] === false)) {
+    return null;
+  }
+  if ((ACT_CDP_METHODS as readonly string[]).includes(method) || (method === "Input.dispatchMouseEvent" && params["type"] !== "mouseWheel")) {
+    return "act";
+  }
+  return (BROWSE_CDP_METHODS as readonly string[]).includes(method) ? "browse" : null;
+}
+
+function isTab(params: Record<string, unknown>): boolean {
+  return (
+    params["key"] === "Tab" ||
+    params["code"] === "Tab" ||
+    params["windowsVirtualKeyCode"] === TAB_KEY_CODE ||
+    params["nativeVirtualKeyCode"] === TAB_KEY_CODE
+  );
+}
+
+function keyText(params: Record<string, unknown>, name: string): boolean {
+  const text = params[name];
+  return text === undefined || (typeof text === "string" && (!hasControlCharacter(text) || (params["key"] === "Enter" && text === "\r")));
+}
+
+function reaches(level: Level | undefined, needed: Level): boolean {
+  return level !== undefined && LEVEL_ORDER.indexOf(level) >= LEVEL_ORDER.indexOf(needed);
+}
+
+function checkParams(method: CdpMethod, params: Record<string, unknown>): void {
+  const refuse = (why: string): never => {
+    throw new Error(`${method} ${why}`);
+  };
+  switch (method) {
+    case "Input.dispatchMouseEvent":
+      if (params["type"] !== "mouseWheel" && !MOUSE_EVENTS.has(String(params["type"]))) {
+        refuse("takes only mouseWheel, mouseMoved, mousePressed and mouseReleased");
+      }
+      if ((params["modifiers"] ?? 0) !== 0) {
+        refuse("takes no modifiers");
+      }
+      return;
+    case "Input.dispatchKeyEvent":
+      if (
+        !KEY_EVENTS.has(String(params["type"])) ||
+        (params["modifiers"] ?? 0) !== 0 ||
+        "commands" in params ||
+        isTab(params) ||
+        !keyText(params, "text") ||
+        !keyText(params, "unmodifiedText")
+      ) {
+        refuse("takes a key event without modifiers, commands, Tab or a control character");
+      }
+      return;
+    case "Runtime.callFunctionOn":
+      if (!WORLD_FUNCTIONS.includes(String(params["functionDeclaration"])) || typeof params["objectId"] !== "string") {
+        refuse("runs only the extension's own function on a resolved node");
+      }
+      return;
+    case "DOM.resolveNode":
+      if (typeof params["executionContextId"] !== "number") {
+        refuse("resolves a node only into the extension's isolated world");
+      }
+      return;
+    case "Page.createIsolatedWorld":
+      if (params["worldName"] !== ISOLATED_WORLD || "grantUniveralAccess" in params) {
+        refuse("creates only the extension's world without universal access");
+      }
+      return;
+    case "Overlay.highlightNode":
+      if (field(params["highlightConfig"], "showInfo") !== false) {
+        refuse("highlights without the element information");
+      }
+      return;
+    default:
+      return;
+  }
 }
 
 export function cdpErrorCode(error: unknown): number | null {
@@ -144,11 +300,22 @@ function frameEvent(method: string, params: unknown): FrameEvent | null {
 }
 
 function pageEvent(source: chrome.debugger.DebuggerSession, method: string, params: unknown): PageEvent | null {
+  if (method === "Page.javascriptDialogOpening") {
+    const type = stringField(params, "type");
+    const known = DIALOG_KINDS.find((kind) => kind === type);
+    return known === undefined ? null : { kind: "dialog_opened", sessionId: source.sessionId ?? null, type: known, message: stringField(params, "message") ?? "" };
+  }
+  if (method === "Page.javascriptDialogClosed") {
+    return { kind: "dialog_closed" };
+  }
   if (source.sessionId !== undefined) {
     return null;
   }
   if (method === "Page.frameNavigated") {
     return field(field(params, "frame"), "parentId") === undefined ? { kind: "main_frame_navigated" } : null;
+  }
+  if (method === "Page.loadEventFired") {
+    return { kind: "main_frame_loaded" };
   }
   if (method === "Page.downloadWillBegin") {
     const url = stringField(params, "url");

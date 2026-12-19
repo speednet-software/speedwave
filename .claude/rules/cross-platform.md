@@ -17,7 +17,7 @@ Every change must work on **both** platforms. `make check` compiles the host tar
 
 - Never `PathBuf::join` or hand-build a path that reaches the container engine — on Windows it silently mangles `/`-rooted WSL paths. Use `engine_path::{to_engine_path, str_to_engine_path, vm_path_join}` (drift-tested).
 - On Windows `fs::canonicalize` returns `\\?\`-prefixed paths that break config/UI/script consumers — strip via `engine_path::strip_extended_length_prefix` before storing or displaying.
-- **Never `canonicalize` a WSL UNC path** (`\\wsl.localhost\…`, `\\wsl$\…`) — behavior is undocumented and varies by Windows build. Classify via `runtime::wsl::is_wsl_unc_path`, check existence with `fs::metadata`, store the raw UNC string.
+- **Never `canonicalize` a WSL UNC path** (`\\wsl.localhost\…`, `\\wsl$\…`) — behavior is undocumented and varies by Windows build. Classify via `runtime::wsl::is_wsl_unc_path` (`\` or `/` separators; other crates use `api::runtime::is_wsl_unc`), check existence with `fs::metadata`, store the raw UNC string.
 - Plugin signature digests hash POSIX `/`-separated relative paths on every host — a native `\` separator in digest input fails verification only on Windows.
 
 ## Network

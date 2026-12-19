@@ -111,7 +111,7 @@ macro_rules! wire_enum {
 
 pub(crate) use wire_enum;
 
-use crate::consts::MAX_PAGE_URL_CHARS;
+use crate::consts::{MAX_PAGE_PATTERN_CHARS, MAX_PAGE_URL_CHARS};
 
 const MAX_ORIGIN_BYTES: usize = 300;
 const MAX_HOST_BYTES: usize = 253;
@@ -305,6 +305,16 @@ fn is_site(value: &str) -> bool {
     }
 }
 
+fn is_page_pattern(value: &str) -> bool {
+    let (host, path) = value.split_at(value.find('/').unwrap_or(value.len()));
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    value.len() <= MAX_PAGE_PATTERN_CHARS
+        && is_host(name)
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#')
+}
+
 pub(crate) fn is_host(host: &str) -> bool {
     host.len() <= MAX_HOST_BYTES
         && host.split('.').all(is_label)
@@ -343,6 +353,22 @@ checked_string!(
     /// Tab reference.
     TabRef,
     "tab ref",
+    "^[A-Za-z0-9_-]{1,64}$",
+    is_ref
+);
+
+checked_string!(
+    /// Prepared action id.
+    PrepareId,
+    "prepare id",
+    "^[A-Za-z0-9_-]{1,64}$",
+    is_ref
+);
+
+checked_string!(
+    /// Consent request id.
+    ConsentId,
+    "consent id",
     "^[A-Za-z0-9_-]{1,64}$",
     is_ref
 );
@@ -422,6 +448,15 @@ impl Site {
 }
 
 checked_string!(
+    /// Host and path pattern of a page.
+    PagePattern,
+    "page pattern",
+    "^(\\*\\.)?[a-z0-9.-]+(/[!-\"$->@-~]*)?$",
+    max MAX_PAGE_PATTERN_CHARS,
+    is_page_pattern
+);
+
+checked_string!(
     /// JPEG image as base64url.
     JpegImage,
     "jpeg image",
@@ -494,6 +529,41 @@ mod tests {
         assert!(FrameId::new("x".repeat(65)).is_err());
         assert!(FrameId::new("a.b").is_err());
         assert!(FrameId::new("ą").is_err());
+    }
+
+    #[test]
+    fn a_page_pattern_is_a_host_or_wildcard_with_an_optional_path() {
+        for good in [
+            "gitlab.example.com",
+            "gitlab.example.com/-/user_settings/*",
+            "*.bank.example/admin/*",
+            "*.example",
+            "a.example/*/settings/*.json",
+            "a.example/%C5%82*",
+        ] {
+            assert!(PagePattern::new(good).is_ok(), "{good}");
+        }
+        let longest = format!("a.example/{}", "x".repeat(MAX_PAGE_PATTERN_CHARS - 10));
+        assert!(PagePattern::new(longest.clone()).is_ok());
+        for bad in [
+            "",
+            "/admin",
+            "https://a.example/admin",
+            "a.example:8443/admin",
+            "A.example/admin",
+            "a.example/admin?tab=1",
+            "a.example/admin#x",
+            "a.example/ad min",
+            "a.example/żółw",
+            "*.*.example",
+            "a*.example",
+            "10.0.0.1/admin",
+            "a_b.example",
+            "-a.example",
+        ] {
+            assert!(PagePattern::new(bad).is_err(), "{bad}");
+        }
+        assert!(PagePattern::new(format!("{longest}x")).is_err());
     }
 
     #[test]

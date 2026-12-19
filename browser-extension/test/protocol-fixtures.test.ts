@@ -21,7 +21,26 @@ import {
 } from "../src/sw/crypto.ts";
 import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
 import {
+  ACTION_EFFECTS,
+  ACTION_KINDS,
+  ACTIONS,
   BROWSER_BRAND_PATTERN,
+  CONSENT_ANSWERS,
+  DIALOG_KINDS,
+  HISTORY_STEPS,
+  KEYS,
+  MAX_ACTION_TEXT_CHARS,
+  MAX_HOST_PATH_CHARS,
+  MAX_PREPARE_TTL_MS,
+  MAX_OPTION_CHARS,
+  MAX_OPTIONS,
+  MAX_UPLOAD_BYTES,
+  MAX_WAIT_TEXT_CHARS,
+  MAX_UPLOAD_FILES,
+  MAX_WAIT_MS,
+  MOUSE_BUTTONS,
+  parseBody,
+  USER_STEPS,
   BYE_REASONS,
   CHANNELS,
   ERROR_CODES,
@@ -37,8 +56,11 @@ import {
   macInput,
   MAX_PAGE_TEXT_CHARS,
   MAX_PAGE_URL_CHARS,
+  MAX_PAGE_PATTERN_CHARS,
+  MAX_SESSION_SENSITIVE_PAGES,
   MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
+  MAX_FRAME_ORIGINS,
   OPS,
   ORIGIN_MAX_LENGTH,
   ORIGIN_PATTERN,
@@ -51,6 +73,7 @@ import {
   TITLE_MAX_LENGTH,
   type AnyFrame,
 } from "../src/sw/protocol.ts";
+import { actionDigest } from "../src/sw/action-digest.ts";
 import { allows, denied } from "../src/sw/sites.ts";
 import { sameHmacKey } from "./support/keys.ts";
 import { ROOT } from "./support/source.ts";
@@ -99,15 +122,32 @@ interface SitesFixture {
   cases: { rules: string[]; origin: string; allowed: boolean }[];
 }
 
+interface DigestFixture {
+  session: string;
+  basis: string;
+  cases: { name: string; body: string; action_digest: string }[];
+}
+
 const sites = readJson<SitesFixture>("fixtures/sites-v1.json");
+const digests = readJson<DigestFixture>("fixtures/action-digest-v1.json");
 const vector = readJson<CryptoVector>("fixtures/crypto-v1.json");
 const validCases = readJson<ValidCase[]>("fixtures/frames-valid.json");
 const invalidCases = readJson<InvalidCase[]>("fixtures/frames-invalid.json");
+interface SchemaProperty {
+  maxLength?: number;
+  maxItems?: number;
+  minimum?: number;
+  maximum?: number;
+  items?: { maxLength?: number };
+}
+
 interface SchemaDef {
+  required?: string[];
   enum?: string[];
   pattern?: string;
   maxLength?: number;
-  properties?: Record<string, { maxLength?: number; maxItems?: number }>;
+  properties?: Record<string, SchemaProperty>;
+  oneOf?: { required: string[] }[];
 }
 
 const schema = readJson<{ $defs: Record<string, SchemaDef> }>(
@@ -157,6 +197,15 @@ test("closed lists and patterns match the protocol schema", () => {
   assert.deepEqual([...SKIP_REASONS], defs["SkipReason"]?.enum);
   assert.deepEqual([...SITES_MODES], defs["SitesMode"]?.enum);
   assert.deepEqual([...SCROLL_DIRECTIONS], defs["ScrollDirection"]?.enum);
+  assert.deepEqual([...ACTIONS], defs["ActionArgs"]?.oneOf?.map((variant) => variant.required[0]));
+  assert.deepEqual([...ACTION_KINDS], defs["ActionKind"]?.enum);
+  assert.deepEqual([...USER_STEPS], defs["UserStep"]?.enum);
+  assert.deepEqual([...CONSENT_ANSWERS], defs["ConsentAnswer"]?.enum);
+  assert.deepEqual([...MOUSE_BUTTONS], defs["MouseButton"]?.enum);
+  assert.deepEqual([...KEYS], defs["Key"]?.enum);
+  assert.deepEqual([...HISTORY_STEPS], defs["HistoryStep"]?.enum);
+  assert.deepEqual([...ACTION_EFFECTS], defs["ActionEffect"]?.enum);
+  assert.deepEqual([...DIALOG_KINDS], defs["DialogKind"]?.enum);
   assert.equal(LINK_REF_PATTERN.source, new RegExp(defs["LinkRef"]?.pattern ?? "").source);
   assert.equal(JPEG_IMAGE_PATTERN.source, new RegExp(defs["JpegImage"]?.pattern ?? "").source);
   assert.equal(ORIGIN_PATTERN.source, new RegExp(defs["Origin"]?.pattern ?? "").source);
@@ -173,8 +222,48 @@ test("length limits match the protocol schema", () => {
   assert.equal(TITLE_MAX_LENGTH, defs["EventBody"]?.properties?.["title"]?.maxLength);
   assert.equal(MAX_PAGE_TEXT_CHARS, defs["ReadPageOutput"]?.properties?.["text"]?.maxLength);
   assert.equal(MAX_SKIPPED_FRAMES, defs["ReadPageOutput"]?.properties?.["skipped_frames"]?.maxItems);
+  assert.equal(MAX_FRAME_ORIGINS, defs["ReadPageOutput"]?.properties?.["frame_origins"]?.maxItems);
   assert.equal(MAX_PAGE_URL_CHARS, defs["PageUrl"]?.maxLength);
   assert.equal(MAX_SITE_RULES, defs["SitesPolicy"]?.properties?.["rules"]?.maxItems);
+  assert.equal(MAX_SESSION_SENSITIVE_PAGES, defs["SessionPagesBody"]?.properties?.["sensitive_pages"]?.maxItems);
+  assert.equal(MAX_PAGE_PATTERN_CHARS, defs["PagePattern"]?.maxLength);
+  assert.equal(MAX_PREPARE_TTL_MS, defs["OpPrepareBody"]?.properties?.["ttl_ms"]?.maximum);
+  assert.equal(2, defs["ClickArgs"]?.properties?.["click_count"]?.maximum);
+  assert.equal(MAX_ACTION_TEXT_CHARS, defs["TypeArgs"]?.properties?.["text"]?.maxLength);
+  assert.equal(MAX_ACTION_TEXT_CHARS, defs["DialogRespondArgs"]?.properties?.["prompt_text"]?.maxLength);
+  assert.equal(MAX_OPTIONS, defs["SelectArgs"]?.properties?.["values"]?.maxItems);
+  assert.equal(MAX_OPTION_CHARS, defs["SelectArgs"]?.properties?.["values"]?.items?.maxLength);
+  assert.equal(MAX_WAIT_TEXT_CHARS, defs["WaitArgs"]?.properties?.["text"]?.maxLength);
+  assert.equal(MAX_UPLOAD_BYTES, defs["UploadFile"]?.properties?.["bytes"]?.maximum);
+  assert.equal(MAX_OPTION_CHARS, defs["ActionOutput"]?.properties?.["selected"]?.items?.maxLength);
+  assert.equal(MAX_WAIT_MS, defs["WaitArgs"]?.properties?.["ms"]?.maximum);
+  assert.equal(MAX_UPLOAD_FILES, defs["UploadArgs"]?.properties?.["files"]?.maxItems);
+  assert.equal(MAX_HOST_PATH_CHARS, defs["UploadFile"]?.properties?.["path"]?.maxLength);
+  assert.equal(MAX_OPTIONS, defs["ActionOutput"]?.properties?.["selected"]?.maxItems);
+});
+
+test("the action digest of every case of the protocol digest fixture reproduces", async () => {
+  const basis = base64urlDecode(digests.basis);
+  assert.ok(basis !== null);
+  assert.deepEqual(
+    digests.cases.map((c) => Object.keys(JSON.parse(c.body).action)[0]).filter((a, i, all) => all.indexOf(a) === i),
+    [...ACTIONS],
+  );
+  for (const c of digests.cases) {
+    const body = parseBody("op.prepare", c.body);
+    assert.equal(base64urlEncode(await actionDigest(digests.session, body, basis)), c.action_digest, c.name);
+  }
+  const unique = new Set(digests.cases.map((c) => c.action_digest));
+  assert.equal(unique.size, digests.cases.length);
+});
+
+test("the prepared report and the commit of the valid fixtures carry the digest of the prepared typing", async () => {
+  const frame = (name: string) => JSON.parse(JSON.parse(validCases.find((c) => c.name === name)?.frame ?? "{}").body);
+  const typing = digests.cases.find((c) => c.name === "type")?.action_digest;
+  assert.ok(typing !== undefined);
+  assert.equal(frame("op.prepared").report.action_digest, typing);
+  assert.equal(frame("op.commit").action_digest, typing);
+  assert.equal(frame("consent.answer").action_digest, typing);
 });
 
 test("site matching follows every case of the protocol sites fixture", () => {
@@ -317,3 +406,18 @@ test("the crypto vector reproduces through the extension's WebCrypto code", asyn
   assert.ok(!(await verifyFrameMac(keys.extensionToDesktop, macFrame)));
 });
 
+
+test("every read_page result among the valid fixtures carries every key the schema requires, a stage 1 one without frame_origins included", () => {
+  const required = schema.$defs["ReadPageOutput"]?.required ?? [];
+  assert.ok(!required.includes("frame_origins"));
+  const reads = validCases
+    .map((c) => JSON.parse(c.frame) as { type: string; body: string })
+    .filter((f) => f.type === "op.result")
+    .map((f) => (JSON.parse(f.body) as { result: Record<string, unknown> | null }).result)
+    .filter((r): r is Record<string, unknown> => r !== null && "text" in r);
+  assert.ok(reads.some((r) => !("frame_origins" in r)));
+  assert.ok(reads.some((r) => "frame_origins" in r));
+  for (const read of reads) {
+    assert.deepEqual(required.filter((key) => !(key in read)), []);
+  }
+});

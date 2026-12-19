@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dialogs</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Dialogs</h1>
+    <table>
+      <tr><td id="row">Row 7: quarterly report draft</td><td><button id="delete" data-name="delete-row">Remove row</button></td></tr>
+    </table>
+    <p><label>Draft note <input id="draft" data-name="draft" /></label></p>
+    <p><a href="index.html">Leave this page</a></p>
+    <p id="result" class="note">Row kept.</p>
+    <script>
+      document.getElementById("delete").addEventListener("click", () => {
+        const yes = confirm("Remove row 7?");
+        document.getElementById("result").textContent = yes ? "Row removed." : "Removal cancelled.";
+      });
+      document.getElementById("draft").addEventListener("input", () => {
+        window.onbeforeunload = (e) => {
+          e.preventDefault();
+          e.returnValue = "";
+        };
+      });
+    </script>
+  </body>
+</html>

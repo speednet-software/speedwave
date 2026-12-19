@@ -24,6 +24,7 @@ export interface BrowserSession {
   project: string;
   tabs: number;
   stopped: boolean;
+  acts: boolean;
 }
 
 /** Browser integration state. */
@@ -39,7 +40,10 @@ export interface BrowserStatus {
 }
 
 /** What the agent may do in the browser. */
-export type BrowserLevel = 'view' | 'browse';
+export type BrowserLevel = 'view' | 'browse' | 'act';
+
+/** Which actions ask for consent. */
+export type BrowserConsentMode = 'careful' | 'relaxed';
 
 /** How the agent reaches a site that is not on the allowlist. */
 export type BrowserSitesMode = 'list' | 'ask';
@@ -51,6 +55,7 @@ export type BrowserReadOnlyCause = 'organization' | 'project' | 'integration';
 export interface BrowserSiteRule {
   site: string;
   build_urls: boolean;
+  trusted: boolean;
 }
 
 /** Browser settings of a project. */
@@ -59,6 +64,29 @@ export interface BrowserSettings {
   sites: BrowserSitesMode;
   allowlist: BrowserSiteRule[];
   screenshot: boolean;
+  consent: BrowserConsentMode;
+  sensitive_pages: string[];
+  show_actions: boolean;
+}
+
+/** What the organization allows at most. */
+export interface BrowserOrganizationLimits {
+  max_level: BrowserLevel;
+  relaxed: boolean;
+  trusted_sites: boolean;
+  sensitive_pages: string[];
+}
+
+/** What the organization keeps the person from turning on. */
+export interface BrowserSettingsLocks {
+  relaxed: boolean;
+  trusted_sites: string[];
+}
+
+/** An allowlist address stored as its origin. */
+export interface BrowserShortenedSite {
+  site: string;
+  path_dropped: boolean;
 }
 
 /** Browser settings with the level that applies. */
@@ -67,4 +95,8 @@ export interface BrowserSettingsView {
   effective_level: BrowserLevel;
   read_only: BrowserReadOnlyCause | null;
   pii_policy_active: boolean;
+  organization: BrowserOrganizationLimits;
+  locks: BrowserSettingsLocks;
+  act_available: boolean;
+  shortened_sites: BrowserShortenedSite[];
 }

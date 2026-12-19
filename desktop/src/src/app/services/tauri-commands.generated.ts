@@ -142,6 +142,7 @@ export type CommandName =
   | 'browser_pairing_revoke'
   | 'browser_session_open'
   | 'browser_session_end'
+  | 'browser_session_stop'
   | 'browser_settings'
   | 'set_browser_settings'
   | 'get_git_repositories'
@@ -977,6 +978,13 @@ export function browserSessionEnd<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('browser_session_end', ...rest);
+}
+
+export function browserSessionStop<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('browser_session_stop', ...rest);
 }
 
 export function browserSettings<T = unknown>(

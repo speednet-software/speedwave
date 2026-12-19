@@ -5,7 +5,11 @@ import { BrowserSettingsComponent } from './browser-settings.component';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
-import type { BrowserSettings, BrowserSettingsView } from '../../models/browser';
+import type {
+  BrowserSettings,
+  BrowserSettingsView,
+  BrowserShortenedSite,
+} from '../../models/browser';
 
 const NOT_COVERED = [
   'A page can contain text written to mislead the agent.',
@@ -14,12 +18,28 @@ const NOT_COVERED = [
   "Speedwave's extension, not Chrome, keeps the agent inside the Speedwave tab group.",
   'A page can open new tabs or move to another site on its own. The agent stops reading a tab when it leaves the sites you allowed.',
   'Another extension, such as a password manager, can pause the agent on a page.',
+  'With Browse and act, a page can lead the agent to click or type something you did not ask for. Your approval is the check; on Relaxed and on sites where the agent acts without asking, some actions run without it.',
+  'The agent recognises buttons that create tokens, keys or invitations by their labels. A button without such a label counts as an ordinary click.',
+  'A page can show a token or key in a format Speedwave does not recognise. The agent could use it outside the browser.',
+  'An approval for a site until the end of a task also covers other conversations of this project during that time.',
+  'With "Show what the agent does" off, the agent acts in tabs you are not looking at.',
+  'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
 ];
 const NOT_COVERED_CLOSING =
-  'To reduce the risk: add only the sites the project needs, use a separate browser profile without your personal accounts, and keep other integrations read-only while the agent works with sensitive pages.';
+  "To reduce the risk: add only the sites the project needs, use a separate browser profile without your personal accounts, and keep other integrations read-only while the agent works with sensitive pages. On a Mac managed by your organization, Microsoft Single Sign On can sign a separate browser profile in to your work account. Use the agent on a client's systems only where the client's AI rules allow it.";
+const FORBIDDEN_WORDS = /\b(safe|secure|protects?)\b/i;
 
 function settings(overrides: Partial<BrowserSettings> = {}): BrowserSettings {
-  return { level: 'view', sites: 'list', allowlist: [], screenshot: false, ...overrides };
+  return {
+    level: 'view',
+    sites: 'list',
+    allowlist: [],
+    screenshot: false,
+    consent: 'careful',
+    sensitive_pages: [],
+    show_actions: true,
+    ...overrides,
+  };
 }
 
 function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView {
@@ -29,6 +49,10 @@ function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView
     effective_level: base.level,
     read_only: null,
     pii_policy_active: false,
+    organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+    locks: { relaxed: false, trusted_sites: [] },
+    act_available: true,
+    shortened_sites: [],
     ...overrides,
   };
 }
@@ -38,6 +62,7 @@ describe('BrowserSettingsComponent', () => {
   let current: BrowserSettingsView;
   let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
   let saveError: string | null;
+  let shorten: { from: string; to: BrowserShortenedSite } | null;
 
   async function settle(): Promise<void> {
     await fixture.whenStable();
@@ -73,6 +98,7 @@ describe('BrowserSettingsComponent', () => {
     current = view();
     calls = [];
     saveError = null;
+    shorten = null;
     const tauri = new MockTauriService();
     tauri.invokeHandler = async (cmd, args) => {
       calls.push({ cmd, args });
@@ -81,8 +107,24 @@ describe('BrowserSettingsComponent', () => {
           return current;
         case 'set_browser_settings': {
           if (saveError) throw new Error(saveError);
-          const next = args?.['settings'] as BrowserSettings;
-          current = view({ ...current, settings: next, effective_level: next.level });
+          const sent = args?.['settings'] as BrowserSettings;
+          const rule = shorten;
+          const next = rule
+            ? {
+                ...sent,
+                allowlist: sent.allowlist.map((r) =>
+                  r.site === rule.from ? { ...r, site: rule.to.site } : r
+                ),
+              }
+            : sent;
+          const shortened =
+            rule && sent.allowlist.some((r) => r.site === rule.from) ? [rule.to] : [];
+          current = view({
+            ...current,
+            settings: next,
+            effective_level: next.level,
+            shortened_sites: shortened,
+          });
           return current;
         }
         case 'get_integration_access':
@@ -111,7 +153,7 @@ describe('BrowserSettingsComponent', () => {
     expect(calls).toContainEqual({ cmd: 'browser_settings', args: { project: 'demo' } });
   });
 
-  it('offers the two levels with their descriptions', async () => {
+  it('offers the three levels with their descriptions', async () => {
     await render();
     const control = el('browser-level')?.textContent ?? '';
     expect(control).toContain('What the agent can do in your browser');
@@ -120,6 +162,10 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-level-browse-label')?.textContent?.trim()).toBe('Browse');
     expect(control).toContain(
       'Also opens pages, follows links and scrolls on the sites allowed for this project. Opening a page can change things on that site: it can mark a message as read, record a visit under your name, or use up a one-time link.'
+    );
+    expect(el('browser-level-act-label')?.textContent?.trim()).toBe('Browse and act');
+    expect(control).toContain(
+      'Also clicks, types, chooses options and uploads files from this project on the allowed sites, signed in as you. You approve actions in the Speedwave panel in Chrome.'
     );
     expect((el('browser-level-view') as HTMLInputElement).checked).toBe(true);
     expect(el('browser-level-status')).toBeNull();
@@ -163,6 +209,34 @@ describe('BrowserSettingsComponent', () => {
       'Currently view only, set by your organization.'
     );
     expect(el('browser-level-settings-link')).toBeNull();
+  });
+
+  it('disables the levels above the organization limit and says so', async () => {
+    current = view({
+      settings: settings({ level: 'browse' }),
+      effective_level: 'view',
+      organization: { max_level: 'view', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+    });
+    await render();
+    expect((el('browser-level-browse') as HTMLInputElement).disabled).toBe(true);
+    expect((el('browser-level-view') as HTMLInputElement).disabled).toBe(false);
+    expect(el('browser-level-org')?.textContent?.trim()).toBe(
+      'Your organization allows at most View only.'
+    );
+  });
+
+  it('has no organization line when the organization allows every offered level', async () => {
+    current = view({
+      organization: {
+        max_level: 'act',
+        relaxed: true,
+        trusted_sites: true,
+        sensitive_pages: [],
+      },
+    });
+    await render();
+    expect((el('browser-level-browse') as HTMLInputElement).disabled).toBe(false);
+    expect(el('browser-level-org')).toBeNull();
   });
 
   it('shows the always read-only switch of the browser integration', async () => {
@@ -216,7 +290,7 @@ describe('BrowserSettingsComponent', () => {
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: true }] })
+      settings({ allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }] })
     );
     expect(el('browser-site-row-https://example.com')?.textContent).toContain(
       'Agent can type addresses'
@@ -228,13 +302,54 @@ describe('BrowserSettingsComponent', () => {
 
     await check('browser-site-build-urls-https://example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: false }] })
+      settings({ allowlist: [{ site: 'https://example.com', build_urls: false, trusted: false }] })
     );
 
     (el('browser-site-remove-https://example.com') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(settings());
     expect(el('browser-site-row-https://example.com')).toBeNull();
+  });
+
+  it('says which origin it saved for a pasted address and that the path is not saved', async () => {
+    await render();
+    shorten = {
+      from: 'https://www.r-gol.com/buty?x=1#a',
+      to: { site: 'https://www.r-gol.com', path_dropped: true },
+    };
+    const input = el('browser-site-input') as HTMLInputElement;
+    input.value = 'https://www.r-gol.com/buty?x=1#a';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (el('browser-site-add') as HTMLButtonElement).click();
+    await settle();
+    expect(saved().at(-1)?.allowlist).toEqual([
+      { site: 'https://www.r-gol.com/buty?x=1#a', build_urls: true, trusted: false },
+    ]);
+    expect(el('browser-site-row-https://www.r-gol.com')).not.toBeNull();
+    expect(el('browser-site-saved-as')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Saved as https://www.r-gol.com. Sites are saved without a path, so the agent can open any page of this site.'
+    );
+
+    await check('browser-site-build-urls-https://www.r-gol.com', false);
+    expect(el('browser-site-saved-as')).toBeNull();
+  });
+
+  it('says which origin it saved for an address with only a trailing slash', async () => {
+    await render();
+    shorten = {
+      from: 'https://www.r-gol.com/',
+      to: { site: 'https://www.r-gol.com', path_dropped: false },
+    };
+    const input = el('browser-site-input') as HTMLInputElement;
+    input.value = 'https://www.r-gol.com/';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (el('browser-site-add') as HTMLButtonElement).click();
+    await settle();
+    expect(el('browser-site-saved-as')?.textContent?.trim()).toBe(
+      'Saved as https://www.r-gol.com.'
+    );
   });
 
   it('adds a wildcard without built addresses', async () => {
@@ -246,7 +361,7 @@ describe('BrowserSettingsComponent', () => {
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: '*.example.com', build_urls: false }] })
+      settings({ allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }] })
     );
   });
 
@@ -254,8 +369,8 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         allowlist: [
-          { site: '*.example.com', build_urls: false },
-          { site: 'https://jira.example.com', build_urls: false },
+          { site: '*.example.com', build_urls: false, trusted: false },
+          { site: 'https://jira.example.com', build_urls: false, trusted: false },
         ],
       }),
     });
@@ -277,7 +392,9 @@ describe('BrowserSettingsComponent', () => {
 
   it('lets a stored wildcard flag be turned off but not on', async () => {
     current = view({
-      settings: settings({ allowlist: [{ site: '*.example.com', build_urls: true }] }),
+      settings: settings({
+        allowlist: [{ site: '*.example.com', build_urls: true, trusted: false }],
+      }),
     });
     await render();
     const wildcard = el('browser-site-build-urls-*.example.com') as HTMLInputElement;
@@ -289,7 +406,7 @@ describe('BrowserSettingsComponent', () => {
 
     await check('browser-site-build-urls-*.example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: '*.example.com', build_urls: false }] })
+      settings({ allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }] })
     );
     expect((el('browser-site-build-urls-*.example.com') as HTMLInputElement).disabled).toBe(true);
 
@@ -336,5 +453,151 @@ describe('BrowserSettingsComponent', () => {
   it('has no screenshot PII line without a PII policy', async () => {
     await render();
     expect(el('browser-screenshot-pii')).toBeNull();
+  });
+
+  it('offers acting only to an extension that announced it', async () => {
+    current = view({ act_available: false });
+    await render();
+    expect((el('browser-level-act') as HTMLInputElement).disabled).toBe(true);
+    expect(el('browser-level-update')?.textContent?.trim()).toBe(
+      'Update the Speedwave extension to let the agent act.'
+    );
+    fixture.destroy();
+    current = view({ act_available: false, settings: settings({ level: 'act' }) });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    expect((el('browser-level-act') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('asks before it turns acting on and saves the chosen consent mode', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
+    await render();
+    await check('browser-level-act');
+    expect(saved()).toEqual([]);
+    const prompt = el('browser-act-prompt')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    for (const part of [
+      'Let the agent act in your browser?',
+      'The agent clicks, types and submits forms on the sites allowed for this project, signed in as you. Before it acts on a site, it asks you in the Speedwave panel in Chrome.',
+      'Careful (recommended)',
+      'Before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
+      'Relaxed',
+      'Only before typing, submitting, deleting and uploading. Other clicks run without asking.',
+      'Signing in, codes, payments, CAPTCHAs and granting access stay with you.',
+    ]) {
+      expect(prompt).toContain(part);
+    }
+    expect(prompt).not.toMatch(FORBIDDEN_WORDS);
+    await check('browser-act-consent-relaxed');
+    (el('browser-act-turn-on') as HTMLButtonElement).click();
+    await settle();
+    expect(saved()).toEqual([settings({ level: 'act', consent: 'relaxed' })]);
+    expect(el('browser-act-prompt')).toBeNull();
+    expect((el('browser-level-act') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('keeps the level when the person cancels the prompt', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
+    await render();
+    await check('browser-level-act');
+    (el('browser-act-cancel') as HTMLButtonElement).click();
+    await settle();
+    expect(saved()).toEqual([]);
+    expect(el('browser-act-prompt')).toBeNull();
+    expect((el('browser-level-browse') as HTMLInputElement).checked).toBe(true);
+    expect((el('browser-level-act') as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('shows the consent modes, show actions and trusted sites at the act level', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        allowlist: [
+          { site: 'https://jira.example.com', build_urls: false, trusted: false },
+          { site: '*.example.org', build_urls: false, trusted: false },
+        ],
+      }),
+      locks: { relaxed: false, trusted_sites: ['*.example.org'] },
+    });
+    await render();
+    expect(el('browser-consent')?.textContent).toContain('Careful (recommended)');
+    await check('browser-consent-relaxed');
+    expect(saved().at(-1)?.consent).toBe('relaxed');
+    await check('browser-show-actions', false);
+    expect(saved().at(-1)?.show_actions).toBe(false);
+    expect(el('browser-show-actions-row')?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Brings the tab to the front, outlines the element and marks the click point before each action. Off: the agent works in background tabs.'
+    );
+    const row = el('browser-site-row-https://jira.example.com')?.textContent?.replace(/\s+/g, ' ');
+    expect(row).toContain(
+      'Agent acts here without asking The agent types, clicks and submits on this site without asking. Deleting still asks. Text on this site can lead the agent to act for it.'
+    );
+    expect(row).not.toMatch(FORBIDDEN_WORDS);
+    await check('browser-site-trusted-https://jira.example.com');
+    expect(saved().at(-1)?.allowlist[0]).toEqual({
+      site: 'https://jira.example.com',
+      build_urls: false,
+      trusted: true,
+    });
+    expect((el('browser-site-trusted-*.example.org') as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('shows the organization locks of relaxed, trusted sites and sensitive pages', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        allowlist: [{ site: 'https://jira.example.com', build_urls: false, trusted: false }],
+      }),
+      organization: {
+        max_level: 'act',
+        relaxed: false,
+        trusted_sites: false,
+        sensitive_pages: ['*.bank.example/admin/*'],
+      },
+      locks: { relaxed: true, trusted_sites: ['https://jira.example.com'] },
+    });
+    await render();
+    expect((el('browser-consent-relaxed') as HTMLInputElement).disabled).toBe(true);
+    expect(el('browser-consent-org')?.textContent?.trim()).toBe(
+      'Your organization allows only Careful.'
+    );
+    expect((el('browser-site-trusted-https://jira.example.com') as HTMLInputElement).disabled).toBe(
+      true
+    );
+    expect(el('browser-trusted-org')?.textContent?.trim()).toBe(
+      'Your organization does not allow sites where the agent acts without asking.'
+    );
+    expect(el('browser-sensitive-org-*.bank.example/admin/*')?.textContent).toContain(
+      'Set by your organization'
+    );
+    expect(el('browser-sensitive-remove-*.bank.example/admin/*')).toBeNull();
+  });
+
+  it('adds and removes sensitive pages', async () => {
+    await render();
+    expect(el('browser-sensitive-pages')?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'The agent does not read these pages and hands every action on them to you. Use patterns such as gitlab.example.com/-/user_settings/*.'
+    );
+    const input = el('browser-sensitive-input') as HTMLInputElement;
+    input.value = 'gitlab.example.com/-/user_settings/*';
+    input.dispatchEvent(new Event('input'));
+    await settle();
+    (el('browser-sensitive-add') as HTMLButtonElement).click();
+    await settle();
+    expect(saved().at(-1)?.sensitive_pages).toEqual(['gitlab.example.com/-/user_settings/*']);
+    expect(input.value).toBe('');
+    (
+      el('browser-sensitive-remove-gitlab.example.com/-/user_settings/*') as HTMLButtonElement
+    ).click();
+    await settle();
+    expect(saved().at(-1)?.sensitive_pages).toEqual([]);
+  });
+
+  it('uses no word that promises protection', async () => {
+    current = view({ settings: settings({ level: 'act' }) });
+    await render();
+    const field = el('browser-not-covered') as HTMLDetailsElement;
+    expect(fixture.nativeElement.textContent.replace(field.textContent ?? '', '')).not.toMatch(
+      FORBIDDEN_WORDS
+    );
   });
 });

@@ -1,17 +1,16 @@
 import { withConsent } from "./consent-queue.ts";
+import { withPasswords } from "./elements.ts";
 import { attachTab, blockedByExtension, detachTab, findBlocker, sendCommand } from "./debugger.ts";
 import type { Clock } from "./link.ts";
+import type { ReadMarks } from "./read-page.ts";
 import { webOrigin } from "./origin.ts";
 import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
 import { allows, denied } from "./sites.ts";
 import {
-  addConfirmedOrigin,
   addLostSession,
   getActiveProject,
-  getConfirmedOrigins,
   getPendingTabs,
   getSession,
-  removeConfirmedOrigin,
   setPendingTabs,
   setSession,
 } from "./state.ts";
@@ -38,6 +37,7 @@ interface SessionLink {
 export interface SessionEnv {
   readonly link: SessionLink | null;
   readonly clock: Clock;
+  halted(sessionId: string): void;
 }
 
 interface TargetSummary {
@@ -118,6 +118,8 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       projectLabel: body.project_label,
       level: body.level,
       sites: body.sites,
+      sensitivePages: null,
+      showActions: true,
       groupId: null,
       nextRef: 1,
       tabs: [],
@@ -126,6 +128,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       stoppedBy: null,
       denied: [],
       consents: [],
+      allowedAddresses: [],
       downloadBlocked: false,
       unsettledSites: [],
       sitesNotAdded: [],
@@ -148,6 +151,18 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
   });
 }
 
+export function updatePages(id: string, body: Bodies["session.pages"]): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== id) {
+      return;
+    }
+    session.sensitivePages = body.sensitive_pages;
+    session.showActions = body.show_actions;
+    await setSession(session);
+  });
+}
+
 export function updatePolicy(id: string, body: Bodies["session.policy"], env: SessionEnv): Promise<void> {
   return serialized(async () => {
     const session = await getSession();
@@ -157,7 +172,7 @@ export function updatePolicy(id: string, body: Bodies["session.policy"], env: Se
     const before = session.sites;
     session.level = body.level;
     session.sites = body.sites;
-    await settleSites(session);
+    settleSites(session);
     await setSession(session);
     const dropped = (origin: string | null): boolean => origin !== null && allows(before, origin) && !allows(session.sites, origin);
     for (const tab of session.tabs.filter((t) => dropped(t.origin) || dropped(t.heldOrigin))) {
@@ -166,15 +181,9 @@ export function updatePolicy(id: string, body: Bodies["session.policy"], env: Se
   });
 }
 
-async function settleSites(session: SessionState): Promise<void> {
+function settleSites(session: SessionState): void {
   const added = (origin: string): boolean => allows(session.sites, origin);
   const refused = session.unsettledSites.filter((o) => !added(o));
-  for (const origin of refused) {
-    await removeConfirmedOrigin(origin);
-  }
-  for (const origin of session.sitesNotAdded.filter(added)) {
-    await addConfirmedOrigin(origin);
-  }
   session.sitesNotAdded = [...new Set([...session.sitesNotAdded, ...refused])].filter((o) => !added(o));
   session.unsettledSites = [];
 }
@@ -291,8 +300,8 @@ export function tabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, env
       return;
     }
     if (change.status === "loading" || change.status === "complete") {
-      if (change.status === "loading" && tab.links.length > 0) {
-        tab.links = [];
+      if (change.status === "loading" && holdsPage(tab)) {
+        forgetPage(tab);
         await setSession(session);
       }
       const summary = await describeTab(tabId).catch(() => null);
@@ -314,6 +323,15 @@ export function stopSession(env: SessionEnv): Promise<void> {
     }
     if (!session.halted) {
       await halt(session, env, "person");
+    }
+  });
+}
+
+export function stopFromDesktop(sessionId: string, env: SessionEnv): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id === sessionId && !session.halted) {
+      await halt(session, env, "desktop");
     }
   });
 }
@@ -412,7 +430,7 @@ export function settleNavigation(sessionId: string, ref: string, origin: string)
       return refused ?? "TAB_NOT_IN_SESSION";
     }
     tab.origin = origin;
-    tab.links = [];
+    forgetPage(tab);
     tab.originUnconfirmed = false;
     tab.heldOrigin = null;
     await setSession(session);
@@ -448,6 +466,9 @@ export function adoptAgentTab(sessionId: string, tabId: number, origin: string, 
       heldOrigin: null,
       openedByAgent: true,
       links: [],
+      elements: [],
+      nextElement: 1,
+      passwordFields: [],
     };
     session.nextRef += 1;
     session.tabs.push(tab);
@@ -457,12 +478,26 @@ export function adoptAgentTab(sessionId: string, tabId: number, origin: string, 
   });
 }
 
-export function recordLinks(sessionId: string, ref: string, links: number[]): Promise<void> {
+export function recordRead(sessionId: string, ref: string, marks: ReadMarks): Promise<void> {
   return serialized(async () => {
     const session = await getSession();
     const tab = session?.tabs.find((t) => t.ref === ref);
     if (session?.id === sessionId && tab !== undefined) {
-      tab.links = links.slice(0, MAX_TAB_LINKS);
+      tab.links = marks.links.slice(0, MAX_TAB_LINKS);
+      tab.elements = marks.elements;
+      tab.nextElement = marks.nextElement;
+      tab.passwordFields = withPasswords(tab.passwordFields, marks.passwords);
+      await setSession(session);
+    }
+  });
+}
+
+export function recordPasswords(sessionId: string, ref: string, passwords: readonly string[]): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    const tab = session?.tabs.find((t) => t.ref === ref);
+    if (session?.id === sessionId && tab !== undefined && passwords.some((p) => !tab.passwordFields.includes(p))) {
+      tab.passwordFields = withPasswords(tab.passwordFields, passwords);
       await setSession(session);
     }
   });
@@ -518,6 +553,9 @@ async function addToSession(session: SessionState, tabId: number, env: SessionEn
     heldOrigin: null,
     openedByAgent: false,
     links: [],
+    elements: [],
+    nextElement: 1,
+    passwordFields: [],
   };
   session.nextRef += 1;
   session.tabs.push(tab);
@@ -580,6 +618,7 @@ async function halt(session: SessionState, env: SessionEnv, cause: StopCause): P
     clearPause(tab);
   }
   await setSession(session);
+  env.halted(session.id);
   for (const tab of session.tabs) {
     await detachTab(tab.tabId);
   }
@@ -674,7 +713,7 @@ async function checkOrigin(
     }
     return null;
   }
-  const { refusal, consent } = targetVerdict(session, origin, await getConfirmedOrigins());
+  const { refusal, consent } = targetVerdict(session, origin, null);
   if (refusal === null) {
     await moveTab(session, tab, origin, env);
     return null;
@@ -684,12 +723,12 @@ async function checkOrigin(
 }
 
 function keeps(session: SessionState, origin: string): boolean {
-  return session.level === "browse" && allows(session.sites, origin);
+  return session.level !== "view" && allows(session.sites, origin);
 }
 
 async function moveTab(session: SessionState, tab: SessionTab, origin: string, env: SessionEnv): Promise<void> {
   tab.origin = origin;
-  tab.links = [];
+  forgetPage(tab);
   tab.originUnconfirmed = false;
   tab.heldOrigin = null;
   await setSession(session);
@@ -698,7 +737,7 @@ async function moveTab(session: SessionState, tab: SessionTab, origin: string, e
 
 async function hold(session: SessionState, tab: SessionTab, origin: string, consent: PendingConsent | null): Promise<void> {
   tab.heldOrigin = origin;
-  tab.links = [];
+  forgetPage(tab);
   tab.originUnconfirmed = false;
   if (consent !== null) {
     session.consents = withConsent(session.consents, consent);
@@ -757,6 +796,16 @@ async function sendClose(env: SessionEnv, session: string, reason: SessionCloseR
   if (!sent) {
     await addLostSession(session);
   }
+}
+
+function holdsPage(tab: SessionTab): boolean {
+  return tab.links.length > 0 || tab.elements.length > 0 || tab.passwordFields.length > 0;
+}
+
+function forgetPage(tab: SessionTab): void {
+  tab.links = [];
+  tab.elements = [];
+  tab.passwordFields = [];
 }
 
 async function ungroup(tabId: number): Promise<void> {

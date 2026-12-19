@@ -1,7 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
-use speedwave_browser_protocol::{ErrorCode, Level, Op, Origin, SessionId, TabRef};
+use speedwave_browser_protocol::{
+    ErrorCode, Level, Op, Origin, PageUrl, SessionId, TabInfo, TabRef,
+};
 
+use crate::approval::{SiteApprovals, SiteWait};
 use crate::policy::ProjectPolicy;
 
 /// An added tab.
@@ -21,6 +25,9 @@ pub struct Session {
     id: SessionId,
     project: String,
     tabs: BTreeMap<TabRef, SessionTab>,
+    read_origins: BTreeSet<Origin>,
+    approvals: SiteApprovals,
+    denied_sites: BTreeSet<Origin>,
 }
 
 /// What a navigation did to a tab.
@@ -55,6 +62,9 @@ impl Session {
             id,
             project: project.into(),
             tabs: BTreeMap::new(),
+            read_origins: BTreeSet::new(),
+            approvals: SiteApprovals::default(),
+            denied_sites: BTreeSet::new(),
         }
     }
 
@@ -108,7 +118,7 @@ impl Session {
         let Some(held) = self.tabs.get_mut(tab) else {
             return Navigation::Unknown;
         };
-        if held.origin == origin || (level == Level::Browse && policy.keeps(&origin)) {
+        if held.origin == origin || (level != Level::View && policy.keeps(&origin)) {
             held.origin = origin;
             Navigation::Kept
         } else {
@@ -145,9 +155,28 @@ impl Session {
                 }
                 None => refuse(self, ErrorCode::TabNotInSession),
             },
-            _ if held.as_ref() == Some(&origin) => Arrival::Kept,
+            _ if held.as_ref() == Some(&origin) => {
+                if matches!(op, Op::ReadPage | Op::Screenshot) {
+                    self.read_origins.insert(origin);
+                }
+                Arrival::Kept
+            }
             _ => refuse(self, ErrorCode::TabNotInSession),
         }
+    }
+
+    /// Records frame reads.
+    pub fn read_frames(&mut self, origins: &[Origin]) {
+        self.read_origins.extend(origins.iter().cloned());
+    }
+
+    /// Records listed tabs as reads.
+    pub fn read_titles(&mut self, listed: &[TabInfo]) {
+        let shown = listed
+            .iter()
+            .filter(|info| self.tabs.contains_key(&info.tab))
+            .map(|info| info.origin.clone());
+        self.read_origins.extend(shown.collect::<Vec<_>>());
     }
 
     /// Looks up `tab`.
@@ -158,6 +187,54 @@ impl Session {
     /// Every tab.
     pub fn tabs(&self) -> impl Iterator<Item = (&TabRef, &SessionTab)> {
         self.tabs.iter()
+    }
+
+    /// Starts or continues the wait of `call` for a site answer.
+    pub fn wait_for_site(&mut self, call: &str, now: Instant) -> SiteWait {
+        self.approvals.wait(call, now)
+    }
+
+    /// Ends the wait of `call`.
+    pub fn end_site_wait(&mut self, call: &str) {
+        self.approvals.end(call);
+    }
+
+    /// Records an address on its way to the extension.
+    pub fn send_address(&mut self, url: &PageUrl, policy: &ProjectPolicy, now: Instant) {
+        self.approvals.send(url, policy, now);
+    }
+
+    /// Forgets the addresses sent longer ago than a request lives.
+    pub fn expire_addresses(&mut self, now: Instant) {
+        self.approvals.expire(now);
+    }
+
+    /// Records the person's answer to a site prompt.
+    pub fn answer_site(&mut self) {
+        self.approvals.answer();
+    }
+
+    /// Records the person's denial of the site `origin`.
+    pub fn deny_site(&mut self, origin: Origin) {
+        self.denied_sites.insert(origin);
+        self.approvals.answer();
+    }
+
+    pub(crate) fn denies_site(&self, origin: &Origin) -> bool {
+        self.denied_sites.contains(origin)
+    }
+
+    /// How many site prompts the person answered.
+    pub fn site_answers(&self) -> u64 {
+        self.approvals.answers()
+    }
+
+    pub(crate) fn shows_address(&self, url: &PageUrl) -> bool {
+        self.approvals.shows(url)
+    }
+
+    pub(crate) fn reads(&self) -> &BTreeSet<Origin> {
+        &self.read_origins
     }
 }
 
@@ -175,6 +252,7 @@ mod tests {
                     .map(|site| SiteRule {
                         site: (*site).into(),
                         build_urls: false,
+                        trusted: false,
                     })
                     .collect(),
                 ..BrowserSettings::default()
@@ -196,6 +274,19 @@ mod tests {
             SessionId::new("s1").unwrap_or_else(|_| panic!("id")),
             "demo",
         )
+    }
+
+    #[test]
+    fn the_frame_origins_of_a_read_join_the_reads() {
+        let mut s = session();
+        s.read_frames(&[
+            origin("https://frame.example"),
+            origin("https://other.example"),
+        ]);
+        assert_eq!(
+            s.reads().iter().map(Origin::as_str).collect::<Vec<_>>(),
+            ["https://frame.example", "https://other.example"]
+        );
     }
 
     #[test]
@@ -306,6 +397,21 @@ mod tests {
     }
 
     #[test]
+    fn an_act_session_keeps_a_tab_that_moves_to_an_allowed_origin() {
+        let mut s = session();
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        assert_eq!(
+            s.navigate(
+                &tab("t1"),
+                origin("https://b.example.com"),
+                Level::Act,
+                &browse(&["*.example.com"])
+            ),
+            Navigation::Kept
+        );
+    }
+
+    #[test]
     fn a_view_session_drops_a_moved_tab_even_when_the_policy_allows_the_origin() {
         let mut s = session();
         s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
@@ -406,6 +512,52 @@ mod tests {
             }
         );
         assert!(s.tab(&tab("t3")).is_none());
+    }
+
+    #[test]
+    fn the_session_remembers_the_origins_its_reads_came_from() {
+        let policy = browse(&["*.example.com"]);
+        let mut s = session();
+        let reads = |s: &Session| -> Vec<String> {
+            s.reads().iter().map(|o| o.as_str().to_string()).collect()
+        };
+        s.add_tab(tab("t1"), origin("https://a.example.com"), "A");
+        s.arrive(
+            Op::Scroll,
+            &tab("t1"),
+            origin("https://a.example.com"),
+            &policy,
+        );
+        assert!(reads(&s).is_empty(), "a scroll is no read");
+        s.arrive(
+            Op::ReadPage,
+            &tab("t1"),
+            origin("https://a.example.com"),
+            &policy,
+        );
+        assert_eq!(reads(&s), ["https://a.example.com"]);
+        s.arrive(
+            Op::Screenshot,
+            &tab("t1"),
+            origin("https://c.example.com"),
+            &policy,
+        );
+        assert_eq!(
+            reads(&s),
+            ["https://a.example.com"],
+            "a refused result is no read"
+        );
+        s.add_tab(tab("t2"), origin("https://b.example.com"), "B");
+        s.arrive(
+            Op::Screenshot,
+            &tab("t2"),
+            origin("https://b.example.com"),
+            &policy,
+        );
+        assert_eq!(
+            reads(&s),
+            ["https://a.example.com", "https://b.example.com"]
+        );
     }
 
     #[test]

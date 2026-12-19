@@ -1,6 +1,8 @@
 import { hostOf } from "../sw/origin.ts";
-import type { Level, SitesMode } from "../sw/protocol.ts";
-import type { LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
+import type { ConsentAnswer, Level, SitesMode, UserStep } from "../sw/protocol.ts";
+import { charCount } from "../shared/chars.ts";
+import { byAction, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
+import type { ActionView, HistoryOutcome, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
 
 interface ConsentCopy {
   host: string;
@@ -26,19 +28,140 @@ const STATE_TEXT: Record<LinkState, string> = {
   failed: "The connection to Speedwave Desktop failed.",
 };
 
+interface RequestCopy {
+  verb: string;
+  name: string | null;
+}
+
+interface OriginParts {
+  scheme: string;
+  sub: string;
+  domain: string;
+  tail: string;
+}
+
+const MULTI_PART_SUFFIXES: ReadonlySet<string> = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.pl",
+  "net.pl",
+  "org.pl",
+  "edu.pl",
+  "gov.pl",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.nz",
+  "co.jp",
+  "com.br",
+  "co.za",
+  "co.in",
+  "com.cn",
+  "com.tr",
+  "com.mx",
+  "github.io",
+  "gitlab.io",
+  "herokuapp.com",
+  "appspot.com",
+  "blogspot.com",
+  "cloudfront.net",
+  "azurewebsites.net",
+  "vercel.app",
+  "netlify.app",
+  "pages.dev",
+  "workers.dev",
+  "web.app",
+  "firebaseapp.com",
+  "ngrok.io",
+  "ngrok-free.app",
+  "sharepoint.com",
+  "officeapps.live.com",
+]);
+
+const STEP_REASON: Record<UserStep, string> = {
+  password: "signing in",
+  one_time_code: "entering a one-time code",
+  payment: "a payment",
+  captcha: "a CAPTCHA",
+  grant: "granting access",
+  show_password: "showing a password",
+  credential_page: "a page with credentials",
+  sensitive_page: "a sensitive page",
+};
+
+const REQUEST_COPY: PerAction<RequestCopy> = {
+  click: (args, view) => named(view, clickVerb(view, args.button, args.click_count), "an unnamed element"),
+  type: (args, view) => named(view, `type ${lengthText(charCount(args.text))} in`, "an unnamed field"),
+  select: (args, view) => named(view, `choose ${plural(args.values.length, "option")} in`, "an unnamed field"),
+  press_key: (args, view) => (view.name === "" ? { verb: `press ${args.key}`, name: null } : { verb: `press ${args.key} in`, name: view.name }),
+  hover: (_args, view) => named(view, "point at", "an unnamed element"),
+  wait: () => ({ verb: "wait for the page", name: null }),
+  dialog_respond: (args) => ({ verb: args.accept ? "accept the page dialog" : "dismiss the page dialog", name: null }),
+  upload: (args, view) => named(view, `upload ${plural(args.files.length, "file")} to`, "an unnamed field"),
+  navigate: (args) => ({ verb: navigateVerb(args.url, args.history), name: null }),
+  close_tab: () => ({ verb: "close the tab", name: null }),
+};
+
+const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
+  done: "done",
+  denied: "denied",
+  user_step: "you do it",
+  USER_STEP: "you do it",
+  HUMAN_TAKEOVER_REQUIRED: "you do it",
+  USER_DENIED: "denied",
+  CONSENT_DENIED: "denied",
+  CONSENT_PENDING: "waiting for your approval",
+  CONSENT_EXPIRED: "approval expired",
+  PREPARE_EXPIRED: "expired",
+  TARGET_OBSCURED: "covered by another element",
+  TARGET_CHANGED: "the page changed",
+  TARGET_NOT_FOUND: "element not found",
+  STALE_REF: "element no longer on the page",
+  NOT_ACTIONABLE: "element cannot take it",
+  INPUT_UNCONFIRMED: "input not confirmed",
+  DIALOG_OPEN: "a page dialog is open",
+  TIMEOUT: "timed out",
+  TAB_UNAVAILABLE: "tab unavailable",
+  TAB_NOT_IN_SESSION: "tab not in the session",
+  TAB_NOT_VISIBLE: "tab not visible",
+  TAB_NOT_OPENED_BY_AGENT: "tab not opened by the agent",
+  NAV_BLOCKED: "navigation blocked",
+  NAVIGATION_FAILED: "page did not open",
+  URL_NOT_FROM_PAGE: "address not from the page",
+  OUT_OF_SCOPE: "site not allowed",
+  ORIGIN_NOT_ALLOWED: "site not allowed",
+  FRAME_OUT_OF_SCOPE: "frame of a site not allowed",
+  ORIGIN_DENIED_FIXED: "site blocked",
+  ORIGIN_FORBIDDEN: "site blocked",
+  HALTED: "paused",
+  STOPPED_BY_USER: "paused",
+  BLOCKED_BY_OTHER_EXTENSION: "blocked by another extension",
+  DEBUGGER_DETACHED: "debugging stopped",
+  CAPTURE_FAILED: "capture failed",
+  SCREENSHOT_DISABLED: "screenshots off",
+  SCREENSHOT_BLOCKED_BY_PII_POLICY: "screenshots off",
+  ACTION_BLOCKED_BY_POLICY: "not allowed at this level",
+  BROWSE_DISABLED: "not allowed at this level",
+  ACT_DISABLED: "not allowed at this level",
+};
+
+const ANSWER_FLASH: Record<ConsentAnswer, string> = {
+  deny: "Action denied.",
+  once: "Action allowed once.",
+  task: "Allowed on this site until the task ends.",
+};
+
 const LEVEL_TEXT: Record<Level, string> = {
   view: "View only",
   browse: "Browse",
+  act: "Browse and act",
 };
 
 const SITES_TEXT: Record<SitesMode, string> = {
   list: "only sites on the list",
   ask: "asks about new sites",
-};
-
-const STOP_TEXT: Record<StopCause, string> = {
-  person: "Paused. The agent cannot read the tabs until you resume.",
-  chrome_bar: "Paused because Cancel was pressed on Chrome's debugging bar. The agent cannot read the tabs until you resume.",
 };
 
 const ERROR_TEXT: Record<string, string> = {
@@ -75,24 +198,112 @@ export function sessionSummary(session: Pick<SessionState, "projectLabel" | "lev
   return `${session.projectLabel} · ${LEVEL_TEXT[session.level]} · ${SITES_TEXT[session.sites.mode]}`;
 }
 
-export function stopText(cause: StopCause | null): string {
-  return STOP_TEXT[cause ?? "person"];
+export function stopText(cause: StopCause | null, level: Level): string {
+  const reach = level === "act" ? "read or act in the tabs" : "read the tabs";
+  switch (cause ?? "person") {
+    case "chrome_bar":
+      return `Paused because Cancel was pressed on Chrome's debugging bar. The agent cannot ${reach} until you resume.`;
+    case "desktop":
+      return `Paused in Speedwave Desktop. The agent cannot ${reach} until you resume here.`;
+    case "person":
+      return `Paused. The agent cannot ${reach} until you resume.`;
+  }
 }
 
 export function consentCopy(consent: PendingConsent, projectLabel: string): ConsentCopy {
   const host = hostOf(consent.origin);
-  if (consent.mode === "first_use") {
-    return {
-      host,
-      body: `The agent wants to open ${host} for the first time in this browser. It is on the site list of ${projectLabel}. You approve each site once.`,
-      allow: "Allow",
-      deny: "Deny for this session",
-    };
-  }
+  const site = `${host} is not on the site list of ${projectLabel}. Allowing adds it to that list in Speedwave Desktop. Read the site name before you approve.`;
+  const address = " The agent built the address below; it can carry data from the conversation. Read it before you approve.";
   return {
     host,
-    body: `${host} is not on the site list of ${projectLabel}. Allowing adds it to that list in Speedwave Desktop. Read the site name before you approve.`,
+    body: consent.address === null ? site : `${site}${address}`,
     allow: "Allow and add to project",
     deny: "Deny for this session",
   };
+}
+
+export function originParts(origin: string): OriginParts {
+  const match = /^([a-z][a-z0-9+.-]*:\/\/)(\[[0-9a-f:]+\]|[^:/]+)(:[0-9]+)?$/i.exec(origin);
+  if (match === null) {
+    return { scheme: "", sub: "", domain: origin, tail: "" };
+  }
+  const [, scheme = "", written = "", port = ""] = match;
+  const host = written.endsWith(".") ? written.slice(0, -1) : written;
+  const tail = `${written.slice(host.length)}${port}`;
+  const labels = host.split(".");
+  if (host.startsWith("[") || /^[0-9.]+$/.test(host) || labels.length <= 2) {
+    return { scheme, sub: "", domain: host, tail };
+  }
+  const domain = labels.slice(-registrableLabels(labels)).join(".");
+  return { scheme, sub: host.slice(0, host.length - domain.length), domain, tail };
+}
+
+export function requestCopy(view: ActionView): RequestCopy {
+  return byAction(REQUEST_COPY, view);
+}
+
+export function outcomeText(outcome: HistoryOutcome): string {
+  return OUTCOME_TEXT[outcome] ?? `failed (${outcome})`;
+}
+
+export function answerFlash(answer: ConsentAnswer): string {
+  return ANSWER_FLASH[answer];
+}
+
+export function siteFlash(allow: boolean): string {
+  return allow ? "Site allowed." : "Site denied for this session.";
+}
+
+export function stepReason(step: UserStep): string {
+  return STEP_REASON[step];
+}
+
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) {
+    return plural(bytes, "byte");
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+function registrableLabels(labels: readonly string[]): number {
+  for (let size = labels.length - 1; size >= 2; size--) {
+    if (MULTI_PART_SUFFIXES.has(labels.slice(-size).join("."))) {
+      return size + 1;
+    }
+  }
+  return 2;
+}
+
+function clickVerb(view: ActionView, button: string, clicks: number): string {
+  if (view.kind === "delete") {
+    return "delete with";
+  }
+  if (view.kind === "submit") {
+    return "submit the form with";
+  }
+  if (clicks > 1) {
+    return "double-click";
+  }
+  return button === "right" ? "right-click" : "click";
+}
+
+function navigateVerb(url: string | null, history: string | null): string {
+  if (history === "reload") {
+    return "reload the page";
+  }
+  if (history !== null) {
+    return `go ${history} to this address`;
+  }
+  return url === null ? "follow a link to this address" : "open this address";
+}
+
+function named(view: ActionView, verb: string, unnamed: string): RequestCopy {
+  return view.name === "" ? { verb: `${verb} ${unnamed}`, name: null } : { verb, name: view.name };
 }

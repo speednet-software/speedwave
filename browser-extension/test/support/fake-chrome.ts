@@ -270,7 +270,10 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
       onUpdated.fire(tabId, { status: "loading" });
     }
     if (pageEnabled.has(tabId)) {
-      setImmediate(() => onEvent.fire({ tabId }, "Page.frameNavigated", { frame: { id: "main", url: current, loaderId: "L" } }));
+      setImmediate(() => {
+        onEvent.fire({ tabId }, "Page.frameNavigated", { frame: { id: "main", url: current, loaderId: "L" } });
+        setImmediate(() => onEvent.fire({ tabId }, "Page.loadEventFired", { timestamp: 1 }));
+      });
     }
     return { frameId: "main", loaderId: "L" };
   };

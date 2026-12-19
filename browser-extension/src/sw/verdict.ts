@@ -4,26 +4,28 @@ import type { PendingConsent, SessionState } from "../shared/types.ts";
 
 type Verdict = { refusal: ErrorCode | null; consent: null } | { refusal: "CONSENT_PENDING"; consent: PendingConsent };
 
-export function targetVerdict(session: Pick<SessionState, "denied" | "sites">, origin: string, confirmed: readonly string[]): Verdict {
+export function targetVerdict(
+  session: Pick<SessionState, "denied" | "sites" | "allowedAddresses">,
+  origin: string,
+  address: string | null,
+  exactAddress = false,
+): Verdict {
   if (denied(origin)) {
     return refused("ORIGIN_DENIED_FIXED");
   }
   if (session.denied.includes(origin)) {
     return refused("CONSENT_DENIED");
   }
-  if (allows(session.sites, origin)) {
-    return confirmed.includes(origin) ? refused(null) : waits({ origin, mode: "first_use" });
+  const allowed = exactAddress ? address !== null && session.allowedAddresses.includes(address) : allows(session.sites, origin);
+  if (allowed) {
+    return refused(null);
   }
   if (session.sites.mode === "list" || !isSite(origin)) {
     return refused("ORIGIN_NOT_ALLOWED");
   }
-  return waits({ origin, mode: "ask" });
+  return { refusal: "CONSENT_PENDING", consent: { origin, address } };
 }
 
 function refused(refusal: ErrorCode | null): Verdict {
   return { refusal, consent: null };
-}
-
-function waits(consent: PendingConsent): Verdict {
-  return { refusal: "CONSENT_PENDING", consent };
 }

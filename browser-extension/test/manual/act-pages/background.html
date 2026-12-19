@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Background tab</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Background tab</h1>
+    <p>Keep this tab in the background while the agent acts on it. The event log records visibility and focus with every event.</p>
+    <label>Status note <input id="note" data-name="note" /></label>
+    <button id="mark" data-name="mark">Mark as done</button>
+    <p id="result" class="note">Not done.</p>
+    <script>
+      document.getElementById("mark").addEventListener("click", () => {
+        document.getElementById("result").textContent = `Done while ${document.visibilityState}, focus ${document.hasFocus()}`;
+      });
+    </script>
+  </body>
+</html>

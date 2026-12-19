@@ -25,12 +25,19 @@ const SETTINGS: BrowserSettingsView = {
   settings: {
     level: 'browse',
     sites: 'ask',
-    allowlist: [{ site: 'https://example.com', build_urls: true }],
+    allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }],
     screenshot: true,
+    consent: 'careful',
+    sensitive_pages: [],
+    show_actions: true,
   },
   effective_level: 'view',
   read_only: 'project',
   pii_policy_active: true,
+  organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+  locks: { relaxed: false, trusted_sites: [] },
+  act_available: false,
+  shortened_sites: [],
 };
 
 function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {
@@ -118,12 +125,20 @@ describe('BrowserIntegrationComponent', () => {
                 project: 'demo',
                 tabs: 0,
                 stopped: false,
+                acts: false,
               },
             ],
           });
           return current;
         case 'browser_session_end':
           current = status({ pairings: current.pairings });
+          return current;
+        case 'browser_session_stop':
+          current = status({
+            connected: true,
+            pairings: current.pairings,
+            sessions: current.sessions.map((s) => ({ ...s, stopped: true })),
+          });
           return current;
         case 'browser_settings':
           return SETTINGS;
@@ -178,8 +193,20 @@ describe('BrowserIntegrationComponent', () => {
     current = status({
       connected: true,
       sessions: [
-        { pairing_id: 'AAAAAAAAAAAAAAAAAAAAAA', project: 'other', tabs: 5, stopped: false },
-        { pairing_id: 'BBBBBBBBBBBBBBBBBBBBBB', project: 'demo', tabs: 2, stopped: false },
+        {
+          pairing_id: 'AAAAAAAAAAAAAAAAAAAAAA',
+          project: 'other',
+          tabs: 5,
+          stopped: false,
+          acts: false,
+        },
+        {
+          pairing_id: 'BBBBBBBBBBBBBBBBBBBBBB',
+          project: 'demo',
+          tabs: 2,
+          stopped: false,
+          acts: false,
+        },
       ],
     });
     const root = await render();
@@ -357,7 +384,7 @@ describe('BrowserIntegrationComponent', () => {
     current = status({
       connected: true,
       pairings: [pairing()],
-      sessions: [{ pairing_id: 'p1', project: 'other', tabs: 3, stopped: true }],
+      sessions: [{ pairing_id: 'p1', project: 'other', tabs: 3, stopped: true, acts: false }],
     });
     const root = await render();
     const session = byTestId(root, 'browser-session');
@@ -374,7 +401,7 @@ describe('BrowserIntegrationComponent', () => {
     current = status({
       connected: true,
       pairings: [pairing()],
-      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false }],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false, acts: false }],
     });
     const root = await render();
     expect(byTestId(root, 'browser-session')).not.toBeNull();
@@ -385,7 +412,7 @@ describe('BrowserIntegrationComponent', () => {
     current = status({
       connected: true,
       pairings: [pairing()],
-      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: false }],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: false, acts: false }],
     });
     const root = await render();
     expect(byTestId(root, 'browser-session-hint')?.textContent?.trim()).toBe(
@@ -394,11 +421,39 @@ describe('BrowserIntegrationComponent', () => {
     expect(byTestId(root, 'browser-session-end')?.textContent?.trim()).toBe('End session');
   });
 
+  it('stops an acting session from Desktop and leaves the resume to Chrome', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false, acts: true }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session-resume-hint')).toBeNull();
+    (byTestId(root, 'browser-session-stop') as HTMLButtonElement).click();
+    await settle();
+    expect(calls).toContainEqual({ cmd: 'browser_session_stop', args: { pairingId: 'p1' } });
+    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Stopped');
+    expect(byTestId(root, 'browser-session-stop')).toBeNull();
+    expect(byTestId(root, 'browser-session-resume-hint')?.textContent?.trim()).toBe(
+      'Resume in the Speedwave panel in Chrome.'
+    );
+  });
+
+  it('offers no Desktop stop to a session that cannot act', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false, acts: false }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session-stop')).toBeNull();
+  });
+
   it('gives no tab hint for a stopped session', async () => {
     current = status({
       connected: true,
       pairings: [pairing()],
-      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: true }],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 0, stopped: true, acts: false }],
     });
     const root = await render();
     expect(byTestId(root, 'browser-session-hint')).toBeNull();
@@ -422,7 +477,7 @@ describe('BrowserIntegrationComponent', () => {
       bridge_mode: 'ipv4_fallback',
       connected: true,
       pairings: [pairing(), pairing({ pairing_id: 'p2', label: 'Home', connected: false })],
-      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 2, stopped: true }],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 2, stopped: true, acts: false }],
     });
     const root = await render();
     await settle();

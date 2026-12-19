@@ -38,9 +38,18 @@ wire_enum!(
         SessionRequest => "session.request",
         SessionOpen => "session.open",
         SessionPolicy => "session.policy",
+        SessionPages => "session.pages",
+        SessionStop => "session.stop",
         SessionClose => "session.close",
         OpCall => "op.call",
         OpResult => "op.result",
+        OpPrepare => "op.prepare",
+        OpPrepared => "op.prepared",
+        OpCommit => "op.commit",
+        OpCancel => "op.cancel",
+        ConsentRequest => "consent.request",
+        ConsentAnswer => "consent.answer",
+        SiteRequest => "site.request",
         Event => "event",
         Error => "error",
         Bye => "bye",
@@ -61,7 +70,14 @@ impl FrameType {
             | Self::ProjectActive
             | Self::SessionOpen
             | Self::SessionPolicy
-            | Self::OpCall => direction == ToExt,
+            | Self::SessionPages
+            | Self::SessionStop
+            | Self::OpCall
+            | Self::OpPrepare
+            | Self::OpCommit
+            | Self::OpCancel
+            | Self::ConsentRequest
+            | Self::SiteRequest => direction == ToExt,
             Self::HostHello
             | Self::ExtHello
             | Self::PairRequest
@@ -70,8 +86,25 @@ impl FrameType {
             | Self::AuthResponse
             | Self::SessionRequest
             | Self::OpResult
+            | Self::OpPrepared
+            | Self::ConsentAnswer
             | Self::Event => direction == ToDesktop,
         }
+    }
+
+    pub(crate) fn needs_session(self) -> bool {
+        matches!(
+            self,
+            Self::SessionPages
+                | Self::SessionStop
+                | Self::OpPrepare
+                | Self::OpPrepared
+                | Self::OpCommit
+                | Self::OpCancel
+                | Self::ConsentRequest
+                | Self::ConsentAnswer
+                | Self::SiteRequest
+        )
     }
 }
 
@@ -103,6 +136,8 @@ wire_enum!(
         NotPrepared => "NOT_PREPARED",
         PrepareExpired => "PREPARE_EXPIRED",
         TargetChanged => "TARGET_CHANGED",
+        TargetObscured => "TARGET_OBSCURED",
+        InputUnconfirmed => "INPUT_UNCONFIRMED",
         StaleRef => "STALE_REF",
         NotActionable => "NOT_ACTIONABLE",
         UserDenied => "USER_DENIED",
@@ -143,6 +178,7 @@ wire_enum!(
         UrlNotFromPage => "URL_NOT_FROM_PAGE",
         BrowseDisabled => "BROWSE_DISABLED",
         TabNotOpenedByAgent => "TAB_NOT_OPENED_BY_AGENT",
+        ActDisabled => "ACT_DISABLED",
     }
 );
 
@@ -167,6 +203,9 @@ wire_enum!(
         TabResumed => "tab.resumed",
         Resume => "resume",
         SiteApproved => "site.approved",
+        SiteDenied => "site.denied",
+        ConsentPending => "consent.pending",
+        ActionStarted => "action.started",
     }
 );
 
@@ -229,6 +268,7 @@ wire_enum!(
     Level {
         View => "view",
         Browse => "browse",
+        Act => "act",
     }
 );
 
@@ -248,9 +288,159 @@ wire_enum!(
     }
 );
 
+wire_enum!(
+    /// Action kind.
+    ActionKind {
+        Read => "read",
+        Interact => "interact",
+        Navigate => "navigate",
+        Input => "input",
+        Submit => "submit",
+        Delete => "delete",
+        Upload => "upload",
+    }
+);
+
+wire_enum!(
+    /// User step reason.
+    UserStep {
+        Password => "password",
+        OneTimeCode => "one_time_code",
+        Payment => "payment",
+        Captcha => "captcha",
+        Grant => "grant",
+        ShowPassword => "show_password",
+        CredentialPage => "credential_page",
+        SensitivePage => "sensitive_page",
+    }
+);
+
+wire_enum!(
+    /// Consent answer.
+    ConsentAnswer {
+        Deny => "deny",
+        Once => "once",
+        Task => "task",
+    }
+);
+
+wire_enum!(
+    /// Mouse button.
+    MouseButton {
+        Left => "left",
+        Right => "right",
+    }
+);
+
+wire_enum!(
+    /// Key.
+    Key {
+        ArrowUp => "ArrowUp",
+        ArrowDown => "ArrowDown",
+        ArrowLeft => "ArrowLeft",
+        ArrowRight => "ArrowRight",
+        Escape => "Escape",
+        PageUp => "PageUp",
+        PageDown => "PageDown",
+        Home => "Home",
+        End => "End",
+        Enter => "Enter",
+        Backspace => "Backspace",
+        Delete => "Delete",
+    }
+);
+
+wire_enum!(
+    /// History step.
+    HistoryStep {
+        Back => "back",
+        Forward => "forward",
+        Reload => "reload",
+    }
+);
+
+wire_enum!(
+    /// Action effect.
+    ActionEffect {
+        None => "none",
+        Navigated => "navigated",
+        NewTab => "new_tab",
+        Dialog => "dialog",
+    }
+);
+
+wire_enum!(
+    /// Dialog kind.
+    DialogKind {
+        Alert => "alert",
+        Confirm => "confirm",
+        Prompt => "prompt",
+        BeforeUnload => "beforeunload",
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn act_frames_travel_their_one_way_and_act_lists_have_their_wire_names() {
+        use Direction::{DesktopToExtension as ToExt, ExtensionToDesktop as ToDesktop};
+        for (wire, to_extension) in [
+            ("op.prepare", true),
+            ("op.prepared", false),
+            ("op.commit", true),
+            ("op.cancel", true),
+            ("consent.request", true),
+            ("consent.answer", false),
+        ] {
+            let t = FrameType::from_wire(wire).unwrap_or(FrameType::Bye);
+            assert_eq!(t.as_str(), wire);
+            assert_eq!(t.travels(ToExt), to_extension, "{wire}");
+            assert_eq!(t.travels(ToDesktop), !to_extension, "{wire}");
+        }
+        assert_eq!(Level::from_wire("act"), Some(Level::Act));
+        for kind in ["consent.pending", "action.started"] {
+            assert!(EventKind::from_wire(kind).is_some(), "{kind}");
+        }
+        assert_eq!(ConsentAnswer::from_wire("deny"), Some(ConsentAnswer::Deny));
+        assert_eq!(ConsentAnswer::from_wire("once"), Some(ConsentAnswer::Once));
+        assert_eq!(ConsentAnswer::from_wire("task"), Some(ConsentAnswer::Task));
+        assert_eq!(ConsentAnswer::from_wire("always"), None);
+        let keys: Vec<&str> = Key::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "ArrowUp",
+                "ArrowDown",
+                "ArrowLeft",
+                "ArrowRight",
+                "Escape",
+                "PageUp",
+                "PageDown",
+                "Home",
+                "End",
+                "Enter",
+                "Backspace",
+                "Delete",
+            ]
+        );
+        for refused in ["Tab", "a", "Control+a", "Meta+c", " "] {
+            assert_eq!(Key::from_wire(refused), None, "{refused}");
+        }
+        assert_eq!(MouseButton::from_wire("middle"), None);
+        assert_eq!(HistoryStep::from_wire("reload"), Some(HistoryStep::Reload));
+        assert_eq!(ActionKind::from_wire("delete"), Some(ActionKind::Delete));
+        assert_eq!(UserStep::from_wire("grant"), Some(UserStep::Grant));
+        assert_eq!(
+            ActionEffect::from_wire("new_tab"),
+            Some(ActionEffect::NewTab)
+        );
+        assert_eq!(
+            DialogKind::from_wire("beforeunload"),
+            Some(DialogKind::BeforeUnload)
+        );
+    }
 
     #[test]
     fn error_codes_are_unique_screaming_snake() {
@@ -278,6 +468,7 @@ mod tests {
             "URL_NOT_FROM_PAGE",
             "BROWSE_DISABLED",
             "TAB_NOT_OPENED_BY_AGENT",
+            "ACT_DISABLED",
         ] {
             assert!(ErrorCode::from_wire(required).is_some(), "{required}");
         }
@@ -293,7 +484,13 @@ mod tests {
             let json = serde_json::to_string(kind).unwrap_or_default();
             assert_eq!(serde_json::from_str::<EventKind>(&json).ok(), Some(*kind));
         }
-        for kind in ["tab.paused", "tab.resumed", "resume", "site.approved"] {
+        for kind in [
+            "tab.paused",
+            "tab.resumed",
+            "resume",
+            "site.approved",
+            "site.denied",
+        ] {
             assert!(EventKind::from_wire(kind).is_some(), "{kind}");
         }
         for reason in ["ended", "tabs_closed"] {
@@ -319,6 +516,23 @@ mod tests {
         assert!(FrameType::SessionClose.travels(Direction::ExtensionToDesktop));
         assert!(FrameType::SessionPolicy.travels(Direction::DesktopToExtension));
         assert!(!FrameType::SessionPolicy.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SessionPages.travels(Direction::DesktopToExtension));
+        assert!(!FrameType::SessionPages.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SessionPages.needs_session());
+        assert_eq!(
+            FrameType::from_wire("session.stop"),
+            Some(FrameType::SessionStop)
+        );
+        assert!(FrameType::SessionStop.travels(Direction::DesktopToExtension));
+        assert!(!FrameType::SessionStop.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SessionStop.needs_session());
+        assert_eq!(
+            FrameType::from_wire("site.request"),
+            Some(FrameType::SiteRequest)
+        );
+        assert!(FrameType::SiteRequest.travels(Direction::DesktopToExtension));
+        assert!(!FrameType::SiteRequest.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SiteRequest.needs_session());
     }
 
     #[test]

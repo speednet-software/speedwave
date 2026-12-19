@@ -8228,7 +8228,10 @@ dependencies = [
  "psl",
  "serde",
  "serde_json",
+ "speedwave-browser-journal",
  "speedwave-browser-protocol",
+ "unicode-general-category",
+ "unicode-normalization",
  "url",
 ]
 
@@ -8290,6 +8293,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "serial_test",
+ "sha2 0.11.3",
  "speedwave-access-policy",
  "speedwave-browser-journal",
  "speedwave-browser-policy",

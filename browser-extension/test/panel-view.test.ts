@@ -22,23 +22,23 @@ test("the session summary names the project, the level and the site mode", () =>
   );
 });
 
-test("a first-use consent says the site is on the list; an ask consent says Allow adds it to the project", () => {
-  const first = consentCopy({ origin: "http://localhost:18081", mode: "first_use" }, "speedwave");
-  assert.equal(first.host, "localhost:18081");
-  assert.match(first.body, /first time in this browser/);
-  assert.match(first.body, /on the site list of speedwave/);
-  assert.equal(first.allow, "Allow");
-  assert.equal(first.deny, "Deny for this session");
-
-  const ask = consentCopy({ origin: "https://docs.example.org", mode: "ask" }, "speedwave");
+test("a site consent says Allow adds the site to the project and, for an address the agent built, to read the whole address", () => {
+  const ask = consentCopy({ origin: "https://docs.example.org", address: null }, "speedwave");
   assert.equal(ask.host, "docs.example.org");
   assert.match(ask.body, /not on the site list of speedwave/);
   assert.match(ask.body, /adds it to that list in Speedwave Desktop/);
+  assert.doesNotMatch(ask.body, /address/);
   assert.equal(ask.allow, "Allow and add to project");
+  assert.equal(ask.deny, "Deny for this session");
+
+  const built = consentCopy({ origin: "https://docs.example.org", address: "https://docs.example.org/search?q=x" }, "speedwave");
+  assert.match(built.body, /not on the site list of speedwave/);
+  assert.match(built.body, /The agent built the address below; it can carry data from the conversation\. Read it before you approve\./);
+  assert.equal(built.allow, "Allow and add to project");
 });
 
 test("a consent for an unparsable origin shows the origin as it came", () => {
-  assert.equal(consentCopy({ origin: "not an origin", mode: "ask" }, "p").host, "not an origin");
+  assert.equal(consentCopy({ origin: "not an origin", address: null }, "p").host, "not an origin");
 });
 
 test("known error codes read as sentences with the code, unknown ones still show the code", () => {
@@ -51,8 +51,14 @@ test("known error codes read as sentences with the code, unknown ones still show
   assert.equal(errorText(""), "Something went wrong ().");
 });
 
-test("the stop text names Chrome's Cancel bar only when that bar stopped the session", () => {
-  assert.match(stopText("chrome_bar"), /Cancel was pressed on Chrome's debugging bar/);
-  assert.doesNotMatch(stopText("person"), /Cancel/);
-  assert.equal(stopText(null), stopText("person"));
+test("the stop text names Chrome's Cancel bar or Speedwave Desktop by the cause, and acting at the act level", () => {
+  assert.match(stopText("chrome_bar", "browse"), /Cancel was pressed on Chrome's debugging bar/);
+  assert.doesNotMatch(stopText("person", "browse"), /Cancel/);
+  assert.equal(stopText(null, "view"), stopText("person", "view"));
+  assert.equal(stopText("person", "browse"), "Paused. The agent cannot read the tabs until you resume.");
+  assert.equal(stopText("person", "act"), "Paused. The agent cannot read or act in the tabs until you resume.");
+  assert.equal(
+    stopText("desktop", "act"),
+    "Paused in Speedwave Desktop. The agent cannot read or act in the tabs until you resume here.",
+  );
 });

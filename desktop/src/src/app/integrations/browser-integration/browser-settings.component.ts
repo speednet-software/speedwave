@@ -12,6 +12,7 @@ import { Router } from '@angular/router';
 import { TauriService } from '../../services/tauri.service';
 import { browserSettings, setBrowserSettings } from '../../services/tauri-commands.generated';
 import {
+  BrowserConsentMode,
   BrowserLevel,
   BrowserSettings,
   BrowserSettingsView,
@@ -25,19 +26,49 @@ import { errorText } from '../../shared/error-text';
 import { ToggleComponent } from '../../shared/toggle.component';
 import { IntegrationAccessComponent } from '../../shared/integration-access/integration-access.component';
 
+const LEVEL_ORDER: readonly BrowserLevel[] = ['view', 'browse', 'act'];
+
+const LEVEL_LABELS: Readonly<Record<BrowserLevel, string>> = {
+  view: 'View only',
+  browse: 'Browse',
+  act: 'Browse and act',
+};
+
 const LEVELS: readonly { value: BrowserLevel; label: string; description: string }[] = [
   {
     value: 'view',
-    label: 'View only',
+    label: LEVEL_LABELS.view,
     description: 'Reads the tabs you add. Does not load pages or send input.',
   },
   {
     value: 'browse',
-    label: 'Browse',
+    label: LEVEL_LABELS.browse,
     description:
       'Also opens pages, follows links and scrolls on the sites allowed for this project. Opening a page can change things on that site: it can mark a message as read, record a visit under your name, or use up a one-time link.',
   },
+  {
+    value: 'act',
+    label: LEVEL_LABELS.act,
+    description:
+      'Also clicks, types, chooses options and uploads files from this project on the allowed sites, signed in as you. You approve actions in the Speedwave panel in Chrome.',
+  },
 ];
+
+const CONSENT_MODES: readonly { value: BrowserConsentMode; label: string; description: string }[] =
+  [
+    {
+      value: 'careful',
+      label: 'Careful (recommended)',
+      description:
+        'Before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
+    },
+    {
+      value: 'relaxed',
+      label: 'Relaxed',
+      description:
+        'Only before typing, submitting, deleting and uploading. Other clicks run without asking.',
+    },
+  ];
 
 const SITES_MODES: readonly { value: BrowserSitesMode; label: string }[] = [
   { value: 'list', label: 'Only sites on the list' },
@@ -51,6 +82,12 @@ const NOT_COVERED: readonly string[] = [
   "Speedwave's extension, not Chrome, keeps the agent inside the Speedwave tab group.",
   'A page can open new tabs or move to another site on its own. The agent stops reading a tab when it leaves the sites you allowed.',
   'Another extension, such as a password manager, can pause the agent on a page.',
+  'With Browse and act, a page can lead the agent to click or type something you did not ask for. Your approval is the check; on Relaxed and on sites where the agent acts without asking, some actions run without it.',
+  'The agent recognises buttons that create tokens, keys or invitations by their labels. A button without such a label counts as an ordinary click.',
+  'A page can show a token or key in a format Speedwave does not recognise. The agent could use it outside the browser.',
+  'An approval for a site until the end of a task also covers other conversations of this project during that time.',
+  'With "Show what the agent does" off, the agent acts in tabs you are not looking at.',
+  'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
 ];
 
 /** Browser settings of one project. */
@@ -74,10 +111,10 @@ const NOT_COVERED: readonly string[] = [
                 name="browser-level"
                 class="mt-1"
                 [value]="level.value"
-                [checked]="current.settings.level === level.value"
-                [disabled]="busy()"
+                [checked]="shownLevel() === level.value"
+                [disabled]="busy() || aboveOrganization(level.value) || actUnavailable(level.value)"
                 [attr.data-testid]="'browser-level-' + level.value"
-                (change)="saveWith({ level: level.value })"
+                (change)="onLevel(level.value)"
               />
               <span>
                 <span
@@ -90,6 +127,74 @@ const NOT_COVERED: readonly string[] = [
                 }}</span>
               </span>
             </label>
+          }
+          @if (!current.act_available && !aboveOrganization('act')) {
+            <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-update">
+              Update the Speedwave extension to let the agent act.
+            </p>
+          }
+          @if (actPrompt(); as prompt) {
+            <div
+              class="mt-3 rounded border border-[var(--line)] p-3"
+              role="group"
+              aria-labelledby="browser-act-title"
+              data-testid="browser-act-prompt"
+            >
+              <p id="browser-act-title" class="text-[12px] text-[var(--ink)]">
+                Let the agent act in your browser?
+              </p>
+              <p class="mt-1 text-[11px] text-[var(--ink-dim)]">
+                The agent clicks, types and submits forms on the sites allowed for this project,
+                signed in as you. Before it acts on a site, it asks you in the Speedwave panel in
+                Chrome.
+              </p>
+              @for (mode of consentModes; track mode.value) {
+                <label class="mt-2 flex items-start gap-2">
+                  <input
+                    type="radio"
+                    name="browser-act-consent"
+                    class="mt-1"
+                    [value]="mode.value"
+                    [checked]="prompt.consent === mode.value"
+                    [disabled]="relaxedLocked(mode.value)"
+                    [attr.data-testid]="'browser-act-consent-' + mode.value"
+                    (change)="actPrompt.set({ consent: mode.value })"
+                  />
+                  <span class="text-[11px] text-[var(--ink-dim)]">
+                    <span class="block text-[var(--ink)]">{{ mode.label }}</span>
+                    <span class="block">{{ mode.description }}</span>
+                  </span>
+                </label>
+              }
+              <p class="mt-2 text-[11px] text-[var(--ink-dim)]">
+                Signing in, codes, payments, CAPTCHAs and granting access stay with you.
+              </p>
+              <div class="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  class="pill accent hover:bg-[var(--accent-soft)]"
+                  [disabled]="busy()"
+                  data-testid="browser-act-turn-on"
+                  (click)="confirmAct()"
+                >
+                  Turn on
+                </button>
+                <button
+                  type="button"
+                  class="pill hover:bg-[var(--accent-soft)]"
+                  [disabled]="busy()"
+                  data-testid="browser-act-cancel"
+                  (click)="cancelAct()"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          }
+          @if (levelsCapped()) {
+            <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-org">
+              Your organization allows at most {{ levelLabel(current.organization.max_level) }}.
+            </p>
           }
           @if (current.read_only === 'organization') {
             <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-status">
@@ -124,7 +229,9 @@ const NOT_COVERED: readonly string[] = [
           <p class="mt-2" data-testid="browser-not-covered-closing">
             To reduce the risk: add only the sites the project needs, use a separate browser profile
             without your personal accounts, and keep other integrations read-only while the agent
-            works with sensitive pages.
+            works with sensitive pages. On a Mac managed by your organization, Microsoft Single Sign
+            On can sign a separate browser profile in to your work account. Use the agent on a
+            client's systems only where the client's AI rules allow it.
           </p>
         </details>
 
@@ -161,6 +268,11 @@ const NOT_COVERED: readonly string[] = [
         </fieldset>
 
         <div data-testid="browser-allowlist">
+          @if (current.settings.level === 'act' && !current.organization.trusted_sites) {
+            <p class="mb-1 text-[11px] text-[var(--ink-mute)]" data-testid="browser-trusted-org">
+              Your organization does not allow sites where the agent acts without asking.
+            </p>
+          }
           @if (current.settings.allowlist.length > 0) {
             <ul class="mb-2">
               @for (rule of current.settings.allowlist; track rule.site) {
@@ -185,6 +297,23 @@ const NOT_COVERED: readonly string[] = [
                         : 'The agent can send any text to this site in the page address.'
                     }}
                   </span>
+                  @if (current.settings.level === 'act') {
+                    <app-toggle
+                      [testId]="'browser-site-trusted-' + rule.site"
+                      [ariaLabel]="'Agent acts on ' + rule.site + ' without asking'"
+                      [checked]="rule.trusted"
+                      [disabled]="busy() || trustedLocked(rule)"
+                      (changed)="onTrusted(rule, $event)"
+                    />
+                    <span class="text-[11px] text-[var(--ink-mute)]">
+                      <span class="text-[var(--ink)]">Agent acts here without asking</span>
+                      {{
+                        wildcard
+                          ? 'Only for an exact site address.'
+                          : 'The agent types, clicks and submits on this site without asking. Deleting still asks. Text on this site can lead the agent to act for it.'
+                      }}
+                    </span>
+                  }
                   <button
                     type="button"
                     class="pill accent ml-auto hover:bg-[var(--accent-soft)]"
@@ -221,6 +350,18 @@ const NOT_COVERED: readonly string[] = [
               Add
             </button>
           </div>
+          @for (shortened of current.shortened_sites; track shortened.site) {
+            <p
+              class="mt-1 text-[11px] text-[var(--ink-mute)]"
+              role="status"
+              data-testid="browser-site-saved-as"
+            >
+              Saved as {{ shortened.site }}.
+              @if (shortened.path_dropped) {
+                Sites are saved without a path, so the agent can open any page of this site.
+              }
+            </p>
+          }
         </div>
 
         <div data-testid="browser-screenshot-row">
@@ -249,6 +390,117 @@ const NOT_COVERED: readonly string[] = [
             </p>
           }
         </div>
+
+        @if (current.settings.level === 'act') {
+          <fieldset data-testid="browser-consent">
+            <legend class="text-[12px] text-[var(--ink)]">
+              When the agent asks before it acts
+            </legend>
+            @for (mode of consentModes; track mode.value) {
+              <label class="mt-2 flex items-start gap-2">
+                <input
+                  type="radio"
+                  name="browser-consent"
+                  class="mt-1"
+                  [value]="mode.value"
+                  [checked]="current.settings.consent === mode.value"
+                  [disabled]="busy() || relaxedLocked(mode.value)"
+                  [attr.data-testid]="'browser-consent-' + mode.value"
+                  (change)="saveWith({ consent: mode.value })"
+                />
+                <span>
+                  <span class="block text-[12px] text-[var(--ink)]">{{ mode.label }}</span>
+                  <span class="block text-[11px] text-[var(--ink-mute)]">{{
+                    mode.description
+                  }}</span>
+                </span>
+              </label>
+            }
+            @if (!current.organization.relaxed) {
+              <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-consent-org">
+                Your organization allows only Careful.
+              </p>
+            }
+          </fieldset>
+
+          <div data-testid="browser-show-actions-row">
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-[12px] text-[var(--ink)]">Show what the agent does</span>
+              <app-toggle
+                testId="browser-show-actions"
+                ariaLabel="Show what the agent does"
+                [checked]="current.settings.show_actions"
+                [disabled]="busy()"
+                (changed)="onShowActions($event)"
+              />
+            </div>
+            <p class="mt-1 text-[11px] text-[var(--ink-mute)]">
+              Brings the tab to the front, outlines the element and marks the click point before
+              each action. Off: the agent works in background tabs.
+            </p>
+          </div>
+        }
+
+        <div data-testid="browser-sensitive-pages">
+          <p class="text-[12px] text-[var(--ink)]">Sensitive pages</p>
+          <p class="mt-1 text-[11px] text-[var(--ink-mute)]">
+            The agent does not read these pages and hands every action on them to you. Use patterns
+            such as <span class="mono">gitlab.example.com/-/user_settings/*</span>.
+          </p>
+          <ul class="mt-1">
+            @for (page of current.organization.sensitive_pages; track page) {
+              <li
+                class="flex items-center gap-3 py-1"
+                [attr.data-testid]="'browser-sensitive-org-' + page"
+              >
+                <span class="mono min-w-0 break-all text-[12px] text-[var(--ink)]">{{ page }}</span>
+                <span class="ml-auto shrink-0 text-[11px] text-[var(--ink-mute)]"
+                  >Set by your organization</span
+                >
+              </li>
+            }
+            @for (page of current.settings.sensitive_pages; track page) {
+              <li
+                class="flex items-center gap-3 py-1"
+                [attr.data-testid]="'browser-sensitive-row-' + page"
+              >
+                <span class="mono min-w-0 break-all text-[12px] text-[var(--ink)]">{{ page }}</span>
+                <button
+                  type="button"
+                  class="pill accent ml-auto shrink-0 hover:bg-[var(--accent-soft)]"
+                  [disabled]="busy()"
+                  [attr.aria-label]="'Remove ' + page"
+                  [attr.data-testid]="'browser-sensitive-remove-' + page"
+                  (click)="removePage(page)"
+                >
+                  Remove
+                </button>
+              </li>
+            }
+          </ul>
+          <div class="mt-1 flex items-center gap-2">
+            <input
+              type="text"
+              class="mono min-w-0 flex-1 rounded border border-[var(--line)] bg-transparent px-2 py-1 text-[12px] text-[var(--ink)]"
+              placeholder="gitlab.example.com/-/user_settings/*"
+              aria-label="Sensitive page to add"
+              data-testid="browser-sensitive-input"
+              [value]="pageDraft()"
+              [disabled]="busy()"
+              (input)="onPageDraft($event)"
+              (keydown.enter)="addPage()"
+            />
+            <button
+              type="button"
+              class="pill accent hover:bg-[var(--accent-soft)]"
+              data-testid="browser-sensitive-add"
+              [disabled]="busy() || pageDraft().trim() === ''"
+              (click)="addPage()"
+            >
+              Add
+            </button>
+          </div>
+        </div>
       </div>
     }
     @if (error()) {
@@ -262,6 +514,7 @@ export class BrowserSettingsComponent {
   readonly project = input<string | null>(null);
 
   protected readonly levels = LEVELS;
+  protected readonly consentModes = CONSENT_MODES;
   protected readonly sitesModes = SITES_MODES;
   protected readonly notCovered = NOT_COVERED;
   protected readonly browserService = BROWSER_SERVICE;
@@ -271,6 +524,8 @@ export class BrowserSettingsComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly draft = signal('');
+  protected readonly pageDraft = signal('');
+  protected readonly actPrompt = signal<{ consent: BrowserConsentMode } | null>(null);
 
   private readonly tauri = inject(TauriService);
   private readonly router = inject(Router);
@@ -283,6 +538,8 @@ export class BrowserSettingsComponent {
         this.view.set(null);
         this.error.set('');
         this.draft.set('');
+        this.pageDraft.set('');
+        this.actPrompt.set(null);
         if (project) void this.load(project);
       });
     });
@@ -291,6 +548,62 @@ export class BrowserSettingsComponent {
   protected openSettings(event: Event, section: string): void {
     event.preventDefault();
     void this.router.navigate(['/settings'], { fragment: section });
+  }
+
+  protected aboveOrganization(level: BrowserLevel): boolean {
+    const cap = this.view()?.organization.max_level ?? 'act';
+    return LEVEL_ORDER.indexOf(level) > LEVEL_ORDER.indexOf(cap);
+  }
+
+  protected actUnavailable(level: BrowserLevel): boolean {
+    const current = this.view();
+    return (
+      level === 'act' && !!current && !current.act_available && current.settings.level !== 'act'
+    );
+  }
+
+  protected relaxedLocked(mode: BrowserConsentMode): boolean {
+    return mode === 'relaxed' && !!this.view()?.locks.relaxed;
+  }
+
+  protected trustedLocked(rule: BrowserSiteRule): boolean {
+    return !!this.view()?.locks.trusted_sites.includes(rule.site);
+  }
+
+  protected onLevel(level: BrowserLevel): void {
+    const current = this.view();
+    if (!current) return;
+    if (level !== 'act' || current.settings.level === 'act') {
+      this.actPrompt.set(null);
+      void this.saveWith({ level });
+      return;
+    }
+    const consent = this.relaxedLocked('relaxed') ? 'careful' : current.settings.consent;
+    this.actPrompt.set({ consent });
+  }
+
+  protected async confirmAct(): Promise<void> {
+    const prompt = this.actPrompt();
+    if (!prompt) return;
+    const saved = await this.saveWith({ level: 'act', consent: prompt.consent });
+    if (saved) this.actPrompt.set(null);
+  }
+
+  protected cancelAct(): void {
+    this.actPrompt.set(null);
+  }
+
+  protected shownLevel(): BrowserLevel | null {
+    if (this.actPrompt()) return 'act';
+    return this.view()?.settings.level ?? null;
+  }
+
+  protected levelsCapped(): boolean {
+    return this.levels.some((level) => this.aboveOrganization(level.value));
+  }
+
+  protected levelLabel(level: BrowserLevel): string {
+    return LEVEL_LABELS[level];
   }
 
   protected isWildcard(rule: BrowserSiteRule): boolean {
@@ -306,7 +619,10 @@ export class BrowserSettingsComponent {
     const current = this.view();
     if (!site || !current) return;
     const saved = await this.saveWith({
-      allowlist: [...current.settings.allowlist, { site, build_urls: !site.startsWith('*.') }],
+      allowlist: [
+        ...current.settings.allowlist,
+        { site, build_urls: !site.startsWith('*.'), trusted: false },
+      ],
     });
     if (saved) this.draft.set('');
   }
@@ -328,6 +644,44 @@ export class BrowserSettingsComponent {
       allowlist: current.settings.allowlist.map((r) =>
         r.site === rule.site ? { ...r, build_urls: buildUrls } : r
       ),
+    });
+  }
+
+  protected async onTrusted(rule: BrowserSiteRule, event: Event): Promise<void> {
+    const current = this.view();
+    if (!current) return;
+    const trusted = (event.target as HTMLInputElement).checked;
+    if (trusted && this.trustedLocked(rule)) return;
+    await this.saveWith({
+      allowlist: current.settings.allowlist.map((r) =>
+        r.site === rule.site ? { ...r, trusted } : r
+      ),
+    });
+  }
+
+  protected async onShowActions(event: Event): Promise<void> {
+    await this.saveWith({ show_actions: (event.target as HTMLInputElement).checked });
+  }
+
+  protected onPageDraft(event: Event): void {
+    this.pageDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  protected async addPage(): Promise<void> {
+    const page = this.pageDraft().trim();
+    const current = this.view();
+    if (!page || !current) return;
+    const saved = await this.saveWith({
+      sensitive_pages: [...current.settings.sensitive_pages, page],
+    });
+    if (saved) this.pageDraft.set('');
+  }
+
+  protected async removePage(page: string): Promise<void> {
+    const current = this.view();
+    if (!current) return;
+    await this.saveWith({
+      sensitive_pages: current.settings.sensitive_pages.filter((p) => p !== page),
     });
   }
 
