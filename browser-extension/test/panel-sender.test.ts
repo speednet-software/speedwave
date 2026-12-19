@@ -39,8 +39,9 @@ test("only the panel's commands are accepted as requests", () => {
   assert.equal(isPanelRequest({ cmd: "add_tab", tabId: 7 }), true);
   assert.equal(isPanelRequest({ cmd: "remove_tab", tabId: 7 }), true);
   assert.equal(isPanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" }), true);
-  assert.equal(isPanelRequest({ cmd: "consent", origin: "https://example.com", allow: true }), true);
-  assert.equal(isPanelRequest({ cmd: "consent", origin: "http://localhost:3000", allow: false }), true);
+  assert.equal(isPanelRequest({ cmd: "consent", origin: "https://example.com", address: null, allow: true }), true);
+  assert.equal(isPanelRequest({ cmd: "consent", origin: "http://localhost:3000", address: null, allow: false }), true);
+  assert.equal(isPanelRequest({ cmd: "consent", origin: "https://example.com", address: "https://example.com/a?b=c", allow: true }), true);
   for (const answer of ["deny", "once", "task"]) {
     assert.equal(isPanelRequest({ cmd: "answer", consentId: "k1", digest: "d", answer }), true, answer);
   }
@@ -54,10 +55,12 @@ test("only the panel's commands are accepted as requests", () => {
     { cmd: "detach" },
     null,
     "stop",
-    { cmd: "consent", origin: "https://example.com" },
-    { cmd: "consent", origin: "https://example.com/path", allow: true },
-    { cmd: "consent", origin: "https://example.com", allow: "yes" },
-    { cmd: "consent", origin: 1, allow: true },
+    { cmd: "consent", origin: "https://example.com", address: null },
+    { cmd: "consent", origin: "https://example.com", allow: true },
+    { cmd: "consent", origin: "https://example.com/path", address: null, allow: true },
+    { cmd: "consent", origin: "https://example.com", address: null, allow: "yes" },
+    { cmd: "consent", origin: "https://example.com", address: 1, allow: true },
+    { cmd: "consent", origin: 1, address: null, allow: true },
     { cmd: "answer", consentId: "k1", digest: "d", answer: "always" },
     { cmd: "answer", consentId: "k1", answer: "once" },
     { cmd: "answer", consentId: 1, digest: "d", answer: "once" },

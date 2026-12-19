@@ -22,6 +22,12 @@ export interface BrowseContext {
   deadline: Deadline;
 }
 
+interface Destination {
+  url: string;
+  entry?: number | null;
+  built?: boolean;
+}
+
 type Reached = { origin: string; title: string; error: null } | { origin: null; title: null; error: ErrorCode };
 
 const SCROLL_SHARE = 0.8;
@@ -32,13 +38,13 @@ export async function navigate(sessionId: string, tab: SessionTab, body: Bodies[
   if (target.error !== null) {
     return failure(target.error);
   }
-  return goTo(sessionId, tab, { url: target.url }, context);
+  return goTo(sessionId, tab, { url: target.url, built: body.link === null }, context);
 }
 
 export async function goTo(
   sessionId: string,
   tab: SessionTab,
-  to: { url: string; entry?: number | null },
+  to: Destination,
   context: BrowseContext,
 ): Promise<OpResult> {
   const reached = await follow(tab.tabId, to, context);
@@ -54,7 +60,7 @@ export async function openTab(sessionId: string, tab: SessionTab, body: Bodies["
   if (target.error !== null) {
     return failure(target.error);
   }
-  const refused = await checkTarget(target.url);
+  const refused = await checkTarget(target.url, null);
   if (refused !== null) {
     return failure(refused);
   }
@@ -137,8 +143,8 @@ async function openIn(
   return ref === null ? { error: "NO_SESSION" } : { ref, origin: reached.origin, error: null };
 }
 
-async function follow(tabId: number, to: { url: string; entry?: number | null }, context: BrowseContext): Promise<Reached> {
-  const refused = "url" in to ? await checkTarget(to.url) : null;
+async function follow(tabId: number, to: Destination, context: BrowseContext): Promise<Reached> {
+  const refused = await checkTarget(to.url, to.built === true ? to.url : null);
   if (refused !== null) {
     return unreached(refused);
   }
@@ -154,7 +160,7 @@ async function follow(tabId: number, to: { url: string; entry?: number | null },
     if (live.origin === null) {
       return unreached("NAVIGATION_FAILED");
     }
-    const again = await checkTarget(live.origin);
+    const again = await checkTarget(live.origin, null);
     return again === null ? { origin: live.origin, title: live.title, error: null } : unreached(again);
   } catch (error) {
     return unreached(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");

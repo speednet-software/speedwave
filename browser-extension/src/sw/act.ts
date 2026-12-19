@@ -2,6 +2,7 @@ import { actionDigest } from "./action-digest.ts";
 import { clearStep, closeRequests, forgetSteps, showNow, showRequest, showStep, shownRequest } from "./act-panel.ts";
 import { trackOp } from "./badge.ts";
 import { base64urlEncode } from "./bytes.ts";
+import { checkTarget } from "./consent.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
 import { closeDownloadWindow, openDownloadWindow } from "./downloads.ts";
 import { execute } from "./execute.ts";
@@ -12,7 +13,7 @@ import type { NavigationEnv } from "./navigation.ts";
 import type { PageWatch } from "./page-watch.ts";
 import { failure, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
 import { confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
-import { getConfirmedOrigins, getSession } from "./state.ts";
+import { getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
 import type { ActionRequest, ActionView, SessionState, SessionTab } from "../shared/types.ts";
 
@@ -52,9 +53,13 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
   if ("error" in live) {
     return refused(live.error);
   }
-  const gathered = await gather(body.action, await gatherContext(live.session, live.tab, context, deadline));
+  const gathered = await gather(body.action, gatherContext(live.session, live.tab, context, deadline));
   if (typeof gathered === "string") {
     return refused(gathered);
+  }
+  const site = await approvedDestination(body.action, gathered);
+  if (site !== null) {
+    return refused(site);
   }
   await recordPasswords(sessionId, body.tab, gathered.passwords);
   const userStep = gathered.classification.userStep;
@@ -218,16 +223,22 @@ async function liveTab(sessionId: string, ref: string, context: ActContext, dead
   return current === null || now === undefined ? { error: "TAB_NOT_IN_SESSION" } : { session: current, tab: now };
 }
 
-async function gatherContext(session: SessionState, tab: SessionTab, context: ActContext, deadline: Deadline): Promise<GatherContext> {
-  const confirmed = await getConfirmedOrigins();
+function gatherContext(session: SessionState, tab: SessionTab, context: ActContext, deadline: Deadline): GatherContext {
   return {
     tab,
     sensitivePages: session.sensitivePages ?? [],
     frames: context.frames,
-    allowsFrame: (origin) => targetVerdict(session, origin, confirmed).refusal === null,
+    allowsFrame: (origin) => targetVerdict(session, origin, null).refusal === null,
     dialog: context.watch.dialog(tab.tabId),
     timeoutMs: () => deadline.left(),
   };
+}
+
+function approvedDestination(action: Bodies["op.prepare"]["action"], gathered: Gathered): Promise<ErrorCode | null> {
+  if (!("navigate" in action) || action.navigate.history !== null || gathered.destinationUrl === null) {
+    return Promise.resolve(null);
+  }
+  return checkTarget(gathered.destinationUrl, action.navigate.url === null ? null : gathered.destinationUrl);
 }
 
 function actionView(body: Bodies["op.prepare"], gathered: Gathered, tab: SessionTab): ActionView {
@@ -284,7 +295,7 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
     invalidateTab(entry.session, entry.tab);
   }
   const { session, tab } = live;
-  const gatherFrom = await gatherContext(session, tab, context, deadline);
+  const gatherFrom = gatherContext(session, tab, context, deadline);
   const check = async (): Promise<Gathered | ErrorCode> => {
     const fresh = await gather(entry.body.action, { ...gatherFrom, dialog: context.watch.dialog(tab.tabId) });
     if (typeof fresh === "string") {

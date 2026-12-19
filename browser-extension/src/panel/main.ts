@@ -147,7 +147,7 @@ function actSections(session: SessionState, act: ActState, ready: boolean): HTML
     sections.push(waitingSection(card, total));
   } else if (site !== undefined) {
     const card = siteCard(site, session.projectLabel, place, ready, (allow) =>
-      run({ cmd: "consent", origin: site.origin, allow }, siteFlash(allow)),
+      run({ cmd: "consent", origin: site.origin, address: site.address, allow }, siteFlash(allow)),
     );
     sections.push(waitingSection(card, total));
   }

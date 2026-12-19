@@ -141,6 +141,9 @@ export function siteCard(
   const host = originLine(consent.origin, "consent-host origin", false);
   const card = el("div", undefined, "card");
   card.append(requestHead(host, place), el("div", consent.origin, "muted origin"), el("p", copy.body));
+  if (consent.address !== null) {
+    card.append(...framed("Address:", consent.address));
+  }
   const decision = el("div", undefined, "decision");
   decision.append(button(copy.allow, ready, "primary", () => onDecide(true)), button(copy.deny, true, "secondary", () => onDecide(false)));
   card.append(decision);

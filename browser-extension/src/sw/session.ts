@@ -7,13 +7,10 @@ import { webOrigin } from "./origin.ts";
 import { truncateTitle, type Bodies, type ErrorCode, type EventKind, type SessionCloseReason } from "./protocol.ts";
 import { allows, denied } from "./sites.ts";
 import {
-  addConfirmedOrigin,
   addLostSession,
   getActiveProject,
-  getConfirmedOrigins,
   getPendingTabs,
   getSession,
-  removeConfirmedOrigin,
   setPendingTabs,
   setSession,
 } from "./state.ts";
@@ -174,7 +171,7 @@ export function updatePolicy(id: string, body: Bodies["session.policy"], env: Se
     const before = session.sites;
     session.level = body.level;
     session.sites = body.sites;
-    await settleSites(session);
+    settleSites(session);
     await setSession(session);
     const dropped = (origin: string | null): boolean => origin !== null && allows(before, origin) && !allows(session.sites, origin);
     for (const tab of session.tabs.filter((t) => dropped(t.origin) || dropped(t.heldOrigin))) {
@@ -183,15 +180,9 @@ export function updatePolicy(id: string, body: Bodies["session.policy"], env: Se
   });
 }
 
-async function settleSites(session: SessionState): Promise<void> {
+function settleSites(session: SessionState): void {
   const added = (origin: string): boolean => allows(session.sites, origin);
   const refused = session.unsettledSites.filter((o) => !added(o));
-  for (const origin of refused) {
-    await removeConfirmedOrigin(origin);
-  }
-  for (const origin of session.sitesNotAdded.filter(added)) {
-    await addConfirmedOrigin(origin);
-  }
   session.sitesNotAdded = [...new Set([...session.sitesNotAdded, ...refused])].filter((o) => !added(o));
   session.unsettledSites = [];
 }
@@ -721,7 +712,7 @@ async function checkOrigin(
     }
     return null;
   }
-  const { refusal, consent } = targetVerdict(session, origin, await getConfirmedOrigins());
+  const { refusal, consent } = targetVerdict(session, origin, null);
   if (refusal === null) {
     await moveTab(session, tab, origin, env);
     return null;

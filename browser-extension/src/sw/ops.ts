@@ -10,7 +10,7 @@ import { protectedPage } from "./pages.ts";
 import { readPage } from "./read-page.ts";
 import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
-import { getConfirmedOrigins, getSession } from "./state.ts";
+import { getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
@@ -124,7 +124,7 @@ async function readTab(call: TabCall): Promise<OpResult> {
   const page =
     body.op === "screenshot"
       ? { read: await screenshot(tab, context.canvas, isProtected, context.timeoutMs), page: null }
-      : await readPage(tab, body.cursor, context.frames, await framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act");
+      : await readPage(tab, body.cursor, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act");
   const read = page.read;
   if (read.error !== null) {
     return failure((await currentRefusal(session.id, tab.ref)) ?? read.error);
@@ -153,7 +153,6 @@ async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | u
   return confirmRead(session.id, tab.ref, live.origin, env, prompt);
 }
 
-async function framesAllowedBy(session: SessionState): Promise<(origin: string) => boolean> {
-  const confirmed = await getConfirmedOrigins();
-  return (origin) => targetVerdict(session, origin, confirmed).refusal === null;
+function framesAllowedBy(session: SessionState): (origin: string) => boolean {
+  return (origin) => targetVerdict(session, origin, null).refusal === null;
 }

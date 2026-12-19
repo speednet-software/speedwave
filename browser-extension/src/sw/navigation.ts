@@ -202,5 +202,5 @@ function decide(url: string, env: NavigationEnv): Promise<ErrorCode | null> {
   const late = new Promise<ErrorCode>((resolve) => {
     timer = env.clock.setTimeout(() => resolve("TIMEOUT"), DECISION_LIMIT_MS);
   });
-  return Promise.race([checkTarget(url), late]).finally(() => env.clock.clearTimeout(timer));
+  return Promise.race([checkTarget(url, null), late]).finally(() => env.clock.clearTimeout(timer));
 }

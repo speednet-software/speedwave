@@ -100,7 +100,6 @@ async function actSession(options: { showActions?: boolean; pages?: boolean } = 
   await waitFor(() => status().state === "code");
   assert.ok(desktop.confirm(status().code ?? ""));
   await waitFor(() => status().state === "ready" && fake.session.data.has("active_project"));
-  fake.local.data.set("confirmed_origins", ["https://example.com", "https://docs.example.org"]);
   fake.addTab({ id: 7, active: true, url: PAGE_URL, title: "Example page" });
   await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
   await waitFor(() => desktop.sessionRequests === 1);
@@ -1073,6 +1072,30 @@ test("a history step to a site the session does not allow is refused before the 
   const report = await prepare(desktop, { navigate: { url: null, link: null, history: "back" } });
   assert.deepEqual(await commit(desktop, report), { result: null, error: "ORIGIN_NOT_ALLOWED" });
   assert.ok(!fake.cdpCalls.some((c) => c.method === "Page.navigateToHistoryEntry"));
+});
+
+test("in ask mode a navigate to a new site raises the site approval at the preparation, with the address only when the agent built it", async () => {
+  const desktop = await actSession();
+  page(["A", { href: "https://linked.example/doc", $id: 41 }, "Docs"]);
+  stage.ax = { 41: { role: "link", name: "Docs" } };
+  assert.equal(await readPage(desktop), "[Docs](#e1)");
+  desktop.policy("s1", { level: "act", sites: { mode: "ask", rules: ["https://example.com"] } });
+  await waitFor(() => session()?.sites.mode === "ask");
+  const built = await prepare(desktop, { navigate: { url: "https://new.example/search?q=1", link: null, history: null } }, "p1");
+  assert.deepEqual(built, { prepare_id: "p1", report: null, error: "CONSENT_PENDING" });
+  const linked = await prepare(desktop, { navigate: { url: null, link: "e1", history: null } }, "p2");
+  assert.deepEqual(linked, { prepare_id: "p2", report: null, error: "CONSENT_PENDING" });
+  assert.deepEqual(session()?.consents, [
+    { origin: "https://new.example", address: "https://new.example/search?q=1" },
+    { origin: "https://linked.example", address: null },
+  ]);
+  const listed = await prepare(desktop, { navigate: { url: "https://example.com/", link: null, history: null } }, "p3");
+  assert.equal(listed.error, null);
+  desktop.policy("s1", { level: "act", sites: { mode: "list", rules: ["https://example.com"] } });
+  await waitFor(() => session()?.sites.mode === "list");
+  const refused = await prepare(desktop, { navigate: { url: "https://other.example/", link: null, history: null } }, "p4");
+  assert.equal(refused.error, "ORIGIN_NOT_ALLOWED");
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Page.navigate"));
 });
 
 function actState(): ActState {

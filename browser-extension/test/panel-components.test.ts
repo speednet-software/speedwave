@@ -231,17 +231,25 @@ test("the queue shows the position on the first request and how many wait after 
 
 test("a site consent in the queue emphasises the registrable domain and keeps its own buttons", () => {
   const decided: boolean[] = [];
-  const node = siteCard({ origin: ORIGIN_LONG, mode: "first_use" }, PROJECT_60, { index: 2, total: 2 }, true, (allow) =>
+  const node = siteCard({ origin: ORIGIN_LONG, address: null }, PROJECT_60, { index: 2, total: 2 }, true, (allow) =>
     decided.push(allow),
   ) as unknown as FakeElement;
   assert.equal(node.one("consent-host").textContent, "ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk");
   assert.equal(node.one("domain").textContent, "example.co.uk");
   assert.equal(node.one("pill").textContent, "2 of 2");
-  assert.deepEqual(buttons(node), ["Allow", "Deny for this session"]);
+  assert.deepEqual(buttons(node), ["Allow and add to project", "Deny for this session"]);
+  assert.equal(node.all("typed-text").length, 0);
   for (const b of node.tags("button")) {
     b.click();
   }
   assert.deepEqual(decided, [true, false]);
+});
+
+test("a site consent for an address the agent built shows the whole address", () => {
+  const address = `${ORIGIN_LONG}/search?q=${WORD_200}`;
+  const node = siteCard({ origin: ORIGIN_LONG, address }, PROJECT_60, { index: 1, total: 1 }, true, () => undefined) as unknown as FakeElement;
+  assert.equal(node.one("typed-text").textContent, address);
+  assert.equal(node.one("typed-caption").textContent, "Address:");
 });
 
 test("the user step says whose step it is, the site and the tab title on one line", () => {

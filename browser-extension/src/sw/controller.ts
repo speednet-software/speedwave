@@ -44,6 +44,7 @@ import {
 } from "./session.ts";
 import {
   forgetActiveProject,
+  forgetConfirmedOrigins,
   getLinkStatus,
   getReconnectFailures,
   setActiveProject,
@@ -231,6 +232,7 @@ export function createController(deps: ControllerDeps): Controller {
       return link;
     },
     async start() {
+      await forgetConfirmedOrigins();
       await forgetActiveProject();
       await abandonSession();
       await resetActPanel();
@@ -268,7 +270,7 @@ export function createController(deps: ControllerDeps): Controller {
           forgetActions();
           return { ok: true, detail: "ended" };
         case "consent":
-          await decideConsent(request.origin, request.allow, env);
+          await decideConsent(request.origin, request.address, request.allow, env);
           return { ok: true, detail: request.allow ? "allowed" : "denied" };
         case "answer":
           await answerConsent(request.consentId, request.digest, request.answer, act);
@@ -309,8 +311,8 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
     return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");
   }
   if (cmd === "consent") {
-    const { origin, allow } = value as { origin?: unknown; allow?: unknown };
-    return typeof origin === "string" && isOrigin(origin) && typeof allow === "boolean";
+    const { origin, address, allow } = value as { origin?: unknown; address?: unknown; allow?: unknown };
+    return typeof origin === "string" && isOrigin(origin) && (address === null || typeof address === "string") && typeof allow === "boolean";
   }
   if (cmd === "answer") {
     const { consentId, digest, answer } = value as { consentId?: unknown; digest?: unknown; answer?: unknown };

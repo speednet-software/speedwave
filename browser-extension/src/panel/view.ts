@@ -190,17 +190,11 @@ export function stopText(cause: StopCause | null, level: Level): string {
 
 export function consentCopy(consent: PendingConsent, projectLabel: string): ConsentCopy {
   const host = hostOf(consent.origin);
-  if (consent.mode === "first_use") {
-    return {
-      host,
-      body: `The agent wants to open ${host} for the first time in this browser. It is on the site list of ${projectLabel}. You approve each site once.`,
-      allow: "Allow",
-      deny: "Deny for this session",
-    };
-  }
+  const site = `${host} is not on the site list of ${projectLabel}. Allowing adds it to that list in Speedwave Desktop. Read the site name before you approve.`;
+  const address = " The agent built the address below; it can carry data from the conversation. Read it before you approve.";
   return {
     host,
-    body: `${host} is not on the site list of ${projectLabel}. Allowing adds it to that list in Speedwave Desktop. Read the site name before you approve.`,
+    body: consent.address === null ? site : `${site}${address}`,
     allow: "Allow and add to project",
     deny: "Deny for this session",
   };

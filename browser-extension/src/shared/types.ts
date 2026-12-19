@@ -50,7 +50,7 @@ export type StopCause = "person" | "chrome_bar" | "desktop";
 
 export interface PendingConsent {
   origin: string;
-  mode: "first_use" | "ask";
+  address: string | null;
 }
 
 interface OfferedTab {
@@ -128,7 +128,7 @@ export type PanelRequest =
   | { cmd: "stop" }
   | { cmd: "resume" }
   | { cmd: "end" }
-  | { cmd: "consent"; origin: string; allow: boolean }
+  | { cmd: "consent"; origin: string; address: string | null; allow: boolean }
   | { cmd: "answer"; consentId: string; digest: string; answer: ConsentAnswer };
 
 export type PanelResponse = { ok: true; detail: string } | { ok: false; error: string };
