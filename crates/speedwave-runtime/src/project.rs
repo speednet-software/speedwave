@@ -805,10 +805,12 @@ mod tests {
             let err = add_project_with_data_dir("myproject", dir, &data_dir)
                 .unwrap_err()
                 .to_string();
-            if !Path::new(dir).is_absolute() {
-                continue;
-            }
-            assert!(err.contains("Copy-Item"), "{dir}: {err}");
+            let expected = if cfg!(windows) || !dir.starts_with('\\') {
+                "Copy-Item"
+            } else {
+                "must be an absolute path"
+            };
+            assert!(err.contains(expected), "{dir}: {err}");
         }
         let root = format!("//wsl.localhost/{}/", crate::consts::wsl_distro_name());
         let err = add_project_with_data_dir("myproject", &root, &data_dir)
