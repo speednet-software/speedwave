@@ -793,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wsl_unc_dir_with_forward_slashes_is_classified_like_the_backslash_form() {
+    fn a_slash_wsl_unc_dir_gets_copy_advice_everywhere_and_a_backslash_one_only_on_windows() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
