@@ -1099,7 +1099,7 @@ test("in ask mode a navigate to a new site raises the site approval at the prepa
 });
 
 function actState(): ActState {
-  return (fake.session.data.get("act") as ActState | undefined) ?? { requests: [], steps: [], now: null };
+  return (fake.session.data.get("act") as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [] };
 }
 
 function askConsent(desktop: FakeDesktop, report: Bodies["op.prepared"], consentId = "k1", taskAllowed = true, digest?: string): void {
@@ -1294,6 +1294,52 @@ test("while a commit runs the panel shows the action it carries out, and nothing
     { session: "s1", name: "Save changes", action: CLICK_SAVE },
   );
   assert.equal(actState().now, null);
+});
+
+test("each read and action leaves one history entry with its result, a repeat counts on the last entry, and the last two stay", async () => {
+  const desktop = await savePage();
+  assert.deepEqual(actState().history, [{ session: "s1", text: "Reading the page", outcome: "done", count: 1 }]);
+  await readPage(desktop);
+  assert.deepEqual(actState().history, [{ session: "s1", text: "Reading the page", outcome: "done", count: 2 }]);
+  await result(desktop, desktop.call("s1", "list_tabs", null));
+  assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], null);
+  assert.deepEqual(actState().history, [
+    { session: "s1", text: "Listing tabs", outcome: "done", count: 1 },
+    { session: "s1", text: 'Clicking "Save changes"', outcome: "done", count: 1 },
+  ]);
+});
+
+test("a failed action keeps its error code, a denied one says denied and a user step says whose step it is", async () => {
+  const desktop = await savePage();
+  stage.hit = () => 32;
+  assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], "TARGET_OBSCURED");
+  stage.hit = null;
+  const report = await prepare(desktop, CLICK_SAVE, "p2");
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  await controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest: report.report?.action_digest ?? "", answer: "deny" });
+  assert.deepEqual(
+    actState().history.map((h) => [h.text, h.outcome]),
+    [
+      ['Clicking "Save changes"', "TARGET_OBSCURED"],
+      ['Clicking "Save changes"', "denied"],
+    ],
+  );
+  page(["INPUT", { type: "password", "aria-label": "Password", $id: 43 }]);
+  stage.ax = { 43: { role: "textbox", name: "Password" } };
+  const password = /#(e\d+)/.exec(await readPage(desktop))?.[1];
+  assert.equal((await prepare(desktop, { type: { element: password, text: "hunter2" } }, "p3")).report?.user_step, "password");
+  assert.deepEqual(actState().history.at(-1), { session: "s1", text: 'Typing 7 characters in "Password"', outcome: "user_step", count: 1 });
+});
+
+test("the history lives in the session storage until the session ends and never reaches the local storage", async () => {
+  const desktop = await savePage();
+  assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], null);
+  assert.equal(actState().history.length, 2);
+  assert.doesNotMatch(JSON.stringify([...fake.local.data]), /Reading the page|Save changes|history/i);
+  await controller.handlePanelRequest({ cmd: "end" });
+  assert.deepEqual(actState().history, []);
+  assert.doesNotMatch(JSON.stringify([...fake.local.data]), /Reading the page|Save changes|history/i);
 });
 
 test("an answer after the prepared action expired closes the window and sends nothing", async () => {

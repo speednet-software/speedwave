@@ -1,4 +1,4 @@
-import type { ActionArgs, ActionKind, ConsentAnswer, Level, SitesPolicy, UserStep } from "../sw/protocol.ts";
+import type { ActionArgs, ActionKind, ConsentAnswer, ErrorCode, Level, SitesPolicy, UserStep } from "../sw/protocol.ts";
 
 export const LINK_STATES = [
   "disconnected",
@@ -113,10 +113,20 @@ export interface UserStepNote {
   origin: string;
 }
 
+export type HistoryOutcome = "done" | "denied" | "user_step" | ErrorCode;
+
+export interface HistoryEntry {
+  session: string;
+  text: string;
+  outcome: HistoryOutcome;
+  count: number;
+}
+
 export interface ActState {
   requests: ActionRequest[];
   steps: UserStepNote[];
   now: { session: string; view: ActionView } | null;
+  history: HistoryEntry[];
 }
 
 export type PanelRequest =

@@ -31,6 +31,10 @@
       const click = { click: { element: "e1", button: "left", click_count: 1 } };
       const fields = Array.from({ length: 8 }, (_, i) => ({ name: i % 2 === 0 ? WORD_200 : "Summary", length: i * 70 }));
       const step = { session: "s1", tab: "t1", step: "show_password", origin: ORIGIN_LONG };
+      const history = [
+        { session: "s1", text: `Clicking "${WORD_200}"`, outcome: "TARGET_OBSCURED", count: 1 },
+        { session: "s1", text: `Opening ${new URL(ORIGIN_LONG).host}`, outcome: "denied", count: 12 },
+      ];
       const STATES = {
         "type-500": { requests: [request("k1", typing), request("k2", typing), request("k3", typing)], steps: [step], now: { session: "s1", view: typing } },
         "word-200": { requests: [request("k1", view({ type: { element: "e1", text: WORD_200 } }))], steps: [step], now: { session: "s1", view: typing } },
@@ -38,6 +42,7 @@
         delete: { requests: [request("k1", view(click, { kind: "delete", row: TEXT_500 }), false)], steps: [step], now: { session: "s1", view: typing } },
         step: { requests: [], steps: [step], now: { session: "s1", view: typing } },
         stopped: { requests: [], steps: [], now: null, halted: true },
+        history: { requests: [], steps: [step], now: { session: "s1", view: typing }, noSite: true },
       };
       const name = location.hash.slice(1) in STATES ? location.hash.slice(1) : "type-500";
       const act = STATES[name];
@@ -55,7 +60,7 @@
         halted: act.halted === true,
         stoppedBy: act.halted === true ? "person" : null,
         denied: [],
-        consents: [{ origin: ORIGIN_LONG, mode: "ask" }],
+        consents: act.noSite === true ? [] : [{ origin: ORIGIN_LONG, mode: "ask" }],
         downloadBlocked: false,
         unsettledSites: [],
         sitesNotAdded: [],
@@ -64,7 +69,7 @@
         link: { state: "ready", code: null, error: null },
         session,
         active_project: PROJECT_60,
-        act: { requests: act.requests, steps: act.steps, now: act.now },
+        act: { requests: act.requests, steps: act.steps, now: act.now, history },
       };
       window.chrome = {
         storage: { session: { get: async () => structuredClone(items), onChanged: { addListener: () => undefined } } },
@@ -88,6 +93,7 @@
           allowOnce: visible(button("Allow once")),
           step: visible(document.querySelector(".step-note")),
           pause: visible(button("Pause agent") ?? button("Resume agent")),
+          historyRows: document.querySelectorAll(".history-entry").length,
           horizontalScroll: document.documentElement.scrollWidth > innerWidth,
         };
       };

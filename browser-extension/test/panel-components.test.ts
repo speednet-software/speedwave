@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { actionCard, nowLine, siteCard, stepCard, stepNotice, waitingSection } from "../src/panel/components.ts";
+import { actionCard, historyLines, nowLine, siteCard, stepCard, stepNotice, waitingSection } from "../src/panel/components.ts";
 import type { ActionArgs, ConsentAnswer } from "../src/sw/protocol.ts";
-import type { ActionRequest, ActionView } from "../src/shared/types.ts";
+import type { ActionRequest, ActionView, HistoryEntry } from "../src/shared/types.ts";
 import { FakeElement, installFakeDocument } from "./support/fake-dom.ts";
 
 const PROTOTYPE = readFileSync(new URL("../prototype/panel-states.html", import.meta.url), "utf8");
@@ -279,6 +279,42 @@ test("the action description is at most two lines with the full text in the tool
   assert.doesNotMatch(typing.textContent, /Reviewed the migration/);
 });
 
+function entry(text: string, outcome: HistoryEntry["outcome"], count = 1): HistoryEntry {
+  return { session: "s1", text, outcome, count };
+}
+
+test("each history entry is one line with its result, a repeat count and the whole text in the tooltip", () => {
+  const rows = historyLines(
+    [entry("Reading the page", "done", 3), entry(`Clicking "${WORD_200}" in ${ORIGIN_LONG}`, "TARGET_OBSCURED")],
+    false,
+  ) as unknown as FakeElement[];
+  assert.equal(rows.length, 2);
+  const [reads, click] = rows;
+  assert.ok(reads?.hasClass("history-entry") && reads.hasClass("small") && reads.hasClass("muted"));
+  assert.equal(reads.one("one-line").textContent, "Reading the page ×3");
+  assert.equal(reads.one("history-outcome").textContent, "done");
+  assert.equal(reads.title, "Reading the page ×3 · done");
+  assert.equal(click?.one("one-line").textContent, `Clicking "${WORD_200}" in ${ORIGIN_LONG}`);
+  assert.equal(click.one("history-outcome").textContent, "covered by another element");
+  assert.equal(click.title, `Clicking "${WORD_200}" in ${ORIGIN_LONG} · covered by another element`);
+});
+
+test("a history entry says denied, you do it, or a short reason for its error code", () => {
+  const outcome = (o: HistoryEntry["outcome"]): string =>
+    (historyLines([entry('Clicking "Save changes"', o)], false)[0] as unknown as FakeElement).one("history-outcome").textContent;
+  assert.equal(outcome("denied"), "denied");
+  assert.equal(outcome("CONSENT_DENIED"), "denied");
+  assert.equal(outcome("user_step"), "you do it");
+  assert.equal(outcome("USER_STEP"), "you do it");
+  assert.equal(outcome("CONSENT_PENDING"), "waiting for your approval");
+  assert.equal(outcome("INTERNAL"), "failed (INTERNAL)");
+});
+
+test("the history collapses while a consent window waits, so its buttons and Stop fit the narrowest panel", () => {
+  assert.deepEqual(historyLines([entry("Reading the page", "done"), entry("Listing tabs", "done")], true), []);
+  assert.deepEqual(historyLines([], false), []);
+});
+
 test("the stylesheet keeps Stop in a dock outside the scrolling body, the answer buttons stuck to the bottom and long values bounded", () => {
   const rule = (selector: string): string => {
     const match = new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`).exec(CSS);
@@ -298,4 +334,6 @@ test("the stylesheet keeps Stop in a dock outside the scrolling body, the answer
   assert.match(rule(".one-line"), /text-overflow: ellipsis;/);
   assert.match(rule(".two-lines"), /-webkit-line-clamp: 2;/);
   assert.match(rule(".origin"), /overflow-wrap: anywhere;/);
+  assert.match(rule(".history-entry"), /display: flex;/);
+  assert.match(rule(".history-outcome"), /flex: none;/);
 });

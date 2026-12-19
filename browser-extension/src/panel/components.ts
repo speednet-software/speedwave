@@ -5,6 +5,7 @@ import {
   fileName,
   lengthText,
   originParts,
+  outcomeText,
   requestCopy,
   sizeText,
   stepReason,
@@ -12,7 +13,7 @@ import {
 } from "./view.ts";
 import type { ConsentAnswer } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
-import type { ActionRequest, ActionView, PendingConsent, UserStepNote } from "../shared/types.ts";
+import type { ActionRequest, ActionView, HistoryEntry, PendingConsent, UserStepNote } from "../shared/types.ts";
 
 type Tone = "primary" | "secondary";
 
@@ -173,6 +174,19 @@ export function nowLine(view: ActionView): HTMLElement {
   const text = actionDescription(view);
   const node = el("p", text, "now two-lines");
   node.title = text;
+  return node;
+}
+
+export function historyLines(entries: readonly HistoryEntry[], waiting: boolean): HTMLElement[] {
+  return waiting ? [] : entries.map(historyLine);
+}
+
+function historyLine(entry: HistoryEntry): HTMLElement {
+  const what = entry.count > 1 ? `${entry.text} ×${entry.count}` : entry.text;
+  const outcome = outcomeText(entry.outcome);
+  const node = el("p", undefined, "history-entry small muted");
+  node.append(oneLine("span", what, "grow"), el("span", outcome, "history-outcome"));
+  node.title = `${what} · ${outcome}`;
   return node;
 }
 

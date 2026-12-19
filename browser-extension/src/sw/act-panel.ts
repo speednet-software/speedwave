@@ -1,9 +1,10 @@
 import { showWaitingActions } from "./badge.ts";
-import { SESSION_KEYS, type ActionRequest, type ActionView, type ActState, type UserStepNote } from "../shared/types.ts";
+import { SESSION_KEYS, type ActionRequest, type ActionView, type ActState, type HistoryOutcome, type UserStepNote } from "../shared/types.ts";
 
 const MAX_REQUESTS = 20;
+const MAX_HISTORY = 2;
 
-const state: ActState = { requests: [], steps: [], now: null };
+const state: ActState = { requests: [], steps: [], now: null, history: [] };
 
 export function showRequest(request: ActionRequest): Promise<void> {
   const at = state.requests.findIndex((r) => r.consentId === request.consentId);
@@ -52,10 +53,30 @@ export function showNow(session: string, view: ActionView | null): Promise<void>
   return publish();
 }
 
+export function addHistory(session: string, text: string, outcome: HistoryOutcome): Promise<void> {
+  const kept = state.history.filter((h) => h.session === session);
+  const last = kept.at(-1);
+  if (last?.text === text && last.outcome === outcome) {
+    state.history = [...kept.slice(0, -1), { ...last, count: last.count + 1 }];
+  } else {
+    state.history = [...kept, { session, text, outcome, count: 1 }].slice(-MAX_HISTORY);
+  }
+  return publish();
+}
+
+export function forgetHistory(): Promise<void> {
+  if (state.history.length === 0) {
+    return Promise.resolve();
+  }
+  state.history = [];
+  return publish();
+}
+
 export function resetActPanel(): Promise<void> {
   state.requests = [];
   state.steps = [];
   state.now = null;
+  state.history = [];
   return publish();
 }
 

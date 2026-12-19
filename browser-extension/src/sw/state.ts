@@ -1,3 +1,4 @@
+import { forgetHistory } from "./act-panel.ts";
 import { showSession } from "./badge.ts";
 import { LOCAL_KEYS, SESSION_KEYS, type LinkStatus, type SessionState } from "../shared/types.ts";
 
@@ -26,6 +27,7 @@ export async function getSession(): Promise<SessionState | null> {
 export async function setSession(session: SessionState | null): Promise<void> {
   if (session === null) {
     await chrome.storage.session.remove(SESSION_KEYS.session);
+    await forgetHistory();
   } else {
     await chrome.storage.session.set({ [SESSION_KEYS.session]: session });
   }

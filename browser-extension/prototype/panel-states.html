@@ -1216,6 +1216,173 @@ function main(workbook: ExcelScript.Workbook) {
       </div>
     </div>
 
+    <h2>Action history</h2>
+    <div class="proto-grid">
+      <div class="state" id="state-history-short" data-state="action-history">
+        <h3>During an action, two short entries above Stop</h3>
+        <p class="small muted">origin-short, project-1</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="SPEED-1098 Ledger cut-over plan">
+                        SPEED-1098 Ledger cut-over plan
+                      </div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary">Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <p class="now two-lines" title='Clicking "Save changes"'>Clicking "Save changes"</p>
+              <p class="history-entry small muted" title='Reading the page ×3 · done'>
+                <span class="one-line grow" title='Reading the page ×3'>Reading the page ×3</span
+                ><span class="history-outcome">done</span>
+              </p>
+              <p class="history-entry small muted" title='Typing 7 characters in "Password" · you do it'>
+                <span class="one-line grow" title='Typing 7 characters in "Password"'>Typing 7 characters in "Password"</span
+                ><span class="history-outcome">you do it</span>
+              </p>
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-history-long" data-state="action-history">
+        <h3>Agent idle, entries of 200 characters cut on one line</h3>
+        <p class="small muted">word-200 as the button name, origin-long, project-60</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites">
+                  Core Ledger Migration and Reconciliation Pilot for Retail Q1 · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="SPEED-1098 Ledger cut-over plan">
+                        SPEED-1098 Ledger cut-over plan
+                      </div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary">Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <p class="history-entry small muted" title='Clicking "https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a" · covered by another element'>
+                <span class="one-line grow" title='Clicking "https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"'>Clicking "https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a"</span
+                ><span class="history-outcome">covered by another element</span>
+              </p>
+              <p class="history-entry small muted" title='Opening ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk · denied'>
+                <span class="one-line grow" title='Opening ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk'>Opening ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk</span
+                ><span class="history-outcome">denied</span>
+              </p>
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="state" id="state-history-consent" data-state="action-history">
+        <h3>Consent window open, the history collapses</h3>
+        <p class="small muted">origin-short, project-1, two entries in the history</p>
+        <div class="frame">
+          <div class="panel">
+            <div class="panel-body">
+              <header>
+                <div class="title">
+                  <h1>Speedwave</h1>
+                  <span class="pill">Connected</span>
+                </div>
+                <p class="muted one-line" title="X · Browse and act · asks about new sites">
+                  X · Browse and act · asks about new sites
+                </p>
+              </header>
+              <section class="attention">
+                <h2>Waiting for your decision</h2>
+                <div class="card">
+                  <div class="request-head"><p class="request-label">Agent wants to:</p></div>
+                  <p class="request-action">
+                    <span class="verb">click</span><span class="one-line" title="+">"+"</span>
+                  </p>
+                  <p class="request-where">
+                    Site:
+                    <span class="origin"
+                      ><span class="scheme">https://</span><span class="sub">jira.</span
+                      ><span class="domain">example.com</span></span
+                    >
+                    · Project: <span class="project" title="X">X</span>
+                  </p>
+                  <div class="decision">
+                    <button type="button" class="primary">Allow once</button>
+                    <button type="button" class="secondary">
+                      Allow on this site until the task ends
+                    </button>
+                    <button type="button" class="secondary">Deny</button>
+                  </div>
+                </div>
+              </section>
+              <section>
+                <h2>Agent's tabs (1)</h2>
+                <ul>
+                  <li class="row">
+                    <div class="grow">
+                      <div class="one-line" title="SPEED-1098 Ledger cut-over plan">
+                        SPEED-1098 Ledger cut-over plan
+                      </div>
+                      <div class="muted origin">https://jira.example.com</div>
+                    </div>
+                    <button type="button" class="secondary">Remove</button>
+                  </li>
+                </ul>
+                <button type="button" class="primary">Add this tab</button>
+              </section>
+            </div>
+            <div class="dock">
+              <div class="controls">
+                <button type="button" class="secondary">Pause agent</button>
+                <button type="button" class="secondary">End session</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <h2>Stop and resume</h2>
     <div class="proto-grid">
       <div class="state" id="state-stopped-panel" data-state="stopped">

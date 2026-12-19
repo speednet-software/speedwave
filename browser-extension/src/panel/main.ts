@@ -1,4 +1,4 @@
-import { actionCard, button, el, nowLine, oneLine, originLine, siteCard, stepCard, stepNotice, waitingSection } from "./components.ts";
+import { actionCard, button, el, historyLines, nowLine, oneLine, originLine, siteCard, stepCard, stepNotice, waitingSection } from "./components.ts";
 import { answerFlash, errorText, FLASH_MS, linkText, sessionSummary, siteFlash, stopText } from "./view.ts";
 import { SESSION_KEYS, type ActState, type LinkStatus, type PanelRequest, type PanelResponse, type SessionState } from "../shared/types.ts";
 
@@ -65,7 +65,7 @@ async function render(): Promise<void> {
   const session = (items[SESSION_KEYS.session] as SessionState | undefined) ?? null;
   const waiting = session === null && items[SESSION_KEYS.pendingTabs] !== undefined;
   const active = items[SESSION_KEYS.activeProject] as string | null | undefined;
-  const act = (items[SESSION_KEYS.act] as ActState | undefined) ?? { requests: [], steps: [], now: null };
+  const act = (items[SESSION_KEYS.act] as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [] };
   const ready = link.state === "ready";
 
   const body = el("div", undefined, "panel-body");
@@ -87,6 +87,8 @@ async function render(): Promise<void> {
     if (act.now?.session === session.id) {
       dock.append(nowLine(act.now.view));
     }
+    const asking = session.consents.length > 0 || act.requests.some((r) => r.session === session.id);
+    dock.append(...historyLines(act.history.filter((h) => h.session === session.id), asking));
     dock.append(sessionControls(session));
   }
   if (message !== null) {

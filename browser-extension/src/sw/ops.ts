@@ -1,4 +1,5 @@
 import { invalidateTab } from "./act.ts";
+import { addHistory } from "./act-panel.ts";
 import { closeTab, navigate, openTab, scroll, type BrowseContext } from "./browse.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
@@ -12,6 +13,7 @@ import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
+import { opDescription } from "../panel/view.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
 export interface OpContext {
@@ -62,6 +64,12 @@ export async function runOp(
   if (session === null || sessionId === null || session.id !== sessionId) {
     return failure("NO_SESSION");
   }
+  const result = await sessionOp(session, body, env, context);
+  await addHistory(session.id, opDescription(body), result.error ?? "done");
+  return result;
+}
+
+async function sessionOp(session: SessionState, body: Bodies["op.call"], env: SessionEnv, context: OpContext): Promise<OpResult> {
   const refused = refusal(session, body.op === "list_tabs" ? null : body.tab);
   if (refused !== null) {
     return failure(refused);

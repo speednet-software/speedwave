@@ -1,7 +1,7 @@
 import { hostOf } from "../sw/origin.ts";
-import type { Action, ActionArgs, ConsentAnswer, Level, SitesMode, UserStep } from "../sw/protocol.ts";
+import type { Action, ActionArgs, Bodies, ConsentAnswer, Level, Op, SitesMode, UserStep } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
-import type { ActionView, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
+import type { ActionView, HistoryOutcome, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
 
 interface ConsentCopy {
   host: string;
@@ -125,6 +125,59 @@ const DESCRIPTION: PerAction<string> = {
   close_tab: () => "Closing the tab",
 };
 
+const OP_DESCRIPTION: Record<Op, (body: Bodies["op.call"]) => string> = {
+  list_tabs: () => "Listing tabs",
+  read_page: () => "Reading the page",
+  screenshot: () => "Taking a screenshot",
+  navigate: (body) => (body.url === null ? "Following a link" : `Opening ${hostOf(body.url)}`),
+  open_tab: () => "Opening a link in a new tab",
+  close_tab: () => "Closing the tab",
+  scroll: () => "Scrolling the page",
+};
+
+const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
+  done: "done",
+  denied: "denied",
+  user_step: "you do it",
+  USER_STEP: "you do it",
+  HUMAN_TAKEOVER_REQUIRED: "you do it",
+  USER_DENIED: "denied",
+  CONSENT_DENIED: "denied",
+  CONSENT_PENDING: "waiting for your approval",
+  CONSENT_EXPIRED: "approval expired",
+  PREPARE_EXPIRED: "expired",
+  TARGET_OBSCURED: "covered by another element",
+  TARGET_CHANGED: "the page changed",
+  TARGET_NOT_FOUND: "element not found",
+  STALE_REF: "element no longer on the page",
+  NOT_ACTIONABLE: "element cannot take it",
+  INPUT_UNCONFIRMED: "input not confirmed",
+  DIALOG_OPEN: "a page dialog is open",
+  TIMEOUT: "timed out",
+  TAB_UNAVAILABLE: "tab unavailable",
+  TAB_NOT_IN_SESSION: "tab not in the session",
+  TAB_NOT_VISIBLE: "tab not visible",
+  TAB_NOT_OPENED_BY_AGENT: "tab not opened by the agent",
+  NAV_BLOCKED: "navigation blocked",
+  NAVIGATION_FAILED: "page did not open",
+  URL_NOT_FROM_PAGE: "address not from the page",
+  OUT_OF_SCOPE: "site not allowed",
+  ORIGIN_NOT_ALLOWED: "site not allowed",
+  FRAME_OUT_OF_SCOPE: "frame of a site not allowed",
+  ORIGIN_DENIED_FIXED: "site blocked",
+  ORIGIN_FORBIDDEN: "site blocked",
+  HALTED: "paused",
+  STOPPED_BY_USER: "paused",
+  BLOCKED_BY_OTHER_EXTENSION: "blocked by another extension",
+  DEBUGGER_DETACHED: "debugging stopped",
+  CAPTURE_FAILED: "capture failed",
+  SCREENSHOT_DISABLED: "screenshots off",
+  SCREENSHOT_BLOCKED_BY_PII_POLICY: "screenshots off",
+  ACTION_BLOCKED_BY_POLICY: "not allowed at this level",
+  BROWSE_DISABLED: "not allowed at this level",
+  ACT_DISABLED: "not allowed at this level",
+};
+
 const ANSWER_FLASH: Record<ConsentAnswer, string> = {
   deny: "Action denied.",
   once: "Action allowed once.",
@@ -228,6 +281,14 @@ export function byAction<T>(table: PerAction<T>, view: ActionView): T {
   const action = Object.keys(view.action)[0] as Action;
   const entry = table[action] as (args: unknown, view: ActionView) => T;
   return entry((view.action as Record<string, unknown>)[action], view);
+}
+
+export function opDescription(body: Bodies["op.call"]): string {
+  return OP_DESCRIPTION[body.op](body);
+}
+
+export function outcomeText(outcome: HistoryOutcome): string {
+  return OUTCOME_TEXT[outcome] ?? `failed (${outcome})`;
 }
 
 export function answerFlash(answer: ConsentAnswer): string {

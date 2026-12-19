@@ -1,5 +1,5 @@
 import { actionDigest } from "./action-digest.ts";
-import { clearStep, closeRequests, forgetSteps, showNow, showRequest, showStep, shownRequest } from "./act-panel.ts";
+import { addHistory, clearStep, closeRequests, forgetSteps, showNow, showRequest, showStep, shownRequest } from "./act-panel.ts";
 import { trackOp } from "./badge.ts";
 import { base64urlEncode } from "./bytes.ts";
 import { checkTarget } from "./consent.ts";
@@ -15,6 +15,7 @@ import { failure, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult
 import { confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
+import { actionDescription } from "../panel/view.ts";
 import type { ActionRequest, ActionView, SessionState, SessionTab } from "../shared/types.ts";
 
 export interface ActContext {
@@ -70,6 +71,7 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
   }
   const basis = base64urlEncode(gathered.basis);
   const digest = base64urlEncode(await actionDigest(sessionId, body, gathered.basis));
+  const view = actionView(body, gathered, live.tab);
   remember({
     session: sessionId,
     tab: body.tab,
@@ -79,8 +81,11 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
     expiresAt: context.navigation.now() + body.ttl_ms,
     target: gathered.target,
     userStep,
-    view: actionView(body, gathered, live.tab),
+    view,
   });
+  if (userStep !== null) {
+    await addHistory(sessionId, actionDescription(view), "user_step");
+  }
   return {
     prepare_id: body.prepare_id,
     report: {
@@ -99,16 +104,15 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
 export function commitAction(sessionId: string, body: Bodies["op.commit"], context: ActContext): Promise<OpResult> {
   const key = keyOf(sessionId, body.prepare_id);
   const tab = prepared.get(key)?.tab ?? "";
-  return oneAtATime(keyOf(sessionId, tab), () => {
+  return oneAtATime(keyOf(sessionId, tab), async () => {
     const entry = prepared.get(key);
     dropPrepared(key);
     if (entry === undefined || entry.digest !== body.action_digest) {
-      return Promise.resolve(failure("NOT_PREPARED"));
+      return failure("NOT_PREPARED");
     }
-    if (context.navigation.now() > entry.expiresAt) {
-      return Promise.resolve(failure("PREPARE_EXPIRED"));
-    }
-    return trackOp(() => commitPrepared(entry, context));
+    const result = context.navigation.now() > entry.expiresAt ? failure("PREPARE_EXPIRED") : await trackOp(() => commitPrepared(entry, context));
+    await addHistory(entry.session, actionDescription(entry.view), result.error ?? "done");
+    return result;
   });
 }
 
@@ -177,6 +181,9 @@ export async function answerConsent(consentId: string, digest: string, answer: C
   }
   await context.answer(request.session, { consent_id: consentId, action_digest: digest, answer });
   await closeRequests((r) => r.consentId !== consentId);
+  if (answer === "deny") {
+    await addHistory(request.session, actionDescription(request.view), "denied");
+  }
 }
 
 function oneAtATime<T>(tab: string, run: () => Promise<T>): Promise<T> {

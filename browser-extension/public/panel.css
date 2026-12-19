@@ -203,6 +203,16 @@ li {
   margin: 0 0 8px;
 }
 
+.history-entry {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 4px;
+}
+
+.history-outcome {
+  flex: none;
+}
+
 .one-line {
   display: block;
   min-width: 0;
