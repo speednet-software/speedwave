@@ -133,6 +133,7 @@ wire_enum!(
         NotPrepared => "NOT_PREPARED",
         PrepareExpired => "PREPARE_EXPIRED",
         TargetChanged => "TARGET_CHANGED",
+        InputUnconfirmed => "INPUT_UNCONFIRMED",
         StaleRef => "STALE_REF",
         NotActionable => "NOT_ACTIONABLE",
         UserDenied => "USER_DENIED",

@@ -51,6 +51,23 @@ class Stop extends Error {
   }
 }
 
+class Keyboard {
+  sent = false;
+  private readonly tab: CdpTarget;
+  private readonly deadline: Deadline;
+
+  constructor(tab: CdpTarget, deadline: Deadline) {
+    this.tab = tab;
+    this.deadline = deadline;
+  }
+
+  async send(method: "Input.insertText" | "Input.dispatchKeyEvent", params: Record<string, unknown>): Promise<void> {
+    const left = this.deadline.left();
+    this.sent = true;
+    await sendCommand(this.tab, method, params, left);
+  }
+}
+
 const SHOW_PAUSE_MS = 300;
 const SETTLE_MS = 300;
 const INSERT_SETTLE_MS = 50;
@@ -79,6 +96,7 @@ export async function execute(run: Execution): Promise<OpResult> {
   const tabTarget: CdpTarget = { tabId: run.tab.tabId };
   const deadline = run.browse.deadline;
   const pointer = "click" in action || "hover" in action;
+  const keyboard = new Keyboard(tabTarget, deadline);
   try {
     if (run.showActions && !("wait" in action) && !("close_tab" in action)) {
       await sendCommand(tabTarget, "Page.bringToFront", {}, deadline.left());
@@ -95,13 +113,13 @@ export async function execute(run: Execution): Promise<OpResult> {
     if (!("wait" in action)) {
       await notify(run.browse.env, run.sessionId, event("action.started", run.tab.ref));
     }
-    return await perform(run, fresh);
+    return await perform(run, fresh, keyboard);
   } catch (error) {
     if (error instanceof Stop) {
-      return failure(error.code);
+      return failure(keyboard.sent ? "INPUT_UNCONFIRMED" : error.code);
     }
     const refused = await currentRefusal(run.sessionId, run.tab.ref);
-    return failure(refused ?? (error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE"));
+    return failure(refused ?? (keyboard.sent ? "INPUT_UNCONFIRMED" : error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE"));
   } finally {
     if (!run.showActions && !("close_tab" in action)) {
       await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
@@ -109,7 +127,7 @@ export async function execute(run: Execution): Promise<OpResult> {
   }
 }
 
-async function perform(run: Execution, gathered: Gathered): Promise<OpResult> {
+async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): Promise<OpResult> {
   const { action, tab } = run;
   if ("wait" in action) {
     return waitFor(run, action.wait);
@@ -126,7 +144,7 @@ async function perform(run: Execution, gathered: Gathered): Promise<OpResult> {
   return withEffects(run, gathered.target, async (tracker) => {
     const target = gathered.target;
     if ("press_key" in action) {
-      return pressKey(run, target, action.press_key.key);
+      return pressKey(run, keyboard, target, action.press_key.key);
     }
     if (target === null) {
       throw new Stop("NOT_ACTIONABLE");
@@ -138,10 +156,10 @@ async function perform(run: Execution, gathered: Gathered): Promise<OpResult> {
       return hover(target, run.browse.deadline);
     }
     if ("type" in action) {
-      return typeText(run, target, action.type.text);
+      return typeText(run, keyboard, target, action.type.text);
     }
     if ("select" in action) {
-      return select(run, target, action.select.values, tracker);
+      return select(run, keyboard, target, action.select.values, tracker);
     }
     return upload(
       target,
@@ -283,23 +301,21 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
   return node !== null && target.subtree.has(node);
 }
 
-async function typeText(run: Execution, target: ActionTarget, text: string): Promise<null> {
-  const deadline = run.browse.deadline;
+async function typeText(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<null> {
   const native = target.tag === "INPUT" || target.tag === "TEXTAREA";
   if (!native && hasControlCharacter(text)) {
     throw new Stop("NOT_ACTIONABLE");
   }
   await focus(run, target);
-  const keyboard: CdpTarget = { tabId: run.tab.tabId };
   if (native) {
-    await sendCommand(keyboard, "Input.insertText", { text }, deadline.left());
+    await keyboard.send("Input.insertText", { text });
     return null;
   }
-  const took = await insertionCheck(target, text, deadline);
-  await sendCommand(keyboard, "Input.insertText", { text }, deadline.left());
+  const took = await insertionCheck(target, text, run.browse.deadline);
+  await keyboard.send("Input.insertText", { text });
   await sleep(INSERT_SETTLE_MS);
   if (!(await took())) {
-    await typeKeys(run, target, text);
+    await typeKeys(run, keyboard, target, text);
   }
   return null;
 }
@@ -319,20 +335,13 @@ async function insertionCheck(target: ActionTarget, text: string, deadline: Dead
   return async () => (await occurrences(target, text, deadline)) > shown;
 }
 
-async function typeKeys(run: Execution, target: ActionTarget, text: string): Promise<void> {
-  const deadline = run.browse.deadline;
-  const keyboard: CdpTarget = { tabId: run.tab.tabId };
+async function typeKeys(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<void> {
   for (const character of text) {
     if (!(await onlyFocus(run, target))) {
       throw new Stop("TARGET_CHANGED");
     }
-    await sendCommand(
-      keyboard,
-      "Input.dispatchKeyEvent",
-      { type: "keyDown", key: character, text: character, unmodifiedText: character },
-      deadline.left(),
-    );
-    await sendCommand(keyboard, "Input.dispatchKeyEvent", { type: "keyUp", key: character }, deadline.left());
+    await keyboard.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
+    await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
   }
 }
 
@@ -367,7 +376,7 @@ async function axNode(target: ActionTarget, deadline: Deadline): Promise<unknown
   return Array.isArray(nodes) ? nodes.find((n) => numberField(n, "backendDOMNodeId") === target.node) : undefined;
 }
 
-async function select(run: Execution, target: ActionTarget, values: string[], tracker: Tracker): Promise<string[]> {
+async function select(run: Execution, keyboard: Keyboard, target: ActionTarget, values: string[], tracker: Tracker): Promise<string[]> {
   const deadline = run.browse.deadline;
   const wanted = values.map((value) => target.options.find((o) => o.value === value || o.label === value));
   if (target.tag !== "SELECT" || wanted.some((o) => o === undefined)) {
@@ -377,7 +386,7 @@ async function select(run: Execution, target: ActionTarget, values: string[], tr
   const [only] = labels;
   if (labels.length === 1 && only !== undefined && only !== "" && !hasControlCharacter(only)) {
     await focus(run, target);
-    await typeKeys(run, target, only);
+    await typeKeys(run, keyboard, target, only);
   }
   let selected = await selectedLabels(target, deadline.left());
   if (!sameSet(selected, labels) && !tracker.navigated) {
@@ -438,19 +447,17 @@ async function callInWorld(target: ActionTarget, functionDeclaration: string, ar
   }
 }
 
-async function pressKey(run: Execution, target: ActionTarget | null, key: Key): Promise<null> {
-  const deadline = run.browse.deadline;
+async function pressKey(run: Execution, keyboard: Keyboard, target: ActionTarget | null, key: Key): Promise<null> {
   if (!(await onlyFocus(run, target))) {
     throw new Stop("TARGET_CHANGED");
   }
-  const keyboard: CdpTarget = { tabId: run.tab.tabId };
   const { code, keyCode } = KEY_CODES[key];
   const down =
     key === "Enter"
       ? { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text: "\r", unmodifiedText: "\r" }
       : { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode };
-  await sendCommand(keyboard, "Input.dispatchKeyEvent", down, deadline.left());
-  await sendCommand(keyboard, "Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode }, deadline.left());
+  await keyboard.send("Input.dispatchKeyEvent", down);
+  await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
   return null;
 }
 

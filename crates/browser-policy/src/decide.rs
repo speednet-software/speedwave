@@ -48,7 +48,7 @@ const BROWSE_DISABLED_HINT: &str = "This project lets the agent only read the ta
 const READ_ONLY_HINT: &str = "Read-only mode lets the agent only read the tabs the user adds. Ask the user to open the page and add the tab in the Speedwave panel in Chrome.";
 const TAB_NOT_OPENED_BY_AGENT_HINT: &str =
     "closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab.";
-const ACTION_UNCONFIRMED_HINT: &str = "The action was sent to the page, but its result did not arrive in time, so it may have run. Call readPage to see the page before you repeat it.";
+const ACTION_UNCONFIRMED_HINT: &str = "The action was sent to the page, but its result could not be confirmed, so it may have run. Call readPage to see the page before you repeat it.";
 const ACT_DISABLED_HINT: &str = "This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.";
 const UPDATE_EXTENSION_HINT: &str = "The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.";
 const SENSITIVE_PAGES_UPDATE_HINT: &str = "This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.";
@@ -835,6 +835,7 @@ pub fn failure(code: ErrorCode) -> Denial {
             TARGET_CHANGED_HINT
         }
         ErrorCode::NotActionable => NOT_ACTIONABLE_HINT,
+        ErrorCode::InputUnconfirmed => ACTION_UNCONFIRMED_HINT,
         ErrorCode::DialogOpen => DIALOG_OPEN_HINT,
         ErrorCode::ActionBlockedByPolicy => ACTION_BLOCKED_HINT,
         ErrorCode::FrameOutOfScope => FRAME_OUT_OF_SCOPE_HINT,
@@ -1763,6 +1764,17 @@ mod tests {
         assert!(step
             .message
             .starts_with("This step is the user's: a payment."));
+    }
+
+    #[test]
+    fn an_unconfirmed_input_teaches_to_read_the_page_before_repeating() {
+        let input = failure(ErrorCode::InputUnconfirmed);
+        assert_eq!(input.code, ErrorCode::InputUnconfirmed);
+        assert_eq!(input.message, action_unconfirmed().message);
+        assert_eq!(
+            input.message,
+            "The action was sent to the page, but its result could not be confirmed, so it may have run. Call readPage to see the page before you repeat it."
+        );
     }
 
     #[test]

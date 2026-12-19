@@ -343,6 +343,12 @@
   },
   {
     "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":null,\\\"error\\\":\\\"INPUT_UNCONFIRMED\\\"}\",\"mac\":\"f8TpUUZ0A_kw6fnvAbAhqK8LFUw_m3o6sNkIjkNVGJQ\"}",
+    "key": "k_e2d",
+    "name": "op.result commit input unconfirmed"
+  },
+  {
+    "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"consent.pending\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"xcBLBcg7ifl2Qm52q0ZWh8tiktOuTBcCK7Fs6qEEEe8\"}",
     "key": "k_e2d",
     "name": "event consent.pending"

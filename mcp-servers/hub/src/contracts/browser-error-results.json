@@ -20,7 +20,7 @@
   "actionUnconfirmed": {
     "content": [
       {
-        "text": "Error: The action was sent to the page, but its result did not arrive in time, so it may have run. Call readPage to see the page before you repeat it.",
+        "text": "Error: The action was sent to the page, but its result could not be confirmed, so it may have run. Call readPage to see the page before you repeat it.",
         "type": "text"
       }
     ],

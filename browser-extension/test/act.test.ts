@@ -517,7 +517,7 @@ test("typing is refused before any input when neither the accessibility value no
   assert.deepEqual(keyEvents(), []);
 });
 
-test("typing is refused without keys when the accessibility value is gone after the insert", async () => {
+test("typing is INPUT_UNCONFIRMED without keys when the accessibility value is gone after the insert", async () => {
   const desktop = await actSession();
   await gridcell(desktop, "12");
   fake.cdp.set("Input.insertText", () => {
@@ -526,9 +526,43 @@ test("typing is refused without keys when the accessibility value is gone after 
   });
   assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })), {
     result: null,
-    error: "NOT_ACTIONABLE",
+    error: "INPUT_UNCONFIRMED",
   });
   assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
+});
+
+test("typing into a field whose insert fails after it was sent is INPUT_UNCONFIRMED", async () => {
+  const desktop = await actSession();
+  page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40 }]);
+  stage.ax = { 40: { role: "textbox", name: "Comment" } };
+  await readPage(desktop);
+  fake.cdp.set("Input.insertText", () => {
+    throw new Error("Input.insertText failed");
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x" } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+});
+
+test("typing by keys that loses the focus after the first key is INPUT_UNCONFIRMED", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp") {
+      stage.focused = null;
+    }
+    return {};
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42" } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+  assert.deepEqual(keyEvents(), [
+    ["Input.insertText", null, "42"],
+    ["Input.dispatchKeyEvent", "keyDown", "4"],
+    ["Input.dispatchKeyEvent", "keyUp", null],
+  ]);
 });
 
 test("typing is refused when the field does not take the focus", async () => {
@@ -578,6 +612,42 @@ test("pressKey classifies Enter by the focused field and sends Enter with its te
       { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
     ],
   );
+});
+
+test("a key press that fails after the key went down is INPUT_UNCONFIRMED", async () => {
+  const desktop = await actSession();
+  page(["INPUT", { type: "text", "aria-label": "Note", $id: 60 }]);
+  stage.ax = { 60: { role: "textbox", name: "Note" } };
+  stage.focused = 60;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp") {
+      throw new Error("Input.dispatchKeyEvent failed");
+    }
+    return {};
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { press_key: { key: "ArrowDown" } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+});
+
+test("select that typed the option label and then cannot choose it is INPUT_UNCONFIRMED", async () => {
+  const desktop = await actSession();
+  page([
+    "SELECT",
+    { "aria-label": "Status", $id: 22 },
+    ["OPTION", { value: "open", $selected: true }, "Open"],
+    ["OPTION", { value: "review", $selected: false }, "Code Review"],
+  ]);
+  await readPage(desktop);
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 9 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "obj-1" } }));
+  fake.cdp.set("Runtime.callFunctionOn", () => ({ result: { type: "boolean", value: false } }));
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { select: { element: "e1", values: ["Code Review"] } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+  assert.ok(inputs().some((c) => c.method === "Input.dispatchKeyEvent"));
 });
 
 test("select types the option label first and falls back to the extension's function in an isolated world", async () => {
