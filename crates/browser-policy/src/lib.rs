@@ -1,5 +1,6 @@
 //! Policy of the Speedwave browser integration.
 
+mod approval;
 mod catalogue;
 mod consent;
 mod decide;
@@ -11,6 +12,7 @@ mod teaching;
 mod untrusted;
 mod upload;
 
+pub use approval::{SiteApprovals, SiteWait};
 pub use catalogue::{tools_list, Tool};
 pub use consent::{
     ActionCheck, ActionVerdict, AnswerRefused, CallTime, ConsentAsk, ProjectConsents, Settlement,
@@ -18,10 +20,10 @@ pub use consent::{
 };
 pub use decide::{
     act_output, action_pending, action_unconfirmed, closed_tab_output, decide, failure,
-    list_tabs_output, read_page_output, screenshot_access, tab_output, user_step_denial, Access,
-    ActCall, Decision, Denial, PlannedAction, Reach, ScreenshotAccess,
+    list_tabs_output, read_page_output, refusal_in, screenshot_access, tab_output,
+    user_step_denial, Access, ActCall, Decision, Denial, PlannedAction, Reach, ScreenshotAccess,
 };
-pub use policy::{announced_level, OrganizationLimits, ProjectPolicy, SettingsLocks};
+pub use policy::{announced_level, OrganizationLimits, ProjectPolicy, SettingsLocks, UrlTarget};
 pub use result::{error_result, screenshot_result, success_result};
 pub use session::{Arrival, Navigation, Session, SessionTab};
 pub use settings::{

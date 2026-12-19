@@ -6,8 +6,10 @@ use speedwave_browser_protocol::{
     TabOutput, TabRef, TypeArgs, UserStep, WaitArgs, MAX_UPLOAD_FILES,
 };
 
-use crate::catalogue::{Tool, ACTION_PENDING_HINT};
-use crate::policy::{is_start_address, ProjectPolicy};
+use speedwave_browser_protocol::SitesMode;
+
+use crate::catalogue::{Tool, CONSENT_PENDING_HINT};
+use crate::policy::{is_start_address, ProjectPolicy, UrlTarget};
 use crate::session::Session;
 use crate::settings::BrowserLevel;
 use crate::teaching::{build_teaching_message, TeachingMessage, ADD_TAB_HINT};
@@ -37,8 +39,8 @@ const DIRECTION_HINT: &str = "Call scroll with direction up or down.";
 const URL_NOT_FROM_PAGE_HINT: &str = "Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop.";
 const BUILT_URL_PII_HINT: &str = "This project has a PII policy, so an address the agent builds needs the user's consent, which only the Browse and act level asks for. Pass the linkRef of a link from readPage, or ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.";
 const ORIGIN_NOT_ALLOWED_HINT: &str = "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.";
+const ORIGIN_NOT_LISTED_HINT: &str = "This site is not on the project's site list, and the project is in list mode, so the agent cannot open it. Ask the user to add the site in the project's browser settings in Speedwave Desktop, or to switch the project to \"Ask about new sites\" there, which lets you ask the user for new sites in Chrome; then call the tool again.";
 const ORIGIN_DENIED_FIXED_HINT: &str = "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves.";
-const CONSENT_PENDING_HINT: &str = "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.";
 const CONSENT_DENIED_HINT: &str = "The user declined this site in the Speedwave panel in Chrome. Do not open it or read a tab on it again in this session; close such a tab if you opened it, or move it with navigate and a url.";
 const STALE_REF_HINT: &str = "The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text.";
 const NAV_BLOCKED_HINT: &str = "The site answered with a file download, which Speedwave blocks. Ask the user to download the file themselves.";
@@ -217,21 +219,27 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
         return Decision::Deny(sensitive_pages_unchecked());
     }
     let acts = access.policy.level() == BrowserLevel::Act && access.act_capable;
+    let mut asks_in_chrome = false;
     if let Some(url) = call_url(&call) {
-        if let Err(code) = access.policy.url_target(url) {
-            return Decision::Deny(failure(code));
-        }
-        let pii_policy_active = access.screenshot == ScreenshotAccess::BlockedByPiiPolicy;
-        if pii_policy_active && !acts && !is_start_address(url) {
-            return deny(
-                ErrorCode::UrlNotFromPage,
-                &TeachingMessage {
-                    param_name: None,
-                    received: None,
-                    correct_value_tool: None,
-                    next_step: BUILT_URL_PII_HINT,
-                },
-            );
+        let approved = matches!(reach, Reach::Session(session) if session.approvals().grants(url));
+        match access.policy.url_target(url) {
+            Ok(UrlTarget::Listed) => {
+                let pii_policy_active = access.screenshot == ScreenshotAccess::BlockedByPiiPolicy;
+                if pii_policy_active && !acts && !is_start_address(url) {
+                    return deny(
+                        ErrorCode::UrlNotFromPage,
+                        &TeachingMessage {
+                            param_name: None,
+                            received: None,
+                            correct_value_tool: None,
+                            next_step: BUILT_URL_PII_HINT,
+                        },
+                    );
+                }
+            }
+            Ok(UrlTarget::NewSite) => asks_in_chrome = true,
+            Err(ErrorCode::UrlNotFromPage) if approved => asks_in_chrome = true,
+            Err(code) => return Decision::Deny(refusal_in(code, access.policy)),
         }
     }
     let session = match reach {
@@ -260,7 +268,7 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
     }
     match call {
         Call::Act(tab, action) => Decision::Act(ActCall { tool, tab, action }),
-        Call::Op(body) if acts => match (tool, body.tab.clone()) {
+        Call::Op(body) if acts && !asks_in_chrome => match (tool, body.tab.clone()) {
             (Tool::Navigate, Some(tab)) => Decision::Act(ActCall {
                 tool,
                 tab,
@@ -283,15 +291,7 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
 
 /// The denial of an action that waits for the person's answer.
 pub fn action_pending() -> Denial {
-    Denial {
-        code: ErrorCode::ConsentPending,
-        message: build_teaching_message(&TeachingMessage {
-            param_name: None,
-            received: None,
-            correct_value_tool: None,
-            next_step: ACTION_PENDING_HINT,
-        }),
-    }
+    failure(ErrorCode::ConsentPending)
 }
 
 /// The denial of a committed action whose result did not arrive.
@@ -800,6 +800,14 @@ pub fn closed_tab_output(tab: &TabRef) -> Value {
     json!({ "tabRef": tab.as_str() })
 }
 
+/// The denial of a failed call under `policy`.
+pub fn refusal_in(code: ErrorCode, policy: &ProjectPolicy) -> Denial {
+    if code == ErrorCode::OriginNotAllowed && policy.sites_mode() == SitesMode::List {
+        return teaching(code, ORIGIN_NOT_LISTED_HINT);
+    }
+    failure(code)
+}
+
 /// The denial of a failed call.
 pub fn failure(code: ErrorCode) -> Denial {
     let next_step = match code {
@@ -845,6 +853,10 @@ pub fn failure(code: ErrorCode) -> Denial {
         ErrorCode::FrameOutOfScope => FRAME_OUT_OF_SCOPE_HINT,
         _ => RETRY_HINT,
     };
+    teaching(code, next_step)
+}
+
+fn teaching(code: ErrorCode, next_step: &str) -> Denial {
     Denial {
         code,
         message: build_teaching_message(&TeachingMessage {
@@ -1693,11 +1705,18 @@ mod tests {
         assert_eq!(
             denial(call(
                 "navigate",
-                json!({"tabRef": "t1", "url": "https://elsewhere.example.com/"})
+                json!({"tabRef": "t1", "url": "https://wiki.example.com/x"})
             ))
             .code,
             ErrorCode::UrlNotFromPage
         );
+        assert!(matches!(
+            call(
+                "navigate",
+                json!({"tabRef": "t1", "url": "https://elsewhere.example.com/"})
+            ),
+            Decision::Allow(_)
+        ));
     }
 
     #[test]
@@ -1755,10 +1774,7 @@ mod tests {
     fn a_pending_action_and_a_user_step_teach_what_to_do() {
         let pending = action_pending();
         assert_eq!(pending.code, ErrorCode::ConsentPending);
-        assert_eq!(
-            pending.message,
-            "The user has to approve this action in the Speedwave panel in Chrome. Tell the user, wait, then call the tool again with the same arguments."
-        );
+        assert_eq!(pending.message, CONSENT_PENDING_HINT);
         let unconfirmed = action_unconfirmed();
         assert_eq!(unconfirmed.code, ErrorCode::Timeout);
         assert!(unconfirmed.message.contains("it may have run"));
@@ -1963,6 +1979,139 @@ mod tests {
             ),
             Decision::Act(_)
         ));
+    }
+
+    fn listed(mode: SitesMode, level: BrowserLevel) -> ProjectPolicy {
+        ProjectPolicy::new(
+            &crate::settings::BrowserSettings {
+                level,
+                sites: mode,
+                ..browse_settings()
+            },
+            false,
+        )
+    }
+
+    fn browse_settings() -> crate::settings::BrowserSettings {
+        crate::settings::BrowserSettings {
+            allowlist: vec![crate::settings::SiteRule {
+                site: "https://wiki.example.com".into(),
+                build_urls: false,
+                trusted: false,
+            }],
+            ..crate::settings::BrowserSettings::default()
+        }
+    }
+
+    #[test]
+    fn in_ask_mode_an_address_on_a_new_site_goes_to_the_extension_s_prompt_at_every_level_and_under_a_pii_policy(
+    ) {
+        let session = agent_session();
+        let built = json!({"tabRef": "t1", "url": "https://new.example/search?q=secret"});
+        for level in [BrowserLevel::Browse, BrowserLevel::Act] {
+            let policy = listed(SitesMode::Ask, level);
+            for screenshot in [
+                ScreenshotAccess::Disabled,
+                ScreenshotAccess::BlockedByPiiPolicy,
+            ] {
+                let access = Access {
+                    screenshot,
+                    ..acting(&policy)
+                };
+                let call = body(decide("navigate", &built, Reach::Session(&session), access));
+                assert_eq!(
+                    call.url.as_ref().map(PageUrl::as_str),
+                    Some("https://new.example/search?q=secret"),
+                    "{level:?} {screenshot:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn in_list_mode_an_address_on_a_new_site_teaches_the_ask_mode() {
+        let session = agent_session();
+        let policy = listed(SitesMode::List, BrowserLevel::Browse);
+        let refused = denial(decide(
+            "navigate",
+            &json!({"tabRef": "t1", "url": "https://new.example/"}),
+            Reach::Session(&session),
+            browsing(&policy),
+        ));
+        assert_eq!(refused.code, ErrorCode::OriginNotAllowed);
+        assert_eq!(refused.message, ORIGIN_NOT_LISTED_HINT);
+        assert!(refused.message.contains("list mode"), "{}", refused.message);
+        assert!(
+            refused.message.contains("\"Ask about new sites\""),
+            "{}",
+            refused.message
+        );
+        assert_eq!(refusal_in(ErrorCode::OriginNotAllowed, &policy), refused);
+        let ask = listed(SitesMode::Ask, BrowserLevel::Browse);
+        assert_eq!(
+            refusal_in(ErrorCode::OriginNotAllowed, &ask),
+            failure(ErrorCode::OriginNotAllowed)
+        );
+        assert_eq!(
+            refusal_in(ErrorCode::StaleRef, &policy),
+            failure(ErrorCode::StaleRef)
+        );
+    }
+
+    #[test]
+    fn an_approved_address_goes_once_as_an_op_at_every_level() {
+        let mut session = agent_session();
+        let url = PageUrl::new("https://new.example/search?q=1").unwrap_or_else(|_| panic!("url"));
+        let args = json!({"tabRef": "t1", "url": url.as_str()});
+        let now = std::time::Instant::now();
+        session
+            .approvals_mut()
+            .send(&url, &listed(SitesMode::Ask, BrowserLevel::Act), now);
+        let mut approved = browse_settings();
+        approved.sites = SitesMode::Ask;
+        approved.allowlist.push(crate::settings::SiteRule {
+            site: "https://new.example".into(),
+            build_urls: false,
+            trusted: false,
+        });
+        for level in [BrowserLevel::Browse, BrowserLevel::Act] {
+            let policy = ProjectPolicy::new(
+                &crate::settings::BrowserSettings {
+                    level,
+                    ..approved.clone()
+                },
+                false,
+            );
+            assert_eq!(
+                denial(decide(
+                    "navigate",
+                    &args,
+                    Reach::Session(&session),
+                    acting(&policy)
+                )),
+                failure(ErrorCode::UrlNotFromPage),
+                "{level:?}"
+            );
+        }
+        session.approvals_mut().approve(
+            &Origin::new("https://new.example").unwrap_or_else(|_| panic!("origin")),
+            now,
+        );
+        for level in [BrowserLevel::Browse, BrowserLevel::Act] {
+            let policy = ProjectPolicy::new(
+                &crate::settings::BrowserSettings {
+                    level,
+                    ..approved.clone()
+                },
+                false,
+            );
+            let pii = Access {
+                screenshot: ScreenshotAccess::BlockedByPiiPolicy,
+                ..acting(&policy)
+            };
+            let call = body(decide("navigate", &args, Reach::Session(&session), pii));
+            assert_eq!(call.url, Some(url.clone()), "{level:?}");
+        }
     }
 
     #[test]
@@ -2227,7 +2376,7 @@ mod tests {
             (ErrorCode::UrlNotFromPage, "Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop."),
             (ErrorCode::OriginNotAllowed, "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again."),
             (ErrorCode::OriginDeniedFixed, "Speedwave never opens this kind of site (browser settings, extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves."),
-            (ErrorCode::ConsentPending, "The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again."),
+            (ErrorCode::ConsentPending, "The user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come."),
             (ErrorCode::ConsentDenied, "The user declined this site in the Speedwave panel in Chrome. Do not open it or read a tab on it again in this session; close such a tab if you opened it, or move it with navigate and a url."),
             (ErrorCode::StaleRef, "The link is not on the page the tab shows now. Call readPage again and use a linkRef from the new text."),
             (ErrorCode::NavBlocked, "The site answered with a file download, which Speedwave blocks. Ask the user to download the file themselves."),

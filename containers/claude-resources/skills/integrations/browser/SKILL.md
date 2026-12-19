@@ -21,7 +21,7 @@ Access goes through MCP Hub via `search_tools` + `execute_code` and the injected
 ## What the tools read
 
 - `listTabs` returns the tabs in the session and their count. A tab the user did not add is not in the list.
-- `readPage` returns the page text of one tab in parts of at most 48,000 characters, each part between its own untrusted-content markers (below). `cursor` is where the next part starts, null on the last part. Secret shapes such as API keys and tokens are replaced with `[ukryto sekret]`; a frame from a site other than the tab's own is read only when the project allows the site and the user has approved it in Chrome and not declined it; other frames are left out and listed in `skippedFrames`, and they do not ask the user for approval.
+- `readPage` returns the page text of one tab in parts of at most 48,000 characters, each part between its own untrusted-content markers (below). `cursor` is where the next part starts, null on the last part. Secret shapes such as API keys and tokens are replaced with `[ukryto sekret]`; a frame from a site other than the tab's own is read only when the project allows the site and the user has not declined it in Chrome; other frames are left out and listed in `skippedFrames`, and they do not ask the user for approval.
 - `screenshot` returns a JPEG of the visible part of the active tab, with form fields painted over. It works only when the user turned screenshots on in the project's browser settings and the project has no PII policy.
 - Password fields and saved passwords are hidden.
 - Pages with credentials (token, key and security settings of GitLab, GitHub, Atlassian and Azure DevOps) and the pages the project or the organization marks as sensitive are not read at any level: `readPage` and `screenshot` fail with `USER_STEP`. Ask the user to do what the task needs on that page.
@@ -32,7 +32,7 @@ The user turns browsing on per project in Speedwave Desktop and lists the sites 
 
 - Links: `readPage` writes a link as `[Docs](#e12)`. The part after `#` is the `linkRef`. Pass it as `e12` (the form `#e12` works too) together with the `tabRef` of the tab whose text holds it. A link reference is valid only for the page the tab shows now: after a navigation, call `readPage` again; an old one fails with `STALE_REF`. Links inside embedded frames look like `[Docs](#f1e12)` and cannot be followed.
 - `navigate({ tabRef, linkRef })` loads the link in the same tab and returns `{ tabRef, origin }`.
-- `navigate({ tabRef, url })` takes an address only when it is the start address of an exact site on the project's list (such as `https://wiki.example.com/`), or any address on a site where the user allowed you to build addresses in Speedwave Desktop (a Jira search URL, for example). Any other address fails with `URL_NOT_FROM_PAGE`: find a link on the page instead. Do not put data from other sources into an address.
+- `navigate({ tabRef, url })` takes an address when it is the start address of an exact site on the project's list (such as `https://wiki.example.com/`), any address on a site where the user allowed you to build addresses in Speedwave Desktop (a Jira search URL, for example), or, in the project mode "Ask about new sites", an address on a site outside the list once the user approves it in Chrome, where the panel shows the user the whole address. Any other address fails with `URL_NOT_FROM_PAGE`: find a link on the page instead. Do not put data from other sources into an address.
 - `openTab({ tabRef, linkRef })` opens the link in a new background tab of the session and returns the new tab's `tabRef` and `origin`.
 - `scroll({ tabRef, direction: 'down' })` (or `'up'`) scrolls by most of a screen, for pages that load more as you scroll. Read the page again afterwards.
 - `closeTab({ tabRef })` closes a tab you opened with `openTab`; a tab the user added fails with `TAB_NOT_OPENED_BY_AGENT` (at the Browse and act level it asks the user instead).
@@ -41,10 +41,11 @@ The user turns browsing on per project in Speedwave Desktop and lists the sites 
 
 ### Consent
 
-- A site on the list that the user has not yet confirmed in this Chrome profile, or, in the project mode "ask about new sites", a site outside the list, fails with `CONSENT_PENDING`. The Speedwave icon in Chrome shows `?`. Tell the user which site you want to open and ask them to approve it in the Speedwave panel, then call the tool again.
-- A tab already in the session fails with `CONSENT_PENDING` too when the page itself moved it to a site the user has not confirmed. Ask the user to approve that site in the Speedwave panel, then call the tool again. Until then you can still close the tab if you opened it, or move it with `navigate` and a `url`.
+A site on the project's list opens without a question. In the project mode "Ask about new sites", a link, a new tab or an address to a site outside the list asks the user in the Speedwave panel in Chrome first; Speedwave notifies the user, the Speedwave icon in Chrome shows `?`, and the call waits up to 90 seconds for the answer. An approval adds the site to the project's list and the call returns the page.
+
+- `CONSENT_PENDING`: the user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.
 - `CONSENT_DENIED` means the user declined the site. Do not try it again in this session. A tab on a declined site stays in `listTabs` but cannot be read: leave it, close it if you opened it, or move it with `navigate` and a `url`.
-- `ORIGIN_NOT_ALLOWED` means the site is not on the project's list. Ask the user to add it in Speedwave Desktop if the task needs it.
+- `ORIGIN_NOT_ALLOWED` means the site is not on the project's list. In the list mode the message says so: ask the user to add the site in Speedwave Desktop, or to switch the project to "Ask about new sites", which lets you ask for new sites.
 - `ORIGIN_DENIED_FIXED` means Speedwave never opens that kind of site (extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves. Such a tab cannot be added to the session, so you cannot read it either.
 
 ### Downloads
@@ -70,7 +71,7 @@ The user turns this level on per project in Speedwave Desktop. Without it the ac
 
 Depending on the project's settings the user approves an action in the Speedwave panel in Chrome first: in the careful mode the first action on a site in the task, every typing, submitting, deleting and upload in the relaxed mode, and always a delete. The panel shows the user the whole text you type and the whole address you build.
 
-- `CONSENT_PENDING`: the user has to approve this action in the Speedwave panel in Chrome. Tell the user, wait, then call the tool again with the same arguments; the repeated call finds the same request.
+- `CONSENT_PENDING`: the user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.
 - `USER_DENIED`: the user refused it. Do not repeat it; ask the user how to continue.
 - `CONSENT_EXPIRED`: the user did not answer in time. Ask whether to try again.
 - `USER_STEP`: the step is the user's (signing in, one-time codes, payments, CAPTCHAs, granting access, creating tokens, keys or invitations, showing a password, credential and sensitive pages). Ask the user to do it in the tab, then read the page again and continue. There is no way around it.

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use speedwave_browser_protocol::{ErrorCode, Level, Op, Origin, SessionId, TabInfo, TabRef};
 
+use crate::approval::SiteApprovals;
 use crate::policy::ProjectPolicy;
 
 /// An added tab.
@@ -22,6 +23,7 @@ pub struct Session {
     project: String,
     tabs: BTreeMap<TabRef, SessionTab>,
     read_origins: BTreeSet<Origin>,
+    approvals: SiteApprovals,
 }
 
 /// What a navigation did to a tab.
@@ -57,6 +59,7 @@ impl Session {
             project: project.into(),
             tabs: BTreeMap::new(),
             read_origins: BTreeSet::new(),
+            approvals: SiteApprovals::default(),
         }
     }
 
@@ -179,6 +182,16 @@ impl Session {
     /// Every tab.
     pub fn tabs(&self) -> impl Iterator<Item = (&TabRef, &SessionTab)> {
         self.tabs.iter()
+    }
+
+    /// Site approvals in Chrome.
+    pub fn approvals(&self) -> &SiteApprovals {
+        &self.approvals
+    }
+
+    /// Site approvals in Chrome, to change.
+    pub fn approvals_mut(&mut self) -> &mut SiteApprovals {
+        &mut self.approvals
     }
 
     pub(crate) fn reads(&self) -> &BTreeSet<Origin> {

@@ -7,7 +7,7 @@ use url::Url;
 
 use crate::settings::{
     check_rule, check_sensitive_pages, effective_level, BrowserLevel, BrowserSettings, ConsentMode,
-    InvalidSettings, SensitivePage, MAX_SENSITIVE_PAGES,
+    InvalidSettings, SensitivePage, SiteRule, MAX_SENSITIVE_PAGES,
 };
 
 const MAX_POLICY_SENSITIVE_PAGES: usize = MAX_SESSION_SENSITIVE_PAGES;
@@ -24,6 +24,15 @@ pub struct ProjectPolicy {
     trusted: Vec<Site>,
     sensitive_pages: Vec<SensitivePage>,
     show_actions: bool,
+}
+
+/// Where an address the agent built goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlTarget {
+    /// A site on the list.
+    Listed,
+    /// A site the person approves in Chrome first.
+    NewSite,
 }
 
 /// What a project's settings keep the person from turning on.
@@ -160,6 +169,11 @@ impl ProjectPolicy {
         self.sites.allows(origin)
     }
 
+    /// Sites mode.
+    pub fn sites_mode(&self) -> SitesMode {
+        self.sites.mode
+    }
+
     /// Whether a session tab stays on the origin.
     pub fn keeps(&self, origin: &Origin) -> bool {
         self.level >= BrowserLevel::Browse && self.allows(origin)
@@ -187,19 +201,25 @@ impl ProjectPolicy {
         self.show_actions
     }
 
-    /// Whether the agent may open the address it built.
-    pub fn url_target(&self, url: &PageUrl) -> Result<(), ErrorCode> {
+    /// Where the address the agent built may go.
+    pub fn url_target(&self, url: &PageUrl) -> Result<UrlTarget, ErrorCode> {
         let parsed = Url::parse(url.as_str()).map_err(|_| ErrorCode::UrlNotFromPage)?;
         let origin = Origin::new(parsed.origin().ascii_serialization())
             .map_err(|_| ErrorCode::UrlNotFromPage)?;
         if denied(&origin) {
             return Err(ErrorCode::OriginDeniedFixed);
         }
+        if !self.sites.allows(&origin) {
+            return match self.sites.mode {
+                SitesMode::Ask if can_be_a_rule(&origin) => Ok(UrlTarget::NewSite),
+                _ => Err(ErrorCode::OriginNotAllowed),
+            };
+        }
         let exact = |site: &Site| site.as_str() == origin.as_str();
         let allowed = self.build_urls.iter().any(exact)
             || (is_start_url(&parsed) && self.sites.rules.iter().any(exact));
         if allowed {
-            Ok(())
+            Ok(UrlTarget::Listed)
         } else {
             Err(ErrorCode::UrlNotFromPage)
         }
@@ -324,6 +344,15 @@ pub fn announced_level(capabilities: &[String]) -> Level {
     } else {
         Level::View
     }
+}
+
+fn can_be_a_rule(origin: &Origin) -> bool {
+    check_rule(&SiteRule {
+        site: origin.as_str().to_string(),
+        build_urls: false,
+        trusted: false,
+    })
+    .is_ok()
 }
 
 pub(crate) fn is_start_address(url: &PageUrl) -> bool {
@@ -775,11 +804,14 @@ mod tests {
         let policy = browse(&rules);
         assert_eq!(policy.wire(Level::Browse).1.rules.len(), MAX_SITE_RULES);
         let last = &names[MAX_SITE_RULES - 1];
-        assert_eq!(policy.url_target(&url(&format!("{last}/a?q=1"))), Ok(()));
+        assert_eq!(
+            policy.url_target(&url(&format!("{last}/a?q=1"))),
+            Ok(UrlTarget::Listed)
+        );
         let cut = &names[MAX_SITE_RULES];
         assert_eq!(
             policy.url_target(&url(&format!("{cut}/a?q=1"))),
-            Err(ErrorCode::UrlNotFromPage)
+            Err(ErrorCode::OriginNotAllowed)
         );
     }
 
@@ -813,20 +845,32 @@ mod tests {
             "https://jira.example.com/",
             "https://JIRA.example.com/browse/ABC-1#c",
         ] {
-            assert_eq!(policy.url_target(&url(allowed)), Ok(()), "{allowed}");
+            assert_eq!(
+                policy.url_target(&url(allowed)),
+                Ok(UrlTarget::Listed),
+                "{allowed}"
+            );
         }
         for refused in [
             "https://wiki.example.com/page?q=secret",
             "https://wiki.example.com/x",
             "https://docs.example.com/",
-            "http://jira.example.com/a",
-            "https://jira.example.com:8443/a",
-            "https://evil.test/?q=1",
         ] {
             assert_eq!(
                 policy.url_target(&url(refused)),
                 Err(ErrorCode::UrlNotFromPage),
                 "{refused}"
+            );
+        }
+        for off_list in [
+            "http://jira.example.com/a",
+            "https://jira.example.com:8443/a",
+            "https://evil.test/?q=1",
+        ] {
+            assert_eq!(
+                policy.url_target(&url(off_list)),
+                Err(ErrorCode::OriginNotAllowed),
+                "{off_list}"
             );
         }
     }
@@ -838,7 +882,11 @@ mod tests {
             ("*.example.org", false),
         ]);
         for start in ["https://wiki.example.com", "https://wiki.example.com/"] {
-            assert_eq!(policy.url_target(&url(start)), Ok(()), "{start}");
+            assert_eq!(
+                policy.url_target(&url(start)),
+                Ok(UrlTarget::Listed),
+                "{start}"
+            );
         }
         for refused in [
             "https://wiki.example.com/?q=1",
@@ -858,13 +906,33 @@ mod tests {
     }
 
     #[test]
-    fn ask_mode_accepts_no_address_outside_the_rules() {
-        let policy =
-            ProjectPolicy::new(&settings(BrowserLevel::Browse, SitesMode::Ask, &[]), false);
-        assert_eq!(policy.wire(Level::Browse).1.mode, SitesMode::Ask);
+    fn ask_mode_sends_any_address_outside_the_rules_to_the_person_and_list_mode_refuses_it() {
+        let rules = [("https://wiki.example.com", false)];
+        let ask = ProjectPolicy::new(
+            &settings(BrowserLevel::Browse, SitesMode::Ask, &rules),
+            false,
+        );
+        assert_eq!(ask.wire(Level::Browse).1.mode, SitesMode::Ask);
+        assert_eq!(ask.sites_mode(), SitesMode::Ask);
+        for new_site in ["https://new.example/", "https://new.example/a/b?token=1#x"] {
+            assert_eq!(
+                ask.url_target(&url(new_site)),
+                Ok(UrlTarget::NewSite),
+                "{new_site}"
+            );
+        }
+        for (refused, code) in [
+            ("http://10.0.0.1/", ErrorCode::OriginNotAllowed),
+            ("https://accounts.google.com/", ErrorCode::OriginDeniedFixed),
+            ("https://wiki.example.com/x", ErrorCode::UrlNotFromPage),
+        ] {
+            assert_eq!(ask.url_target(&url(refused)), Err(code), "{refused}");
+        }
+        let list = browse(&rules);
+        assert_eq!(list.sites_mode(), SitesMode::List);
         assert_eq!(
-            policy.url_target(&url("https://new.example/")),
-            Err(ErrorCode::UrlNotFromPage)
+            list.url_target(&url("https://new.example/")),
+            Err(ErrorCode::OriginNotAllowed)
         );
     }
 

@@ -214,7 +214,7 @@ describe('browser browse-level error results', () => {
     ],
     [
       'consentPending',
-      'The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.',
+      'The user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.',
     ],
     [
       'consentDenied',
@@ -253,7 +253,7 @@ describe('browser act-level error results', () => {
     ],
     [
       'actionPending',
-      'The user has to approve this action in the Speedwave panel in Chrome. Tell the user, wait, then call the tool again with the same arguments.',
+      'The user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.',
     ],
     [
       'userStep',

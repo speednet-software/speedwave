@@ -9,12 +9,12 @@ use speedwave_browser_protocol::{
 };
 use url::Url;
 
-use crate::policy::{is_start_address, ProjectPolicy};
+use crate::policy::{is_start_address, ProjectPolicy, UrlTarget};
 use crate::session::Session;
 use crate::settings::{BrowserLevel, ConsentMode};
 
 const TASK_CONSENT: Duration = Duration::from_secs(15 * 60);
-const CONSENT_WAIT: Duration = Duration::from_secs(10 * 60);
+pub(crate) const CONSENT_WAIT: Duration = Duration::from_secs(10 * 60);
 const MAX_SETTLED: usize = 64;
 
 /// Time budget of one act tool call.
@@ -498,7 +498,9 @@ fn built_address(check: &ActionCheck<'_>) -> Result<Option<Origin>, ErrorCode> {
     let ActionArgs::Navigate(NavigateArgs { url: Some(url), .. }) = &check.prepare.action else {
         return Ok(None);
     };
-    check.policy.url_target(url)?;
+    if check.policy.url_target(url)? == UrlTarget::NewSite {
+        return Err(ErrorCode::OriginNotAllowed);
+    }
     if is_start_address(url) {
         return Ok(None);
     }
@@ -1055,7 +1057,7 @@ mod tests {
         let nav = report(ActionKind::Navigate, WIKI, 1);
         for (url, code) in [
             ("https://wiki.example.com/x?q=1", ErrorCode::UrlNotFromPage),
-            ("https://evil.test/?q=1", ErrorCode::UrlNotFromPage),
+            ("https://evil.test/?q=1", ErrorCode::OriginNotAllowed),
             ("https://accounts.google.com/", ErrorCode::OriginDeniedFixed),
         ] {
             assert_eq!(
