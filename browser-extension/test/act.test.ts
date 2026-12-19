@@ -422,7 +422,19 @@ test("typing into an element that does not take inserted text sends keys, one ch
     result: null,
     error: "NOT_ACTIONABLE",
   });
-  assert.ok(!inputs().some((c) => c.method === "Input.dispatchKeyEvent"));
+  assert.deepEqual(inputs(), []);
+});
+
+test("typing a line break into a native field inserts it", async () => {
+  const desktop = await actSession();
+  page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40 }]);
+  stage.ax = { 40: { role: "textbox", name: "Comment" } };
+  await readPage(desktop);
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "a\nb" } })))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => [c.method, c.params]),
+    [["Input.insertText", { text: "a\nb" }]],
+  );
 });
 
 function keyEvents(): unknown[][] {

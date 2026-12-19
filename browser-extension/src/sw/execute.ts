@@ -285,9 +285,13 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
 
 async function typeText(run: Execution, target: ActionTarget, text: string): Promise<null> {
   const deadline = run.browse.deadline;
+  const native = target.tag === "INPUT" || target.tag === "TEXTAREA";
+  if (!native && hasControlCharacter(text)) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
   await focus(run, target);
   const keyboard: CdpTarget = { tabId: run.tab.tabId };
-  if (target.tag === "INPUT" || target.tag === "TEXTAREA") {
+  if (native) {
     await sendCommand(keyboard, "Input.insertText", { text }, deadline.left());
     return null;
   }
@@ -316,9 +320,6 @@ async function insertionCheck(target: ActionTarget, text: string, deadline: Dead
 }
 
 async function typeKeys(run: Execution, target: ActionTarget, text: string): Promise<void> {
-  if (hasControlCharacter(text)) {
-    throw new Stop("NOT_ACTIONABLE");
-  }
   const deadline = run.browse.deadline;
   const keyboard: CdpTarget = { tabId: run.tab.tabId };
   for (const character of text) {
