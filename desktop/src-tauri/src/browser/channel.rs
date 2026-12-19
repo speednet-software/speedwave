@@ -1995,6 +1995,10 @@ pub(super) mod tests {
         text(&error_result(&failure(code)))
     }
 
+    fn refusal_under(code: ErrorCode, policy: &ProjectPolicy) -> String {
+        text(&error_result(&refusal_in(code, policy)))
+    }
+
     fn sessions(channel: &Channel) -> Vec<(String, String, usize, bool)> {
         channel
             .status()
@@ -3298,7 +3302,10 @@ pub(super) mod tests {
             reached("t1", "https://evil.test"),
         )
         .await;
-        assert_eq!(text(&result), refusal(ErrorCode::OriginNotAllowed));
+        assert_eq!(
+            text(&result),
+            refusal_under(ErrorCode::OriginNotAllowed, &browse(&["*.example.com"]))
+        );
         assert_eq!(sessions(&b.channel)[0].2, 0, "the tab left the session");
         let journal = audit(tmp.path(), "demo");
         assert_eq!(journal.matches("\"kind\":\"tab.removed\"").count(), 1);
@@ -3376,7 +3383,10 @@ pub(super) mod tests {
             reached("t2", "https://evil.test"),
         )
         .await;
-        assert_eq!(text(&result), refusal(ErrorCode::OriginNotAllowed));
+        assert_eq!(
+            text(&result),
+            refusal_under(ErrorCode::OriginNotAllowed, &browse(&["*.example.com"]))
+        );
         assert_eq!(sessions(&b.channel)[0].2, 1);
     }
 
@@ -4388,7 +4398,8 @@ pub(super) mod tests {
         a.channel
             .event(&pairing(1), Some(&a.session), site_approval(ACT_SITE));
         let result = call.await.unwrap();
-        assert_eq!(result["isError"], json!(false), "{result}");
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(result["structuredContent"]["effect"], "none");
         assert_eq!(a.count("site.request"), 1);
         assert_eq!(a.count("op.commit"), 1);
         assert_eq!(a.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
