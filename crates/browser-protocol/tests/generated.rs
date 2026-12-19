@@ -1054,6 +1054,15 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             }),
         ),
         (
+            "op.result commit target obscured",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: None,
+                error: Some(ErrorCode::TargetObscured),
+            }),
+        ),
+        (
             "op.result commit input unconfirmed",
             Direction::ExtensionToDesktop,
             Some(session()),

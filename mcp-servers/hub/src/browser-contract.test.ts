@@ -263,6 +263,22 @@ describe('browser act-level error results', () => {
       'userDenied',
       'The user refused this action in the Speedwave panel in Chrome. Do not repeat it; ask the user how to continue.',
     ],
+    [
+      'notPrepared',
+      'The browser no longer holds this prepared action: another action on the tab, a Stop or a restart of the Speedwave extension dropped it, so nothing was done. Call readPage again and repeat the action with a ref from the new text.',
+    ],
+    [
+      'prepareExpired',
+      "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.",
+    ],
+    [
+      'targetChanged',
+      'The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.',
+    ],
+    [
+      'targetObscured',
+      'Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.',
+    ],
   ])('teaches the next step of %s', (sample, nextStep) => {
     expect(teachingText(errors[sample])).toBe(buildTeachingMessage({ nextStep }));
   });

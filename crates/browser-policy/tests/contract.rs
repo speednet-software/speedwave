@@ -107,7 +107,7 @@ fn the_hub_error_samples_are_current() {
         Origin::new("https://example.com").unwrap_or_else(|e| panic!("{e}")),
         "Example",
     );
-    let samples = json!({
+    let mut samples = json!({
         "noSession": denied("listTabs", json!({}), Reach::NoSession),
         "missingTabRef": denied("readPage", json!({}), Reach::NoSession),
         "tabOutsideSession": denied("readPage", json!({"tabRef": "t9"}), Reach::Session(&session)),
@@ -153,6 +153,13 @@ fn the_hub_error_samples_are_current() {
         "targetChanged": error_result(&failure(ErrorCode::TargetChanged)),
         "cancelled": error_result(&failure(ErrorCode::Cancelled)),
     });
+    for (name, code) in [
+        ("notPrepared", ErrorCode::NotPrepared),
+        ("prepareExpired", ErrorCode::PrepareExpired),
+        ("targetObscured", ErrorCode::TargetObscured),
+    ] {
+        samples[name] = error_result(&failure(code));
+    }
     check_contract(ERRORS_CONTRACT, &samples);
 }
 

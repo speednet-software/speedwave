@@ -528,6 +528,7 @@
         "NOT_PREPARED",
         "PREPARE_EXPIRED",
         "TARGET_CHANGED",
+        "TARGET_OBSCURED",
         "INPUT_UNCONFIRMED",
         "STALE_REF",
         "NOT_ACTIONABLE",

@@ -56,7 +56,10 @@ const USER_DENIED_HINT: &str = "The user refused this action in the Speedwave pa
 const CONSENT_EXPIRED_HINT: &str =
     "The user did not answer in time. Ask the user whether to try again, then call the tool again.";
 const CANCELLED_HINT: &str = "The action was dropped before it ran: another action on the tab, a change of the project's browser level or a Stop came first. Read the page again before you act.";
-const TARGET_CHANGED_HINT: &str = "The page changed between the preparation and the action, so nothing was done. Call readPage again and repeat the action with a ref from the new text.";
+const NOT_PREPARED_HINT: &str = "The browser no longer holds this prepared action: another action on the tab, a Stop or a restart of the Speedwave extension dropped it, so nothing was done. Call readPage again and repeat the action with a ref from the new text.";
+const PREPARE_EXPIRED_HINT: &str = "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.";
+const TARGET_CHANGED_HINT: &str = "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.";
+const TARGET_OBSCURED_HINT: &str = "Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.";
 const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. Call readPage again and pick another element, or ask the user.";
 const DIALOG_OPEN_HINT: &str = "The page shows a dialog. Answer it with dialogRespond first.";
 const ACTION_BLOCKED_HINT: &str =
@@ -831,9 +834,10 @@ pub fn failure(code: ErrorCode) -> Denial {
         ErrorCode::UserDenied => USER_DENIED_HINT,
         ErrorCode::ConsentExpired => CONSENT_EXPIRED_HINT,
         ErrorCode::Cancelled => CANCELLED_HINT,
-        ErrorCode::NotPrepared | ErrorCode::PrepareExpired | ErrorCode::TargetChanged => {
-            TARGET_CHANGED_HINT
-        }
+        ErrorCode::NotPrepared => NOT_PREPARED_HINT,
+        ErrorCode::PrepareExpired => PREPARE_EXPIRED_HINT,
+        ErrorCode::TargetChanged => TARGET_CHANGED_HINT,
+        ErrorCode::TargetObscured => TARGET_OBSCURED_HINT,
         ErrorCode::NotActionable => NOT_ACTIONABLE_HINT,
         ErrorCode::InputUnconfirmed => ACTION_UNCONFIRMED_HINT,
         ErrorCode::DialogOpen => DIALOG_OPEN_HINT,
@@ -1764,6 +1768,33 @@ mod tests {
         assert!(step
             .message
             .starts_with("This step is the user's: a payment."));
+    }
+
+    #[test]
+    fn a_refused_commit_says_what_happened_to_the_prepared_action() {
+        let texts = [
+            (
+                ErrorCode::NotPrepared,
+                "The browser no longer holds this prepared action: another action on the tab, a Stop or a restart of the Speedwave extension dropped it, so nothing was done. Call readPage again and repeat the action with a ref from the new text.",
+            ),
+            (
+                ErrorCode::PrepareExpired,
+                "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.",
+            ),
+            (
+                ErrorCode::TargetChanged,
+                "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.",
+            ),
+            (
+                ErrorCode::TargetObscured,
+                "Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.",
+            ),
+        ];
+        for (code, text) in texts {
+            let denial = failure(code);
+            assert_eq!(denial.code, code);
+            assert_eq!(denial.message, text, "{code:?}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ export interface ActionTarget {
   node: number;
   tag: string;
   inputType: string | null;
-  subtree: ReadonlySet<number>;
+  hitArea: ReadonlySet<number>;
   frameId: string;
   options: SelectOption[];
 }

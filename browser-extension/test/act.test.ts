@@ -348,7 +348,7 @@ test("a label swapped in the same place between prepare and commit is TARGET_CHA
 test("another element under the point before the press, or after it, stops the click before the next event", async () => {
   const desktop = await savePage();
   stage.hit = () => 32;
-  assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE)), { result: null, error: "TARGET_CHANGED" });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE)), { result: null, error: "TARGET_OBSCURED" });
   assert.deepEqual(inputs(), []);
   let checks = 0;
   stage.hit = () => (++checks === 1 ? 31 : 32);
@@ -435,6 +435,58 @@ test("typing a line break into a native field inserts it", async () => {
     inputs().map((c) => [c.method, c.params]),
     [["Input.insertText", { text: "a\nb" }]],
   );
+});
+
+async function labelPage(...body: DomNode[]): Promise<{ desktop: FakeDesktop; ref: string }> {
+  const desktop = await actSession();
+  page(...body);
+  stage.ax = { 42: { role: "checkbox", name: "EU 42" } };
+  const text = await readPage(desktop);
+  const ref = /field \[EU 42[^\]]*\]\(#(e\d+)\)/.exec(text)?.[1];
+  assert.ok(ref !== undefined, text);
+  return { desktop, ref };
+}
+
+function clickOn(ref: string): Record<string, unknown> {
+  return { click: { element: ref, button: "left", click_count: 1 } };
+}
+
+test("a click on a hidden checkbox lands on its styled label named by for and counts as a hit on the checkbox", async () => {
+  const { desktop, ref } = await labelPage(
+    ["LABEL", { for: "size-42", $id: 40 }, ["SPAN", { $id: 41 }, "EU 42"]],
+    ["INPUT", { type: "checkbox", id: "size-42", $id: 42 }],
+  );
+  stage.hit = () => 41;
+  assert.equal((await commit(desktop, await prepare(desktop, clickOn(ref))))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => c.params["type"]),
+    ["mousePressed", "mouseReleased"],
+  );
+});
+
+test("a click that lands on the label around the checkbox counts as a hit on the checkbox", async () => {
+  const { desktop, ref } = await labelPage([
+    "LABEL",
+    { $id: 40 },
+    ["INPUT", { type: "checkbox", $id: 42 }],
+    ["SPAN", { $id: 41 }, "EU 42"],
+  ]);
+  stage.hit = () => 40;
+  assert.equal((await commit(desktop, await prepare(desktop, clickOn(ref))))["error"], null);
+});
+
+test("a link inside the label, a label of another field and a label naming another field by for are not hits on the checkbox", async () => {
+  const { desktop, ref } = await labelPage(
+    ["LABEL", { for: "size-42", $id: 40 }, "EU 42 ", ["A", { href: "/size-guide", $id: 43 }, "size guide"]],
+    ["LABEL", { for: "size-43", $id: 46 }, ["INPUT", { type: "checkbox", id: "size-42", $id: 42 }], "wrapped"],
+    ["LABEL", { for: "size-43", $id: 44 }, "EU 43"],
+    ["INPUT", { type: "checkbox", id: "size-43", $id: 45 }],
+  );
+  for (const [i, hit] of [43, 44, 46].entries()) {
+    stage.hit = () => hit;
+    assert.deepEqual(await commit(desktop, await prepare(desktop, clickOn(ref), `p${i}`)), { result: null, error: "TARGET_OBSCURED" }, `node ${hit}`);
+  }
+  assert.deepEqual(inputs(), []);
 });
 
 function keyEvents(): unknown[][] {

@@ -271,7 +271,7 @@ async function hover(target: ActionTarget, deadline: Deadline): Promise<null> {
 async function aim(target: ActionTarget, deadline: Deadline): Promise<Point> {
   const at = await point(target, deadline);
   if (!(await hits(target, at, deadline))) {
-    throw new Stop("TARGET_CHANGED");
+    throw new Stop("TARGET_OBSCURED");
   }
   return at;
 }
@@ -303,7 +303,7 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
     deadline.left(),
   );
   const node = numberField(hit, "backendNodeId");
-  return node !== null && target.subtree.has(node);
+  return node !== null && target.hitArea.has(node);
 }
 
 async function typeText(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<null> {

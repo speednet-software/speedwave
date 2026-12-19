@@ -152,6 +152,15 @@
     ],
     "isError": true
   },
+  "notPrepared": {
+    "content": [
+      {
+        "text": "Error: The browser no longer holds this prepared action: another action on the tab, a Stop or a restart of the Speedwave extension dropped it, so nothing was done. Call readPage again and repeat the action with a ref from the new text.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "originDeniedFixed": {
     "content": [
       {
@@ -165,6 +174,15 @@
     "content": [
       {
         "text": "Error: This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "prepareExpired": {
+    "content": [
+      {
+        "text": "Error: The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.",
         "type": "text"
       }
     ],
@@ -281,7 +299,16 @@
   "targetChanged": {
     "content": [
       {
-        "text": "Error: The page changed between the preparation and the action, so nothing was done. Call readPage again and repeat the action with a ref from the new text.",
+        "text": "Error: The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "targetObscured": {
+    "content": [
+      {
+        "text": "Error: Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.",
         "type": "text"
       }
     ],

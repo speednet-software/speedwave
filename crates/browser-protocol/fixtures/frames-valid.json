@@ -343,6 +343,12 @@
   },
   {
     "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":null,\\\"error\\\":\\\"TARGET_OBSCURED\\\"}\",\"mac\":\"Uu9Wj8VDEVz3MfmoIn4T6nl2KLC7HMSWSmj07YdFogc\"}",
+    "key": "k_e2d",
+    "name": "op.result commit target obscured"
+  },
+  {
+    "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":null,\\\"error\\\":\\\"INPUT_UNCONFIRMED\\\"}\",\"mac\":\"f8TpUUZ0A_kw6fnvAbAhqK8LFUw_m3o6sNkIjkNVGJQ\"}",
     "key": "k_e2d",
     "name": "op.result commit input unconfirmed"

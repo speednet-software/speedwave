@@ -327,7 +327,7 @@ async function describe(
       node,
       tag,
       inputType,
-      subtree: new Set([node, ...view.descendants(i).map((j) => ids[j] ?? -1)]),
+      hitArea: new Set([node, ...[...view.descendants(i), ...view.labelArea(i)].map((j) => ids[j] ?? -1)]),
       frameId: stringAt(strings, field(doc, "frameId")),
       options: tag === "SELECT" ? facts.options(i) : [],
     },

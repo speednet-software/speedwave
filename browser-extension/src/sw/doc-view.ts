@@ -26,6 +26,8 @@ const INTERACTIVE_ROLES = new Set([
   "gridcell",
 ]);
 const EDITABLE = new Set(["", "true", "plaintext-only"]);
+const LABELABLE = new Set(["INPUT", "SELECT", "TEXTAREA", "BUTTON", "METER", "OUTPUT", "PROGRESS"]);
+const INTERACTIVE_CONTENT = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "DETAILS", "IFRAME", "EMBED", "LABEL"]);
 const MAX_LABEL_CHARS = 200;
 const MAX_LISTED_OPTIONS = 50;
 const MAX_OPTION_LABEL_CHARS = 100;
@@ -112,6 +114,13 @@ export class DocView {
     return ` (options: ${listed}${options.length > MAX_LISTED_OPTIONS ? " | ..." : ""})`;
   }
 
+  labelArea(index: number): number[] {
+    return this.labelsOf(index).flatMap((label) => [
+      label,
+      ...this.descendants(label).filter((node) => !this.withinInteractive(node, label)),
+    ]);
+  }
+
   nameOf(index: number): string {
     return (this.strings[this.names[index] ?? -1] ?? "").toUpperCase();
   }
@@ -173,6 +182,29 @@ export class DocView {
       .filter((i) => this.types[i] === TEXT_NODE)
       .map((i) => this.strings[this.values[i] ?? -1] ?? "")
       .join(" ");
+  }
+
+  private labelsOf(index: number): number[] {
+    const name = this.nameOf(index);
+    if (!LABELABLE.has(name) || (name === "INPUT" && this.inputType(index) === "hidden")) {
+      return [];
+    }
+    const id = this.attribute(index, "id");
+    const named =
+      id === null ? [] : this.names.flatMap((_, at) => (this.nameOf(at) === "LABEL" && this.attribute(at, "for") === id ? [at] : []));
+    const around = this.enclosingLabel(index);
+    const wraps = around !== undefined && !named.includes(around) && (this.attribute(around, "for") ?? id) === id;
+    return wraps ? [...named, around] : named;
+  }
+
+  private withinInteractive(node: number, label: number): boolean {
+    for (let at = node; at >= 0 && at !== label; at = this.parents[at] ?? -1) {
+      const name = this.nameOf(at);
+      if (INTERACTIVE_CONTENT.has(name) || this.interactive(at, name)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private enclosingLabel(index: number): number | undefined {
