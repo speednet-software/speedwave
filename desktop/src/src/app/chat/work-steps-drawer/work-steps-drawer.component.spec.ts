@@ -64,12 +64,18 @@ describe('WorkStepsDrawerComponent', () => {
 
   afterEach(() => {
     host.group = null;
-    fixture.detectChanges();
+    flush();
     fixture.destroy();
   });
 
   function show(group: WorkStepsGroup | null): void {
     host.group = group;
+    flush();
+  }
+
+  function flush(): void {
+    fixture.detectChanges();
+    TestBed.tick();
     fixture.detectChanges();
   }
 
@@ -88,7 +94,7 @@ describe('WorkStepsDrawerComponent', () => {
   it('appends a new step to an open drawer and keeps a manually expanded row open', () => {
     show(groupOf([read('a')], true));
     (q('app-tool-block button[aria-expanded="false"]') as HTMLElement).click();
-    fixture.detectChanges();
+    flush();
     expect(q('[data-testid="tool-result"]')).not.toBeNull();
 
     show(groupOf([read('a'), read('b')], true));

@@ -83,12 +83,11 @@ export class ChatComponent implements OnInit, OnDestroy {
   protected readonly workStepsGroup = computed(() => {
     const target = this.workStepsTarget();
     if (target === null) return null;
-    return findGroup(
-      target,
-      this.chat.messagesFromState(),
-      this.chat.currentBlocksFromState(),
-      this.chat.isStreamingFromState()
-    );
+    const entries = this.chat.messagesFromState();
+    const live = this.chat.currentBlocksFromState();
+    const streaming = this.chat.isStreamingFromState();
+    const followed = syncTarget(target, entries, live, streaming);
+    return followed && findGroup(followed, entries, live, streaming);
   });
   readonly lastAssistantIndex = computed(() => {
     const msgs = this.chat.messagesFromState();
@@ -344,6 +343,11 @@ export class ChatComponent implements OnInit, OnDestroy {
    * @param event - keyboard event; consumed (preventDefault) when we handle it.
    */
   onEscape(event: Event): void {
+    if (this.workStepsTarget() !== null) {
+      this.closeWorkSteps();
+      event.preventDefault();
+      return;
+    }
     if (event.defaultPrevented) return;
     if (!this.chat.isStreaming) return;
     if (this.hasUnansweredQuestion()) return;

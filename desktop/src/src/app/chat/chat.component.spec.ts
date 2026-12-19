@@ -1726,6 +1726,12 @@ describe('ChatComponent', () => {
       ],
     };
 
+    function flush(): void {
+      fixture.detectChanges();
+      TestBed.tick();
+      fixture.detectChanges();
+    }
+
     const drawer = (): Element | null =>
       document.querySelector('[data-testid="work-steps-drawer"]');
 
@@ -1734,11 +1740,11 @@ describe('ChatComponent', () => {
       projectState.status.set('ready');
       await component.ngOnInit();
       chatState._setState({ messages: [finishedTurn] });
-      fixture.detectChanges();
+      flush();
       (
         fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
       ).click();
-      fixture.detectChanges();
+      flush();
     }
 
     it('opens the drawer on a click of the pill', async () => {
@@ -1749,14 +1755,14 @@ describe('ChatComponent', () => {
     it('closes the drawer when the chat tab changes', async () => {
       await openDrawer();
       await chatState.openTab();
-      fixture.detectChanges();
+      flush();
       expect(drawer()).toBeNull();
     });
 
     it('closes the drawer when the active project changes', async () => {
       await openDrawer();
       projectState.activeProject.set('other');
-      fixture.detectChanges();
+      flush();
       expect(drawer()).toBeNull();
     });
 
@@ -1764,7 +1770,7 @@ describe('ChatComponent', () => {
       await openDrawer();
       chatState._setState({ messages: [] });
       await component.newConversation();
-      fixture.detectChanges();
+      flush();
       expect(drawer()).toBeNull();
     });
 
@@ -1776,17 +1782,17 @@ describe('ChatComponent', () => {
       chatState.isStreaming = true;
       chatState._setState({ currentBlocks: [toolBlock] });
       chatState.activeStore()['notifyChange']();
-      fixture.detectChanges();
+      flush();
       (
         fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
       ).click();
-      fixture.detectChanges();
+      flush();
       expect(drawer()).not.toBeNull();
 
       chatState.isStreaming = false;
       chatState._setState({ currentBlocks: [], messages: [finishedTurn] });
       chatState.activeStore()['notifyChange']();
-      fixture.detectChanges();
+      flush();
 
       expect(drawer()).not.toBeNull();
     });
@@ -1797,7 +1803,7 @@ describe('ChatComponent', () => {
       chatState.isStreaming = streaming;
       chatState._setState({ currentBlocks: blocks as never });
       chatState.activeStore()['notifyChange']();
-      fixture.detectChanges();
+      flush();
     }
 
     async function openLiveThinkingGroup(): Promise<void> {
@@ -1808,7 +1814,7 @@ describe('ChatComponent', () => {
       (
         fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
       ).click();
-      fixture.detectChanges();
+      flush();
     }
 
     it('keeps the drawer on a thinking-led group when its first tool call arrives and when the turn finishes', async () => {
@@ -1867,7 +1873,7 @@ describe('ChatComponent', () => {
       await openDrawer();
       chatState.isStreaming = true;
       drawer()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      fixture.detectChanges();
+      flush();
       expect(drawer()).toBeNull();
       expect(stop).not.toHaveBeenCalled();
     });
