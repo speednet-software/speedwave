@@ -700,7 +700,9 @@ impl EventBody {
             Some(title) => self.kind == EventKind::TabAdded && title_fits(title),
         };
         let shape_ok = match self.kind {
-            EventKind::SiteApproved => self.tab.is_none() && self.origin.is_some(),
+            EventKind::SiteApproved | EventKind::SiteDenied => {
+                self.tab.is_none() && self.origin.is_some()
+            }
             EventKind::NavNavigated => self.tab.is_some() && self.origin.is_some(),
             EventKind::ConsentPending | EventKind::ActionStarted => {
                 self.tab.is_some() && self.origin.is_none() && self.blocker.is_none()

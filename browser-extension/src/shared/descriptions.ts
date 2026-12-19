@@ -43,6 +43,10 @@ export function opDescription(body: Bodies["op.call"]): string {
   return OP_DESCRIPTION[body.op](body);
 }
 
+export function siteDescription(origin: string): string {
+  return `Site ${hostOf(origin)}`;
+}
+
 export function byAction<T>(table: PerAction<T>, view: ActionView): T {
   const action = Object.keys(view.action)[0] as Action;
   const entry = table[action] as (args: unknown, view: ActionView) => T;

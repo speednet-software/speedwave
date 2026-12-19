@@ -26,6 +26,8 @@ function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionStat
     projectLabel: "speedwave",
     level: "browse",
     sites: { mode, rules },
+    sensitivePages: [],
+    showActions: true,
     groupId: 1,
     nextRef: 2,
     tabs: [],
@@ -102,7 +104,7 @@ test("in ask mode a new origin waits for approval, an approval adds it to the ca
   assert.deepEqual(stored().denied, ["https://other.example"]);
   assert.equal(await checkTarget("https://other.example/y", null), "CONSENT_DENIED");
   assert.deepEqual(stored().consents, []);
-  assert.equal(sent.length, 1);
+  assert.deepEqual(sent.at(-1), { kind: "site.denied", tab: null, origin: "https://other.example", title: null, blocker: null });
   await assert.rejects(decideConsent("https://other.example", null, true, env), /waiting for approval/);
 });
 

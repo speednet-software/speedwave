@@ -915,6 +915,18 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             }),
         ),
         (
+            "event site.denied",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::Event(EventBody {
+                kind: EventKind::SiteDenied,
+                tab: None,
+                origin: Some(origin()),
+                title: None,
+                blocker: None,
+            }),
+        ),
+        (
             "event nav.navigated",
             Direction::ExtensionToDesktop,
             Some(session()),
@@ -1922,6 +1934,18 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
                 ToExt,
                 "\"url\":null",
                 "\"url\":\"https://example.com/\"",
+            )],
+            ErrorCode::BadFrame,
+        ),
+        invalid(
+            "site.denied with a tab",
+            ToDesktop,
+            Some("k_e2d"),
+            vec![changed(
+                "event site.denied",
+                ToDesktop,
+                "\"tab\":null",
+                "\"tab\":\"t1\"",
             )],
             ErrorCode::BadFrame,
         ),

@@ -1,9 +1,11 @@
+import { addHistory } from "./act-panel.ts";
 import { withConsent } from "./consent-queue.ts";
 import { webOrigin } from "./origin.ts";
 import { MAX_SITE_RULES, type ErrorCode } from "./protocol.ts";
 import { event, notify, serialized, type SessionEnv } from "./session.ts";
 import { getSession, setSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
+import { siteDescription } from "../shared/descriptions.ts";
 
 const MAX_DENIED_ORIGINS = 100;
 const MAX_ALLOWED_ADDRESSES = 20;
@@ -45,6 +47,10 @@ export function decideConsent(origin: string, address: string | null, allow: boo
     if (!allow) {
       session.denied = [...session.denied.filter((o) => o !== origin), origin].slice(-MAX_DENIED_ORIGINS);
       await setSession(session);
+      await addHistory(session.id, siteDescription(origin), "denied");
+      if (session.sensitivePages !== null) {
+        await notify(env, session.id, event("site.denied", null, { origin }));
+      }
       return;
     }
     if (!session.sites.rules.includes(origin) && session.sites.rules.length < MAX_SITE_RULES) {

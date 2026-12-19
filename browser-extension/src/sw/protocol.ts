@@ -72,6 +72,7 @@ export const EVENT_KINDS = [
   "tab.resumed",
   "resume",
   "site.approved",
+  "site.denied",
   "consent.pending",
   "action.started",
 ] as const;
@@ -742,6 +743,7 @@ const opCall: Check = (value, path) => {
 };
 
 const TAB_ONLY_EVENTS: readonly EventKind[] = ["consent.pending", "action.started"];
+const SITE_EVENTS: readonly EventKind[] = ["site.approved", "site.denied"];
 
 const eventBody: Check = (value, path) => {
   obj({
@@ -755,8 +757,8 @@ const eventBody: Check = (value, path) => {
   if (body["title"] !== null && body["kind"] !== "tab.added") {
     badFrame(`${path}.title is only allowed with tab.added`);
   }
-  if (body["kind"] === "site.approved" && (body["tab"] !== null || body["origin"] === null)) {
-    badFrame(`${path} site.approved carries an origin and no tab`);
+  if (SITE_EVENTS.includes(body["kind"] as EventKind) && (body["tab"] !== null || body["origin"] === null)) {
+    badFrame(`${path} ${String(body["kind"])} carries an origin and no tab`);
   }
   if (body["kind"] === "nav.navigated" && (body["tab"] === null || body["origin"] === null)) {
     badFrame(`${path} nav.navigated carries a tab and an origin`);

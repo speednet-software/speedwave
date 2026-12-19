@@ -1550,7 +1550,7 @@ test("Allow in the panel adds the site, sends site.approved and clears the ? bad
   assert.deepEqual(session()?.denied, ["https://other.example"]);
   assert.deepEqual(session()?.consents, []);
   assert.equal(fake.badge, "");
-  assert.equal(desktop.events.length, 2);
+  assert.equal(desktop.events.length, 2, "a Desktop that sent no session.pages gets no site.denied");
   desktop.policy("s1", { level: "browse", sites: { mode: "ask", rules: [] } });
   await waitFor(() => session()?.sites.rules.length === 0);
 });

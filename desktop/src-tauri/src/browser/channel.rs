@@ -660,6 +660,10 @@ impl Channel {
                         .navigate(&tab, origin, open.level, &open.policy);
                     (navigation == Navigation::Dropped).then_some(Event::TabRemoved { tab })
                 }
+                (EventKind::SiteDenied, None, Some(_)) => {
+                    open.session.answer_site();
+                    None
+                }
                 (EventKind::DownloadBlocked, tab, _) => Some(Event::DownloadBlocked { tab }),
                 (EventKind::TabPaused, Some(tab), _) if held(open, &tab) => {
                     Some(Event::TabPaused {
@@ -3696,6 +3700,56 @@ pub(super) mod tests {
             text(&repeated.await.unwrap()),
             refusal(ErrorCode::ConsentDenied)
         );
+    }
+
+    #[tokio::test]
+    async fn a_site_denied_in_chrome_ends_the_wait_and_the_call_answers_consent_denied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(
+            tmp.path(),
+            policy(
+                BrowserLevel::Browse,
+                SitesMode::Ask,
+                &["https://a.example.com"],
+            ),
+            true,
+        );
+        let (mut rx, session) = browse_link(&b.channel, Level::Act);
+        let caller = Arc::clone(&b.channel);
+        let call = tokio::spawn(async move {
+            caller
+                .call(
+                    &demo(),
+                    "navigate",
+                    &json!({"tabRef": "t1", "url": "https://new.test/a?q=1"}),
+                )
+                .await
+        });
+        let (_, reply) = next_op(&mut rx).await;
+        reply.send(pending()).unwrap();
+        while b.waits.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            EventBody {
+                kind: EventKind::SiteDenied,
+                ..site_approval("https://new.test")
+            },
+        );
+        let (_, reply) = next_op(&mut rx).await;
+        reply
+            .send(OpResultBody {
+                result: None,
+                error: Some(ErrorCode::ConsentDenied),
+            })
+            .unwrap();
+        assert_eq!(
+            text(&call.await.unwrap()),
+            refusal(ErrorCode::ConsentDenied)
+        );
+        assert!(b.approvals.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

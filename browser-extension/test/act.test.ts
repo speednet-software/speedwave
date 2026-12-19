@@ -1356,6 +1356,25 @@ test("a failed action keeps its error code, a denied one says denied and a user 
   assert.deepEqual(actState().history.at(-1), { session: "s1", text: 'Typing 7 characters in "Password"', outcome: "user_step", count: 1 });
 });
 
+test("Deny of a site in the panel tells Desktop with site.denied and leaves a denied entry in the history", async () => {
+  const desktop = await actSession();
+  page(["A", { href: "https://linked.example/doc", $id: 41 }, "Docs"]);
+  stage.ax = { 41: { role: "link", name: "Docs" } };
+  await readPage(desktop);
+  desktop.policy("s1", { level: "act", sites: { mode: "ask", rules: ["https://example.com"] } });
+  await waitFor(() => session()?.sites.mode === "ask");
+  const built = await prepare(desktop, { navigate: { url: "https://new.example/search?q=1", link: null, history: null } });
+  assert.equal(built.error, "CONSENT_PENDING");
+  await controller.handlePanelRequest({ cmd: "consent", origin: "https://new.example", address: "https://new.example/search?q=1", allow: false });
+  await waitFor(() => desktop.events.some((e) => e["kind"] === "site.denied"));
+  assert.deepEqual(
+    desktop.events.find((e) => e["kind"] === "site.denied"),
+    { kind: "site.denied", tab: null, origin: "https://new.example", title: null, blocker: null },
+  );
+  assert.doesNotMatch(JSON.stringify(desktop.received), /q=1/);
+  assert.deepEqual(actState().history.at(-1), { session: "s1", text: "Site new.example", outcome: "denied", count: 1 });
+});
+
 test("the history lives in the session storage until the session ends and never reaches the local storage", async () => {
   const desktop = await savePage();
   assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], null);

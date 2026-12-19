@@ -821,6 +821,18 @@ fn site_approved_names_an_origin_and_no_tab_and_nav_navigated_both() {
         to_desktop
     ));
     assert!(accepted(
+        &event(EventKind::SiteDenied, None, Some(origin())),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &event(EventKind::SiteDenied, Some(tab()), Some(origin())),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &event(EventKind::SiteDenied, None, None),
+        to_desktop
+    ));
+    assert!(accepted(
         &event(EventKind::NavNavigated, Some(tab()), Some(origin())),
         to_desktop
     ));

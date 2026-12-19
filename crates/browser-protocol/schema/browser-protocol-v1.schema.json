@@ -653,6 +653,7 @@
         "tab.resumed",
         "resume",
         "site.approved",
+        "site.denied",
         "consent.pending",
         "action.started"
       ],

@@ -200,6 +200,7 @@ wire_enum!(
         TabResumed => "tab.resumed",
         Resume => "resume",
         SiteApproved => "site.approved",
+        SiteDenied => "site.denied",
         ConsentPending => "consent.pending",
         ActionStarted => "action.started",
     }
@@ -480,7 +481,13 @@ mod tests {
             let json = serde_json::to_string(kind).unwrap_or_default();
             assert_eq!(serde_json::from_str::<EventKind>(&json).ok(), Some(*kind));
         }
-        for kind in ["tab.paused", "tab.resumed", "resume", "site.approved"] {
+        for kind in [
+            "tab.paused",
+            "tab.resumed",
+            "resume",
+            "site.approved",
+            "site.denied",
+        ] {
             assert!(EventKind::from_wire(kind).is_some(), "{kind}");
         }
         for reason in ["ended", "tabs_closed"] {

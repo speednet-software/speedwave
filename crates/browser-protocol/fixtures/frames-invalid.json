@@ -991,6 +991,16 @@
     "pad_to_bytes": null
   },
   {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"site.denied\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"id\":\"f1\",\"mac\":\"2TnYU3nZQpP-XrdQ1_kybL1qJklX7x6SjHXlPNBj5RM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "site.denied with a tab",
+    "pad_to_bytes": null
+  },
+  {
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [

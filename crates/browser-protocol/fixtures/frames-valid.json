@@ -271,6 +271,12 @@
   },
   {
     "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"site.denied\\\",\\\"tab\\\":null,\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"eg1twqZmBuxJO4JMv-BJzti5BYYtXZ9mhwu1OfJ02Fg\"}",
+    "key": "k_e2d",
+    "name": "event site.denied"
+  },
+  {
+    "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"nav.navigated\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"l6_PDWHxaFz-esQkpPBe5jBO9Acytdu481IDzgZ04-4\"}",
     "key": "k_e2d",
     "name": "event nav.navigated"
