@@ -12,11 +12,11 @@ use speedwave_browser_journal::{
 };
 use speedwave_browser_policy::{
     act_output, action_pending, action_unconfirmed, closed_tab_output, decide, error_result,
-    failure, list_tabs_output, read_page_output, screenshot_result, success_result, tab_output,
-    upload_action, user_step_denial, Access, ActCall, ActionCheck, ActionVerdict, Arrival,
-    BrowserLevel, CallTime, ContentNonce, Decision, Denial, Navigation, PlannedAction,
+    failure, list_tabs_output, read_page_output, refusal_in, screenshot_result, success_result,
+    tab_output, upload_action, user_step_denial, Access, ActCall, ActionCheck, ActionVerdict,
+    Arrival, BrowserLevel, CallTime, ContentNonce, Decision, Denial, Navigation, PlannedAction,
     ProjectConsents, ProjectFile, ProjectPolicy, Reach, ScreenshotAccess, Session, Settlement,
-    Tool, UploadRefusal,
+    SiteWait, Tool, UploadRefusal,
 };
 use speedwave_browser_protocol::{
     instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentRequestBody, EcdhKeyPair,
@@ -159,6 +159,11 @@ struct CallDone {
 
 type CallFailed = (Denial, Option<TabRef>, Option<Origin>);
 
+enum Failed {
+    Call(CallFailed),
+    SitePending(CallFailed),
+}
+
 enum Step {
     Commit(Option<DecisionSource>, Option<ConsentId>),
     Wait(ConsentId),
@@ -188,6 +193,12 @@ pub(super) struct Channel {
     state: Mutex<State>,
     connections: Arc<Semaphore>,
     next_conn: AtomicU64,
+}
+
+impl From<CallFailed> for Failed {
+    fn from(failed: CallFailed) -> Self {
+        Failed::Call(failed)
+    }
 }
 
 impl Channel {
@@ -779,6 +790,15 @@ impl Channel {
             },
         );
         self.refresh(&project, true);
+        if let Some(open) = self
+            .lock()
+            .sessions
+            .get_mut(pairing)
+            .filter(|open| Some(open.session.id()) == session)
+        {
+            open.session.approvals_mut().approve(origin, Instant::now());
+        }
+        self.answers.notify_waiters();
     }
 
     pub(super) async fn call(&self, caller: &Caller, tool: &str, args: &Value) -> Value {
@@ -840,9 +860,43 @@ impl Channel {
         started: Instant,
     ) -> Result<CallDone, CallFailed> {
         let project = caller.project.as_str();
+        let call = format!("{tool} {args}");
+        loop {
+            let seen = self.site_approvals(project);
+            let pending = match self.attempt(caller, tool, args, started).await {
+                Ok(done) => {
+                    self.end_site_wait(project, &call);
+                    return Ok(done);
+                }
+                Err(Failed::Call((denial, tab, origin))) => {
+                    self.end_site_wait(project, &call);
+                    return Err((self.explained(project, denial), tab, origin));
+                }
+                Err(Failed::SitePending(pending)) => pending,
+            };
+            let deadline = self.call_time.answer_deadline(started);
+            match self.wait_for_site(project, &call, seen, deadline).await {
+                Ok(true) => {}
+                Ok(false) => return Err(pending),
+                Err(code) => {
+                    self.end_site_wait(project, &call);
+                    return Err((failure(code), pending.1, pending.2));
+                }
+            }
+        }
+    }
+
+    async fn attempt(
+        &self,
+        caller: &Caller,
+        tool: &str,
+        args: &Value,
+        started: Instant,
+    ) -> Result<CallDone, Failed> {
+        let project = caller.project.as_str();
         let active = self.lock().active.as_deref() == Some(project);
         if !active && (self.ner_gate)(project) {
-            return Err((failure(ErrorCode::ProjectNotActive), None, None));
+            return Err((failure(ErrorCode::ProjectNotActive), None, None).into());
         }
         let policy = self.refresh(project, false);
         let routed = {
@@ -852,6 +906,9 @@ impl Channel {
                 .iter()
                 .find(|(_, o)| o.session.project() == project)
                 .map(|(pairing, _)| *pairing);
+            if let Some(open) = held.and_then(|pairing| state.sessions.get_mut(&pairing)) {
+                open.session.approvals_mut().expire(Instant::now());
+            }
             let link = held.and_then(|pairing| state.links.get(&pairing));
             let act_capable = link.is_some_and(|link| link.level == Level::Act);
             let reach = match held.and_then(|pairing| state.sessions.get(&pairing)) {
@@ -880,15 +937,20 @@ impl Channel {
                         self.answers.notify_waiters();
                     }
                 }
+                if let Some(url) = &body.url {
+                    open.session
+                        .approvals_mut()
+                        .send(url, &policy, Instant::now());
+                }
             }
             match decision {
-                Decision::Deny(denial) => return Err((denial, None, None)),
+                Decision::Deny(denial) => return Err((denial, None, None).into()),
                 Decision::Act(call) => Err(call),
                 Decision::Allow(body) => {
                     let Some((link, open)) = held.and_then(|pairing| {
                         Some((state.links.get(&pairing)?, state.sessions.get(&pairing)?))
                     }) else {
-                        return Err((failure(ErrorCode::NoSession), None, None));
+                        return Err((failure(ErrorCode::NoSession), None, None).into());
                     };
                     let origin = body
                         .tab
@@ -896,7 +958,7 @@ impl Channel {
                         .and_then(|t| open.session.tab(t))
                         .map(|t| t.origin.clone());
                     if open.stopped {
-                        return Err((failure(ErrorCode::StoppedByUser), body.tab, origin));
+                        return Err((failure(ErrorCode::StoppedByUser), body.tab, origin).into());
                     }
                     Ok((link.tx.clone(), open.session.id().clone(), body, origin))
                 }
@@ -916,15 +978,23 @@ impl Channel {
         });
         let failed = |code| (failure(code), tab.clone(), origin.clone());
         if sent.is_err() {
-            return Err(failed(ErrorCode::BrowserNotConnected));
+            return Err(failed(ErrorCode::BrowserNotConnected).into());
         }
-        let body = match tokio::time::timeout(OP_TIMEOUT, answer).await {
-            Err(_) => return Err(failed(ErrorCode::Timeout)),
-            Ok(Err(_)) => return Err(failed(ErrorCode::BrowserNotConnected)),
+        let op_wait = OP_TIMEOUT.min(
+            self.call_time
+                .deadline(started)
+                .saturating_duration_since(Instant::now()),
+        );
+        let body = match tokio::time::timeout(op_wait, answer).await {
+            Err(_) => return Err(failed(ErrorCode::Timeout).into()),
+            Ok(Err(_)) => return Err(failed(ErrorCode::BrowserNotConnected).into()),
             Ok(Ok(body)) => body,
         };
         let result = match (body.error, body.result) {
-            (Some(code), _) => return Err(failed(code)),
+            (Some(ErrorCode::ConsentPending), _) => {
+                return Err(Failed::SitePending(failed(ErrorCode::ConsentPending)))
+            }
+            (Some(code), _) => return Err(failed(code).into()),
             (None, Some(OpOutput::ListTabs(list))) if op == Op::ListTabs => {
                 let mut state = self.lock();
                 let Some(open) = state
@@ -932,7 +1002,7 @@ impl Channel {
                     .values_mut()
                     .find(|o| o.session.project() == project)
                 else {
-                    return Err(failed(ErrorCode::NoSession));
+                    return Err(failed(ErrorCode::NoSession).into());
                 };
                 open.session.read_titles(&list.tabs);
                 success_result(list_tabs_output(
@@ -983,7 +1053,7 @@ impl Channel {
                 self.drop_tab(project, &closed.tab);
                 success_result(closed_tab_output(&closed.tab))
             }
-            _ => return Err(failed(ErrorCode::Internal)),
+            _ => return Err(failed(ErrorCode::Internal).into()),
         };
         Ok(CallDone {
             result,
@@ -997,7 +1067,7 @@ impl Channel {
         caller: &Caller,
         call: ActCall,
         started: Instant,
-    ) -> Result<CallDone, CallFailed> {
+    ) -> Result<CallDone, Failed> {
         let project = caller.project.as_str();
         let answer_deadline = self.call_time.answer_deadline(started);
         let tab = call.tab.clone();
@@ -1015,7 +1085,10 @@ impl Channel {
         let report = self
             .prepared(project, &tx, &session, &prepare, answer_deadline)
             .await
-            .map_err(|denial| refused(denial, None))?;
+            .map_err(|denial| match denial.code {
+                ErrorCode::ConsentPending => Failed::SitePending(refused(denial, None)),
+                _ => refused(denial, None).into(),
+            })?;
         let origin = Some(report.top_origin.clone());
         let (source, consent) = self
             .decision(caller, &session, &prepare, &report, answer_deadline)
@@ -1049,6 +1122,91 @@ impl Channel {
             tab: Some(tab),
             origin,
         })
+    }
+
+    fn site_approvals(&self, project: &str) -> u64 {
+        self.lock()
+            .sessions
+            .values()
+            .find(|open| open.session.project() == project)
+            .map_or(0, |open| open.session.approvals().approvals())
+    }
+
+    fn end_site_wait(&self, project: &str, call: &str) {
+        if let Some(open) = self
+            .lock()
+            .sessions
+            .values_mut()
+            .find(|open| open.session.project() == project)
+        {
+            open.session.approvals_mut().end(call);
+        }
+    }
+
+    fn explained(&self, project: &str, denial: Denial) -> Denial {
+        if denial.code != ErrorCode::OriginNotAllowed {
+            return denial;
+        }
+        let state = self.lock();
+        match state
+            .sessions
+            .values()
+            .find(|open| open.session.project() == project)
+        {
+            Some(open) => refusal_in(denial.code, &open.policy),
+            None => denial,
+        }
+    }
+
+    async fn wait_for_site(
+        &self,
+        project: &str,
+        call: &str,
+        seen: u64,
+        deadline: Instant,
+    ) -> Result<bool, ErrorCode> {
+        let asked = {
+            let mut state = self.lock();
+            let open = state
+                .sessions
+                .values_mut()
+                .find(|open| open.session.project() == project)
+                .ok_or(ErrorCode::NoSession)?;
+            if open.session.approvals().approvals() != seen {
+                return Ok(true);
+            }
+            match open.session.approvals_mut().wait(call, Instant::now()) {
+                SiteWait::Asked => true,
+                SiteWait::Waiting => false,
+                SiteWait::Expired => return Err(ErrorCode::ConsentExpired),
+            }
+        };
+        if asked {
+            (self.consent_waiting)(project);
+        }
+        loop {
+            let notified = self.answers.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let state = self.lock();
+                let open = state
+                    .sessions
+                    .values()
+                    .find(|open| open.session.project() == project)
+                    .ok_or(ErrorCode::NoSession)?;
+                if open.stopped {
+                    return Err(ErrorCode::StoppedByUser);
+                }
+                if open.session.approvals().approvals() != seen {
+                    return Ok(true);
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || tokio::time::timeout(left, notified).await.is_err() {
+                return Ok(false);
+            }
+        }
     }
 
     fn planned(
@@ -2866,13 +3024,25 @@ pub(super) mod tests {
         channel: Arc<Channel>,
         policy: Shared<ProjectPolicy>,
         approvals: Shared<Vec<(String, String)>>,
+        waits: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     fn browsing(tmp: &std::path::Path, start: ProjectPolicy, approve: bool) -> Browsing {
+        browsing_within(tmp, start, approve, CALL_TIME)
+    }
+
+    fn browsing_within(
+        tmp: &std::path::Path,
+        start: ProjectPolicy,
+        approve: bool,
+        call_time: CallTime,
+    ) -> Browsing {
         let policy = Arc::new(StdMutex::new(start));
         let approvals = Arc::new(StdMutex::new(Vec::new()));
+        let waits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let read = Arc::clone(&policy);
         let seen = Arc::clone(&approvals);
+        let counter = Arc::clone(&waits);
         let channel = channel_with(
             tmp,
             Hooks {
@@ -2884,15 +3054,18 @@ pub(super) mod tests {
                         .push((project.to_string(), origin.as_str().to_string()));
                     approve
                 }),
-                consent_waiting: Arc::new(|_: &str| {}),
+                consent_waiting: Arc::new(move |_: &str| {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }),
                 stage_upload: no_uploads(),
-                call_time: CALL_TIME,
+                call_time,
             },
         );
         Browsing {
             channel,
             policy,
             approvals,
+            waits,
         }
     }
 
@@ -3434,6 +3607,152 @@ pub(super) mod tests {
         assert_eq!(rules(&sent[0].sites), ["https://new.test"]);
         assert!(audit(tmp.path(), "demo")
             .contains("\"kind\":\"site.approved\",\"origin\":\"https://new.test\""));
+    }
+
+    fn site_approval(origin: &str) -> EventBody {
+        EventBody {
+            kind: EventKind::SiteApproved,
+            tab: None,
+            origin: Some(Origin::new(origin).unwrap()),
+            title: None,
+            blocker: None,
+        }
+    }
+
+    async fn next_op(
+        rx: &mut mpsc::UnboundedReceiver<LinkCommand>,
+    ) -> (OpCallBody, oneshot::Sender<OpResultBody>) {
+        loop {
+            match rx.recv().await {
+                Some(LinkCommand::OpCall { body, reply, .. }) => return (body, reply),
+                Some(_) => {}
+                None => panic!("the link closed before an op.call"),
+            }
+        }
+    }
+
+    fn pending() -> OpResultBody {
+        OpResultBody {
+            result: None,
+            error: Some(ErrorCode::ConsentPending),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_site_in_ask_mode_waits_for_the_approval_notifies_once_and_runs_the_built_address_once(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(
+            tmp.path(),
+            policy(
+                BrowserLevel::Browse,
+                SitesMode::Ask,
+                &["https://a.example.com"],
+            ),
+            true,
+        );
+        let (mut rx, session) = browse_link(&b.channel, true);
+        let args = json!({"tabRef": "t1", "url": "https://new.test/search?q=1"});
+        let caller = Arc::clone(&b.channel);
+        let sent = args.clone();
+        let call = tokio::spawn(async move { caller.call(&demo(), "navigate", &sent).await });
+        let (first, reply) = next_op(&mut rx).await;
+        assert_eq!(
+            first.url.as_ref().map(|u| u.as_str()),
+            Some("https://new.test/search?q=1")
+        );
+        reply.send(pending()).unwrap();
+        while b.waits.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        *b.policy.lock().unwrap() = policy(
+            BrowserLevel::Browse,
+            SitesMode::Ask,
+            &["https://a.example.com", "https://new.test"],
+        );
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            site_approval("https://new.test"),
+        );
+        let (again, reply) = next_op(&mut rx).await;
+        assert_eq!(again.url, first.url);
+        reply
+            .send(OpResultBody {
+                result: Some(reached("t1", "https://new.test")),
+                error: None,
+            })
+            .unwrap();
+        let result = call.await.unwrap();
+        assert_eq!(
+            result["structuredContent"],
+            json!({"tabRef": "t1", "origin": "https://new.test"})
+        );
+        assert_eq!(b.waits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let repeated = b.channel.call(&demo(), "navigate", &args).await;
+        assert_eq!(
+            text(&repeated),
+            refusal(ErrorCode::UrlNotFromPage),
+            "the approval runs the address once"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_site_approval_ends_the_call_with_the_retry_text_and_a_retry_waits_without_a_new_notification(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing_within(
+            tmp.path(),
+            policy(
+                BrowserLevel::Browse,
+                SitesMode::Ask,
+                &["https://a.example.com"],
+            ),
+            true,
+            CallTime {
+                total: Duration::from_millis(400),
+                commit_reserve: Duration::from_millis(200),
+            },
+        );
+        let (mut rx, _session) = browse_link(&b.channel, true);
+        let args = json!({"tabRef": "t1", "linkRef": "e3"});
+        for round in 0..2 {
+            let caller = Arc::clone(&b.channel);
+            let sent = args.clone();
+            let call = tokio::spawn(async move { caller.call(&demo(), "navigate", &sent).await });
+            let (_, reply) = next_op(&mut rx).await;
+            reply.send(pending()).unwrap();
+            let result = call.await.unwrap();
+            assert_eq!(result["isError"], json!(true), "{round}");
+            assert!(
+                text(&result).contains("without ending your reply"),
+                "{round}: {result}"
+            );
+        }
+        assert_eq!(b.waits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn in_list_mode_an_address_on_a_new_site_is_refused_with_the_list_mode_text_before_any_op(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), browse(&["https://a.example.com"]), false);
+        let (mut rx, _session) = browse_link(&b.channel, true);
+        let result = b
+            .channel
+            .call(
+                &demo(),
+                "navigate",
+                &json!({"tabRef": "t1", "url": "https://new.test/"}),
+            )
+            .await;
+        assert!(
+            text(&result).contains("the project is in list mode"),
+            "{result}"
+        );
+        assert!(text(&result).contains("Ask about new sites"), "{result}");
+        assert!(!drain(&mut rx).iter().any(|c| c == "op.call"));
+        assert_eq!(b.waits.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]
