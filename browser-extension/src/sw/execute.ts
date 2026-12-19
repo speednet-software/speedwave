@@ -52,7 +52,7 @@ class Stop extends Error {
 }
 
 class Keyboard {
-  sent = false;
+  private sent = false;
   private readonly tab: CdpTarget;
   private readonly deadline: Deadline;
 
@@ -65,6 +65,10 @@ class Keyboard {
     const left = this.deadline.left();
     this.sent = true;
     await sendCommand(this.tab, method, params, left);
+  }
+
+  failureCode(cause: ErrorCode): ErrorCode {
+    return this.sent ? "INPUT_UNCONFIRMED" : cause;
   }
 }
 
@@ -115,11 +119,11 @@ export async function execute(run: Execution): Promise<OpResult> {
     }
     return await perform(run, fresh, keyboard);
   } catch (error) {
-    if (error instanceof Stop) {
-      return failure(keyboard.sent ? "INPUT_UNCONFIRMED" : error.code);
-    }
-    const refused = await currentRefusal(run.sessionId, run.tab.ref);
-    return failure(refused ?? (keyboard.sent ? "INPUT_UNCONFIRMED" : error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE"));
+    const cause =
+      error instanceof Stop
+        ? error.code
+        : ((await currentRefusal(run.sessionId, run.tab.ref)) ?? (error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE"));
+    return failure(keyboard.failureCode(cause));
   } finally {
     if (!run.showActions && !("close_tab" in action)) {
       await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
@@ -141,7 +145,7 @@ async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): 
   if ("close_tab" in action) {
     return closeTab(tab);
   }
-  return withEffects(run, gathered.target, async (tracker) => {
+  return withEffects(run, keyboard, gathered.target, async (tracker) => {
     const target = gathered.target;
     if ("press_key" in action) {
       return pressKey(run, keyboard, target, action.press_key.key);
@@ -171,6 +175,7 @@ async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): 
 
 async function withEffects(
   run: Execution,
+  keyboard: Keyboard,
   target: ActionTarget | null,
   work: (tracker: Tracker) => Promise<string[] | null>,
 ): Promise<OpResult> {
@@ -189,7 +194,7 @@ async function withEffects(
     const live = await describeTab(run.tab.tabId, deadline.left());
     const refused = await confirmRead(run.sessionId, run.tab.ref, live.origin, run.browse.env, true);
     if (refused !== null || live.origin === null) {
-      return failure(refused ?? "TAB_NOT_IN_SESSION");
+      return failure(keyboard.failureCode(refused ?? "TAB_NOT_IN_SESSION"));
     }
     return actionResult(run.tab.ref, live.origin, effect, first.selected, null);
   } finally {

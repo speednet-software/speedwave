@@ -563,6 +563,83 @@ test("typing into a field whose insert fails after it was sent is INPUT_UNCONFIR
   });
 });
 
+async function commentField(desktop: FakeDesktop): Promise<void> {
+  page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40 }]);
+  stage.ax = { 40: { role: "textbox", name: "Comment" } };
+  await readPage(desktop);
+}
+
+test("typing that another extension pauses after the text was sent is INPUT_UNCONFIRMED", async () => {
+  const desktop = await actSession();
+  await commentField(desktop);
+  fake.cdp.set("Input.insertText", () => {
+    void controller.debuggerDetached(7, "target_closed");
+    throw new Error("Detached while handling command.");
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x" } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+});
+
+test("typing that the person stops after the text was sent is INPUT_UNCONFIRMED", async () => {
+  const desktop = await actSession();
+  await commentField(desktop);
+  fake.cdp.set("Input.insertText", () => {
+    void controller.handlePanelRequest({ cmd: "stop" });
+    throw new Error("Detached while handling command.");
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x" } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+  assert.equal(session()?.halted, true);
+});
+
+test("typing that another extension pauses before any input keeps the pause's code", async () => {
+  const desktop = await actSession();
+  await commentField(desktop);
+  fake.cdp.set("DOM.focus", () => {
+    void controller.debuggerDetached(7, "target_closed");
+    throw new Error("Detached while handling command.");
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x" } })), {
+    result: null,
+    error: "BLOCKED_BY_OTHER_EXTENSION",
+  });
+  assert.deepEqual(inputs(), []);
+});
+
+test("typing whose text went through before another extension paused the tab is INPUT_UNCONFIRMED", async () => {
+  const desktop = await actSession();
+  await commentField(desktop);
+  fake.cdp.set("Input.insertText", async () => {
+    await controller.debuggerDetached(7, "target_closed");
+    return {};
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x" } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+});
+
+test("a key press after which the tab is no longer a web page is INPUT_UNCONFIRMED", async () => {
+  const desktop = await actSession();
+  page(["INPUT", { type: "text", "aria-label": "Note", $id: 60 }]);
+  stage.ax = { 60: { role: "textbox", name: "Note" } };
+  stage.focused = 60;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp") {
+      fake.cdp.set("Target.getTargetInfo", () => ({ targetInfo: { url: "chrome://newtab/", title: "New Tab" } }));
+    }
+    return {};
+  });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { press_key: { key: "ArrowDown" } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+});
+
 test("typing by keys that loses the focus after the first key is INPUT_UNCONFIRMED", async () => {
   const desktop = await actSession();
   await gridcell(desktop, "12");
