@@ -782,10 +782,22 @@ impl Channel {
     }
 
     pub(super) async fn call(&self, caller: &Caller, tool: &str, args: &Value) -> Value {
+        let (result, line) = self.logged_call(caller, tool, args).await;
+        log::info!("{line}");
+        result
+    }
+
+    async fn logged_call(&self, caller: &Caller, tool: &str, args: &Value) -> (Value, String) {
         let started = Instant::now();
+        let line = |tab: Option<&TabRef>, code: Option<ErrorCode>| {
+            call_line(tool, tab, code, started.elapsed())
+        };
         let project = caller.project.as_str();
         if self.journal.ready(project).is_err() {
-            return error_result(&failure(ErrorCode::AuditUnavailable));
+            return (
+                error_result(&failure(ErrorCode::AuditUnavailable)),
+                line(None, Some(ErrorCode::AuditUnavailable)),
+            );
         }
         let (outcome, tab, origin, result) =
             match self.call_inner(caller, tool, args, started).await {
@@ -797,6 +809,11 @@ impl Channel {
                     error_result(&denial),
                 ),
             };
+        let code = match outcome {
+            Outcome::Ok => None,
+            Outcome::Error(code) => Some(code),
+        };
+        let logged_tab = tab.clone();
         let recorded = self.journal.project(
             project,
             Event::ToolCall {
@@ -807,8 +824,11 @@ impl Channel {
             },
         );
         match recorded {
-            Ok(()) => result,
-            Err(_) => error_result(&failure(ErrorCode::AuditUnavailable)),
+            Ok(()) => (result, line(logged_tab.as_ref(), code)),
+            Err(_) => (
+                error_result(&failure(ErrorCode::AuditUnavailable)),
+                line(logged_tab.as_ref(), Some(ErrorCode::AuditUnavailable)),
+            ),
         }
     }
 
@@ -1543,6 +1563,21 @@ pub(super) fn pairing_view(record: &PairingRecord, connected: bool) -> PairingVi
         last_seen: record.last_seen.clone(),
         connected,
     }
+}
+
+fn call_line(
+    tool: &str,
+    tab: Option<&TabRef>,
+    code: Option<ErrorCode>,
+    elapsed: Duration,
+) -> String {
+    format!(
+        "browser tool call tool={} tab={} result={} duration_ms={}",
+        Tool::from_name(tool).map_or("unknown", Tool::name),
+        tab.map_or("-", TabRef::as_str),
+        code.map_or("ok", ErrorCode::as_str),
+        elapsed.as_millis()
+    )
 }
 
 fn serving_project(state: &State) -> Result<String, ErrorCode> {
@@ -2535,6 +2570,70 @@ pub(super) mod tests {
             .strip_suffix(&format!("\n</untrusted-page-text-{nonce}>"))
             .unwrap();
         (nonce.to_string(), inner.to_string())
+    }
+
+    #[tokio::test]
+    async fn every_tool_call_logs_one_line_with_the_tool_tab_result_and_time_and_no_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        let rx = session_with_tab(&channel);
+        let answering = answer(
+            rx,
+            vec![
+                OpOutput::ListTabs(speedwave_browser_protocol::ListTabsOutput {
+                    tabs: vec![speedwave_browser_protocol::TabInfo {
+                        tab: TabRef::new("t1").unwrap(),
+                        title: "SENTINEL-997-title".into(),
+                        origin: Origin::new("https://a.example").unwrap(),
+                    }],
+                }),
+                OpOutput::ReadPage(ReadPageOutput {
+                    tab: TabRef::new("t1").unwrap(),
+                    origin: Origin::new("https://a.example").unwrap(),
+                    text: "SENTINEL-997-page".into(),
+                    cursor: None,
+                    skipped_frames: vec![],
+                    frame_origins: Vec::new(),
+                }),
+            ],
+        );
+        let mut lines = Vec::new();
+        for (tool, args) in [
+            ("listTabs", json!({})),
+            ("readPage", json!({"tabRef": "t1"})),
+            (
+                "navigate",
+                json!({"tabRef": "t1", "url": "https://a.example/SENTINEL-997-url?q=SENTINEL-997-query#SENTINEL-997-fragment"}),
+            ),
+            (
+                "type",
+                json!({"tabRef": "t1", "ref": "e1", "text": "SENTINEL-997-typed"}),
+            ),
+            ("SENTINEL-997-tool", json!({"tabRef": "t1"})),
+        ] {
+            let (_, line) = channel.logged_call(&demo(), tool, &args).await;
+            lines.push(line);
+        }
+        answering.await.unwrap();
+        for line in &lines {
+            assert!(!line.contains("SENTINEL-997"), "{line}");
+            assert!(!line.contains("a.example"), "{line}");
+        }
+        let shape = |line: &str| {
+            let (head, ms) = line.rsplit_once(" duration_ms=").unwrap();
+            assert!(ms.parse::<u128>().is_ok(), "{line}");
+            head.to_string()
+        };
+        assert_eq!(
+            lines.iter().map(|line| shape(line)).collect::<Vec<_>>(),
+            [
+                "browser tool call tool=listTabs tab=- result=ok",
+                "browser tool call tool=readPage tab=t1 result=ok",
+                "browser tool call tool=navigate tab=- result=BROWSE_DISABLED",
+                "browser tool call tool=type tab=- result=ACT_DISABLED",
+                "browser tool call tool=unknown tab=- result=UNKNOWN_OP",
+            ]
+        );
     }
 
     #[tokio::test]
