@@ -170,10 +170,6 @@ impl ProjectPolicy {
         self.sites.mode
     }
 
-    pub(crate) fn asks_about(&self, origin: &Origin) -> bool {
-        self.sites.mode == SitesMode::Ask && can_be_a_rule(origin)
-    }
-
     /// Whether a session tab stays on the origin.
     pub fn keeps(&self, origin: &Origin) -> bool {
         self.level >= BrowserLevel::Browse && self.allows(origin)
@@ -209,9 +205,10 @@ impl ProjectPolicy {
             return Err(ErrorCode::OriginDeniedFixed);
         }
         if !self.sites.allows(&origin) {
-            return match self.sites.mode {
-                SitesMode::Ask if can_be_a_rule(&origin) => Ok(UrlTarget::NewSite),
-                _ => Err(ErrorCode::OriginNotAllowed),
+            return if self.asks_about(&origin) {
+                Ok(UrlTarget::NewSite)
+            } else {
+                Err(ErrorCode::OriginNotAllowed)
             };
         }
         let exact = |site: &Site| site.as_str() == origin.as_str();
@@ -222,6 +219,10 @@ impl ProjectPolicy {
         } else {
             Err(ErrorCode::UrlNotFromPage)
         }
+    }
+
+    pub(crate) fn asks_about(&self, origin: &Origin) -> bool {
+        self.sites.mode == SitesMode::Ask && can_be_a_rule(origin)
     }
 
     /// The sensitive pages the extension gets.
