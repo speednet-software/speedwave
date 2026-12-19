@@ -199,7 +199,8 @@ export class AskUserBlockComponent {
   readonly notSentHint = computed(() => {
     if (!this.freeformSilenced()) return '';
     const selected = this.selected();
-    const label = this.activeQuestion()?.options.find((o) => selected.has(o.value))?.label ?? '';
+    const option = this.activeQuestion()?.options.find((o) => selected.has(o.value));
+    const label = option?.label ?? [...selected][0];
     return `Not sent: "${label}" is selected. Type to send your text instead.`;
   });
 
@@ -303,7 +304,7 @@ export class AskUserBlockComponent {
   }
 
   /**
-   * Stores the input value on each input event for the active question.
+   * Stores the input value and deselects the option when the text is not blank.
    * @param event DOM input event whose target carries the latest text value.
    */
   onFreeformInput(event: Event): void {

@@ -47,6 +47,13 @@ describe('AskUserBlockComponent', () => {
     return fixture.nativeElement as HTMLElement;
   }
 
+  function typeInFreeform(text: string): void {
+    const input = el().querySelector('[data-testid="ask-input"]') as HTMLInputElement;
+    input.value = text;
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  }
+
   it('renders the active question and options (1-question happy path)', () => {
     setBlock(makeBlock());
     expect(el().querySelector('[data-testid="ask-legend"]')?.textContent).toContain('Fruits');
@@ -284,13 +291,6 @@ describe('AskUserBlockComponent', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  function typeInFreeform(text: string): void {
-    const input = el().querySelector('[data-testid="ask-input"]') as HTMLInputElement;
-    input.value = text;
-    input.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-  }
-
   it('typing text deselects the selected option and Send emits the text', () => {
     setBlock(makeBlock());
     const spy = vi.fn();
@@ -363,14 +363,6 @@ describe('AskUserBlockComponent', () => {
     expect(spy).toHaveBeenCalledWith({ toolId: 'toolu_ask1', questionIdx: 0, value: 'typed' });
   });
 
-  it('never renders the freeform-ignored hint', () => {
-    setBlock(makeBlock());
-    typeInFreeform('typed');
-    component.toggleOption('apple');
-    fixture.detectChanges();
-    expect(el().querySelector('[data-testid="ask-freeform-hint"]')).toBeNull();
-  });
-
   describe('not-sent line', () => {
     const notSent = () => el().querySelector('[data-testid="ask-not-sent"]') as HTMLElement;
 
@@ -417,9 +409,20 @@ describe('AskUserBlockComponent', () => {
       typeInFreeform('typed');
       component.toggleOption('apple');
       fixture.detectChanges();
-      component.freeformText.set('');
-      fixture.detectChanges();
+      typeInFreeform('');
       expect(notSent().textContent?.trim()).toBe('');
+      expect([...component.selected()]).toEqual(['apple']);
+    });
+
+    it('follows the selected option when another option is clicked over the text', () => {
+      setBlock(makeBlock());
+      typeInFreeform('typed');
+      component.toggleOption('apple');
+      component.toggleOption('banana');
+      fixture.detectChanges();
+      expect(notSent().textContent?.trim()).toBe(
+        'Not sent: "Banana" is selected. Type to send your text instead.'
+      );
     });
 
     it('is linked to the field with aria-describedby and announces politely', () => {
