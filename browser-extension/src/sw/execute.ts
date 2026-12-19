@@ -325,39 +325,6 @@ async function typeText(run: Execution, keyboard: Keyboard, target: ActionTarget
   return null;
 }
 
-async function insertionCheck(target: ActionTarget, deadline: Deadline): Promise<() => Promise<boolean>> {
-  const before = await axValue(target, deadline);
-  if (before !== null) {
-    return async () => {
-      const after = await axValue(target, deadline);
-      if (after === null) {
-        throw new Stop("NOT_ACTIONABLE");
-      }
-      return after !== before;
-    };
-  }
-  const shown = await textFingerprint(target, deadline);
-  return async () => (await textFingerprint(target, deadline)) !== shown;
-}
-
-async function textFingerprint(target: ActionTarget, deadline: Deadline): Promise<string> {
-  const fingerprint = await callInWorld(target, TEXT_FINGERPRINT, null, deadline);
-  if (typeof fingerprint !== "string") {
-    throw new Stop("NOT_ACTIONABLE");
-  }
-  return fingerprint;
-}
-
-async function typeKeys(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<void> {
-  for (const character of text) {
-    if (!(await onlyFocus(run, target))) {
-      throw new Stop("TARGET_CHANGED");
-    }
-    await keyboard.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
-    await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
-  }
-}
-
 async function focus(run: Execution, target: ActionTarget): Promise<void> {
   await sendCommand(target.session, "DOM.focus", { backendNodeId: target.node }, run.browse.deadline.left());
   if (!(await onlyFocus(run, target))) {
@@ -374,6 +341,21 @@ async function onlyFocus(run: Execution, target: ActionTarget | null): Promise<b
   return hits.length === 1 && hit !== undefined && hit.node === target.node && hit.session.sessionId === target.session.sessionId;
 }
 
+async function insertionCheck(target: ActionTarget, deadline: Deadline): Promise<() => Promise<boolean>> {
+  const before = await axValue(target, deadline);
+  if (before !== null) {
+    return async () => {
+      const after = await axValue(target, deadline);
+      if (after === null) {
+        throw new Stop("NOT_ACTIONABLE");
+      }
+      return after !== before;
+    };
+  }
+  const shown = await textFingerprint(target, deadline);
+  return async () => (await textFingerprint(target, deadline)) !== shown;
+}
+
 async function axValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
   return stringField(field(await axNode(target, deadline), "value"), "value");
 }
@@ -387,6 +369,54 @@ async function axNode(target: ActionTarget, deadline: Deadline): Promise<unknown
   );
   const nodes = field(tree, "nodes");
   return Array.isArray(nodes) ? nodes.find((n) => numberField(n, "backendDOMNodeId") === target.node) : undefined;
+}
+
+async function textFingerprint(target: ActionTarget, deadline: Deadline): Promise<string> {
+  const fingerprint = await callInWorld(target, TEXT_FINGERPRINT, null, deadline);
+  if (typeof fingerprint !== "string") {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  return fingerprint;
+}
+
+async function callInWorld(target: ActionTarget, functionDeclaration: string, argument: string[] | null, deadline: Deadline): Promise<unknown> {
+  const session = target.session;
+  const world = await sendCommand(
+    session,
+    "Page.createIsolatedWorld",
+    { frameId: target.frameId, worldName: ISOLATED_WORLD },
+    deadline.left(),
+  );
+  const executionContextId = numberField(world, "executionContextId");
+  if (executionContextId === null) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  const resolved = await sendCommand(session, "DOM.resolveNode", { backendNodeId: target.node, executionContextId }, deadline.left());
+  const objectId = stringField(field(resolved, "object"), "objectId");
+  if (objectId === null) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  try {
+    const answer = await sendCommand(
+      session,
+      "Runtime.callFunctionOn",
+      { objectId, functionDeclaration, arguments: argument === null ? [] : [{ value: argument }], returnByValue: true },
+      deadline.left(),
+    );
+    return field(field(answer, "result"), "value");
+  } finally {
+    await sendCommand(session, "Runtime.releaseObject", { objectId }).catch(() => undefined);
+  }
+}
+
+async function typeKeys(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<void> {
+  for (const character of text) {
+    if (!(await onlyFocus(run, target))) {
+      throw new Stop("TARGET_CHANGED");
+    }
+    await keyboard.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
+    await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
+  }
 }
 
 async function select(run: Execution, keyboard: Keyboard, target: ActionTarget, values: string[], tracker: Tracker): Promise<string[]> {
@@ -419,36 +449,6 @@ function sameSet(selected: string[] | null, wanted: string[]): boolean {
 async function selectInWorld(target: ActionTarget, values: string[], deadline: Deadline): Promise<void> {
   if ((await callInWorld(target, SELECT_OPTIONS, values, deadline)) !== true) {
     throw new Stop("NOT_ACTIONABLE");
-  }
-}
-
-async function callInWorld(target: ActionTarget, functionDeclaration: string, argument: string[] | null, deadline: Deadline): Promise<unknown> {
-  const session = target.session;
-  const world = await sendCommand(
-    session,
-    "Page.createIsolatedWorld",
-    { frameId: target.frameId, worldName: ISOLATED_WORLD },
-    deadline.left(),
-  );
-  const executionContextId = numberField(world, "executionContextId");
-  if (executionContextId === null) {
-    throw new Stop("NOT_ACTIONABLE");
-  }
-  const resolved = await sendCommand(session, "DOM.resolveNode", { backendNodeId: target.node, executionContextId }, deadline.left());
-  const objectId = stringField(field(resolved, "object"), "objectId");
-  if (objectId === null) {
-    throw new Stop("NOT_ACTIONABLE");
-  }
-  try {
-    const answer = await sendCommand(
-      session,
-      "Runtime.callFunctionOn",
-      { objectId, functionDeclaration, arguments: argument === null ? [] : [{ value: argument }], returnByValue: true },
-      deadline.left(),
-    );
-    return field(field(answer, "result"), "value");
-  } finally {
-    await sendCommand(session, "Runtime.releaseObject", { objectId }).catch(() => undefined);
   }
 }
 
