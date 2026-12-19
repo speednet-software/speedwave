@@ -233,6 +233,14 @@ pub struct SessionPagesBody {
     pub show_actions: bool,
 }
 
+/// Body of `site.request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteRequestBody {
+    /// The site to ask the person about.
+    pub origin: Origin,
+}
+
 /// Body of `session.close`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -615,6 +623,7 @@ bodies! {
     OpCancel(OpCancelBody),
     ConsentRequest(ConsentRequestBody),
     ConsentAnswer(ConsentAnswerBody),
+    SiteRequest(SiteRequestBody),
     Event(EventBody),
     Error(ErrorBody),
     Bye(ByeBody),

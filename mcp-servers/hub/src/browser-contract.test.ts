@@ -206,7 +206,7 @@ describe('browser browse-level error results', () => {
     ],
     [
       'originNotAllowed',
-      "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.",
+      "This site is not on the project's site list, and the user cannot approve it in Chrome: Speedwave asks only about a site that can be added to the list (not an IP address, for example), and not when the step is the user's. Do not open the site or act on it; ask the user to do this step themselves.",
     ],
     [
       'originDeniedFixed',

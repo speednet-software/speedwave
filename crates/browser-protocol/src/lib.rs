@@ -23,8 +23,8 @@ pub use body::{
     OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, PairOfferBody,
     PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport, ProjectActiveBody,
     ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionOpenBody,
-    SessionPagesBody, SessionPolicyBody, SessionRequestBody, SkippedFrame, TabInfo, TabOutput,
-    WaitOutput,
+    SessionPagesBody, SessionPolicyBody, SessionRequestBody, SiteRequestBody, SkippedFrame,
+    TabInfo, TabOutput, WaitOutput,
 };
 pub use codes::{
     ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, DialogKind, Direction, ErrorCode,

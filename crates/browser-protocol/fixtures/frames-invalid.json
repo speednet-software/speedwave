@@ -664,6 +664,26 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"body\":\"{\\\"extra\\\":1,\\\"origin\\\":\\\"http://homeassistant.local:8123\\\"}\",\"id\":\"f1\",\"mac\":\"lmBx6QfjLINkIG-srQek_4Eg2J8GCtSDsJwtriu0D4E\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"site.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in site.request",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"origin\\\":\\\"http://homeassistant.local:8123/lovelace\\\"}\",\"id\":\"f1\",\"mac\":\"ugvNEG7PGTG031dnrZsFPXVp1tHUYdynylyGZUIhiZE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"site.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "site.request with an address instead of an origin",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"body\":\"{\\\"extra\\\":1,\\\"prepare_id\\\":\\\"p1\\\"}\",\"id\":\"f1\",\"mac\":\"HCYVFCfLj49ve1lbXaaJchzfIig6mKUkOrxcsBO59Pc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.cancel\",\"v\":1}"
     ],
     "key": "k_d2e",
@@ -898,6 +918,26 @@
     ],
     "key": "k_e2d",
     "name": "session.stop from the extension",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"origin\\\":\\\"http://homeassistant.local:8123\\\"}\",\"id\":\"f1\",\"mac\":\"Nj_K6YPFeZoX0fJ7EAV_oVz5mij85NDMP54h0hIX28Y\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"site.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "site.request without a session",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"origin\\\":\\\"http://homeassistant.local:8123\\\"}\",\"id\":\"f1\",\"mac\":\"1eevxjeXYm0xxuPVuxANjuYCWeV04EBq861soS1Z5gc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"site.request\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "site.request from the extension",
     "pad_to_bytes": null
   },
   {

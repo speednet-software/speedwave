@@ -34,6 +34,7 @@ const TYPES_BY_DIRECTION: Record<Direction, ReadonlySet<FrameType>> = {
     "op.commit",
     "op.cancel",
     "consent.request",
+    "site.request",
     "error",
     "bye",
   ]),

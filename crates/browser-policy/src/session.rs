@@ -27,6 +27,7 @@ pub struct Session {
     tabs: BTreeMap<TabRef, SessionTab>,
     read_origins: BTreeSet<Origin>,
     approvals: SiteApprovals,
+    denied_sites: BTreeSet<Origin>,
 }
 
 /// What a navigation did to a tab.
@@ -63,6 +64,7 @@ impl Session {
             tabs: BTreeMap::new(),
             read_origins: BTreeSet::new(),
             approvals: SiteApprovals::default(),
+            denied_sites: BTreeSet::new(),
         }
     }
 
@@ -210,6 +212,16 @@ impl Session {
     /// Records the person's answer to a site prompt.
     pub fn answer_site(&mut self) {
         self.approvals.answer();
+    }
+
+    /// Records the person's denial of the site `origin`.
+    pub fn deny_site(&mut self, origin: Origin) {
+        self.denied_sites.insert(origin);
+        self.approvals.answer();
+    }
+
+    pub(crate) fn denies_site(&self, origin: &Origin) -> bool {
+        self.denied_sites.contains(origin)
     }
 
     /// How many site prompts the person answered.

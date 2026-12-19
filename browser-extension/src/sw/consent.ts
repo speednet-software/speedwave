@@ -33,6 +33,20 @@ export function checkTarget(url: string, address: string | null, exactAddress = 
   });
 }
 
+export function askAboutSite(sessionId: string, origin: string): Promise<void> {
+  return serialized(async () => {
+    const session = await getSession();
+    if (session?.id !== sessionId || session.halted) {
+      return;
+    }
+    const { consent } = targetVerdict(session, origin, null);
+    if (consent !== null) {
+      session.consents = withConsent(session.consents, consent);
+      await setSession(session);
+    }
+  });
+}
+
 export function decideConsent(origin: string, address: string | null, allow: boolean, env: SessionEnv): Promise<void> {
   return serialized(async () => {
     const session = await getSession();

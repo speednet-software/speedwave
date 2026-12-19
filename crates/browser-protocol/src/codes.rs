@@ -49,6 +49,7 @@ wire_enum!(
         OpCancel => "op.cancel",
         ConsentRequest => "consent.request",
         ConsentAnswer => "consent.answer",
+        SiteRequest => "site.request",
         Event => "event",
         Error => "error",
         Bye => "bye",
@@ -75,7 +76,8 @@ impl FrameType {
             | Self::OpPrepare
             | Self::OpCommit
             | Self::OpCancel
-            | Self::ConsentRequest => direction == ToExt,
+            | Self::ConsentRequest
+            | Self::SiteRequest => direction == ToExt,
             Self::HostHello
             | Self::ExtHello
             | Self::PairRequest
@@ -101,6 +103,7 @@ impl FrameType {
                 | Self::OpCancel
                 | Self::ConsentRequest
                 | Self::ConsentAnswer
+                | Self::SiteRequest
         )
     }
 }
@@ -523,6 +526,13 @@ mod tests {
         assert!(FrameType::SessionStop.travels(Direction::DesktopToExtension));
         assert!(!FrameType::SessionStop.travels(Direction::ExtensionToDesktop));
         assert!(FrameType::SessionStop.needs_session());
+        assert_eq!(
+            FrameType::from_wire("site.request"),
+            Some(FrameType::SiteRequest)
+        );
+        assert!(FrameType::SiteRequest.travels(Direction::DesktopToExtension));
+        assert!(!FrameType::SiteRequest.travels(Direction::ExtensionToDesktop));
+        assert!(FrameType::SiteRequest.needs_session());
     }
 
     #[test]

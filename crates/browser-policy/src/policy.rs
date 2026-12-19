@@ -170,6 +170,10 @@ impl ProjectPolicy {
         self.sites.mode
     }
 
+    pub(crate) fn asks_about(&self, origin: &Origin) -> bool {
+        self.sites.mode == SitesMode::Ask && can_be_a_rule(origin)
+    }
+
     /// Whether a session tab stays on the origin.
     pub fn keeps(&self, origin: &Origin) -> bool {
         self.level >= BrowserLevel::Browse && self.allows(origin)

@@ -75,6 +75,7 @@ const BODIES: Record<string, unknown> = {
   "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] } },
   "session.pages": { sensitive_pages: ["gitlab.example.com/-/user_settings/*", "*.bank.example"], show_actions: true },
   "session.stop": {},
+  "site.request": { origin: "http://homeassistant.local:8123" },
   "session.close": { reason: "closed" },
   "op.call": { op: "read_page", tab: "t1", cursor: null, link: null, url: null, direction: null },
   "op.result": {

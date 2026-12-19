@@ -41,11 +41,11 @@ The user turns browsing on per project in Speedwave Desktop and lists the sites 
 
 ### Consent
 
-A site on the project's list opens without a question. In the project mode "Ask about new sites", a link, a new tab or an address to a site outside the list asks the user in the Speedwave panel in Chrome first; Speedwave notifies the user, the Speedwave icon in Chrome shows `?`, and the call waits up to 90 seconds for the answer. An approval adds the site to the project's list and the call returns the page.
+A site on the project's list opens without a question. In the project mode "Ask about new sites", a link, a new tab or an address to a site outside the list, and an action on a page, a frame or a form whose site is outside the list, asks the user in the Speedwave panel in Chrome first; Speedwave notifies the user, the Speedwave icon in Chrome shows `?`, and the call waits up to 90 seconds for the answer. An approval adds the site to the project's list and the call returns the page, or the action then goes through its own consent rules.
 
 - `CONSENT_PENDING`: the user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.
 - `CONSENT_DENIED` means the user declined the site. Do not try it again in this session. A tab on a declined site stays in `listTabs` but cannot be read: leave it, close it if you opened it, or move it with `navigate` and a `url`.
-- `ORIGIN_NOT_ALLOWED` means the site is not on the project's list. In the list mode the message says so: ask the user to add the site in Speedwave Desktop, or to switch the project to "Ask about new sites", which lets you ask for new sites.
+- `ORIGIN_NOT_ALLOWED` means the site is not on the project's list. In the list mode the message says so: ask the user to add the site in Speedwave Desktop, or to switch the project to "Ask about new sites", which lets you ask for new sites. In the mode "Ask about new sites" it means this site is not on the project's site list, and the user cannot approve it in Chrome: Speedwave asks only about a site that can be added to the list (not an IP address, for example), and not when the step is the user's. Do not open the site or act on it; ask the user to do this step themselves.
 - `ORIGIN_DENIED_FIXED` means Speedwave never opens that kind of site (extension stores, password managers, account and sign-in pages, the Google Workspace admin console). Ask the user to open it themselves. Such a tab cannot be added to the session, so you cannot read it either.
 
 ### Downloads

@@ -121,6 +121,12 @@
   },
   {
     "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"site.request\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"origin\\\":\\\"http://homeassistant.local:8123\\\"}\",\"mac\":\"JqgL-aVEmXcmmEIcgFqPeI1Pmh2ywHt8cagBv-9vEso\"}",
+    "key": "k_d2e",
+    "name": "site.request"
+  },
+  {
+    "direction": "desktop_to_extension",
     "frame": "{\"v\":1,\"type\":\"session.close\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"reason\\\":\\\"closed\\\"}\",\"mac\":\"XeW2Rr9heqXFdX-pZ2uEJwsYF-VHjE8EZLoZ_cJ3Qww\"}",
     "key": "k_d2e",
     "name": "session.close"

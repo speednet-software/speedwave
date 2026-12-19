@@ -11,7 +11,7 @@ import {
 import { resetActPanel } from "./act-panel.ts";
 import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
-import { decideConsent } from "./consent.ts";
+import { askAboutSite, decideConsent } from "./consent.ts";
 import { onCdpEvent } from "./debugger.ts";
 import { determineFilename, downloadAnnounced, type DownloadCandidate } from "./downloads.ts";
 import { FrameSessions } from "./frame-sessions.ts";
@@ -188,6 +188,7 @@ export function createController(deps: ControllerDeps): Controller {
         },
         onSessionPages: (id, body) => updatePages(id, body),
         onSessionStop: (id) => stopFromDesktop(id, env),
+        onSiteRequest: (id, body) => askAboutSite(id, body.origin),
         onSessionClose: async (id) => {
           await closeSession(id);
           frames.clear();

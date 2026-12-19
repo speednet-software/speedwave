@@ -37,6 +37,7 @@ export const FRAME_TYPES = [
   "op.cancel",
   "consent.request",
   "consent.answer",
+  "site.request",
   "event",
   "error",
   "bye",
@@ -51,6 +52,7 @@ export const SESSION_FRAME_TYPES: ReadonlySet<FrameType> = new Set<FrameType>([
   "op.cancel",
   "consent.request",
   "consent.answer",
+  "site.request",
 ]);
 
 export const EVENT_KINDS = [
@@ -396,6 +398,7 @@ export interface Bodies {
   "session.policy": { level: Level; sites: SitesPolicy };
   "session.pages": { sensitive_pages: string[]; show_actions: boolean };
   "session.stop": Record<string, never>;
+  "site.request": { origin: string };
   "session.close": { reason: SessionCloseReason };
   "op.call": {
     op: Op;
@@ -903,6 +906,7 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "session.policy": obj({ level: oneOf(LEVELS), sites: sitesPolicy }),
   "session.pages": obj({ sensitive_pages: arrayOf(pagePattern, MAX_SESSION_SENSITIVE_PAGES), show_actions: bool }),
   "session.stop": obj({}),
+  "site.request": obj({ origin }),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),
   "op.call": opCall,
   "op.result": opResult,

@@ -58,6 +58,8 @@ pub enum ActionVerdict {
     Pending(ConsentId),
     /// The person takes this step.
     UserStep(UserStep),
+    /// Ask the person about this site first.
+    AskSite(Origin),
     /// Refuse it.
     Refuse(ErrorCode),
 }
@@ -127,6 +129,7 @@ enum Requirement {
     Free(Option<DecisionSource>),
     Consent(Need),
     UserStep(UserStep),
+    AskSite(Origin),
     Refuse(ErrorCode),
 }
 
@@ -207,6 +210,7 @@ impl ProjectConsents {
         };
         let need = match requirement(check) {
             Requirement::UserStep(step) => return ActionVerdict::UserStep(step),
+            Requirement::AskSite(origin) => return ActionVerdict::AskSite(origin),
             Requirement::Free(source) => return ActionVerdict::Commit(source, None),
             Requirement::Refuse(code) => return ActionVerdict::Refuse(code),
             Requirement::Consent(need) => need,
@@ -436,8 +440,8 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     let mut receivers = vec![report.frame_origin.clone()];
     receivers.extend(report.destination_origin.clone());
     receivers.dedup();
-    if !receivers.iter().all(|origin| check.policy.allows(origin)) {
-        return Requirement::Refuse(ErrorCode::OriginNotAllowed);
+    if let Some(off_list) = receivers.iter().find(|origin| !check.policy.allows(origin)) {
+        return off_list_requirement(check, off_list);
     }
     if let Some(step) = report.user_step {
         return Requirement::UserStep(step);
@@ -491,6 +495,16 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
             Requirement::Free(Some(DecisionSource::Relaxed))
         }
         _ => Requirement::Consent(need),
+    }
+}
+
+fn off_list_requirement(check: &ActionCheck<'_>, origin: &Origin) -> Requirement {
+    if check.session.denies_site(origin) {
+        Requirement::Refuse(ErrorCode::ConsentDenied)
+    } else if check.report.user_step.is_none() && check.policy.asks_about(origin) {
+        Requirement::AskSite(origin.clone())
+    } else {
+        Requirement::Refuse(ErrorCode::OriginNotAllowed)
     }
 }
 
@@ -1047,6 +1061,99 @@ mod tests {
         };
         assert_eq!(
             case.decide("t1", &typing(), &user_step_elsewhere),
+            ActionVerdict::Refuse(ErrorCode::OriginNotAllowed)
+        );
+    }
+
+    #[test]
+    fn in_ask_mode_an_action_on_a_site_off_the_list_asks_about_the_site_first() {
+        const HOME: &str = "http://homeassistant.local:8123";
+        let mut case = Case::new(ConsentMode::Relaxed, &[]);
+        let mut settings = BrowserSettings {
+            level: BrowserLevel::Act,
+            sites: SitesMode::Ask,
+            allowlist: [JIRA, WIKI, EXCEL]
+                .iter()
+                .map(|site| SiteRule {
+                    site: (*site).into(),
+                    build_urls: false,
+                    trusted: false,
+                })
+                .collect(),
+            consent: ConsentMode::Relaxed,
+            ..BrowserSettings::default()
+        };
+        case.policy = ProjectPolicy::new(&settings, false);
+        case.session.add_tab(tab("t5"), origin(HOME), "Overview");
+        let in_frame = PreparedReport {
+            frame_origin: origin("https://widget.test"),
+            ..report(ActionKind::Interact, JIRA, 2)
+        };
+        for (tab_name, report, asked) in [
+            ("t5", report(ActionKind::Navigate, HOME, 1), HOME),
+            ("t1", in_frame, "https://widget.test"),
+            (
+                "t1",
+                sent_to(ActionKind::Submit, JIRA, "https://form.test", 3),
+                "https://form.test",
+            ),
+        ] {
+            assert_eq!(
+                case.decide(tab_name, &click(), &report),
+                ActionVerdict::AskSite(origin(asked)),
+                "{report:?}"
+            );
+        }
+        case.session
+            .add_tab(tab("t6"), origin("http://10.0.0.1"), "Router");
+        let step = PreparedReport {
+            user_step: Some(UserStep::Password),
+            ..report(ActionKind::Input, HOME, 4)
+        };
+        for (tab_name, action, report) in [
+            (
+                "t6",
+                click(),
+                report(ActionKind::Navigate, "http://10.0.0.1", 5),
+            ),
+            ("t5", typing(), step),
+        ] {
+            assert_eq!(
+                case.decide(tab_name, &action, &report),
+                ActionVerdict::Refuse(ErrorCode::OriginNotAllowed),
+                "{report:?}"
+            );
+        }
+        case.session.deny_site(origin("https://form.test"));
+        assert_eq!(
+            case.decide(
+                "t1",
+                &click(),
+                &sent_to(ActionKind::Submit, JIRA, "https://form.test", 6)
+            ),
+            ActionVerdict::Refuse(ErrorCode::ConsentDenied)
+        );
+        settings.allowlist.push(SiteRule {
+            site: HOME.into(),
+            build_urls: false,
+            trusted: false,
+        });
+        case.policy = ProjectPolicy::new(&settings, false);
+        assert_eq!(
+            case.decide("t5", &click(), &report(ActionKind::Interact, HOME, 7)),
+            ActionVerdict::Commit(Some(DecisionSource::Relaxed), None),
+            "after Allow the action follows the action rules"
+        );
+        assert!(matches!(
+            case.decide("t5", &typing(), &report(ActionKind::Input, HOME, 9)),
+            ActionVerdict::Ask(_)
+        ));
+        let mut list = settings.clone();
+        list.sites = SitesMode::List;
+        list.allowlist.pop();
+        case.policy = ProjectPolicy::new(&list, false);
+        assert_eq!(
+            case.decide("t5", &click(), &report(ActionKind::Navigate, HOME, 8)),
             ActionVerdict::Refuse(ErrorCode::OriginNotAllowed)
         );
     }

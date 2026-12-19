@@ -1375,6 +1375,22 @@ test("Deny of a site in the panel tells Desktop with site.denied and leaves a de
   assert.deepEqual(actState().history.at(-1), { session: "s1", text: "Site new.example", outcome: "denied", count: 1 });
 });
 
+test("site.request from Desktop puts its site in the panel prompt without an address, unless the site was declined or the frame names another session", async () => {
+  const desktop = await actSession();
+  desktop.policy("s1", { level: "act", sites: { mode: "ask", rules: ["https://example.com"] } });
+  await waitFor(() => session()?.sites.mode === "ask");
+  desktop.send("site.request", { origin: "http://homeassistant.local:8123" }, { session: "other" });
+  desktop.send("site.request", { origin: "http://homeassistant.local:8123" }, { session: "s1" });
+  await waitFor(() => (session()?.consents.length ?? 0) > 0);
+  assert.deepEqual(session()?.consents, [{ origin: "http://homeassistant.local:8123", address: null }]);
+  assert.equal(fake.badge, "?");
+  await controller.handlePanelRequest({ cmd: "consent", origin: "http://homeassistant.local:8123", address: null, allow: false });
+  desktop.send("site.request", { origin: "http://homeassistant.local:8123" }, { session: "s1" });
+  desktop.send("site.request", { origin: "https://example.com" }, { session: "s1" });
+  await settle();
+  assert.deepEqual(session()?.consents, []);
+});
+
 test("the history lives in the session storage until the session ends and never reaches the local storage", async () => {
   const desktop = await savePage();
   assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], null);

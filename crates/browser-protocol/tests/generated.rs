@@ -23,11 +23,11 @@ use speedwave_browser_protocol::{
     PairingId, PrepareId, PreparedReport, PressKeyArgs, ProjectActiveBody, ProofBody,
     ReadPageOutput, ScreenshotOutput, ScrollDirection, SelectArgs, SessionCloseBody,
     SessionCloseReason, SessionId, SessionKeys, SessionOpenBody, SessionPagesBody,
-    SessionPolicyBody, SessionRequestBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame,
-    TabInfo, TabOutput, TabRef, TypeArgs, UploadArgs, UploadFile, UserStep, WaitArgs, WaitOutput,
-    ALLOWED_EXTENSION_IDS, FIXED_DENYLIST, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
-    MAX_PAGE_PATTERN_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES,
-    MAX_SKIPPED_FRAMES, MAX_UPLOAD_BYTES, PROTOCOL_CURRENT,
+    SessionPolicyBody, SessionRequestBody, Site, SiteRequestBody, SitesMode, SitesPolicy,
+    SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef, TypeArgs, UploadArgs, UploadFile,
+    UserStep, WaitArgs, WaitOutput, ALLOWED_EXTENSION_IDS, FIXED_DENYLIST, MAX_FRAME_TO_DESKTOP,
+    MAX_FRAME_TO_EXTENSION, MAX_PAGE_PATTERN_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
+    MAX_SESSION_SENSITIVE_PAGES, MAX_SKIPPED_FRAMES, MAX_UPLOAD_BYTES, PROTOCOL_CURRENT,
 };
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
@@ -654,6 +654,14 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
             Direction::DesktopToExtension,
             Some(session()),
             Body::SessionStop(EmptyBody {}),
+        ),
+        (
+            "site.request",
+            Direction::DesktopToExtension,
+            Some(session()),
+            Body::SiteRequest(SiteRequestBody {
+                origin: Origin::new("http://homeassistant.local:8123").unwrap(),
+            }),
         ),
         (
             "session.close",
@@ -1638,6 +1646,20 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             "{\"extra\":1}",
         ),
         (
+            "extra key in site.request",
+            "site.request",
+            ToExt,
+            "{\"origin\"",
+            "{\"extra\":1,\"origin\"",
+        ),
+        (
+            "site.request with an address instead of an origin",
+            "site.request",
+            ToExt,
+            "homeassistant.local:8123\"",
+            "homeassistant.local:8123/lovelace\"",
+        ),
+        (
             "extra key in op.cancel",
             "op.cancel",
             ToExt,
@@ -1836,6 +1858,24 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
         ToDesktop,
         Some("k_e2d"),
         vec![stop_from_the_extension],
+        ErrorCode::BadFrame,
+    ));
+    let site_request = "{\"origin\":\"http://homeassistant.local:8123\"}";
+    let site_request_without_session = sign(ToExt, &d.keys, "site.request", site_request, None);
+    protocol_cases.push(invalid(
+        "site.request without a session",
+        ToExt,
+        Some("k_d2e"),
+        vec![site_request_without_session],
+        ErrorCode::BadFrame,
+    ));
+    let site_request_from_the_extension =
+        sign(ToDesktop, &d.keys, "site.request", site_request, Some("s1"));
+    protocol_cases.push(invalid(
+        "site.request from the extension",
+        ToDesktop,
+        Some("k_e2d"),
+        vec![site_request_from_the_extension],
         ErrorCode::BadFrame,
     ));
     protocol_cases.push(invalid(

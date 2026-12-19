@@ -64,6 +64,7 @@ export interface LinkHandlers {
   onSessionPolicy(session: string, body: Bodies["session.policy"]): Promise<void>;
   onSessionPages(session: string, body: Bodies["session.pages"]): Promise<void>;
   onSessionStop(session: string): Promise<void>;
+  onSiteRequest(session: string, body: Bodies["site.request"]): Promise<void>;
   onSessionClose(session: string | null, body: Bodies["session.close"]): Promise<void>;
   onOpCall(session: string | null, body: Bodies["op.call"]): Promise<OpResult>;
   onOpPrepare(session: string, body: Bodies["op.prepare"]): Promise<Bodies["op.prepared"]>;
@@ -330,6 +331,10 @@ export class Link {
         }
         if (frame.type === "session.stop" && frame.envelope.session !== null) {
           this.outsideInbound(this.deps.handlers.onSessionStop(frame.envelope.session));
+          return;
+        }
+        if (frame.type === "site.request" && frame.envelope.session !== null) {
+          this.outsideInbound(this.deps.handlers.onSiteRequest(frame.envelope.session, frame.body));
           return;
         }
         if (frame.type === "session.close") {

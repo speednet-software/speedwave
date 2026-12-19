@@ -796,6 +796,7 @@
         "op.cancel",
         "consent.request",
         "consent.answer",
+        "site.request",
         "event",
         "error",
         "bye"
@@ -1676,6 +1677,20 @@
       "pattern": "^(https?://[a-z0-9-]+(\\.[a-z0-9-]+)*(:[1-9][0-9]{0,4})?|\\*\\.[a-z0-9-]+(\\.[a-z0-9-]+)+)$",
       "type": "string"
     },
+    "SiteRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `site.request`.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "The site to ask the person about."
+        }
+      },
+      "required": [
+        "origin"
+      ],
+      "type": "object"
+    },
     "SitesMode": {
       "enum": [
         "list",
@@ -2086,6 +2101,9 @@
     },
     "session.stop": {
       "$ref": "#/$defs/EmptyBody"
+    },
+    "site.request": {
+      "$ref": "#/$defs/SiteRequestBody"
     }
   }
 }

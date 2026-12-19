@@ -23,8 +23,8 @@ use speedwave_browser_protocol::{
     EmptyBody, ErrorCode, EventBody, EventKind, InstanceId, Level, Op, OpCallBody, OpCancelBody,
     OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, Origin, PairRevokeBody,
     PairingId, PrepareId, PreparedReport, ProjectActiveBody, SessionCloseBody, SessionCloseReason,
-    SessionId, SessionOpenBody, SessionPagesBody, SessionPolicyBody, SitesPolicy, TabRef,
-    INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
+    SessionId, SessionOpenBody, SessionPagesBody, SessionPolicyBody, SiteRequestBody, SitesPolicy,
+    TabRef, INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
 };
 use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -173,6 +173,7 @@ enum SiteWaitEnd {
 enum Step {
     Commit(Option<DecisionSource>, Option<ConsentId>),
     Wait(ConsentId),
+    AskSite,
 }
 
 pub(super) struct Hooks {
@@ -660,8 +661,8 @@ impl Channel {
                         .navigate(&tab, origin, open.level, &open.policy);
                     (navigation == Navigation::Dropped).then_some(Event::TabRemoved { tab })
                 }
-                (EventKind::SiteDenied, None, Some(_)) => {
-                    open.session.answer_site();
+                (EventKind::SiteDenied, None, Some(origin)) => {
+                    open.session.deny_site(origin);
                     None
                 }
                 (EventKind::DownloadBlocked, tab, _) => Some(Event::DownloadBlocked { tab }),
@@ -1092,10 +1093,16 @@ impl Channel {
                 _ => refused(denial, None).into(),
             })?;
         let origin = Some(report.top_origin.clone());
-        let (source, consent) = self
+        let outcome = self
             .decision(caller, &session, &prepare, &report, answer_deadline)
             .await
             .map_err(|denial| refused(denial, origin.clone()))?;
+        let Some((source, consent)) = outcome else {
+            return Err(AttemptFailure::AwaitsSite(refused(
+                action_pending(),
+                origin,
+            )));
+        };
         let record = decided(&prepare, &report, consent, source);
         let nonce = self
             .stage_uploads_and_journal(project, &session, &prepare, record, &staged, named_file)
@@ -1267,11 +1274,12 @@ impl Channel {
         prepare: &OpPrepareBody,
         report: &PreparedReport,
         answer_deadline: Instant,
-    ) -> Result<(Option<DecisionSource>, Option<ConsentId>), Denial> {
+    ) -> Result<Option<(Option<DecisionSource>, Option<ConsentId>)>, Denial> {
         let project = caller.project.as_str();
         loop {
             match self.decide_action(caller, prepare, report, session)? {
-                Step::Commit(source, consent) => return Ok((source, consent)),
+                Step::Commit(source, consent) => return Ok(Some((source, consent))),
+                Step::AskSite => return Ok(None),
                 Step::Wait(consent) => {
                     let answered = self
                         .await_answer(project, session, &consent, answer_deadline)
@@ -1421,6 +1429,7 @@ impl Channel {
         let now = Instant::now();
         let mut journal = Vec::new();
         let mut asked = false;
+        let mut site = None;
         let step = {
             let mut state = self.lock();
             let (pairing, open) =
@@ -1468,6 +1477,11 @@ impl Channel {
                                 cancel.extend(open.consents.invalidate_tab(&prepare.tab));
                                 Err(failure(code))
                             }
+                            ActionVerdict::AskSite(origin) => {
+                                cancel.extend(open.consents.invalidate_tab(&prepare.tab));
+                                site = Some(origin);
+                                Ok(Step::AskSite)
+                            }
                             ActionVerdict::Pending(consent) => Ok(Step::Wait(consent)),
                             ActionVerdict::Ask(ask) => match ConsentId::new(new_id('k')) {
                                 Ok(consent)
@@ -1500,6 +1514,12 @@ impl Channel {
             };
             if let Some(link) = state.links.get(&pairing) {
                 send_cancels(link, session, cancel);
+                if let Some(origin) = site {
+                    let _ = link.tx.send(LinkCommand::Send {
+                        body: Body::SiteRequest(SiteRequestBody { origin }),
+                        session: Some(session.clone()),
+                    });
+                }
                 if let Ok(Step::Wait(consent)) = &step {
                     let _ = link.tx.send(LinkCommand::Send {
                         body: Body::ConsentRequest(ConsentRequestBody {
@@ -4323,6 +4343,109 @@ pub(super) mod tests {
             )),
             "the retry journals the consent that allowed it"
         );
+    }
+
+    fn ask_act_policy(rules: &[&str]) -> ProjectPolicy {
+        ProjectPolicy::new(
+            &BrowserSettings {
+                level: BrowserLevel::Act,
+                sites: SitesMode::Ask,
+                allowlist: rules
+                    .iter()
+                    .map(|site| SiteRule {
+                        site: (*site).into(),
+                        build_urls: false,
+                        trusted: false,
+                    })
+                    .collect(),
+                consent: ConsentMode::Relaxed,
+                ..BrowserSettings::default()
+            },
+            false,
+        )
+    }
+
+    async fn frame_sent(a: &Acting, frame: &str) {
+        while a.count(frame) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn in_ask_mode_an_action_on_a_tab_off_the_list_asks_about_its_site_and_runs_after_the_approval(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            ask_act_policy(&[]),
+            script(ActionKind::Interact),
+        );
+        let call = a.call("click", click_args());
+        frame_sent(&a, "site.request").await;
+        assert_eq!(a.count("op.commit"), 0);
+        assert_eq!(a.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        *a.policy.lock().unwrap() = ask_act_policy(&[ACT_SITE]);
+        a.channel
+            .event(&pairing(1), Some(&a.session), site_approval(ACT_SITE));
+        let result = call.await.unwrap();
+        assert_eq!(result["isError"], json!(false), "{result}");
+        assert_eq!(a.count("site.request"), 1);
+        assert_eq!(a.count("op.commit"), 1);
+        assert_eq!(a.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn in_ask_mode_a_site_denied_in_chrome_ends_the_action_with_consent_denied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            ask_act_policy(&[]),
+            script(ActionKind::Interact),
+        );
+        let call = a.call("click", click_args());
+        frame_sent(&a, "site.request").await;
+        a.channel.event(
+            &pairing(1),
+            Some(&a.session),
+            EventBody {
+                kind: EventKind::SiteDenied,
+                ..site_approval(ACT_SITE)
+            },
+        );
+        let started = Instant::now();
+        assert_eq!(
+            text(&call.await.unwrap()),
+            refusal(ErrorCode::ConsentDenied)
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let again = a.call("click", click_args()).await.unwrap();
+        assert_eq!(text(&again), refusal(ErrorCode::ConsentDenied));
+        assert_eq!(a.count("site.request"), 1);
+        assert_eq!(a.count("op.commit"), 0);
+    }
+
+    #[tokio::test]
+    async fn in_list_mode_an_action_on_a_tab_off_the_list_is_refused_with_the_list_mode_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let list = ProjectPolicy::new(
+            &BrowserSettings {
+                level: BrowserLevel::Act,
+                sites: SitesMode::List,
+                allowlist: vec![SiteRule {
+                    site: "https://other.example.com".into(),
+                    build_urls: false,
+                    trusted: false,
+                }],
+                consent: ConsentMode::Relaxed,
+                ..BrowserSettings::default()
+            },
+            false,
+        );
+        let a = acting(tmp.path(), list, script(ActionKind::Interact));
+        let result = a.call("click", click_args()).await.unwrap();
+        assert!(text(&result).contains("list mode"), "{result}");
+        assert_eq!(a.count("site.request"), 0);
+        assert_eq!(a.count("op.commit"), 0);
     }
 
     #[tokio::test]

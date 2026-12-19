@@ -705,8 +705,9 @@ fn act_terms() -> String {
     format!(
         "The agent acts in the user's signed-in browser, at the project's Browse and act level only. \
          Depending on the project's consent settings the user approves the action in the Speedwave \
-         panel in Chrome first. CONSENT_PENDING means {} USER_DENIED means the user refused it: do \
-         not repeat it. USER_STEP means the step is the user's (signing in, one-time codes, payments, \
+         panel in Chrome first. When the project asks about new sites, an action on a page, a frame or \
+         a form whose site is outside the list first asks the user to approve that site in the panel. \
+         CONSENT_PENDING means {} USER_DENIED means the user refused it: do not repeat it. USER_STEP means the step is the user's (signing in, one-time codes, payments, \
          CAPTCHAs, granting access, creating tokens or keys, sensitive pages): ask the user to do it \
          in the tab, then continue. The ref is the part after # of an element in the latest readPage \
          text of the tab, such as e31 for [Save changes](#e31); when the page changed since, the call \
@@ -1039,6 +1040,25 @@ mod tests {
             crate::decide::failure(speedwave_browser_protocol::ErrorCode::ConsentPending).message,
             CONSENT_PENDING_HINT
         );
+    }
+
+    #[test]
+    fn the_browser_skill_and_the_act_tools_teach_the_site_prompt_of_an_action() {
+        let skill = include_str!(
+            "../../../containers/claude-resources/skills/integrations/browser/SKILL.md"
+        );
+        let refusal =
+            crate::decide::failure(speedwave_browser_protocol::ErrorCode::OriginNotAllowed).message;
+        assert!(skill.contains(&lowercase_first(&refusal)), "{refusal}");
+        assert!(!refusal.contains("Speedwave Desktop"), "{refusal}");
+        for tool in [Tool::Click, Tool::Type] {
+            let text = description(tool);
+            assert!(
+                text.contains("first asks the user to approve that site"),
+                "{}: {text}",
+                tool.name()
+            );
+        }
     }
 
     #[test]
