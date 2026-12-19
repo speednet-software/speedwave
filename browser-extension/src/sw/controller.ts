@@ -18,7 +18,7 @@ import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
-import { mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
+import { mainFrameLoaded, mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
 import { runOp } from "./ops.ts";
 import { PageWatch } from "./page-watch.ts";
 import { CONSENT_ANSWERS, isOrigin, type Channel, type ConsentAnswer, type ErrorCode } from "./protocol.ts";
@@ -101,6 +101,8 @@ export function createController(deps: ControllerDeps): Controller {
       mainFrameNavigated(tabId);
       watch.navigated(tabId);
       void tabNavigated(tabId);
+    } else if (event.kind === "main_frame_loaded") {
+      mainFrameLoaded(tabId);
     } else if (event.kind === "dialog_opened") {
       watch.dialogOpened(tabId, { sessionId: event.sessionId, type: event.type, message: event.message });
     } else if (event.kind === "dialog_closed") {

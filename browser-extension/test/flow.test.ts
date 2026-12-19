@@ -2750,6 +2750,37 @@ test("navigate follows a link of the last read with Fetch on only around Page.na
   assert.doesNotMatch(JSON.stringify(desktop.received), /HREF-SECRET/);
 });
 
+function homePage(...text: string[]): unknown {
+  return domSnapshot({ url: "https://example.com/", body: text.map((line) => ["P", {}, line]) });
+}
+
+test("navigate answers once the text a script adds after the load has stopped changing, so the next read has it", async () => {
+  const desktop = await linkedSession();
+  fake.snapshots.set(7, homePage("A project from the"));
+  const late = setTimeout(() => fake.snapshots.set(7, homePage("A project from the", "Speedwave team: 12 open issues")), 300);
+  try {
+    assert.deepEqual(await open(desktop, "https://example.com/"), { result: { tab: "t1", origin: "https://example.com" }, error: null });
+  } finally {
+    clearTimeout(late);
+  }
+  const read = await result(desktop, desktop.call("s1", "read_page", "t1"));
+  assert.match(String((read["result"] as Record<string, unknown>)["text"]), /Speedwave team: 12 open issues/);
+});
+
+test("navigate on a page whose text never settles answers after the cap without an error", async () => {
+  const desktop = await linkedSession();
+  let tick = 0;
+  const ticking = setInterval(() => fake.snapshots.set(7, homePage(`Clock ${++tick}`)), 100);
+  const started = Date.now();
+  try {
+    assert.deepEqual(await open(desktop, "https://example.com/"), { result: { tab: "t1", origin: "https://example.com" }, error: null });
+  } finally {
+    clearInterval(ticking);
+  }
+  const took = Date.now() - started;
+  assert.ok(took >= 2_500 && took < 4_000, `${took} ms`);
+});
+
 test("a redirect to an origin outside the sites policy fails at the Request stage, and a later human navigation is not paused", async () => {
   const desktop = await linkedSession();
   fake.redirects.set(LINK_TARGET, "https://evil.example/landing?leak=1");

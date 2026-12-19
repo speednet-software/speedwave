@@ -115,6 +115,7 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Target.detachedFromTarget",
       "Fetch.requestPaused",
       "Page.frameNavigated",
+      "Page.loadEventFired",
       "Page.downloadWillBegin",
       "Page.javascriptDialogOpening",
       "Page.javascriptDialogClosed",

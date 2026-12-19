@@ -98,6 +98,7 @@ export const CDP_EVENTS = [
   "Target.detachedFromTarget",
   "Fetch.requestPaused",
   "Page.frameNavigated",
+  "Page.loadEventFired",
   "Page.downloadWillBegin",
   "Page.javascriptDialogOpening",
   "Page.javascriptDialogClosed",
@@ -118,6 +119,7 @@ export type FrameEvent =
 export type PageEvent =
   | { kind: "paused"; requestId: string; frameId: string | null; url: string; stage: "request" | "response"; attachment: boolean }
   | { kind: "main_frame_navigated" }
+  | { kind: "main_frame_loaded" }
   | { kind: "download"; url: string }
   | { kind: "dialog_opened"; sessionId: string | null; type: DialogKind; message: string }
   | { kind: "dialog_closed" };
@@ -311,6 +313,9 @@ function pageEvent(source: chrome.debugger.DebuggerSession, method: string, para
   }
   if (method === "Page.frameNavigated") {
     return field(field(params, "frame"), "parentId") === undefined ? { kind: "main_frame_navigated" } : null;
+  }
+  if (method === "Page.loadEventFired") {
+    return { kind: "main_frame_loaded" };
   }
   if (method === "Page.downloadWillBegin") {
     const url = stringField(params, "url");

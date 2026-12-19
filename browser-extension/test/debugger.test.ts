@@ -92,8 +92,10 @@ test("Fetch and Page events of the tab's own session become page events without 
   });
   fake.onEvent.fire({ tabId: 7 }, "Page.frameNavigated", { frame: { id: "F", url: "https://example.com/" } });
   fake.onEvent.fire({ tabId: 7 }, "Page.frameNavigated", { frame: { id: "C", parentId: "F", url: "https://x.example/" } });
+  fake.onEvent.fire({ tabId: 7 }, "Page.loadEventFired", { timestamp: 1 });
   fake.onEvent.fire({ tabId: 7 }, "Page.downloadWillBegin", { url: "blob:https://example.com/1", guid: "g", frameId: "F" });
   fake.onEvent.fire({ tabId: 7, sessionId: "S1" }, "Page.frameNavigated", { frame: { id: "X" } });
+  fake.onEvent.fire({ tabId: 7, sessionId: "S1" }, "Page.loadEventFired", { timestamp: 1 });
   fake.onEvent.fire({ tabId: 7, sessionId: "S1" }, "Fetch.requestPaused", { requestId: "R4", request: { url: "https://x/" } });
   fake.onEvent.fire({ tabId: 7 }, "Fetch.requestPaused", { requestId: 5, request: { url: "https://x/" } });
   fake.onEvent.fire({ tabId: 7 }, "Page.downloadWillBegin", {});
@@ -102,6 +104,7 @@ test("Fetch and Page events of the tab's own session become page events without 
     [7, { kind: "paused", requestId: "R2", frameId: "C", url: "https://example.com/f.zip", stage: "response", attachment: true }],
     [7, { kind: "paused", requestId: "R3", frameId: null, url: "https://example.com/b", stage: "response", attachment: false }],
     [7, { kind: "main_frame_navigated" }],
+    [7, { kind: "main_frame_loaded" }],
     [7, { kind: "download", url: "blob:https://example.com/1" }],
   ]);
 });
