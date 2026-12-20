@@ -196,9 +196,9 @@
   --ink-mute: #5a6377;
 
   /* Semantic palette — darker, more saturated than the dark-mode hexes so
-     they hit WCAG AA contrast on the light --bg (#ffffff). */
-  --teal: #0d8a72;
-  --amber: #9a6b00;
+     they hit WCAG AA contrast (4.5:1) on the light --bg, --bg-1 and --bg-2. */
+  --teal: #0a7a64;
+  --amber: #8f6400;
   --green: #047857;
   --violet: #6d28d9;
   --rose: #be185d;
