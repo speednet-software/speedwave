@@ -40,7 +40,8 @@ The policy is validated once, at startup. An invalid `managed-config.json` (bad 
     "log_user_prompts": false,
     "log_assistant_responses": false,
     "log_tool_details": false,
-    "log_raw_api_bodies": false
+    "log_raw_api_bodies": false,
+    "log_tool_names": false
   }
 }
 ```
@@ -61,16 +62,19 @@ With the kill-switch the whole Telemetry section collapses to a locked banner (`
 
 Every field is optional; omit it to leave it user-editable.
 
-| Field                                                                                      | Meaning                                    |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------ |
-| `enabled`                                                                                  | Master switch. `false` is the kill-switch. |
-| `endpoint`                                                                                 | OTLP collector URL.                        |
-| `protocol`                                                                                 | `grpc` \| `http/protobuf` \| `http/json`.  |
-| `export_metrics` / `export_logs`                                                           | Which signals to export.                   |
-| `headers`                                                                                  | Collector auth headers (`Key=Value,…`).    |
-| `resource_attributes`                                                                      | Custom attributes (`key=value,…`).         |
-| `include_account_uuid`                                                                     | Include the account UUID in metrics.       |
-| `log_user_prompts` / `log_assistant_responses` / `log_tool_details` / `log_raw_api_bodies` | Content privacy gates (default off).       |
-| `metric_export_interval_ms` / `logs_export_interval_ms`                                    | Export intervals in milliseconds.          |
+| Field                                                                                      | Meaning                                         |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `enabled`                                                                                  | Master switch. `false` is the kill-switch.      |
+| `endpoint`                                                                                 | OTLP collector URL.                             |
+| `protocol`                                                                                 | `grpc` \| `http/protobuf` \| `http/json`.       |
+| `export_metrics` / `export_logs`                                                           | Which signals to export.                        |
+| `headers`                                                                                  | Collector auth headers (`Key=Value,…`).         |
+| `resource_attributes`                                                                      | Custom attributes (`key=value,…`).              |
+| `include_account_uuid`                                                                     | Include the account UUID in metrics.            |
+| `log_user_prompts` / `log_assistant_responses` / `log_tool_details` / `log_raw_api_bodies` | Content privacy gates (default off).            |
+| `log_tool_names`                                                                           | MCP server, tool and skill names (default off). |
+| `metric_export_interval_ms` / `logs_export_interval_ms`                                    | Export intervals in milliseconds.               |
+
+`log_tool_names` adds names only, without tool input. Through the hub, the MCP names are always `speedwave-hub` and `execute_code`, so the setting mainly adds skill names.
 
 Design and enforcement details: [ADR-076](../adr/ADR-076-mdm-enforceable-otlp-telemetry.md).
