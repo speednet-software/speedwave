@@ -263,9 +263,15 @@ describe('BrowserSettingsComponent', () => {
   });
 
   it('sums up Browse while the extension cannot act yet', async () => {
-    current = view({ settings: settings({ level: 'act' }), act_available: false });
+    current = view({
+      settings: settings({ level: 'act' }),
+      effective_level: 'browse',
+      act_available: false,
+    });
     await render();
     expect(el('browser-summary-level')?.textContent?.trim()).toBe('Browse');
+    expect(el('browser-level-browse-state')?.textContent?.trim()).toBe('on');
+    expect(el('browser-level-act-state')?.textContent?.trim()).toBe('saved');
     expect(el('browser-summary-reason')?.textContent?.trim()).toBe(
       'the Speedwave extension needs an update to act'
     );

@@ -306,10 +306,18 @@ pub fn set_browser_settings(
     Ok(with_act_available(view))
 }
 
-fn with_act_available(mut view: BrowserSettingsView) -> BrowserSettingsView {
-    view.act_available = service()
+fn with_act_available(view: BrowserSettingsView) -> BrowserSettingsView {
+    let act_available = service()
         .as_ref()
         .is_some_and(|running| running.channel.act_available());
+    on_links(view, act_available)
+}
+
+fn on_links(mut view: BrowserSettingsView, act_available: bool) -> BrowserSettingsView {
+    view.act_available = act_available;
+    if !act_available {
+        view.effective_level = view.effective_level.min(BrowserLevel::Browse);
+    }
     view
 }
 
@@ -746,6 +754,25 @@ mod tests {
             TS.contains(&format!("export const MAX_SITE_RULES = {max};")),
             "models/browser.ts MAX_SITE_RULES must equal speedwave_browser_protocol::MAX_SITE_RULES ({max})"
         );
+    }
+
+    #[test]
+    fn the_effective_level_is_browse_while_no_link_can_act() {
+        let act = BrowserSettingsView {
+            effective_level: BrowserLevel::Act,
+            ..settings_sample()
+        };
+        let offline = on_links(act.clone(), false);
+        assert_eq!(offline.effective_level, BrowserLevel::Browse);
+        assert!(!offline.act_available);
+        let online = on_links(act, true);
+        assert_eq!(online.effective_level, BrowserLevel::Act);
+        assert!(online.act_available);
+        let view = BrowserSettingsView {
+            act_available: true,
+            ..settings_sample()
+        };
+        assert_eq!(on_links(view, false).effective_level, BrowserLevel::View);
     }
 
     #[test]

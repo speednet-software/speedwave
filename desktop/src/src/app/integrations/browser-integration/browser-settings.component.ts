@@ -140,9 +140,9 @@ const NOT_COVERED: readonly string[] = [
           <span
             class="mr-1 text-[13px] font-semibold text-[var(--ink)]"
             data-testid="browser-summary-level"
-            >{{ levelLabel(agentLevel() ?? 'view') }}</span
+            >{{ levelLabel(current.effective_level) }}</span
           >
-          @if (agentLevel() === 'act') {
+          @if (current.effective_level === 'act') {
             <span class="pill">asks: {{ consentShort(current.settings.consent) }}</span>
           }
           <span class="pill">{{ current.settings.allowlist.length }} sites</span>
@@ -926,20 +926,13 @@ export class BrowserSettingsComponent {
     const current = this.view();
     if (!current) return null;
     if (this.actPrompt() && level === 'act') return 'not on yet';
-    if (level === this.agentLevel()) return 'on';
+    if (level === current.effective_level) return 'on';
     if (level === current.settings.level) return 'saved';
     return null;
   }
 
   protected consentHelp(mode: BrowserConsentMode): string {
     return CONSENT_MODES.find((m) => m.value === mode)?.description ?? '';
-  }
-
-  protected agentLevel(): BrowserLevel | null {
-    const current = this.view();
-    if (!current) return null;
-    if (current.effective_level === 'act' && !current.act_available) return 'browse';
-    return current.effective_level;
   }
 
   protected levelLabel(level: BrowserLevel): string {
