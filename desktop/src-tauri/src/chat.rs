@@ -817,13 +817,14 @@ impl StreamParser {
         let tool_name = request["tool_name"].as_str()?.to_string();
         let input = request["input"].clone();
         let tool_use_id = request["tool_use_id"].as_str()?.to_string();
-        let safety_check =
-            (request["decision_reason_type"].as_str() == Some(SAFETY_CHECK)).then(|| {
-                request["decision_reason"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            });
+        let held_by_safety_check = request["decision_reason_type"].as_str() == Some(SAFETY_CHECK)
+            || request["classifier_approvable"].is_boolean();
+        let safety_check = held_by_safety_check.then(|| {
+            request["decision_reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        });
         Some(ControlRequest {
             request_id,
             tool_name,
@@ -1908,7 +1909,7 @@ fn refused_model_command(line: &serde_json::Value, settled: &ModelSettled) -> Op
 
 const SAFETY_CHECK: &str = "safetyCheck";
 
-pub(crate) const SAFETY_CHECK_DECLINED: &str = "Speedwave runs Claude Code with no one to approve a tool call, so it declines every call Claude Code's safety check holds for manual approval. Run it with an explicit, resolved target instead";
+pub(crate) const SAFETY_CHECK_DECLINED: &str = "Speedwave runs Claude Code with no one to approve a tool call, so it declines every call Claude Code's safety check holds for manual approval. Change the call so the check no longer applies, or ask the user to run it themselves";
 
 pub fn build_tool_permission_response(request: &ControlRequest) -> serde_json::Value {
     let decision = match &request.safety_check {
@@ -10104,6 +10105,15 @@ mod tests {
         assert!(message.starts_with(SAFETY_CHECK_DECLINED), "{message}");
         assert!(message.contains(reason), "{message}");
         assert!(resp["response"]["response"].get("updatedInput").is_none());
+    }
+
+    #[test]
+    fn a_safety_check_nested_in_subcommand_results_is_declined() {
+        let line = r#"{"type":"control_request","request_id":"req_3","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_bash2","input":{"command":"ls && rm -rf \"$V/\""},"decision_reason":"One subcommand needs manual approval","decision_reason_type":"subcommandResults","classifier_approvable":false}}"#;
+        let req = try_parse_control_request_str(line).unwrap();
+        assert!(req.safety_check.is_some());
+        let resp = build_tool_permission_response(&req);
+        assert_eq!(resp["response"]["response"]["behavior"], "deny");
     }
 
     #[test]
