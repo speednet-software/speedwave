@@ -905,6 +905,32 @@ mod tests {
     }
 
     #[test]
+    fn a_set_model_refused_by_claude_codes_check_rejects_within_the_timeout() {
+        let channel = ControlChannel::default();
+        let pending = channel
+            .send_set_model(&mut Vec::new(), "local/model-b")
+            .expect("written");
+        let id = channel.pending_ids().pop().expect("a waiter");
+        let answer = serde_json::json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "error",
+                "request_id": id,
+                "error": "Couldn't confirm model \"local/model-b\" with the API.",
+                "error_code": "check_failed",
+            },
+        });
+
+        assert_eq!(channel.route_response(&answer), Routed::Delivered);
+        assert_eq!(
+            pending.wait(SET_MODEL_TIMEOUT),
+            Err(ControlError::Rejected(
+                "Couldn't confirm model \"local/model-b\" with the API.".to_string()
+            ))
+        );
+    }
+
+    #[test]
     fn a_set_model_that_cannot_be_written_leaves_no_waiter() {
         struct FailWriter;
         impl Write for FailWriter {

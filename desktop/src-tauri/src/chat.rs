@@ -6503,6 +6503,73 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_typed_model_command_is_shown_and_a_confirmed_one_is_not() {
+        let refused = "API error: 429 Usage credits are required for long context requests \u{b7} model not changed";
+        let confirmed = "Set model to `Haiku 4.5` for this session only";
+        let settled = ModelSettled::default();
+        settled.settle_by_command();
+        assert_eq!(refused_model_command(&init_line(), &settled), None);
+
+        assert_eq!(
+            refused_model_command(&synthetic_line(refused), &settled),
+            Some(refused.to_string())
+        );
+        assert!(!settled.command_awaits_reply());
+
+        settled.settle_by_command();
+        assert_eq!(refused_model_command(&init_line(), &settled), None);
+        assert_eq!(
+            refused_model_command(&synthetic_line(confirmed), &settled),
+            None
+        );
+        assert!(!settled.command_awaits_reply());
+    }
+
+    fn result_line(num_turns: u64) -> serde_json::Value {
+        serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": "",
+            "num_turns": num_turns,
+        })
+    }
+
+    fn turn_end_count(lines: &[serde_json::Value]) -> usize {
+        let mut parser = StreamParser::new();
+        lines
+            .iter()
+            .flat_map(|l| parser.parse_line(l).0)
+            .filter(|c| matches!(c, StreamChunk::Result { .. }))
+            .count()
+    }
+
+    #[test]
+    fn a_model_command_queued_behind_a_tool_using_turn_ends_a_turn_of_its_own() {
+        let assistant = serde_json::json!({
+            "type": "assistant",
+            "message": { "model": "claude-opus-5-5", "content": [{ "type": "text", "text": "hi" }] },
+        });
+        let lines = vec![
+            init_line(),
+            assistant.clone(),
+            result_line(2),
+            init_line(),
+            synthetic_line("Set model to `Haiku 4.5` for this session only"),
+            result_line(0),
+            init_line(),
+            assistant,
+            result_line(1),
+        ];
+
+        assert_eq!(
+            turn_end_count(&lines),
+            3,
+            "the tool-using turn, the command's own answer and the next message each end a turn"
+        );
+    }
+
+    #[test]
     fn only_a_synthetic_answer_to_a_typed_model_command_is_read_as_its_reply() {
         let settled = ModelSettled::default();
         let refusal = synthetic_line("API error: 429 · model not changed");
