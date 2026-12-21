@@ -310,10 +310,10 @@ fn with_act_available(view: BrowserSettingsView) -> BrowserSettingsView {
     let act_available = service()
         .as_ref()
         .is_some_and(|running| running.channel.act_available());
-    on_links(view, act_available)
+    capped_to_link_level(view, act_available)
 }
 
-fn on_links(mut view: BrowserSettingsView, act_available: bool) -> BrowserSettingsView {
+fn capped_to_link_level(mut view: BrowserSettingsView, act_available: bool) -> BrowserSettingsView {
     view.act_available = act_available;
     if !act_available {
         view.effective_level = view.effective_level.min(BrowserLevel::Browse);
@@ -757,22 +757,25 @@ mod tests {
     }
 
     #[test]
-    fn the_effective_level_is_browse_while_no_link_can_act() {
+    fn capped_to_link_level_keeps_the_effective_level_at_browse_while_no_link_can_act() {
         let act = BrowserSettingsView {
             effective_level: BrowserLevel::Act,
             ..settings_sample()
         };
-        let offline = on_links(act.clone(), false);
+        let offline = capped_to_link_level(act.clone(), false);
         assert_eq!(offline.effective_level, BrowserLevel::Browse);
         assert!(!offline.act_available);
-        let online = on_links(act, true);
+        let online = capped_to_link_level(act, true);
         assert_eq!(online.effective_level, BrowserLevel::Act);
         assert!(online.act_available);
         let view = BrowserSettingsView {
             act_available: true,
             ..settings_sample()
         };
-        assert_eq!(on_links(view, false).effective_level, BrowserLevel::View);
+        assert_eq!(
+            capped_to_link_level(view, false).effective_level,
+            BrowserLevel::View
+        );
     }
 
     #[test]
