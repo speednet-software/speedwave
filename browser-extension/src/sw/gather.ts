@@ -34,6 +34,7 @@ interface Located {
   frameOrigin: string;
   linkUrl: string | null;
   nearbyText: string;
+  name: string;
 }
 
 interface AxFacts {
@@ -157,7 +158,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     destinationUrl,
     historyEntry,
     passwords,
-    name: located === null ? "" : located.node.name || located.node.text,
+    name: located?.name ?? "",
     role: located?.node.role ?? "",
     row: located?.nearbyText ?? "",
     fields: located?.form?.fields.map((f) => ({ name: f.name, length: charCount(f.value) })) ?? [],
@@ -316,6 +317,7 @@ async function describe(
     submitsForm,
     text: view.visibleText(i, MAX_TARGET_TEXT),
   };
+  const formField = FIELD_TAGS.has(tag) || view.editable(i);
   const linkIndex = tag === "A" ? i : view.ancestor(i, (at) => view.nameOf(at) === "A");
   const href = linkIndex === null ? null : view.attribute(linkIndex, "href");
   const around =
@@ -337,6 +339,7 @@ async function describe(
     frameOrigin,
     linkUrl: href === null ? null : resolveHref(href, base),
     nearbyText: around === null ? "" : view.visibleText(around, MAX_NEARBY_TEXT),
+    name: formField ? target.name : target.name || target.text,
   };
 }
 

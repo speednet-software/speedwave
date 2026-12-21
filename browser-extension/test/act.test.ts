@@ -922,6 +922,30 @@ test("pressKey with a ref focuses the field, checks it holds the only focus, pre
   );
 });
 
+const KEY_SENTINEL = "SENTINEL-7f3a";
+
+async function keyTargetOf(field: unknown[]): Promise<void> {
+  const desktop = await actSession();
+  page(field);
+  stage.ax = { 40: { role: "textbox", name: "" } };
+  await readPage(desktop);
+  const answer = await commit(desktop, await prepare(desktop, { press_key: { key: "End", element: "e1" } }));
+  assert.deepEqual(resultOf(answer)["target"], { role: "textbox", name: "" });
+  assert.doesNotMatch(JSON.stringify(answer), new RegExp(KEY_SENTINEL));
+}
+
+test("pressKey names a textarea by its accessible name only, never by the text it holds", async () => {
+  await keyTargetOf(["TEXTAREA", { $id: 40 }, KEY_SENTINEL]);
+});
+
+test("pressKey names an editing host by its accessible name only, never by the text it holds", async () => {
+  await keyTargetOf(["DIV", { contenteditable: "true", $id: 40 }, KEY_SENTINEL]);
+});
+
+test("pressKey names a node inside an editing host by its accessible name only, never by the text it holds", async () => {
+  await keyTargetOf(["DIV", { contenteditable: "true", $id: 41 }, ["P", { role: "textbox", $id: 40 }, KEY_SENTINEL]]);
+});
+
 test("pressKey with a ref on a field that does not take the focus sends no key", async () => {
   const desktop = await actSession();
   await commentField(desktop);

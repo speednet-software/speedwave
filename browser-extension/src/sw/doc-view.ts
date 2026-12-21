@@ -146,6 +146,13 @@ export class DocView {
     return this.short(this.allText(index));
   }
 
+  editable(index: number): boolean {
+    const own = this.attribute(index, "contenteditable");
+    const holder = own === null ? this.ancestor(index, (at) => this.attribute(at, "contenteditable") !== null) : index;
+    const value = holder === null ? null : this.attribute(holder, "contenteditable");
+    return value !== null && EDITABLE.has(value.toLowerCase());
+  }
+
   ancestor(index: number, matches: (at: number) => boolean): number | null {
     for (let at = this.parents[index] ?? -1; at >= 0; at = this.parents[at] ?? -1) {
       if (matches(at)) {
