@@ -32,8 +32,50 @@ class CaptureError extends Error {
   }
 }
 
-function fail(code: ErrorCode): never {
-  throw new CaptureError(code);
+export async function screenshot(
+  tab: SessionTab,
+  canvas: CanvasPort,
+  frames: FrameSessions,
+  allowsFrame: (origin: string) => boolean,
+  isProtected: (url: string) => boolean,
+  timeoutMs: number | undefined,
+  act: boolean,
+): Promise<OpResult> {
+  try {
+    if (!(await visible(tab.tabId))) {
+      return fail("TAB_NOT_VISIBLE");
+    }
+    const shot = await capture(tab.tabId, frames, allowsFrame, timeoutMs, act);
+    const urls = shot.rounds.flatMap((round) => round.urls);
+    if (urls.some((u) => u === null)) {
+      return fail("CAPTURE_FAILED");
+    }
+    if (urls.flatMap((u) => u ?? []).some(isProtected)) {
+      return fail("USER_STEP");
+    }
+    if (!(await visible(tab.tabId))) {
+      return fail("TAB_NOT_VISIBLE");
+    }
+    const image = await redact(
+      canvas,
+      shot.png,
+      shot.rounds.map((round) => round.capture),
+      shot.viewport,
+    );
+    return {
+      result: {
+        tab: tab.ref,
+        origin: shot.origin,
+        image: base64urlEncode(image.jpeg),
+        width: image.width,
+        height: image.height,
+        masked: image.masked,
+      },
+      error: null,
+    };
+  } catch (error) {
+    return failure(error instanceof CaptureError ? error.code : "INTERNAL");
+  }
 }
 
 async function visible(tabId: number): Promise<boolean> {
@@ -49,46 +91,8 @@ async function visible(tabId: number): Promise<boolean> {
   }
 }
 
-function parseMetrics(value: unknown): Metrics {
-  const viewport = field(value, "cssVisualViewport");
-  const layout = field(value, "cssLayoutViewport");
-  const pageX = numberField(viewport, "pageX");
-  const pageY = numberField(viewport, "pageY");
-  const layoutX = numberField(layout, "pageX");
-  const layoutY = numberField(layout, "pageY");
-  const clientWidth = numberField(viewport, "clientWidth");
-  const clientHeight = numberField(viewport, "clientHeight");
-  if (pageX === null || pageY === null || layoutX === null || layoutY === null || clientWidth === null || clientHeight === null) {
-    return fail("CAPTURE_FAILED");
-  }
-  if (clientWidth <= 0 || clientHeight <= 0) {
-    return fail("CAPTURE_FAILED");
-  }
-  return { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom: numberField(viewport, "zoom") };
-}
-
-function sameMetrics(a: Metrics, b: Metrics): boolean {
-  return (
-    a.pageX === b.pageX &&
-    a.pageY === b.pageY &&
-    a.layoutX === b.layoutX &&
-    a.layoutY === b.layoutY &&
-    a.clientWidth === b.clientWidth &&
-    a.clientHeight === b.clientHeight &&
-    a.zoom === b.zoom
-  );
-}
-
-function pngBytes(value: unknown): Uint8Array {
-  const data = stringField(value, "data");
-  if (data === null) {
-    return fail("CAPTURE_FAILED");
-  }
-  try {
-    return Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
-  } catch {
-    return fail("CAPTURE_FAILED");
-  }
+function fail(code: ErrorCode): never {
+  throw new CaptureError(code);
 }
 
 async function capture(
@@ -205,6 +209,48 @@ async function frameOwner(tabId: number, frame: string, session: string | null, 
   }
 }
 
+function parseMetrics(value: unknown): Metrics {
+  const viewport = field(value, "cssVisualViewport");
+  const layout = field(value, "cssLayoutViewport");
+  const pageX = numberField(viewport, "pageX");
+  const pageY = numberField(viewport, "pageY");
+  const layoutX = numberField(layout, "pageX");
+  const layoutY = numberField(layout, "pageY");
+  const clientWidth = numberField(viewport, "clientWidth");
+  const clientHeight = numberField(viewport, "clientHeight");
+  if (pageX === null || pageY === null || layoutX === null || layoutY === null || clientWidth === null || clientHeight === null) {
+    return fail("CAPTURE_FAILED");
+  }
+  if (clientWidth <= 0 || clientHeight <= 0) {
+    return fail("CAPTURE_FAILED");
+  }
+  return { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom: numberField(viewport, "zoom") };
+}
+
+function sameMetrics(a: Metrics, b: Metrics): boolean {
+  return (
+    a.pageX === b.pageX &&
+    a.pageY === b.pageY &&
+    a.layoutX === b.layoutX &&
+    a.layoutY === b.layoutY &&
+    a.clientWidth === b.clientWidth &&
+    a.clientHeight === b.clientHeight &&
+    a.zoom === b.zoom
+  );
+}
+
+function pngBytes(value: unknown): Uint8Array {
+  const data = stringField(value, "data");
+  if (data === null) {
+    return fail("CAPTURE_FAILED");
+  }
+  try {
+    return Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
+  } catch {
+    return fail("CAPTURE_FAILED");
+  }
+}
+
 async function redact(canvas: CanvasPort, png: Uint8Array, captures: Capture[], viewport: Viewport) {
   try {
     const image = await canvas.decode(png);
@@ -217,51 +263,5 @@ async function redact(canvas: CanvasPort, png: Uint8Array, captures: Capture[], 
     return { jpeg, width: image.width, height: image.height, masked: rects.length };
   } catch {
     return fail("REDACTION_FAILED");
-  }
-}
-
-export async function screenshot(
-  tab: SessionTab,
-  canvas: CanvasPort,
-  frames: FrameSessions,
-  allowsFrame: (origin: string) => boolean,
-  isProtected: (url: string) => boolean,
-  timeoutMs: number | undefined,
-  act: boolean,
-): Promise<OpResult> {
-  try {
-    if (!(await visible(tab.tabId))) {
-      return fail("TAB_NOT_VISIBLE");
-    }
-    const shot = await capture(tab.tabId, frames, allowsFrame, timeoutMs, act);
-    const urls = shot.rounds.flatMap((round) => round.urls);
-    if (urls.some((u) => u === null)) {
-      return fail("CAPTURE_FAILED");
-    }
-    if (urls.flatMap((u) => u ?? []).some(isProtected)) {
-      return fail("USER_STEP");
-    }
-    if (!(await visible(tab.tabId))) {
-      return fail("TAB_NOT_VISIBLE");
-    }
-    const image = await redact(
-      canvas,
-      shot.png,
-      shot.rounds.map((round) => round.capture),
-      shot.viewport,
-    );
-    return {
-      result: {
-        tab: tab.ref,
-        origin: shot.origin,
-        image: base64urlEncode(image.jpeg),
-        width: image.width,
-        height: image.height,
-        masked: image.masked,
-      },
-      error: null,
-    };
-  } catch (error) {
-    return failure(error instanceof CaptureError ? error.code : "INTERNAL");
   }
 }
