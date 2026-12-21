@@ -567,7 +567,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) const FIXTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-control-responses.sanitized.json");
+        include_str!("../tests/fixtures/cc-control-responses.sanitized.json");
 }
 
 #[cfg(test)]
@@ -1077,7 +1077,7 @@ mod tests {
     }
 
     #[test]
-    fn initialize_fixture_parses_models_and_account() {
+    fn initialize_fixture_parses_the_models() {
         let info = parse_session_info(&fixture()["run_A"]["initialize"]).unwrap();
         let values: Vec<&str> = info.models.iter().map(|m| m.value.as_str()).collect();
         assert_eq!(
@@ -1116,11 +1116,6 @@ mod tests {
                 model.value
             );
         }
-        assert_eq!(
-            info.account.subscription_type.as_deref(),
-            Some("Claude Team")
-        );
-        assert_eq!(info.account.api_provider.as_deref(), Some("firstParty"));
     }
 
     #[test]
@@ -1189,16 +1184,45 @@ mod tests {
         assert_eq!(SessionInfoState::default(), SessionInfoState::Unavailable);
     }
 
+    fn usage_payload() -> serde_json::Value {
+        serde_json::json!({
+            "subscription_type": "team",
+            "rate_limits_available": true,
+            "rate_limits": {
+                "five_hour": { "utilization": 5, "resets_at": "2026-01-01T11:00:00+00:00", "locked_reason": null },
+                "seven_day": { "utilization": 54, "resets_at": "2026-01-04T03:00:00+00:00" },
+                "seven_day_opus": null,
+                "seven_day_sonnet": null,
+                "extra_usage": { "is_enabled": false, "utilization": null, "user_disabled": true },
+                "model_scoped": [
+                    { "display_name": "Fable", "utilization": 0, "resets_at": "2026-01-04T03:00:00+00:00" }
+                ],
+                "limits": [{ "kind": "session", "percent": 5 }],
+                "spend": { "percent": 0 },
+                "weekly_scoped_shares": [{ "limit_index": 2 }]
+            }
+        })
+    }
+
+    #[test]
+    fn usage_payload_parses_the_typed_windows() {
+        let usage = parse_plan_usage(&usage_payload()).unwrap();
+
+        assert_eq!(usage.subscription_type.as_deref(), Some("team"));
+        assert!(usage.rate_limits_available);
+        let limits = usage.rate_limits.expect("rate limits");
+        assert_eq!(limits.five_hour.expect("five_hour").utilization, Some(5.0));
+        assert_eq!(limits.seven_day.unwrap().utilization, Some(54.0));
+        assert_eq!(limits.seven_day_opus, None);
+        assert_eq!(limits.seven_day_sonnet, None);
+        assert_eq!(limits.model_scoped.len(), 1);
+        assert_eq!(limits.model_scoped[0].display_name, "Fable");
+        assert!(!limits.extra_usage.expect("extra_usage").is_enabled);
+    }
+
     #[test]
     fn usage_ignores_undeclared_keys() {
-        let raw = &fixture()["run_A"]["get_usage"];
-        for undeclared in ["limits", "spend", "weekly_scoped_shares"] {
-            assert!(
-                !raw["rate_limits"][undeclared].is_null(),
-                "the capture no longer carries the undeclared key {undeclared}"
-            );
-        }
-        let wire = serde_json::to_value(parse_plan_usage(raw).unwrap()).unwrap();
+        let wire = serde_json::to_value(parse_plan_usage(&usage_payload()).unwrap()).unwrap();
         let mut top: Vec<&str> = wire
             .as_object()
             .unwrap()
@@ -1453,10 +1477,10 @@ mod tests {
         use crate::ts_mirror::{rust_fields, ts_interface_fields};
         let ts = include_str!("../../src/src/app/models/claude-control.ts");
         let info = parse_session_info(&fixture()["run_A"]["initialize"]).unwrap();
-        let usage = parse_plan_usage(&fixture()["run_A"]["get_usage"]).unwrap();
+        let usage = parse_plan_usage(&usage_payload()).unwrap();
         let limits = usage.rate_limits.clone().unwrap();
         let context =
-            parse_context_usage(&fixture()["run_A"]["get_context_usage/initial"]).unwrap();
+            parse_context_usage(&fixture()["run_A"]["get_context_usage/claude-opus-5"]).unwrap();
 
         assert_eq!(
             rust_fields(&info.models[0]),

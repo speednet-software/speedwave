@@ -6485,7 +6485,7 @@ mod tests {
     }
 
     const SOFT_IMPOSE_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-soft-impose.sanitized.ndjson");
+        include_str!("../tests/fixtures/cc-soft-impose.sanitized.ndjson");
 
     fn synthetic_line(text: &str) -> serde_json::Value {
         serde_json::json!({
@@ -7274,11 +7274,9 @@ mod tests {
         }
     }
 
-    const SUBAGENT_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-subagent.sanitized.ndjson");
+    const SUBAGENT_CAPTURE: &str = include_str!("../tests/fixtures/cc-subagent.sanitized.ndjson");
 
-    const WORKFLOW_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-workflow.sanitized.ndjson");
+    const WORKFLOW_CAPTURE: &str = include_str!("../tests/fixtures/cc-workflow.sanitized.ndjson");
 
     fn workflow_capture_chunks() -> Vec<StreamChunk> {
         let mut parser = StreamParser::new();
@@ -8941,7 +8939,7 @@ mod tests {
     }
 
     const SELF_STARTED_TURNS_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-self-started-turns.sanitized.ndjson");
+        include_str!("../tests/fixtures/cc-self-started-turns.sanitized.ndjson");
 
     #[test]
     fn every_turn_in_the_capture_starts_with_its_origin() {
@@ -9962,7 +9960,7 @@ mod tests {
     }
 
     const SAFETY_CHECK_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-safety-check.sanitized.json");
+        include_str!("../tests/fixtures/cc-safety-check.sanitized.json");
 
     fn safety_check_capture() -> serde_json::Value {
         serde_json::from_str(SAFETY_CHECK_CAPTURE).unwrap()
