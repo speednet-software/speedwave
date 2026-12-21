@@ -981,6 +981,8 @@ pub struct TelemetryConfig {
     pub log_tool_details: Option<bool>,
     /// Privacy gate: include raw API request/response bodies.
     pub log_raw_api_bodies: Option<bool>,
+    /// Privacy gate: include MCP server, tool and skill names.
+    pub log_tool_names: Option<bool>,
     /// Metrics export interval in milliseconds.
     pub metric_export_interval_ms: Option<u64>,
     /// Logs export interval in milliseconds.
@@ -1002,6 +1004,7 @@ impl std::fmt::Debug for TelemetryConfig {
             log_assistant_responses,
             log_tool_details,
             log_raw_api_bodies,
+            log_tool_names,
             metric_export_interval_ms,
             logs_export_interval_ms,
         } = self;
@@ -1018,6 +1021,7 @@ impl std::fmt::Debug for TelemetryConfig {
             .field("log_assistant_responses", log_assistant_responses)
             .field("log_tool_details", log_tool_details)
             .field("log_raw_api_bodies", log_raw_api_bodies)
+            .field("log_tool_names", log_tool_names)
             .field("metric_export_interval_ms", metric_export_interval_ms)
             .field("logs_export_interval_ms", logs_export_interval_ms)
             .finish()
@@ -1053,6 +1057,8 @@ pub struct ManagedTelemetryConfig {
     pub log_tool_details: Option<bool>,
     /// Force the raw-API-bodies privacy gate.
     pub log_raw_api_bodies: Option<bool>,
+    /// Force the tool-names privacy gate.
+    pub log_tool_names: Option<bool>,
     /// Force the metrics export interval (ms).
     pub metric_export_interval_ms: Option<u64>,
     /// Force the logs export interval (ms).
@@ -1074,6 +1080,7 @@ impl std::fmt::Debug for ManagedTelemetryConfig {
             log_assistant_responses,
             log_tool_details,
             log_raw_api_bodies,
+            log_tool_names,
             metric_export_interval_ms,
             logs_export_interval_ms,
         } = self;
@@ -1090,6 +1097,7 @@ impl std::fmt::Debug for ManagedTelemetryConfig {
             .field("log_assistant_responses", log_assistant_responses)
             .field("log_tool_details", log_tool_details)
             .field("log_raw_api_bodies", log_raw_api_bodies)
+            .field("log_tool_names", log_tool_names)
             .field("metric_export_interval_ms", metric_export_interval_ms)
             .field("logs_export_interval_ms", logs_export_interval_ms)
             .finish()
@@ -1321,6 +1329,8 @@ pub struct ResolvedTelemetry {
     pub log_tool_details: bool,
     /// Privacy gate: raw API request/response bodies.
     pub log_raw_api_bodies: bool,
+    /// Privacy gate: MCP server, tool and skill names.
+    pub log_tool_names: bool,
     /// Resolved metrics export interval (ms).
     pub metric_export_interval_ms: Option<u64>,
     /// Resolved logs export interval (ms).
@@ -1348,6 +1358,7 @@ impl std::fmt::Debug for ResolvedTelemetry {
             log_assistant_responses,
             log_tool_details,
             log_raw_api_bodies,
+            log_tool_names,
             metric_export_interval_ms,
             logs_export_interval_ms,
             locked_keys,
@@ -1367,6 +1378,7 @@ impl std::fmt::Debug for ResolvedTelemetry {
             .field("log_assistant_responses", log_assistant_responses)
             .field("log_tool_details", log_tool_details)
             .field("log_raw_api_bodies", log_raw_api_bodies)
+            .field("log_tool_names", log_tool_names)
             .field("metric_export_interval_ms", metric_export_interval_ms)
             .field("logs_export_interval_ms", logs_export_interval_ms)
             .field("locked_keys", locked_keys)
@@ -1556,6 +1568,12 @@ pub fn resolve_telemetry(
         user.and_then(|u| u.log_raw_api_bodies),
         false
     );
+    let log_tool_names = merge!(
+        F::LogToolNames,
+        managed.and_then(|m| m.log_tool_names.as_ref()),
+        user.and_then(|u| u.log_tool_names),
+        false
+    );
     let metric_export_interval_ms = merge_opt!(
         F::MetricExportInterval,
         managed.and_then(|m| m.metric_export_interval_ms.as_ref()),
@@ -1617,6 +1635,7 @@ pub fn resolve_telemetry(
         log_assistant_responses,
         log_tool_details,
         log_raw_api_bodies,
+        log_tool_names,
         metric_export_interval_ms,
         logs_export_interval_ms,
         locked_keys,
@@ -2780,6 +2799,7 @@ mod tests {
             (F::LogAssistantResponses, "log_assistant_responses"),
             (F::LogToolDetails, "log_tool_details"),
             (F::LogRawApiBodies, "log_raw_api_bodies"),
+            (F::LogToolNames, "log_tool_names"),
             (F::MetricExportInterval, "metric_export_interval_ms"),
             (F::LogsExportInterval, "logs_export_interval_ms"),
         ];
@@ -3506,6 +3526,7 @@ mod tests {
             log_assistant_responses: Some(true),
             log_tool_details: Some(true),
             log_raw_api_bodies: Some(true),
+            log_tool_names: Some(true),
             metric_export_interval_ms: Some(5000),
             logs_export_interval_ms: Some(7000),
         };
@@ -3522,6 +3543,7 @@ mod tests {
         assert!(r.log_assistant_responses);
         assert!(r.log_tool_details);
         assert!(r.log_raw_api_bodies);
+        assert!(r.log_tool_names);
         assert_eq!(r.metric_export_interval_ms, Some(5000));
         assert_eq!(r.logs_export_interval_ms, Some(7000));
     }
