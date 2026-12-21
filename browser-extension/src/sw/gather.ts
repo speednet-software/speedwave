@@ -1,7 +1,7 @@
 import type { ActionTarget, Gathered, SelectOption } from "./action-target.ts";
 import { basisDigest } from "./basis.ts";
 import { classify, type FormContext, type FormField, type TargetNode } from "./classify.ts";
-import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
+import { sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { DocView } from "./doc-view.ts";
 import { elementOf, fieldKey } from "./elements.ts";
 import { focusedNodes } from "./focus.ts";
@@ -10,12 +10,14 @@ import type { OpenDialog } from "./page-watch.ts";
 import { resolveHref, resolveLink } from "./links.ts";
 import { webOrigin } from "./origin.ts";
 import type { ActionArgs, ErrorCode } from "./protocol.ts";
+import { actionFailure } from "./session.ts";
 import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 import { charCount } from "../shared/chars.ts";
 import type { SessionTab } from "../shared/types.ts";
 
 export interface GatherContext {
+  sessionId: string;
   tab: SessionTab;
   sensitivePages: readonly string[];
   frames: FrameSessions;
@@ -67,7 +69,7 @@ export async function gather(action: ActionArgs, context: GatherContext): Promis
     if (error instanceof Refusal) {
       return error.code;
     }
-    return error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE";
+    return actionFailure(context.sessionId, context.tab, error);
   }
 }
 
@@ -197,14 +199,7 @@ async function pageAction(action: ActionArgs, context: GatherContext): Promise<G
 }
 
 async function capture(target: CdpTarget, context: GatherContext): Promise<Snapshot> {
-  try {
-    return asSnapshot(await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, context.timeoutMs()));
-  } catch (error) {
-    if (error instanceof CdpTimeout) {
-      throw error;
-    }
-    throw new Refusal("TAB_UNAVAILABLE");
-  }
+  return asSnapshot(await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, context.timeoutMs()));
 }
 
 function elementArgument(action: ActionArgs): string {

@@ -1,6 +1,6 @@
 import { withConsent } from "./consent-queue.ts";
 import { withPasswords } from "./elements.ts";
-import { attachTab, blockedByExtension, detachTab, findBlocker, sendCommand } from "./debugger.ts";
+import { attachTab, blockedByExtension, CdpFailure, CdpTimeout, detachTab, findBlocker, sendCommand } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import type { ReadMarks } from "./read-page.ts";
 import { webOrigin } from "./origin.ts";
@@ -506,6 +506,27 @@ export function recordPasswords(sessionId: string, ref: string, passwords: reado
 export async function currentRefusal(sessionId: string, ref: string | null): Promise<ErrorCode | null> {
   const session = await serialized(getSession);
   return session?.id === sessionId ? refusal(session, ref) : null;
+}
+
+export async function actionFailure(sessionId: string, tab: SessionTab, error: unknown): Promise<ErrorCode> {
+  const code = await failureCode(sessionId, tab, error);
+  console.warn(`browser action failed method=${error instanceof CdpFailure ? error.method : "none"} code=${code}`);
+  return code;
+}
+
+async function failureCode(sessionId: string, tab: SessionTab, error: unknown): Promise<ErrorCode> {
+  const refused = await currentRefusal(sessionId, tab.ref);
+  if (refused !== null) {
+    return refused;
+  }
+  if (error instanceof CdpTimeout) {
+    return "TIMEOUT";
+  }
+  if ((await liveTab(tab.tabId)) === null) {
+    return "TAB_UNAVAILABLE";
+  }
+  const session = await serialized(getSession);
+  return session?.id === sessionId && session.tabs.some((t) => t.ref === tab.ref) ? "ACTION_FAILED" : "DEBUGGER_DETACHED";
 }
 
 export function refusal(session: SessionState, ref: string | null): ErrorCode | null {

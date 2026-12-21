@@ -51,6 +51,7 @@ const READ_ONLY_HINT: &str = "Read-only mode lets the agent only read the tabs t
 const TAB_NOT_OPENED_BY_AGENT_HINT: &str =
     "closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab.";
 const ACTION_UNCONFIRMED_HINT: &str = "The action was sent to the page, but its result could not be confirmed, so it may have run. Call readPage to see the page before you repeat it.";
+const ACTION_FAILED_HINT: &str = "The action failed on the page, and the tab is still open. Call readPage to see the page and try the action again, or ask the user.";
 const ACT_DISABLED_HINT: &str = "This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.";
 const UPDATE_EXTENSION_HINT: &str = "The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.";
 const SENSITIVE_PAGES_UPDATE_HINT: &str = "This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.";
@@ -855,6 +856,7 @@ pub fn failure(code: ErrorCode) -> Denial {
         ErrorCode::TargetObscured => TARGET_OBSCURED_HINT,
         ErrorCode::NotActionable => NOT_ACTIONABLE_HINT,
         ErrorCode::InputUnconfirmed => ACTION_UNCONFIRMED_HINT,
+        ErrorCode::ActionFailed => ACTION_FAILED_HINT,
         ErrorCode::DialogOpen => DIALOG_OPEN_HINT,
         ErrorCode::ActionBlockedByPolicy => ACTION_BLOCKED_HINT,
         ErrorCode::FrameOutOfScope => FRAME_OUT_OF_SCOPE_HINT,
@@ -1819,6 +1821,16 @@ mod tests {
             assert_eq!(denial.code, code);
             assert_eq!(denial.message, text, "{code:?}");
         }
+    }
+
+    #[test]
+    fn an_action_that_failed_on_a_live_tab_teaches_to_read_the_page_and_try_again() {
+        let failed = failure(ErrorCode::ActionFailed);
+        assert_eq!(failed.code, ErrorCode::ActionFailed);
+        assert_eq!(
+            failed.message,
+            "The action failed on the page, and the tab is still open. Call readPage to see the page and try the action again, or ask the user."
+        );
     }
 
     #[test]

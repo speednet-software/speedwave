@@ -1,6 +1,6 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
-import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
@@ -18,7 +18,7 @@ import {
   type OpResult,
 } from "./protocol.ts";
 import { redactSecrets } from "./secrets.ts";
-import { confirmRead, currentRefusal, describeTab, event, notify } from "./session.ts";
+import { actionFailure, confirmRead, describeTab, event, notify } from "./session.ts";
 import { childCaptures } from "./read-page.ts";
 import { extractPage } from "./text.ts";
 import { field, numberField, stringField } from "./unknown.ts";
@@ -53,8 +53,9 @@ class Stop extends Error {
   }
 }
 
-class Keyboard {
+class Input {
   private sent = false;
+  private pressed = false;
   private readonly tab: CdpTarget;
   private readonly deadline: Deadline;
 
@@ -69,8 +70,18 @@ class Keyboard {
     await sendCommand(this.tab, method, params, left);
   }
 
+  async mouse(target: CdpTarget, params: Record<string, unknown>): Promise<void> {
+    const left = this.deadline.left();
+    this.pressed = true;
+    await sendCommand(target, "Input.dispatchMouseEvent", params, left);
+  }
+
   failureCode(cause: ErrorCode): ErrorCode {
     return this.sent ? "INPUT_UNCONFIRMED" : cause;
+  }
+
+  errorCode(cause: ErrorCode): ErrorCode {
+    return this.pressed ? "INPUT_UNCONFIRMED" : this.failureCode(cause);
   }
 }
 
@@ -102,7 +113,7 @@ export async function execute(run: Execution): Promise<OpResult> {
   const tabTarget: CdpTarget = { tabId: run.tab.tabId };
   const deadline = run.browse.deadline;
   const pointer = "click" in action || "hover" in action;
-  const keyboard = new Keyboard(tabTarget, deadline);
+  const input = new Input(tabTarget, deadline);
   try {
     if (run.showActions && !("wait" in action) && !("close_tab" in action)) {
       await sendCommand(tabTarget, "Page.bringToFront", {}, deadline.left());
@@ -119,13 +130,12 @@ export async function execute(run: Execution): Promise<OpResult> {
     if (!("wait" in action)) {
       await notify(run.browse.env, run.sessionId, event("action.started", run.tab.ref));
     }
-    return await perform(run, fresh, keyboard);
+    return await perform(run, fresh, input);
   } catch (error) {
-    const cause =
-      error instanceof Stop
-        ? error.code
-        : ((await currentRefusal(run.sessionId, run.tab.ref)) ?? (error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE"));
-    return failure(keyboard.failureCode(cause));
+    if (error instanceof Stop) {
+      return failure(input.failureCode(error.code));
+    }
+    return failure(input.errorCode(await actionFailure(run.sessionId, run.tab, error)));
   } finally {
     if (!run.showActions && !("close_tab" in action)) {
       await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
@@ -133,7 +143,7 @@ export async function execute(run: Execution): Promise<OpResult> {
   }
 }
 
-async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): Promise<OpResult> {
+async function perform(run: Execution, gathered: Gathered, input: Input): Promise<OpResult> {
   const { action, tab } = run;
   if ("wait" in action) {
     return waitFor(run, action.wait);
@@ -147,25 +157,25 @@ async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): 
   if ("close_tab" in action) {
     return closeTab(tab);
   }
-  return withEffects(run, keyboard, gathered.target, async (tracker) => {
+  return withEffects(run, input, gathered.target, async (tracker) => {
     const target = gathered.target;
     if ("press_key" in action) {
-      return pressKey(run, keyboard, target, action.press_key.key);
+      return pressKey(run, input, target, action.press_key.key);
     }
     if (target === null) {
       throw new Stop("NOT_ACTIONABLE");
     }
     if ("click" in action) {
-      return click(target, action.click.button, action.click.click_count, run.browse.deadline);
+      return click(input, target, action.click.button, action.click.click_count, run.browse.deadline);
     }
     if ("hover" in action) {
       return hover(target, run.browse.deadline);
     }
     if ("type" in action) {
-      return typeText(run, keyboard, target, action.type.text);
+      return typeText(run, input, target, action.type.text);
     }
     if ("select" in action) {
-      return select(run, keyboard, target, action.select.values, tracker);
+      return select(run, input, target, action.select.values, tracker);
     }
     return upload(
       target,
@@ -177,7 +187,7 @@ async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): 
 
 async function withEffects(
   run: Execution,
-  keyboard: Keyboard,
+  input: Input,
   target: ActionTarget | null,
   work: (tracker: Tracker) => Promise<string[] | null>,
 ): Promise<OpResult> {
@@ -196,7 +206,7 @@ async function withEffects(
     const live = await describeTab(run.tab.tabId, deadline.left());
     const refused = await confirmRead(run.sessionId, run.tab.ref, live.origin, run.browse.env, true);
     if (refused !== null || live.origin === null) {
-      return failure(keyboard.failureCode(refused ?? "TAB_NOT_IN_SESSION"));
+      return failure(input.failureCode(refused ?? "TAB_NOT_IN_SESSION"));
     }
     return actionResult(run.tab.ref, live.origin, effect, first.selected, null);
   } finally {
@@ -250,10 +260,9 @@ async function highlight(target: ActionTarget, marker: boolean, deadline: Deadli
   }
 }
 
-async function click(target: ActionTarget, button: "left" | "right", count: number, deadline: Deadline): Promise<null> {
+async function click(input: Input, target: ActionTarget, button: "left" | "right", count: number, deadline: Deadline): Promise<null> {
   const at = await aim(target, deadline);
-  const mouse = (type: string, clickCount: number): Promise<unknown> =>
-    sendCommand(target.session, "Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button, clickCount }, deadline.left());
+  const mouse = (type: string, clickCount: number): Promise<void> => input.mouse(target.session, { type, x: at.x, y: at.y, button, clickCount });
   for (let clickCount = 1; clickCount <= count; clickCount++) {
     await mouse("mousePressed", clickCount);
     if (!(await hits(target, at, deadline))) {
@@ -310,21 +319,21 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
   return node !== null && target.hitArea.has(node);
 }
 
-async function typeText(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<null> {
+async function typeText(run: Execution, input: Input, target: ActionTarget, text: string): Promise<null> {
   const native = target.tag === "INPUT" || target.tag === "TEXTAREA";
   if (!native && hasControlCharacter(text)) {
     throw new Stop("NOT_ACTIONABLE");
   }
   await focus(run, target);
   if (native) {
-    await keyboard.send("Input.insertText", { text });
+    await input.send("Input.insertText", { text });
     return null;
   }
   const took = await insertionCheck(target, run.browse.deadline);
-  await keyboard.send("Input.insertText", { text });
+  await input.send("Input.insertText", { text });
   await sleep(INSERT_SETTLE_MS);
   if (!(await took())) {
-    await typeKeys(run, keyboard, target, text);
+    await typeKeys(run, input, target, text);
   }
   return null;
 }
@@ -413,17 +422,17 @@ async function callInWorld(target: ActionTarget, functionDeclaration: string, ar
   }
 }
 
-async function typeKeys(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<void> {
+async function typeKeys(run: Execution, input: Input, target: ActionTarget, text: string): Promise<void> {
   for (const character of text) {
     if (!(await onlyFocus(run, target))) {
       throw new Stop("TARGET_CHANGED");
     }
-    await keyboard.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
-    await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
+    await input.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
+    await input.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
   }
 }
 
-async function select(run: Execution, keyboard: Keyboard, target: ActionTarget, values: string[], tracker: Tracker): Promise<string[]> {
+async function select(run: Execution, input: Input, target: ActionTarget, values: string[], tracker: Tracker): Promise<string[]> {
   const deadline = run.browse.deadline;
   const wanted = values.map((value) => target.options.find((o) => o.value === value || o.label === value));
   if (target.tag !== "SELECT" || wanted.some((o) => o === undefined)) {
@@ -433,7 +442,7 @@ async function select(run: Execution, keyboard: Keyboard, target: ActionTarget, 
   const [only] = labels;
   if (labels.length === 1 && only !== undefined && only !== "" && !hasControlCharacter(only)) {
     await focus(run, target);
-    await typeKeys(run, keyboard, target, only);
+    await typeKeys(run, input, target, only);
   }
   let selected = await selectedLabels(target, deadline.left());
   if (!sameSet(selected, labels) && !tracker.navigated) {
@@ -456,7 +465,7 @@ async function selectInWorld(target: ActionTarget, values: string[], deadline: D
   }
 }
 
-async function pressKey(run: Execution, keyboard: Keyboard, target: ActionTarget | null, key: Key): Promise<null> {
+async function pressKey(run: Execution, input: Input, target: ActionTarget | null, key: Key): Promise<null> {
   if (!(await onlyFocus(run, target))) {
     throw new Stop("TARGET_CHANGED");
   }
@@ -465,8 +474,8 @@ async function pressKey(run: Execution, keyboard: Keyboard, target: ActionTarget
     key === "Enter"
       ? { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text: "\r", unmodifiedText: "\r" }
       : { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode };
-  await keyboard.send("Input.dispatchKeyEvent", down);
-  await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
+  await input.send("Input.dispatchKeyEvent", down);
+  await input.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
   return null;
 }
 

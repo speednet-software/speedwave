@@ -232,6 +232,7 @@ async function liveTab(sessionId: string, ref: string, context: ActContext, dead
 
 function gatherContext(session: SessionState, tab: SessionTab, context: ActContext, deadline: Deadline): GatherContext {
   return {
+    sessionId: session.id,
     tab,
     sensitivePages: session.sensitivePages ?? [],
     frames: context.frames,

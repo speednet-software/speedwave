@@ -121,6 +121,7 @@ const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
   STALE_REF: "element no longer on the page",
   NOT_ACTIONABLE: "element cannot take it",
   INPUT_UNCONFIRMED: "input not confirmed",
+  ACTION_FAILED: "action failed",
   DIALOG_OPEN: "a page dialog is open",
   TIMEOUT: "timed out",
   TAB_UNAVAILABLE: "tab unavailable",

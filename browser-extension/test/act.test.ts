@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, test } from "node:test";
 import { commitAction } from "../src/sw/act.ts";
 import { actionDigest } from "../src/sw/action-digest.ts";
@@ -330,6 +331,87 @@ test("on a scrolled page the hit test takes the point in document coordinates an
       ["mouseMoved", 10, 5],
     ],
   );
+});
+
+async function logsOf(run: () => Promise<void>): Promise<string> {
+  const logged: unknown[][] = [];
+  const names = ["log", "info", "warn", "error", "debug", "trace"] as const;
+  const originals = names.map((m) => console[m]);
+  for (const m of names) {
+    console[m] = (...args: unknown[]) => void logged.push(args);
+  }
+  try {
+    await run();
+  } finally {
+    names.forEach((m, i) => {
+      console[m] = originals[i] as (typeof console)[typeof m];
+    });
+  }
+  return inspect(logged, { depth: 8 });
+}
+
+test("a CDP error in a click on a live tab is ACTION_FAILED, logged with the method and the code and without the page content", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  fake.cdp.set("DOM.getNodeForLocation", () => {
+    throw new Error('{"code":-32000,"message":"SENTINEL-997-cdp Save changes"}');
+  });
+  let answer: Record<string, unknown> = {};
+  const logs = await logsOf(async () => {
+    answer = await commit(desktop, report);
+  });
+  assert.deepEqual(answer, { result: null, error: "ACTION_FAILED" });
+  assert.deepEqual(inputs(), []);
+  assert.match(logs, /DOM\.getNodeForLocation/);
+  assert.match(logs, /ACTION_FAILED/);
+  assert.doesNotMatch(logs, /SENTINEL-997/);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /SENTINEL-997/);
+});
+
+test("a CDP error in a click on a tab that was closed meanwhile is TAB_UNAVAILABLE", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  fake.cdp.set("DOM.getNodeForLocation", () => {
+    fake.closeTab(7);
+    throw new Error("No tab with given id 7.");
+  });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "TAB_UNAVAILABLE" });
+});
+
+test("a CDP error in a click after Chrome detached the debugger from a live tab is DEBUGGER_DETACHED", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, CLICK_SAVE);
+  fake.cdp.set("DOM.getNodeForLocation", async () => {
+    await controller.debuggerDetached(7, "replaced_with_devtools");
+    throw new Error("Debugger is not attached to the tab with id: 7.");
+  });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "DEBUGGER_DETACHED" });
+});
+
+test("a CDP error after the mouse button went down is INPUT_UNCONFIRMED", async () => {
+  const desktop = await savePage();
+  stage.onRelease = () => {
+    throw new Error("Input.dispatchMouseEvent failed");
+  };
+  assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE)), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.deepEqual(
+    inputs().map((c) => c.params["type"]),
+    ["mousePressed", "mouseReleased"],
+  );
+});
+
+test("a CDP error while preparing an action on a live tab is ACTION_FAILED and keeps the page content out of the log", async () => {
+  const desktop = await savePage();
+  fake.cdp.set("Accessibility.getPartialAXTree", () => {
+    throw new Error("SENTINEL-997-prepare");
+  });
+  let error: unknown = null;
+  const logs = await logsOf(async () => {
+    error = (await prepare(desktop, CLICK_SAVE)).error;
+  });
+  assert.equal(error, "ACTION_FAILED");
+  assert.match(logs, /Accessibility\.getPartialAXTree/);
+  assert.doesNotMatch(logs, /SENTINEL-997/);
 });
 
 test("a double right click presses and releases twice with rising click counts", async () => {

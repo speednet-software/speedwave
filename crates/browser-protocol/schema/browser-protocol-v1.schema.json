@@ -570,7 +570,8 @@
         "URL_NOT_FROM_PAGE",
         "BROWSE_DISABLED",
         "TAB_NOT_OPENED_BY_AGENT",
-        "ACT_DISABLED"
+        "ACT_DISABLED",
+        "ACTION_FAILED"
       ],
       "type": "string"
     },

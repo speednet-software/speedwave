@@ -93,6 +93,15 @@ const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
 const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;
 
 export class CdpTimeout extends Error {}
+
+export class CdpFailure extends Error {
+  readonly method: CdpMethod;
+
+  constructor(method: CdpMethod, message: string) {
+    super(message);
+    this.method = method;
+  }
+}
 export const CDP_EVENTS = [
   "Target.attachedToTarget",
   "Target.detachedFromTarget",
@@ -155,24 +164,29 @@ export async function sendCommand(
   if (!(CDP_METHODS as readonly string[]).includes(method)) {
     throw new Error("CDP method not in the allowlist");
   }
-  const needed = neededLevel(method, params);
-  if (needed !== null && !reaches((await getSession())?.level, needed)) {
-    throw new Error(`CDP method needs a session at the ${needed} level`);
-  }
-  checkParams(method, params);
-  if (method === "DOM.resolveNode" && !isolatedWorlds.has(worldKey(target, params["executionContextId"]))) {
-    throw new Error("DOM.resolveNode resolves a node only into the extension's isolated world of this session");
-  }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new CdpTimeout(`${method} timed out`)), timeoutMs);
-  });
   try {
+    const needed = neededLevel(method, params);
+    if (needed !== null && !reaches((await getSession())?.level, needed)) {
+      throw new Error(`CDP method needs a session at the ${needed} level`);
+    }
+    checkParams(method, params);
+    if (method === "DOM.resolveNode" && !isolatedWorlds.has(worldKey(target, params["executionContextId"]))) {
+      throw new Error("DOM.resolveNode resolves a node only into the extension's isolated world of this session");
+    }
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new CdpTimeout(`${method} timed out`)), timeoutMs);
+    });
     const answer = await Promise.race([chrome.debugger.sendCommand(debuggee(target), method, params), timeout]);
     if (method === "Page.createIsolatedWorld") {
       isolatedWorlds.add(worldKey(target, numberField(answer, "executionContextId")));
     }
     return answer;
+  } catch (error) {
+    if (error instanceof CdpTimeout) {
+      throw error;
+    }
+    throw new CdpFailure(method, error instanceof Error ? error.message : "");
   } finally {
     clearTimeout(timer);
   }
