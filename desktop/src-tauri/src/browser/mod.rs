@@ -1171,12 +1171,12 @@ mod tests {
         write_config(tmp.path(), &[("alpha", true), ("beta", true)], true);
         let path = tmp.path().join("config.json");
         let mut cfg = config::load_user_config_from(&path).unwrap();
-        let integrations = cfg.projects[0]
-            .integrations
-            .get_or_insert_with(Default::default);
-        let mut settings = integrations.browser_settings();
-        settings.screenshot = false;
-        integrations.set_browser_settings(settings);
+        for (project, screenshot) in cfg.projects.iter_mut().zip([false, true]) {
+            let integrations = project.integrations.get_or_insert_with(Default::default);
+            let mut settings = integrations.browser_settings();
+            settings.screenshot = screenshot;
+            integrations.set_browser_settings(settings);
+        }
         config::save_user_config_to(&cfg, &path).unwrap();
         let check = authorize_with(tmp.path(), || Ok(None));
         let alpha = check(bearer(tmp.path(), "alpha").as_str()).unwrap();
