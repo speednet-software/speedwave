@@ -129,6 +129,8 @@ describe('BrowserSettingsComponent', () => {
         }
         case 'get_integration_access':
           return { mode: 'full', global_read_only: false, global_locked: false };
+        case 'set_integration_access_mode':
+          return { mode: args?.['mode'], global_read_only: false, global_locked: false };
         default:
           return undefined;
       }
@@ -155,20 +157,119 @@ describe('BrowserSettingsComponent', () => {
 
   it('offers the three levels with their descriptions', async () => {
     await render();
-    const control = el('browser-level')?.textContent ?? '';
-    expect(control).toContain('What the agent can do in your browser');
+    const control = el('browser-level')?.textContent?.replace(/\s+/g, ' ') ?? '';
     expect(el('browser-level-view-label')?.textContent?.trim()).toBe('View only');
-    expect(control).toContain('Reads the tabs you add. Does not load pages or send input.');
+    expect(control).toContain(
+      'Reads the tabs you add to the session. Does not open pages or send input.'
+    );
     expect(el('browser-level-browse-label')?.textContent?.trim()).toBe('Browse');
     expect(control).toContain(
-      'Also opens pages, follows links and scrolls on the sites allowed for this project. Opening a page can change things on that site: it can mark a message as read, record a visit under your name, or use up a one-time link.'
+      'Also opens pages, follows links and scrolls on the allowed sites. Opening a page can change things there: mark a message as read, record a visit, use up a one-time link.'
     );
     expect(el('browser-level-act-label')?.textContent?.trim()).toBe('Browse and act');
     expect(control).toContain(
-      'Also clicks, types, chooses options and uploads files from this project on the allowed sites, signed in as you. You approve actions in the Speedwave panel in Chrome.'
+      'Also clicks, types, chooses options and uploads project files on the allowed sites, signed in as you.'
     );
+    expect(control).toContain('+ submits forms');
     expect((el('browser-level-view') as HTMLInputElement).checked).toBe(true);
+    expect(el('browser-level-view-state')?.textContent?.trim()).toBe('on');
     expect(el('browser-level-status')).toBeNull();
+  });
+
+  it('orders the summary, access, sites, protection and the closed list of limits', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
+    await render();
+    const order = [
+      'browser-summary',
+      'browser-access',
+      'integration-access',
+      'browser-level',
+      'browser-sites',
+      'browser-protection',
+      'browser-not-covered',
+    ].map((id) => el(id) as HTMLElement);
+    for (let i = 1; i < order.length; i++) {
+      expect(
+        order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING,
+        `${i}`
+      ).toBeTruthy();
+    }
+    expect(el('browser-access')?.contains(el('integration-access'))).toBe(true);
+    expect(el('browser-access')?.querySelector('[data-testid]')?.getAttribute('data-testid')).toBe(
+      'integration-access'
+    );
+  });
+
+  it('sums up what the agent can do in this project', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        consent: 'relaxed',
+        sites: 'ask',
+        screenshot: true,
+        allowlist: [
+          { site: 'https://a.example.com', build_urls: true, trusted: false },
+          { site: 'https://b.example.com', build_urls: true, trusted: false },
+        ],
+      }),
+    });
+    await render();
+    const parts = Array.from(el('browser-summary')?.children ?? []).map((c) =>
+      c.textContent?.trim()
+    );
+    expect(parts).toEqual([
+      'In this project the agent can',
+      'Browse and act',
+      'asks: Relaxed',
+      '2 sites',
+      'asks about new sites',
+      'screenshots',
+    ]);
+    expect(el('browser-summary-reason')).toBeNull();
+  });
+
+  it('sums up the effective level and why it is lower than the saved one', async () => {
+    const cases: Array<[Partial<BrowserSettingsView>, string, string]> = [
+      [
+        { read_only: 'organization', effective_level: 'view' },
+        'View only',
+        'read-only set by your organization',
+      ],
+      [{ read_only: 'project', effective_level: 'view' }, 'View only', 'project read-only mode'],
+      [{ read_only: 'integration', effective_level: 'view' }, 'View only', 'Always read-only'],
+      [
+        {
+          effective_level: 'view',
+          organization: {
+            max_level: 'view',
+            relaxed: true,
+            trusted_sites: true,
+            sensitive_pages: [],
+          },
+        },
+        'View only',
+        'capped by your organization',
+      ],
+    ];
+    for (const [overrides, level, reason] of cases) {
+      fixture.destroy();
+      current = view({ settings: settings({ level: 'browse', sites: 'list' }), ...overrides });
+      fixture = TestBed.createComponent(BrowserSettingsComponent);
+      await render();
+      expect(el('browser-summary-level')?.textContent?.trim()).toBe(level);
+      expect(el('browser-summary-reason')?.textContent?.trim()).toBe(reason);
+      expect(el('browser-summary')?.textContent).toContain('listed sites only');
+    }
+  });
+
+  it('sums up Browse while the extension cannot act yet', async () => {
+    current = view({ settings: settings({ level: 'act' }), act_available: false });
+    await render();
+    expect(el('browser-summary-level')?.textContent?.trim()).toBe('Browse');
+    expect(el('browser-summary-reason')?.textContent?.trim()).toBe(
+      'the Speedwave extension needs an update to act'
+    );
+    expect(el('browser-summary')?.textContent).not.toContain('asks:');
   });
 
   it('saves the chosen level for its project', async () => {
@@ -181,7 +282,30 @@ describe('BrowserSettingsComponent', () => {
     expect((el('browser-level-browse') as HTMLInputElement).checked).toBe(true);
   });
 
-  it('says when read-only mode makes the browser view only and links to the switch', async () => {
+  it('locks the levels while the integration is always read-only and keeps the saved one', async () => {
+    current = view({
+      settings: settings({ level: 'act' }),
+      effective_level: 'view',
+      read_only: 'integration',
+    });
+    await render();
+    const field = el('browser-level') as HTMLFieldSetElement;
+    expect(field.disabled).toBe(true);
+    expect(field.classList).toContain('locked');
+    expect(el('browser-level-status')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Read-only is on (for this integration). Your saved level, Browse and act, applies again when you turn it off.'
+    );
+    expect(el('browser-level-settings-link')).toBeNull();
+    expect((el('browser-level-act') as HTMLInputElement).checked).toBe(true);
+    expect(el('browser-level-act-state')?.textContent?.trim()).toBe('saved');
+    expect(el('browser-level-view-state')?.textContent?.trim()).toBe('on');
+    expect(el('browser-consent')).toBeNull();
+    expect(
+      el('browser-level-status')!.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it('says when read-only mode of the project locks the levels and links to the switch', async () => {
     current = view({
       settings: settings({ level: 'browse' }),
       effective_level: 'view',
@@ -189,29 +313,39 @@ describe('BrowserSettingsComponent', () => {
     });
     await render();
     expect(el('browser-level-status')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Currently view only, from read-only mode.'
+      'Read-only is on (for this project). Your saved level, Browse, applies again when you turn it off.'
     );
     const link = el('browser-level-settings-link') as HTMLAnchorElement;
+    expect(link.textContent?.trim()).toBe('for this project');
     expect(link.getAttribute('href')).toBe('/settings#section-access');
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     link.click();
     expect(navigate).toHaveBeenCalledWith(['/settings'], { fragment: 'section-access' });
   });
 
-  it('says when the organization makes the browser view only', async () => {
+  it('says when the organization locks the levels', async () => {
     current = view({
       settings: settings({ level: 'browse' }),
       effective_level: 'view',
       read_only: 'organization',
     });
     await render();
-    expect(el('browser-level-status')?.textContent?.trim()).toBe(
-      'Currently view only, set by your organization.'
+    expect(el('browser-level-status')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Read-only is on (set by your organization). Your saved level, Browse, applies again when you turn it off.'
     );
     expect(el('browser-level-settings-link')).toBeNull();
   });
 
-  it('disables the levels above the organization limit and says so', async () => {
+  it('reloads the settings after the always read-only switch is saved', async () => {
+    await render();
+    await settle();
+    const before = calls.filter((c) => c.cmd === 'browser_settings').length;
+    await check('integration-access-always');
+    await settle();
+    expect(calls.filter((c) => c.cmd === 'browser_settings').length).toBe(before + 1);
+  });
+
+  it('disables the levels above the organization limit and says so in their cards', async () => {
     current = view({
       settings: settings({ level: 'browse' }),
       effective_level: 'view',
@@ -220,9 +354,14 @@ describe('BrowserSettingsComponent', () => {
     await render();
     expect((el('browser-level-browse') as HTMLInputElement).disabled).toBe(true);
     expect((el('browser-level-view') as HTMLInputElement).disabled).toBe(false);
-    expect(el('browser-level-org')?.textContent?.trim()).toBe(
-      'Your organization allows at most View only.'
+    const foot = el('browser-level-browse-card')?.querySelector(
+      '[data-testid="browser-level-org"]'
     );
+    expect(foot?.textContent?.trim()).toBe('Your organization allows at most View only.');
+    expect(
+      el('browser-level-view-card')?.querySelector('[data-testid="browser-level-org"]')
+    ).toBeNull();
+    expect(el('browser-level-browse-state')?.textContent?.trim()).toBe('saved');
   });
 
   it('has no organization line when the organization allows every offered level', async () => {
@@ -251,14 +390,15 @@ describe('BrowserSettingsComponent', () => {
     );
   });
 
-  it('lists what the levels do not cover, word for word', async () => {
+  it('lists what the settings do not protect against, word for word', async () => {
     await render();
     const field = el('browser-not-covered') as HTMLDetailsElement;
     expect(field.tagName).toBe('DETAILS');
     expect(field.open).toBe(false);
-    expect(field.querySelector('summary')?.textContent?.trim()).toBe(
-      'What these levels do not cover'
+    expect(field.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'What these settings do not protect against 12'
     );
+    expect(el('browser-not-covered-count')?.textContent?.trim()).toBe(`${NOT_COVERED.length}`);
     const items = Array.from(field.querySelectorAll('li')).map((li) =>
       li.textContent?.replace(/\s+/g, ' ').trim()
     );
@@ -268,50 +408,246 @@ describe('BrowserSettingsComponent', () => {
     );
   });
 
-  it('switches the sites mode and explains the ask mode', async () => {
+  it('shows the sites only at a level that opens pages', async () => {
     await render();
-    expect(el('browser-sites')?.textContent).toContain('Sites:');
-    expect(el('browser-sites')?.textContent).toContain('Only sites on the list');
-    expect(el('browser-sites')?.textContent).toContain('Ask about new sites');
+    expect(el('browser-sites')).toBeNull();
+    await check('browser-level-browse');
+    expect(el('browser-sites')).not.toBeNull();
+  });
+
+  it('shows the sites while acting waits for its confirmation', async () => {
+    await render();
+    await check('browser-level-act');
+    expect(el('browser-act-prompt')).not.toBeNull();
+    expect(el('browser-sites')).not.toBeNull();
+  });
+
+  it('switches the sites mode and explains both modes', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
+    await render();
+    const mode = el('browser-sites-mode')?.textContent ?? '';
+    expect(mode).toContain('New sites');
+    expect(mode).toContain('Only listed sites');
+    expect(mode).toContain('Ask about new sites');
+    expect(el('browser-sites-list-help')?.textContent?.trim()).toBe(
+      'The agent works only on the sites below. Nothing new is asked.'
+    );
     expect(el('browser-sites-ask-help')).toBeNull();
     await check('browser-sites-ask');
-    expect(saved()).toEqual([settings({ sites: 'ask' })]);
-    expect(el('browser-sites-ask-help')?.textContent?.trim()).toBe(
-      'You approve each new site when the agent first needs it. Read the site name before you approve.'
+    expect(saved()).toEqual([settings({ level: 'browse', sites: 'ask' })]);
+    expect(el('browser-sites-ask-help')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'When the agent needs a site not on the list, it asks you in the Chrome panel. Approving adds the site here.'
     );
   });
 
-  it('adds, changes and removes allowlist rules', async () => {
+  it('explains the switch columns once, in a legend above the table', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        allowlist: [
+          { site: 'https://a.example.com', build_urls: true, trusted: false },
+          { site: 'https://b.example.com', build_urls: true, trusted: false },
+        ],
+      }),
+    });
+    await render();
+    const legend = el('browser-sites-legend') as HTMLElement;
+    expect(legend.tagName).toBe('DL');
+    const text = legend.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(text).toContain(
+      'Types addresses The agent may type any address on this site, so text from the conversation can end up in a URL. Off: it only follows links found on pages.'
+    );
+    expect(text).toContain(
+      'Acts without asking Typing, clicking and submitting on this site run without your approval. Deleting still asks. Text on the site can steer the agent.'
+    );
+    expect(text).not.toMatch(FORBIDDEN_WORDS);
+    expect(
+      legend.compareDocumentPosition(el('browser-sites-table')!) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    const row = el('browser-site-row-https://a.example.com')?.textContent ?? '';
+    expect(row).not.toContain('Types addresses');
+    expect(row.trim()).toContain('a.example.com');
+  });
+
+  it('has no column for acting without asking below the act level', async () => {
+    current = view({
+      settings: settings({
+        level: 'browse',
+        allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+      }),
+    });
+    await render();
+    expect(el('browser-sites-legend')?.textContent).not.toContain('Acts without asking');
+    expect(el('browser-sites-table')?.querySelectorAll('th').length).toBe(3);
+    expect(el('browser-site-trusted-https://a.example.com')).toBeNull();
+  });
+
+  it('names the site in the label of every switch and of the remove button', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        allowlist: [{ site: 'https://gitlab.example.com', build_urls: true, trusted: false }],
+      }),
+    });
+    await render();
+    expect(
+      el('browser-site-build-urls-https://gitlab.example.com')?.getAttribute('aria-label')
+    ).toBe('Types addresses on https://gitlab.example.com');
+    expect(el('browser-site-trusted-https://gitlab.example.com')?.getAttribute('aria-label')).toBe(
+      'Acts without asking on https://gitlab.example.com'
+    );
+    const remove = el('browser-site-remove-https://gitlab.example.com') as HTMLButtonElement;
+    expect(remove.getAttribute('aria-label')).toBe('Remove https://gitlab.example.com');
+    expect(remove.textContent?.trim()).toBe('');
+    expect(remove.querySelector('svg')).not.toBeNull();
+  });
+
+  it('adds and changes allowlist rules', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     const input = el('browser-site-input') as HTMLInputElement;
     input.value = 'https://example.com';
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
+    expect(el('browser-site-add')?.textContent?.trim()).toBe('Add site');
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }] })
+      settings({
+        level: 'browse',
+        allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }],
+      })
     );
-    expect(el('browser-site-row-https://example.com')?.textContent).toContain(
-      'Agent can type addresses'
-    );
-    expect(el('browser-site-row-https://example.com')?.textContent).toContain(
-      'The agent can send any text to this site in the page address.'
-    );
+    expect(el('browser-site-row-https://example.com')).not.toBeNull();
     expect((el('browser-site-input') as HTMLInputElement).value).toBe('');
 
     await check('browser-site-build-urls-https://example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: false, trusted: false }] })
+      settings({
+        level: 'browse',
+        allowlist: [{ site: 'https://example.com', build_urls: false, trusted: false }],
+      })
     );
+  });
 
-    (el('browser-site-remove-https://example.com') as HTMLButtonElement).click();
+  it('removes a rule at once and puts it back with its flags on Undo', async () => {
+    const rules = [
+      { site: 'https://a.example.com', build_urls: true, trusted: false },
+      { site: 'https://b.example.com', build_urls: false, trusted: true },
+      { site: 'https://c.example.com', build_urls: true, trusted: false },
+    ];
+    current = view({ settings: settings({ level: 'act', allowlist: rules }) });
+    await render();
+    (el('browser-site-remove-https://b.example.com') as HTMLButtonElement).click();
     await settle();
-    expect(saved().at(-1)).toEqual(settings());
-    expect(el('browser-site-row-https://example.com')).toBeNull();
+    expect(saved().at(-1)?.allowlist).toEqual([rules[0], rules[2]]);
+    expect(el('browser-site-row-https://b.example.com')).toBeNull();
+    const removed = el('browser-site-removed') as HTMLElement;
+    expect(removed.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Removed https://b.example.com. Undo'
+    );
+    expect(removed.previousElementSibling?.getAttribute('data-testid')).toBe(
+      'browser-site-row-https://a.example.com'
+    );
+    (el('browser-site-undo') as HTMLButtonElement).click();
+    await settle();
+    expect(saved().at(-1)?.allowlist).toEqual(rules);
+    expect(el('browser-site-removed')).toBeNull();
+    expect(el('browser-site-row-https://b.example.com')).not.toBeNull();
+  });
+
+  it('drops the Undo row after six seconds', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      current = view({
+        settings: settings({
+          level: 'browse',
+          allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+        }),
+      });
+      await render();
+      (el('browser-site-remove-https://a.example.com') as HTMLButtonElement).click();
+      await settle();
+      expect(el('browser-site-removed')).not.toBeNull();
+      vi.advanceTimersByTime(5900);
+      fixture.detectChanges();
+      expect(el('browser-site-removed')).not.toBeNull();
+      vi.advanceTimersByTime(200);
+      fixture.detectChanges();
+      expect(el('browser-site-removed')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('filters the sites when the list has more than eight', async () => {
+    const sites = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        site: `https://site${i}.example.com`,
+        build_urls: true,
+        trusted: false,
+      }));
+    current = view({ settings: settings({ level: 'browse', allowlist: sites(8) }) });
+    await render();
+    expect(el('browser-site-filter')).toBeNull();
+    expect(el('browser-sites-table')?.closest('.scroll')).toBeNull();
+    fixture.destroy();
+    current = view({ settings: settings({ level: 'browse', allowlist: sites(9) }) });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    const filter = el('browser-site-filter') as HTMLInputElement;
+    expect(filter.getAttribute('aria-label')).toBe('Filter sites');
+    expect(el('browser-sites-table')?.closest('.scroll')).not.toBeNull();
+    filter.value = 'SITE3';
+    filter.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el('browser-site-row-https://site3.example.com')).not.toBeNull();
+    expect(el('browser-site-row-https://site4.example.com')).toBeNull();
+    filter.value = 'nothing';
+    filter.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el('browser-site-no-match')?.textContent?.trim()).toBe('No site matches "nothing".');
+  });
+
+  it('counts the sites against the limit and stops adding at the limit', async () => {
+    current = view({
+      settings: settings({
+        level: 'browse',
+        allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+      }),
+    });
+    await render();
+    expect(el('browser-site-count')?.textContent?.trim()).toBe('1 of 100 sites');
+    fixture.destroy();
+    current = view({
+      settings: settings({
+        level: 'browse',
+        allowlist: Array.from({ length: 100 }, (_, i) => ({
+          site: `https://site${i}.example.com`,
+          build_urls: true,
+          trusted: false,
+        })),
+      }),
+    });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    expect(el('browser-site-count')?.textContent?.trim()).toBe('100 of 100 sites');
+    const input = el('browser-site-input') as HTMLInputElement;
+    input.value = 'https://more.example.com';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect((el('browser-site-add') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('says there are no sites yet', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
+    await render();
+    expect(el('browser-sites-empty')?.textContent?.trim()).toBe('No sites yet.');
+    expect(el('browser-sites-table')).toBeNull();
   });
 
   it('says which origin it saved for a pasted address and that the path is not saved', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     shorten = {
       from: 'https://www.r-gol.com/buty?x=1#a',
@@ -330,12 +666,21 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-site-saved-as')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Saved as https://www.r-gol.com. Sites are saved without a path, so the agent can open any page of this site.'
     );
+    expect(
+      el('browser-site-input')!.compareDocumentPosition(el('browser-site-saved-as')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      el('browser-site-saved-as')!.compareDocumentPosition(el('browser-sites-table')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
 
     await check('browser-site-build-urls-https://www.r-gol.com', false);
     expect(el('browser-site-saved-as')).toBeNull();
   });
 
   it('says which origin it saved for an address with only a trailing slash', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     shorten = {
       from: 'https://www.r-gol.com/',
@@ -353,6 +698,7 @@ describe('BrowserSettingsComponent', () => {
   });
 
   it('adds a wildcard without built addresses', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     const input = el('browser-site-input') as HTMLInputElement;
     input.value = '  *.example.com ';
@@ -361,38 +707,57 @@ describe('BrowserSettingsComponent', () => {
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }] })
+      settings({
+        level: 'browse',
+        allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }],
+      })
     );
+    expect(el('browser-site-row-*.example.com')?.textContent).toContain('all subdomains');
   });
 
-  it('lets the agent build addresses only for an exact site', async () => {
+  it('lets the agent type addresses and act without asking only on an exact site', async () => {
     current = view({
       settings: settings({
+        level: 'act',
         allowlist: [
           { site: '*.example.com', build_urls: false, trusted: false },
           { site: 'https://jira.example.com', build_urls: false, trusted: false },
         ],
       }),
+      locks: { relaxed: false, trusted_sites: ['*.example.com'] },
     });
     await render();
     const wildcard = el('browser-site-build-urls-*.example.com') as HTMLInputElement;
     expect(wildcard.disabled).toBe(true);
-    expect(el('browser-site-row-*.example.com')?.textContent).toContain(
-      'Only for an exact site address.'
+    expect((el('browser-site-trusted-*.example.com') as HTMLInputElement).disabled).toBe(true);
+    const notes = el('browser-site-row-*.example.com')?.querySelectorAll('.browser-na') ?? [];
+    expect(Array.from(notes).map((n) => n.textContent?.trim())).toEqual([
+      'exact sites only',
+      'exact sites only',
+    ]);
+    expect(notes[0].getAttribute('title')).toBe(
+      'The agent can build page addresses only for an exact site address.'
     );
-    expect(el('browser-site-row-*.example.com')?.textContent).not.toContain(
-      'The agent can send any text to this site in the page address.'
+    expect(notes[1].getAttribute('title')).toBe(
+      'The agent can act without asking only on an exact site address.'
     );
     const exact = el('browser-site-build-urls-https://jira.example.com') as HTMLInputElement;
     expect(exact.disabled).toBe(false);
     expect(el('browser-site-row-https://jira.example.com')?.textContent).not.toContain(
-      'Only for an exact site address.'
+      'exact sites only'
     );
+    await check('browser-site-trusted-https://jira.example.com');
+    expect(saved().at(-1)?.allowlist[1]).toEqual({
+      site: 'https://jira.example.com',
+      build_urls: false,
+      trusted: true,
+    });
   });
 
   it('lets a stored wildcard flag be turned off but not on', async () => {
     current = view({
       settings: settings({
+        level: 'browse',
         allowlist: [{ site: '*.example.com', build_urls: true, trusted: false }],
       }),
     });
@@ -400,13 +765,14 @@ describe('BrowserSettingsComponent', () => {
     const wildcard = el('browser-site-build-urls-*.example.com') as HTMLInputElement;
     expect(wildcard.checked).toBe(true);
     expect(wildcard.disabled).toBe(false);
-    expect(el('browser-site-row-*.example.com')?.textContent).toContain(
-      'Only for an exact site address.'
-    );
+    expect(el('browser-site-row-*.example.com')?.textContent).toContain('exact sites only');
 
     await check('browser-site-build-urls-*.example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }] })
+      settings({
+        level: 'browse',
+        allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }],
+      })
     );
     expect((el('browser-site-build-urls-*.example.com') as HTMLInputElement).disabled).toBe(true);
 
@@ -416,6 +782,7 @@ describe('BrowserSettingsComponent', () => {
   });
 
   it('shows the error of an invalid rule and keeps the stored settings', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     saveError = 'Invalid site "example.com": use https://host or *.domain.';
     const input = el('browser-site-input') as HTMLInputElement;
@@ -430,9 +797,13 @@ describe('BrowserSettingsComponent', () => {
 
   it('saves the screenshot switch', async () => {
     await render();
-    expect(el('browser-screenshot-row')?.textContent).toContain(
-      'Let the agent take screenshots of added tabs'
+    const row = el('browser-screenshot-row')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(row).toContain('Screenshots of added tabs');
+    expect(row).toContain(
+      'The agent can capture an image of a tab you added. Images go to the model like page text.'
     );
+    expect(el('browser-screenshot')?.getAttribute('aria-label')).toBe('Screenshots of added tabs');
+    expect(el('browser-protection')?.contains(el('browser-screenshot-row'))).toBe(true);
     await check('browser-screenshot');
     expect(saved()).toEqual([settings({ screenshot: true })]);
   });
@@ -459,7 +830,10 @@ describe('BrowserSettingsComponent', () => {
     current = view({ act_available: false });
     await render();
     expect((el('browser-level-act') as HTMLInputElement).disabled).toBe(true);
-    expect(el('browser-level-update')?.textContent?.trim()).toBe(
+    const update = el('browser-level-act-card')?.querySelector(
+      '[data-testid="browser-level-update"]'
+    );
+    expect(update?.textContent?.trim()).toBe(
       'Update the Speedwave extension to let the agent act.'
     );
     fixture.destroy();
@@ -469,33 +843,56 @@ describe('BrowserSettingsComponent', () => {
     expect((el('browser-level-act') as HTMLInputElement).disabled).toBe(false);
   });
 
-  it('asks before it turns acting on and saves the chosen consent mode', async () => {
+  it('asks inside the act card before it turns acting on and saves the chosen consent mode', async () => {
     current = view({ settings: settings({ level: 'browse' }) });
     await render();
     await check('browser-level-act');
     expect(saved()).toEqual([]);
-    const prompt = el('browser-act-prompt')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    const card = el('browser-level-act-card') as HTMLElement;
+    const prompt = card.querySelector('[data-testid="browser-act-prompt"]');
+    expect(prompt).not.toBeNull();
+    const text = prompt?.textContent?.replace(/\s+/g, ' ') ?? '';
     for (const part of [
-      'Let the agent act in your browser?',
-      'The agent clicks, types and submits forms on the sites allowed for this project, signed in as you. Before it acts on a site, it asks you in the Speedwave panel in Chrome.',
-      'Careful (recommended)',
-      'Before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
+      'Confirm to let the agent act as you',
+      'It clicks, types, submits forms and uploads project files on the allowed sites, signed in as you.',
+      'Before it acts, it asks you in the Speedwave panel in Chrome.',
+      'Signing in, one-time codes, payments, CAPTCHAs and granting access always stay with you.',
+      'Ask before acting',
+      'Careful · recommended',
       'Relaxed',
-      'Only before typing, submitting, deleting and uploading. Other clicks run without asking.',
-      'Signing in, codes, payments, CAPTCHAs and granting access stay with you.',
+      'Asks before the first action on each site in a task, ordinary clicks included. Deleting always asks.',
+      'Turn on Browse and act',
+      'Keep Browse',
     ]) {
-      expect(prompt).toContain(part);
+      expect(text).toContain(part);
     }
-    expect(prompt).not.toMatch(FORBIDDEN_WORDS);
+    expect(text).not.toMatch(FORBIDDEN_WORDS);
+    expect((el('browser-act-consent-careful') as HTMLInputElement).checked).toBe(true);
+    expect(el('browser-level-act-state')?.textContent?.trim()).toBe('not on yet');
+    expect(el('browser-level-browse-state')?.textContent?.trim()).toBe('on');
     await check('browser-act-consent-relaxed');
+    expect(prompt?.textContent).toContain(
+      'Asks only before typing, submitting, deleting and uploading. Other clicks run without asking.'
+    );
     (el('browser-act-turn-on') as HTMLButtonElement).click();
     await settle();
     expect(saved()).toEqual([settings({ level: 'act', consent: 'relaxed' })]);
     expect(el('browser-act-prompt')).toBeNull();
+    const after = el('browser-level-act-card') as HTMLElement;
+    expect(after.querySelector('[data-testid="browser-consent"]')).not.toBeNull();
+    expect(after.querySelector('[data-testid="browser-show-actions-row"]')).not.toBeNull();
     expect((el('browser-level-act') as HTMLInputElement).checked).toBe(true);
+    expect(el('browser-level-act-state')?.textContent?.trim()).toBe('on');
   });
 
-  it('keeps the level when the person cancels the prompt', async () => {
+  it('starts the act prompt on Careful even when Relaxed is saved', async () => {
+    current = view({ settings: settings({ level: 'browse', consent: 'relaxed' }) });
+    await render();
+    await check('browser-level-act');
+    expect((el('browser-act-consent-careful') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('keeps the level when the person keeps the previous level', async () => {
     current = view({ settings: settings({ level: 'browse' }) });
     await render();
     await check('browser-level-act');
@@ -507,38 +904,23 @@ describe('BrowserSettingsComponent', () => {
     expect((el('browser-level-act') as HTMLInputElement).checked).toBe(false);
   });
 
-  it('shows the consent modes, show actions and trusted sites at the act level', async () => {
-    current = view({
-      settings: settings({
-        level: 'act',
-        allowlist: [
-          { site: 'https://jira.example.com', build_urls: false, trusted: false },
-          { site: '*.example.org', build_urls: false, trusted: false },
-        ],
-      }),
-      locks: { relaxed: false, trusted_sites: ['*.example.org'] },
-    });
+  it('changes the consent mode and show actions in the act card without changing the level', async () => {
+    current = view({ settings: settings({ level: 'act' }) });
     await render();
-    expect(el('browser-consent')?.textContent).toContain('Careful (recommended)');
+    const card = el('browser-level-act-card') as HTMLElement;
+    expect(card.querySelector('[data-testid="browser-consent"]')?.textContent).toContain(
+      'Careful · recommended'
+    );
     await check('browser-consent-relaxed');
-    expect(saved().at(-1)?.consent).toBe('relaxed');
+    expect(saved().at(-1)).toEqual(settings({ level: 'act', consent: 'relaxed' }));
     await check('browser-show-actions', false);
-    expect(saved().at(-1)?.show_actions).toBe(false);
+    expect(saved().at(-1)).toEqual(
+      settings({ level: 'act', consent: 'relaxed', show_actions: false })
+    );
     expect(el('browser-show-actions-row')?.textContent?.replace(/\s+/g, ' ')).toContain(
-      'Brings the tab to the front, outlines the element and marks the click point before each action. Off: the agent works in background tabs.'
+      'Brings the tab to the front and marks the element before each action. Off: the agent works in background tabs.'
     );
-    const row = el('browser-site-row-https://jira.example.com')?.textContent?.replace(/\s+/g, ' ');
-    expect(row).toContain(
-      'Agent acts here without asking The agent types, clicks and submits on this site without asking. Deleting still asks. Text on this site can lead the agent to act for it.'
-    );
-    expect(row).not.toMatch(FORBIDDEN_WORDS);
-    await check('browser-site-trusted-https://jira.example.com');
-    expect(saved().at(-1)?.allowlist[0]).toEqual({
-      site: 'https://jira.example.com',
-      build_urls: false,
-      trusted: true,
-    });
-    expect((el('browser-site-trusted-*.example.org') as HTMLInputElement).disabled).toBe(true);
+    expect(el('browser-consent')?.closest('[data-testid="browser-level-act-card"]')).not.toBeNull();
   });
 
   it('shows the organization locks of relaxed, trusted sites and sensitive pages', async () => {
@@ -566,9 +948,11 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-trusted-org')?.textContent?.trim()).toBe(
       'Your organization does not allow sites where the agent acts without asking.'
     );
+    expect(el('browser-sites')?.contains(el('browser-trusted-org'))).toBe(true);
     expect(el('browser-sensitive-org-*.bank.example/admin/*')?.textContent).toContain(
       'Set by your organization'
     );
+    expect(el('browser-sensitive-org-*.bank.example/admin/*')?.querySelector('svg')).not.toBeNull();
     expect(el('browser-sensitive-remove-*.bank.example/admin/*')).toBeNull();
   });
 
@@ -585,9 +969,15 @@ describe('BrowserSettingsComponent', () => {
     await settle();
     expect(saved().at(-1)?.sensitive_pages).toEqual(['gitlab.example.com/-/user_settings/*']);
     expect(input.value).toBe('');
-    (
-      el('browser-sensitive-remove-gitlab.example.com/-/user_settings/*') as HTMLButtonElement
-    ).click();
+    expect(el('browser-sensitive-add')?.textContent?.trim()).toBe('Add page');
+    expect(el('browser-protection')?.contains(el('browser-sensitive-pages'))).toBe(true);
+    const remove = el(
+      'browser-sensitive-remove-gitlab.example.com/-/user_settings/*'
+    ) as HTMLButtonElement;
+    expect(remove.getAttribute('aria-label')).toBe('Remove gitlab.example.com/-/user_settings/*');
+    expect(remove.textContent?.trim()).toBe('');
+    expect(remove.querySelector('svg')).not.toBeNull();
+    remove.click();
     await settle();
     expect(saved().at(-1)?.sensitive_pages).toEqual([]);
   });

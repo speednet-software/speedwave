@@ -388,13 +388,47 @@ describe('BrowserIntegrationComponent', () => {
     });
     const root = await render();
     const session = byTestId(root, 'browser-session');
-    expect(session?.textContent).toContain('other');
-    expect(session?.textContent).toContain('3 tab(s)');
-    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Stopped');
+    expect(session?.textContent?.replace(/\s+/g, ' ')).toContain('Session open in other');
+    expect(byTestId(root, 'browser-session-tabs')?.textContent?.trim()).toBe('3 tabs');
+    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Paused');
     (byTestId(root, 'browser-session-end') as HTMLButtonElement).click();
     await settle();
     expect(calls).toContainEqual({ cmd: 'browser_session_end', args: { pairingId: 'p1' } });
     expect(byTestId(root, 'browser-session')).toBeNull();
+  });
+
+  it('names the paired browser, when it was paired and whether it is connected', async () => {
+    current = status({
+      connected: true,
+      pairings: [
+        pairing({ created: '2026-12-10T12:00:00.000Z' }),
+        pairing({ pairing_id: 'p2', label: 'Home', connected: false }),
+      ],
+    });
+    const root = await render();
+    const rows = root.querySelectorAll('[data-testid="browser-pairing"]');
+    expect(rows[0].textContent).toContain('Work');
+    expect(rows[0].textContent).toContain('Google Chrome 140');
+    expect(
+      rows[0].querySelector('[data-testid="browser-pairing-created"]')?.textContent?.trim()
+    ).toBe('paired 10 Dec');
+    expect(rows[0].querySelector('[data-testid="browser-pairing-dot"]')?.classList).toContain(
+      'green'
+    );
+    expect(rows[1].querySelector('[data-testid="browser-pairing-dot"]')?.classList).not.toContain(
+      'green'
+    );
+    expect(byTestId(root, 'browser-pair')?.textContent?.trim()).toBe('Pair another browser');
+  });
+
+  it('counts a single tab without a plural', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false, acts: false }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session-tabs')?.textContent?.trim()).toBe('1 tab');
   });
 
   it('has no stopped marker on a running session', async () => {
@@ -429,10 +463,15 @@ describe('BrowserIntegrationComponent', () => {
     });
     const root = await render();
     expect(byTestId(root, 'browser-session-resume-hint')).toBeNull();
-    (byTestId(root, 'browser-session-stop') as HTMLButtonElement).click();
+    const stop = byTestId(root, 'browser-session-stop') as HTMLButtonElement;
+    expect(stop.textContent?.trim()).toBe('Pause');
+    expect(stop.getAttribute('title')).toBe(
+      'Pauses the agent in this browser. Resume it in the Speedwave panel in Chrome.'
+    );
+    stop.click();
     await settle();
     expect(calls).toContainEqual({ cmd: 'browser_session_stop', args: { pairingId: 'p1' } });
-    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Stopped');
+    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Paused');
     expect(byTestId(root, 'browser-session-stop')).toBeNull();
     expect(byTestId(root, 'browser-session-resume-hint')?.textContent?.trim()).toBe(
       'Resume in the Speedwave panel in Chrome.'
@@ -489,7 +528,7 @@ describe('BrowserIntegrationComponent', () => {
         e.getAttribute('title') ?? '',
       ]),
     ].join('\n');
-    expect(shown).toContain('What these levels do not cover');
+    expect(shown).toContain('What these settings do not protect against');
     expect(shown).not.toMatch(BANNED_WORDS);
     byTestId(root, 'browser-pair')?.click();
     await settle();
