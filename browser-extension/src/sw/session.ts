@@ -1,6 +1,6 @@
 import { withConsent } from "./consent-queue.ts";
 import { withPasswords } from "./elements.ts";
-import { attachTab, blockedByExtension, CdpFailure, CdpTimeout, detachTab, findBlocker, sendCommand } from "./debugger.ts";
+import { attachTab, blockedByExtension, CdpFailure, cdpErrorCode, CdpTimeout, detachTab, findBlocker, sendCommand } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import type { ReadMarks } from "./read-page.ts";
 import { webOrigin } from "./origin.ts";
@@ -510,7 +510,8 @@ export async function currentRefusal(sessionId: string, ref: string | null): Pro
 
 export async function actionFailure(sessionId: string, tab: SessionTab, error: unknown): Promise<ErrorCode> {
   const code = await failureCode(sessionId, tab, error);
-  console.warn(`browser action failed method=${error instanceof CdpFailure ? error.method : "none"} code=${code}`);
+  const method = error instanceof CdpFailure ? error.method : "none";
+  console.warn(`browser action failed method=${method} code=${code} cdp=${cdpErrorCode(error) ?? "none"}`);
   return code;
 }
 

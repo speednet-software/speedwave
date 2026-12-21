@@ -359,7 +359,7 @@ async function logsOf(run: () => Promise<void>): Promise<string> {
   return inspect(logged, { depth: 8 });
 }
 
-test("a CDP error in a click on a live tab is ACTION_FAILED, logged with the method and the code and without the page content", async () => {
+test("a CDP error in a click on a live tab is ACTION_FAILED, logged with the method, the code and the CDP error number and without the CDP message", async () => {
   const desktop = await savePage();
   const report = await prepare(desktop, CLICK_SAVE);
   fake.cdp.set("DOM.getNodeForLocation", () => {
@@ -371,8 +371,7 @@ test("a CDP error in a click on a live tab is ACTION_FAILED, logged with the met
   });
   assert.deepEqual(answer, { result: null, error: "ACTION_FAILED" });
   assert.deepEqual(inputs(), []);
-  assert.match(logs, /DOM\.getNodeForLocation/);
-  assert.match(logs, /ACTION_FAILED/);
+  assert.match(logs, /method=DOM\.getNodeForLocation code=ACTION_FAILED cdp=-32000/);
   assert.doesNotMatch(logs, /SENTINEL-997/);
   assert.doesNotMatch(JSON.stringify(desktop.received), /SENTINEL-997/);
 });
