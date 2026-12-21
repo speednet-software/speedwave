@@ -13,8 +13,8 @@ mod version;
 mod wire;
 
 pub use action::{
-    ActionArgs, ClickArgs, DialogRespondArgs, HoverArgs, NavigateArgs, PressKeyArgs, SelectArgs,
-    TypeArgs, UploadArgs, UploadFile, WaitArgs,
+    ActionArgs, ClickArgs, DialogRespondArgs, HoverArgs, Inconsistency, NavigateArgs, PressKeyArgs,
+    SelectArgs, TypeArgs, UploadArgs, UploadFile, WaitArgs,
 };
 pub use body::{
     ActionOutput, AuthHelloBody, Body, BrowserInfo, ByeBody, ClosedTabOutput, ConsentAnswerBody,

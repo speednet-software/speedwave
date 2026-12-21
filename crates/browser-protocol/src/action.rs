@@ -162,6 +162,15 @@ pub struct NavigateArgs {
     pub history: Option<HistoryStep>,
 }
 
+/// Argument fault of an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inconsistency {
+    /// One argument is outside its limits.
+    Field(&'static str),
+    /// The arguments do not go together.
+    Combination,
+}
+
 impl OpPrepareBody {
     /// Action digest.
     pub fn action_digest(&self, session: &SessionId, basis: &Digest) -> Digest {
@@ -174,7 +183,7 @@ impl OpPrepareBody {
     }
 
     pub(crate) fn is_consistent(&self) -> bool {
-        (1..=MAX_PREPARE_TTL_MS).contains(&self.ttl_ms) && self.action.is_consistent()
+        (1..=MAX_PREPARE_TTL_MS).contains(&self.ttl_ms) && self.action.inconsistency().is_none()
     }
 }
 
@@ -245,42 +254,48 @@ impl ActionArgs {
         }
     }
 
-    /// Whether the arguments are within the protocol's limits.
-    pub fn is_consistent(&self) -> bool {
+    /// First argument fault against the protocol's limits.
+    pub fn inconsistency(&self) -> Option<Inconsistency> {
+        let field = |name, within: bool| (!within).then_some(Inconsistency::Field(name));
         match self {
-            Self::Click(a) => (1..=2).contains(&a.click_count),
-            Self::Type(a) => {
-                (a.replace || !a.text.is_empty()) && fits(&a.text, MAX_ACTION_TEXT_CHARS)
-            }
-            Self::Select(a) => {
+            Self::Click(a) => field("click_count", (1..=2).contains(&a.click_count)),
+            Self::Type(a) => field(
+                "text",
+                (a.replace || !a.text.is_empty()) && fits(&a.text, MAX_ACTION_TEXT_CHARS),
+            ),
+            Self::Select(a) => field(
+                "values",
                 (1..=MAX_OPTIONS).contains(&a.values.len())
-                    && a.values.iter().all(|v| fits(v, MAX_OPTION_CHARS))
-            }
-            Self::PressKey(_) | Self::Hover(_) | Self::CloseTab(_) => true,
+                    && a.values.iter().all(|v| fits(v, MAX_OPTION_CHARS)),
+            ),
+            Self::PressKey(_) | Self::Hover(_) | Self::CloseTab(_) => None,
             Self::Wait(a) => match (a.ms, &a.text, a.navigation) {
-                (Some(ms), None, None) => (1..=MAX_WAIT_MS).contains(&ms),
-                (None, Some(text), None) => !text.is_empty() && fits(text, MAX_WAIT_TEXT_CHARS),
-                (None, None, Some(navigation)) => navigation,
-                _ => false,
+                (Some(ms), None, None) => field("ms", (1..=MAX_WAIT_MS).contains(&ms)),
+                (None, Some(text), None) => {
+                    field("text", !text.is_empty() && fits(text, MAX_WAIT_TEXT_CHARS))
+                }
+                (None, None, Some(navigation)) => field("navigation", navigation),
+                _ => Some(Inconsistency::Combination),
             },
-            Self::DialogRespond(a) => a
-                .prompt_text
-                .as_ref()
-                .is_none_or(|text| a.accept && fits(text, MAX_ACTION_TEXT_CHARS)),
-            Self::Upload(a) => {
+            Self::DialogRespond(a) => match &a.prompt_text {
+                None => None,
+                Some(_) if !a.accept => Some(Inconsistency::Combination),
+                Some(text) => field("prompt_text", fits(text, MAX_ACTION_TEXT_CHARS)),
+            },
+            Self::Upload(a) => field(
+                "files",
                 (1..=MAX_UPLOAD_FILES).contains(&a.files.len())
                     && a.files.iter().all(|f| is_host_path(&f.path))
                     && a.files
                         .iter()
                         .try_fold(0_u64, |total, f| total.checked_add(f.bytes))
-                        .is_some_and(|total| total <= MAX_UPLOAD_BYTES)
-            }
-            Self::Navigate(a) => {
-                usize::from(a.url.is_some())
-                    + usize::from(a.link.is_some())
-                    + usize::from(a.history.is_some())
-                    == 1
-            }
+                        .is_some_and(|total| total <= MAX_UPLOAD_BYTES),
+            ),
+            Self::Navigate(a) => (usize::from(a.url.is_some())
+                + usize::from(a.link.is_some())
+                + usize::from(a.history.is_some())
+                != 1)
+                .then_some(Inconsistency::Combination),
         }
     }
 }
@@ -526,6 +541,42 @@ mod tests {
             ..close
         }
         .is_consistent());
+    }
+
+    #[test]
+    fn an_inconsistency_names_the_argument_outside_its_limits() {
+        let typing = |text: &str, replace: bool| {
+            ActionArgs::Type(TypeArgs {
+                element: element(),
+                text: text.into(),
+                replace,
+            })
+        };
+        assert_eq!(typing("", true).inconsistency(), None);
+        assert_eq!(
+            typing("", false).inconsistency(),
+            Some(Inconsistency::Field("text"))
+        );
+        assert_eq!(
+            wait(None, Some(""), None).inconsistency(),
+            Some(Inconsistency::Field("text"))
+        );
+        assert_eq!(
+            wait(Some(0), None, None).inconsistency(),
+            Some(Inconsistency::Field("ms"))
+        );
+        assert_eq!(
+            wait(Some(1), Some("x"), None).inconsistency(),
+            Some(Inconsistency::Combination)
+        );
+        assert_eq!(
+            ActionArgs::DialogRespond(DialogRespondArgs {
+                accept: false,
+                prompt_text: Some("x".into()),
+            })
+            .inconsistency(),
+            Some(Inconsistency::Combination)
+        );
     }
 
     #[test]

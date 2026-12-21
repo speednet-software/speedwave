@@ -1,9 +1,9 @@
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
     ActionArgs, ActionEffect, ActionOutput, ClickArgs, DialogRespondArgs, EmptyBody, ErrorCode,
-    HistoryStep, HoverArgs, Key, Level, LinkRef, MouseButton, NavigateArgs, Op, OpCallBody,
-    OpOutput, PageUrl, PressKeyArgs, ReadPageOutput, ScrollDirection, SelectArgs, TabInfo,
-    TabOutput, TabRef, TypeArgs, UserStep, WaitArgs, MAX_UPLOAD_FILES,
+    HistoryStep, HoverArgs, Inconsistency, Key, Level, LinkRef, MouseButton, NavigateArgs, Op,
+    OpCallBody, OpOutput, PageUrl, PressKeyArgs, ReadPageOutput, ScrollDirection, SelectArgs,
+    TabInfo, TabOutput, TabRef, TypeArgs, UserStep, WaitArgs, MAX_UPLOAD_FILES,
 };
 
 use speedwave_browser_protocol::SitesMode;
@@ -496,14 +496,6 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
         let received = given("ref").ok_or_else(|| missing("ref", ELEMENT_HINT))?;
         link_ref("ref", received)
     };
-    let text = |name: &str, hint: &str| -> Result<String, Decision> {
-        let received = given(name).ok_or_else(|| missing(name, hint))?;
-        received
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| invalid(name, received, None, hint))
-    };
     let action = match tool {
         Tool::Click => {
             let button = match given("button") {
@@ -538,7 +530,6 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             let received = given("text").ok_or_else(|| missing("text", TEXT_HINT))?;
             let text = received
                 .as_str()
-                .filter(|t| replace || !t.is_empty())
                 .map(str::to_string)
                 .ok_or_else(|| invalid("text", received, None, TEXT_HINT))?;
             ActionArgs::Type(TypeArgs {
@@ -591,7 +582,12 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             };
             let text = match given("text") {
                 None => None,
-                Some(_) => Some(text("text", WAIT_HINT)?),
+                Some(received) => Some(
+                    received
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| invalid("text", received, None, WAIT_HINT))?,
+                ),
             };
             let navigation = match given("navigation") {
                 None => None,
@@ -648,20 +644,23 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
         }
         _ => return Err(Decision::Deny(failure(ErrorCode::Internal))),
     };
-    if action.is_consistent() {
-        Ok(PlannedAction::Ready(action))
-    } else {
-        Err(invalid(
-            "arguments",
-            args,
-            None,
-            match tool {
-                Tool::Wait => WAIT_HINT,
-                Tool::DialogRespond => DIALOG_HINT,
-                Tool::Select => VALUES_HINT,
-                _ => TEXT_HINT,
-            },
-        ))
+    let hint = match tool {
+        Tool::Wait => WAIT_HINT,
+        Tool::DialogRespond => DIALOG_HINT,
+        Tool::Select => VALUES_HINT,
+        _ => TEXT_HINT,
+    };
+    match action.inconsistency() {
+        None => Ok(PlannedAction::Ready(action)),
+        Some(Inconsistency::Field(field)) => {
+            let param = match field {
+                "click_count" => "clickCount",
+                "prompt_text" => "promptText",
+                other => other,
+            };
+            Err(invalid(param, given(param).unwrap_or(args), None, hint))
+        }
+        Some(Inconsistency::Combination) => Err(invalid("arguments", args, None, hint)),
     }
 }
 
@@ -1659,6 +1658,25 @@ mod tests {
                 ErrorCode::InvalidArgument,
                 "{args}"
             );
+        }
+    }
+
+    #[test]
+    fn an_empty_text_without_replace_is_refused_as_the_text() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        for (tool, args, hint) in [
+            (
+                "type",
+                json!({"tabRef": "t1", "ref": "e40", "text": ""}),
+                TEXT_HINT,
+            ),
+            ("wait", json!({"tabRef": "t1", "text": ""}), WAIT_HINT),
+        ] {
+            let d = denial(decide(tool, &args, Reach::Session(&session), acting(&act)));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{tool}");
+            assert!(d.message.starts_with("Invalid text "), "{}", d.message);
+            assert!(d.message.ends_with(hint), "{}", d.message);
         }
     }
 
