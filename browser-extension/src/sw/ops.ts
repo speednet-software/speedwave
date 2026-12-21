@@ -132,7 +132,7 @@ async function readTab(call: TabCall): Promise<OpResult> {
   const isProtected = (url: string): boolean => protectedPage(url, sensitivePages) !== null;
   const page =
     body.op === "screenshot"
-      ? { read: await screenshot(tab, context.canvas, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act"), page: null }
+      ? { read: await screenshot(tab, context.canvas, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs), page: null }
       : await readPage(tab, body.cursor, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act");
   const read = page.read;
   if (read.error !== null) {

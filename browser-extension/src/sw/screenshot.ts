@@ -39,13 +39,12 @@ export async function screenshot(
   allowsFrame: (origin: string) => boolean,
   isProtected: (url: string) => boolean,
   timeoutMs: number | undefined,
-  act: boolean,
 ): Promise<OpResult> {
   try {
     if (!(await visible(tab.tabId))) {
       return fail("TAB_NOT_VISIBLE");
     }
-    const shot = await capture(tab.tabId, frames, allowsFrame, timeoutMs, act);
+    const shot = await capture(tab.tabId, frames, allowsFrame, timeoutMs);
     const urls = shot.rounds.flatMap((round) => round.urls);
     if (urls.some((u) => u === null)) {
       return fail("CAPTURE_FAILED");
@@ -95,13 +94,7 @@ function fail(code: ErrorCode): never {
   throw new CaptureError(code);
 }
 
-async function capture(
-  tabId: number,
-  frames: FrameSessions,
-  allowsFrame: (origin: string) => boolean,
-  timeoutMs: number | undefined,
-  act: boolean,
-) {
+async function capture(tabId: number, frames: FrameSessions, allowsFrame: (origin: string) => boolean, timeoutMs: number | undefined) {
   const tab: CdpTarget = { tabId };
   const run = async (method: Parameters<typeof sendCommand>[1], params: Record<string, unknown>): Promise<unknown> => {
     try {
@@ -116,7 +109,7 @@ async function capture(
     if (origin === null) {
       return fail("CAPTURE_FAILED");
     }
-    return captureFrames(tabId, snapshot, origin, frames, act ? allowsFrame : null, timeoutMs);
+    return captureFrames(tabId, snapshot, origin, frames, allowsFrame, timeoutMs);
   };
   try {
     await frames.arm(tabId, timeoutMs);
@@ -144,7 +137,7 @@ async function captureFrames(
   snapshot: unknown,
   origin: string,
   frames: FrameSessions,
-  allowsFrame: ((origin: string) => boolean) | null,
+  allowsFrame: (origin: string) => boolean,
   timeoutMs: number | undefined,
 ): Promise<Round> {
   const children = await childCaptures(tabId, frames, timeoutMs);
@@ -153,7 +146,7 @@ async function captureFrames(
     ...children.flatMap((c) => (c.target === null ? [] : [{ session: c.target.sessionId ?? null, parent: c.parent, snapshot: c.capture.snapshot }])),
   ];
   const targets = children.flatMap((c) => (c.target === null ? [] : [c.target]));
-  const owners = allowsFrame === null ? [] : await frameOwners(tabId, layers, targets, origin, allowsFrame, timeoutMs);
+  const owners = await frameOwners(tabId, layers, targets, origin, allowsFrame, timeoutMs);
   const urls = [
     ...layers.map((layer) => documentUrls(layer.snapshot)),
     ...children.flatMap((c) => (c.capture.url === null ? [] : [[c.capture.url]])),

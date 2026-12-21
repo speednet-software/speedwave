@@ -1012,12 +1012,14 @@ test("screenshot captures the visible viewport between two snapshots and returns
   assert.deepEqual(shotCalls(), [
     { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
     { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
+    { method: "Page.getFrameTree", params: {}, sessionId: null },
     {
       method: "Page.captureScreenshot",
       params: { format: "png", fromSurface: true, captureBeyondViewport: false, clip },
       sessionId: null,
     },
     { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
+    { method: "Page.getFrameTree", params: {}, sessionId: null },
     { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
   ]);
   const arm = fake.cdpCalls.filter((c) => c.method === "Target.setAutoAttach").map((c) => c.params["autoAttach"]);
@@ -1194,12 +1196,16 @@ test("a screenshot paints a frame whole when the person declined its site or Chr
 });
 
 for (const level of ["view", "browse"] as const) {
-  test(`a screenshot in a ${level} session paints an allowed frame whole and asks nothing about its place`, async () => {
+  test(`a screenshot in a ${level} session leaves an allowed frame unpainted like one at the act level`, async () => {
     const desktop = await frameShotSetup(level);
     const res = await result(desktop, desktop.call("s1", "screenshot", "t1"));
     assert.equal((res["result"] as Record<string, unknown>)["masked"], 2);
-    assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
-    assert.deepEqual(ownerCalls(), []);
+    assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_FRAME_INPUT]);
+    const owner = [
+      { method: "DOM.getFrameOwner", params: { frameId: "T-S1" }, sessionId: null },
+      { method: "DOM.getBoxModel", params: { backendNodeId: 50 }, sessionId: null },
+    ];
+    assert.deepEqual(ownerCalls(), [...owner, ...owner]);
   });
 }
 
