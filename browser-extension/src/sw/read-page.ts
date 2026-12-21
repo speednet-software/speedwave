@@ -18,19 +18,19 @@ export async function childCaptures(
   tabId: number,
   frames: FrameSessions,
   timeoutMs: number | undefined,
-): Promise<{ capture: FrameCapture; target: CdpTarget | null }[]> {
+): Promise<{ capture: FrameCapture; target: CdpTarget | null; parent: string | null }[]> {
   const read = await Promise.all(
     frames.list(tabId).map(async (child) => {
       const target: CdpTarget = { tabId, sessionId: child.sessionId };
       try {
         const snapshot = await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, timeoutMs);
-        return { capture: { snapshot, url: child.url, frame: child.targetId }, target };
+        return { capture: { snapshot, url: child.url, frame: child.targetId }, target, parent: child.parent };
       } catch (error) {
         if (cdpErrorCode(error) === CDP_SESSION_NOT_FOUND) {
           frames.drop(tabId, child.sessionId);
           return null;
         }
-        return { capture: { snapshot: null, url: child.url, frame: child.targetId }, target: null };
+        return { capture: { snapshot: null, url: child.url, frame: child.targetId }, target: null, parent: child.parent };
       }
     }),
   );

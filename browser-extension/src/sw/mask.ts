@@ -1,7 +1,10 @@
-import { field } from "./unknown.ts";
+import { asSnapshot, numbers, stringAt } from "./snapshot.ts";
+import { field, numberField } from "./unknown.ts";
 
-export const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED"]);
-export const MASK_MARGIN = 4;
+const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED"]);
+const FRAME_ELEMENTS = new Set(["IFRAME", "FRAME"]);
+const MASK_MARGIN = 4;
+const BOX_TOLERANCE = 1;
 
 export interface Rect {
   x: number;
@@ -13,8 +16,27 @@ export interface Rect {
 export interface Viewport {
   pageX: number;
   pageY: number;
+  layoutX: number;
+  layoutY: number;
   clientWidth: number;
   clientHeight: number;
+}
+
+interface Layer {
+  session: string | null;
+  snapshot: unknown;
+}
+
+export interface FrameOwner {
+  frame: string;
+  session: string | null;
+  node: number;
+  box: unknown;
+}
+
+export interface Capture {
+  layers: readonly Layer[];
+  owners: readonly FrameOwner[];
 }
 
 interface Edges {
@@ -24,52 +46,36 @@ interface Edges {
   bottom: number;
 }
 
-function maskedEdges(snapshot: unknown): Edges[] {
-  const strings = field(snapshot, "strings");
-  const documents = field(snapshot, "documents");
-  const main: unknown = Array.isArray(documents) ? documents[0] : undefined;
-  if (!Array.isArray(strings) || main === undefined) {
-    throw new Error("unexpected DOMSnapshot shape");
-  }
-  const nodeName = field(field(main, "nodes"), "nodeName");
-  const layout = field(main, "layout");
-  const nodeIndex = field(layout, "nodeIndex");
-  const bounds = field(layout, "bounds");
-  if (!Array.isArray(nodeName) || !Array.isArray(nodeIndex) || !Array.isArray(bounds)) {
-    throw new Error("unexpected DOMSnapshot shape");
-  }
-  const byNode = new Map<number, Edges>();
-  nodeIndex.forEach((node: unknown, i) => {
-    const name = typeof node === "number" ? strings[nodeName[node] as number] : undefined;
-    const box: unknown = bounds[i];
-    if (typeof name !== "string" || !MASKED_ELEMENTS.has(name.toUpperCase()) || !Array.isArray(box)) {
-      return;
-    }
-    const [x, y, width, height] = box as unknown[];
-    if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number") {
-      throw new Error("unexpected layout bounds");
-    }
-    const known = byNode.get(node as number);
-    byNode.set(node as number, {
-      left: Math.min(known?.left ?? x, x),
-      top: Math.min(known?.top ?? y, y),
-      right: Math.max(known?.right ?? x + width, x + width),
-      bottom: Math.max(known?.bottom ?? y + height, y + height),
-    });
-  });
-  return [...byNode.values()];
+interface Shift {
+  x: number;
+  y: number;
 }
 
-export function maskRects(
-  snapshots: readonly unknown[],
-  viewport: Viewport,
-  image: { width: number; height: number },
-): Rect[] {
+interface MaskedNode {
+  name: string;
+  backendId: number;
+  edges: Edges;
+}
+
+interface Doc {
+  session: string | null;
+  root: boolean;
+  frame: string;
+  scroll: Shift | null;
+  read: () => MaskedNode[];
+}
+
+interface Placed {
+  shift: Shift;
+  nodes: MaskedNode[];
+}
+
+export function maskRects(captures: readonly Capture[], viewport: Viewport, image: { width: number; height: number }): Rect[] {
   const scaleX = image.width / viewport.clientWidth;
   const scaleY = image.height / viewport.clientHeight;
   const rects: Rect[] = [];
   const seen = new Set<string>();
-  for (const edges of snapshots.flatMap(maskedEdges)) {
+  for (const edges of captures.flatMap((capture) => maskedEdges(capture, viewport))) {
     const left = Math.max(0, Math.floor((edges.left - viewport.pageX - MASK_MARGIN) * scaleX));
     const top = Math.max(0, Math.floor((edges.top - viewport.pageY - MASK_MARGIN) * scaleY));
     const right = Math.min(image.width, Math.ceil((edges.right - viewport.pageX + MASK_MARGIN) * scaleX));
@@ -81,4 +87,161 @@ export function maskRects(
     }
   }
   return rects;
+}
+
+function maskedEdges(capture: Capture, viewport: Viewport): Edges[] {
+  const [main, ...docs] = documents(capture.layers);
+  if (main === undefined || main.session !== null || !main.root) {
+    throw new Error("unexpected DOMSnapshot shape");
+  }
+  const placed = new Map<Doc, Placed>([[main, { shift: { x: 0, y: 0 }, nodes: main.read() }]]);
+  const views = new Map<string | null, Shift>([[null, { x: viewport.layoutX, y: viewport.layoutY }]]);
+  const open = new Set<string>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const doc of docs) {
+      const owner = placed.has(doc) ? undefined : capture.owners.find((o) => o.frame === doc.frame && doc.frame !== "");
+      const place = owner === undefined ? null : placeFrame(doc, owner, placed, views);
+      if (owner !== undefined && place !== null) {
+        placed.set(doc, place.placed);
+        if (doc.root && doc.session !== null) {
+          views.set(doc.session, place.view);
+        }
+        open.add(`${owner.session ?? ""}:${owner.node}`);
+        changed = true;
+      }
+    }
+  }
+  const edges: Edges[] = [];
+  for (const [doc, { shift, nodes }] of placed) {
+    for (const node of nodes) {
+      if (!(FRAME_ELEMENTS.has(node.name) && open.has(`${doc.session ?? ""}:${node.backendId}`))) {
+        edges.push(moved(node.edges, shift));
+      }
+    }
+  }
+  return edges;
+}
+
+function documents(layers: readonly Layer[]): Doc[] {
+  const children = layers.filter((layer) => layer.session !== null);
+  return [
+    ...layers.filter((layer) => layer.session === null).flatMap(layerDocs),
+    ...children.flatMap((layer) => {
+      try {
+        return layerDocs(layer);
+      } catch {
+        return [];
+      }
+    }),
+  ];
+}
+
+function layerDocs(layer: Layer): Doc[] {
+  const { strings, documents } = asSnapshot(layer.snapshot);
+  return documents.map((doc, index) => {
+    const scrollX = numberField(doc, "scrollOffsetX");
+    const scrollY = numberField(doc, "scrollOffsetY");
+    return {
+      session: layer.session,
+      root: index === 0,
+      frame: stringAt(strings, field(doc, "frameId")),
+      scroll: scrollX === null || scrollY === null ? null : { x: scrollX, y: scrollY },
+      read: () => maskedNodes(doc, strings),
+    };
+  });
+}
+
+function maskedNodes(doc: unknown, strings: string[]): MaskedNode[] {
+  const nodes = field(doc, "nodes");
+  const nodeName = field(nodes, "nodeName");
+  const backendIds = numbers(field(nodes, "backendNodeId"));
+  const layout = field(doc, "layout");
+  const nodeIndex = field(layout, "nodeIndex");
+  const bounds = field(layout, "bounds");
+  if (!Array.isArray(nodeName) || !Array.isArray(nodeIndex) || !Array.isArray(bounds)) {
+    throw new Error("unexpected DOMSnapshot shape");
+  }
+  const byNode = new Map<number, MaskedNode>();
+  nodeIndex.forEach((node: unknown, i) => {
+    const name = typeof node === "number" ? strings[nodeName[node] as number]?.toUpperCase() : undefined;
+    const box: unknown = bounds[i];
+    if (name === undefined || !MASKED_ELEMENTS.has(name) || !Array.isArray(box)) {
+      return;
+    }
+    const [x, y, width, height] = box as unknown[];
+    if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number") {
+      throw new Error("unexpected layout bounds");
+    }
+    const known = byNode.get(node as number)?.edges;
+    byNode.set(node as number, {
+      name,
+      backendId: backendIds[node as number] ?? -1,
+      edges: {
+        left: Math.min(known?.left ?? x, x),
+        top: Math.min(known?.top ?? y, y),
+        right: Math.max(known?.right ?? x + width, x + width),
+        bottom: Math.max(known?.bottom ?? y + height, y + height),
+      },
+    });
+  });
+  return [...byNode.values()];
+}
+
+function placeFrame(doc: Doc, owner: FrameOwner, placed: Map<Doc, Placed>, views: Map<string | null, Shift>): { placed: Placed; view: Shift } | null {
+  const view = views.get(owner.session);
+  const parent = [...placed]
+    .filter(([d]) => d.session === owner.session)
+    .flatMap(([, p]) => p.nodes.filter((n) => n.backendId === owner.node).map((node) => ({ node, shift: p.shift })))[0];
+  const model = boxModel(owner.box);
+  if (view === undefined || parent === undefined || !FRAME_ELEMENTS.has(parent.node.name) || model === null || doc.scroll === null) {
+    return null;
+  }
+  const border = moved(model.border, view);
+  const expected = moved(parent.node.edges, parent.shift);
+  const sameBox =
+    near(border.left, expected.left) &&
+    near(border.top, expected.top) &&
+    near(border.right, expected.right) &&
+    near(border.bottom, expected.bottom) &&
+    near(border.right - border.left, model.width) &&
+    near(border.bottom - border.top, model.height);
+  if (!sameBox) {
+    return null;
+  }
+  let nodes: MaskedNode[];
+  try {
+    nodes = doc.read();
+  } catch {
+    return null;
+  }
+  const content = { x: model.content.left + view.x, y: model.content.top + view.y };
+  return { placed: { shift: { x: content.x - doc.scroll.x, y: content.y - doc.scroll.y }, nodes }, view: content };
+}
+
+function boxModel(value: unknown): { border: Edges; content: Edges; width: number; height: number } | null {
+  const model = field(value, "model");
+  const border = alignedQuad(field(model, "border"));
+  const content = alignedQuad(field(model, "content"));
+  const width = numberField(model, "width");
+  const height = numberField(model, "height");
+  return border === null || content === null || width === null || height === null ? null : { border, content, width, height };
+}
+
+function alignedQuad(value: unknown): Edges | null {
+  const quad = numbers(value);
+  if (quad.length !== 8) {
+    return null;
+  }
+  const [x1, y1, x2, y2, x3, y3, x4, y4] = quad as [number, number, number, number, number, number, number, number];
+  const aligned = near(x1, x4) && near(x2, x3) && near(y1, y2) && near(y3, y4) && x2 > x1 && y4 > y1;
+  return aligned ? { left: Math.min(x1, x4), top: Math.min(y1, y2), right: Math.max(x2, x3), bottom: Math.max(y3, y4) } : null;
+}
+
+function near(a: number, b: number): boolean {
+  return Math.abs(a - b) <= BOX_TOLERANCE;
+}
+
+function moved(edges: Edges, by: Shift): Edges {
+  return { left: edges.left + by.x, top: edges.top + by.y, right: edges.right + by.x, bottom: edges.bottom + by.y };
 }
