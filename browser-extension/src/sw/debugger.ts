@@ -10,6 +10,8 @@ export const VIEW_CDP_METHODS = [
   "Page.getFrameTree",
   "Page.getLayoutMetrics",
   "Page.captureScreenshot",
+  "DOM.getFrameOwner",
+  "DOM.getBoxModel",
 ] as const;
 export const BROWSE_CDP_METHODS = [
   "Page.enable",
@@ -281,6 +283,16 @@ function checkParams(method: CdpMethod, params: Record<string, unknown>): void {
     case "Page.createIsolatedWorld":
       if (params["worldName"] !== ISOLATED_WORLD || "grantUniveralAccess" in params) {
         refuse("creates only the extension's world without universal access");
+      }
+      return;
+    case "DOM.getFrameOwner":
+      if (Object.keys(params).join() !== "frameId" || typeof params["frameId"] !== "string") {
+        refuse("takes only a frame id");
+      }
+      return;
+    case "DOM.getBoxModel":
+      if (Object.keys(params).join() !== "backendNodeId" || typeof params["backendNodeId"] !== "number") {
+        refuse("takes only a backend node id");
       }
       return;
     case "Overlay.highlightNode":

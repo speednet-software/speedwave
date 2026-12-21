@@ -161,6 +161,27 @@ test("an act method is sent only for a session at the act level, the releasing o
   }
 });
 
+test("the frame geometry methods reach CDP at the view level with a frame id or a backend node id only", async () => {
+  storeSession("view");
+  fake.cdp.set("DOM.getFrameOwner", () => ({}));
+  fake.cdp.set("DOM.getBoxModel", () => ({}));
+  assert.deepEqual(await sendCommand({ tabId: 7 }, "DOM.getFrameOwner", { frameId: "F1" }), {});
+  assert.deepEqual(await sendCommand({ tabId: 7, sessionId: "S1" }, "DOM.getBoxModel", { backendNodeId: 5 }), {});
+  const refused: [CdpMethod, Record<string, unknown>][] = [
+    ["DOM.getFrameOwner", {}],
+    ["DOM.getFrameOwner", { frameId: 5 }],
+    ["DOM.getFrameOwner", { frameId: "F1", depth: -1 }],
+    ["DOM.getBoxModel", { nodeId: 5 }],
+    ["DOM.getBoxModel", { objectId: "o1" }],
+    ["DOM.getBoxModel", { backendNodeId: "5" }],
+    ["DOM.getBoxModel", { backendNodeId: 5, objectId: "o1" }],
+  ];
+  for (const [method, params] of refused) {
+    await assert.rejects(sendCommand({ tabId: 7 }, method, params), /takes only/, `${method} ${JSON.stringify(params)}`);
+  }
+  assert.ok(!fake.cdpCalls.some((c) => Object.keys(c.params).length !== 1));
+});
+
 test("act methods reach CDP only with the parameters the extension's tools use", async () => {
   storeSession("act");
   for (const method of ACT_CDP_METHODS) {
