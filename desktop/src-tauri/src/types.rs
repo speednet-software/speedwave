@@ -156,6 +156,7 @@ pub(crate) struct TelemetryLocks {
     pub(crate) log_assistant_responses: bool,
     pub(crate) log_tool_details: bool,
     pub(crate) log_raw_api_bodies: bool,
+    pub(crate) log_tool_names: bool,
     pub(crate) metric_export_interval_ms: bool,
     pub(crate) logs_export_interval_ms: bool,
 }
@@ -174,6 +175,7 @@ pub(crate) struct TelemetryConfigResponse {
     pub(crate) log_assistant_responses: bool,
     pub(crate) log_tool_details: bool,
     pub(crate) log_raw_api_bodies: bool,
+    pub(crate) log_tool_names: bool,
     pub(crate) metric_export_interval_ms: Option<u64>,
     pub(crate) logs_export_interval_ms: Option<u64>,
     pub(crate) locks: TelemetryLocks,
@@ -207,6 +209,8 @@ pub(crate) struct TelemetryConfigUpdate {
     pub(crate) log_tool_details: Option<bool>,
     #[serde(default)]
     pub(crate) log_raw_api_bodies: Option<bool>,
+    #[serde(default)]
+    pub(crate) log_tool_names: Option<bool>,
     #[serde(default, with = "serde_with::rust::double_option")]
     pub(crate) metric_export_interval_ms: Option<Option<u64>>,
     #[serde(default, with = "serde_with::rust::double_option")]

@@ -962,6 +962,7 @@ fn build_telemetry_response(
         log_assistant_responses: resolved.is_field_locked(F::LogAssistantResponses),
         log_tool_details: resolved.is_field_locked(F::LogToolDetails),
         log_raw_api_bodies: resolved.is_field_locked(F::LogRawApiBodies),
+        log_tool_names: resolved.is_field_locked(F::LogToolNames),
         metric_export_interval_ms: resolved.is_field_locked(F::MetricExportInterval),
         logs_export_interval_ms: resolved.is_field_locked(F::LogsExportInterval),
     };
@@ -978,6 +979,7 @@ fn build_telemetry_response(
         log_assistant_responses: resolved.log_assistant_responses,
         log_tool_details: resolved.log_tool_details,
         log_raw_api_bodies: resolved.log_raw_api_bodies,
+        log_tool_names: resolved.log_tool_names,
         metric_export_interval_ms: resolved.metric_export_interval_ms,
         logs_export_interval_ms: resolved.logs_export_interval_ms,
         locks,
@@ -1095,6 +1097,13 @@ fn apply_telemetry_update_with(
         update.log_raw_api_bodies.is_some(),
         update.log_raw_api_bodies == Some(resolved.log_raw_api_bodies),
         user.log_raw_api_bodies = update.log_raw_api_bodies
+    );
+    set_field!(
+        "log_tool_names",
+        F::LogToolNames,
+        update.log_tool_names.is_some(),
+        update.log_tool_names == Some(resolved.log_tool_names),
+        user.log_tool_names = update.log_tool_names
     );
     if let Some(v) = update.metric_export_interval_ms {
         set_field!(
@@ -6013,6 +6022,35 @@ mod tests {
             Some("https://old-user:4318"),
             "locked endpoint must not change"
         );
+    }
+
+    #[test]
+    fn apply_update_rejects_locked_log_tool_names_and_applies_it_when_unlocked() {
+        use speedwave_runtime::api::config::{
+            resolve_telemetry, ManagedTelemetryConfig, TelemetryConfig,
+        };
+        let managed = ManagedTelemetryConfig {
+            log_tool_names: Some(false),
+            ..Default::default()
+        };
+        let mut user = TelemetryConfig::default();
+        let resolved = resolve_telemetry(Some(&user), Some(&managed)).unwrap();
+        let update = TelemetryConfigUpdate {
+            log_tool_names: Some(true),
+            ..Default::default()
+        };
+        let rejected = apply_telemetry_update_with(&mut user, update, &resolved);
+        assert_eq!(rejected, vec!["log_tool_names"]);
+        assert_eq!(user.log_tool_names, None);
+
+        let resolved = resolve_telemetry(Some(&user), None).unwrap();
+        let update = TelemetryConfigUpdate {
+            log_tool_names: Some(true),
+            ..Default::default()
+        };
+        let rejected = apply_telemetry_update_with(&mut user, update, &resolved);
+        assert!(rejected.is_empty());
+        assert_eq!(user.log_tool_names, Some(true));
     }
 
     #[test]
