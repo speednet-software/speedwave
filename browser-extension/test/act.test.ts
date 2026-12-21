@@ -307,6 +307,31 @@ test("a click goes as press and release at the measured point, checked on the ta
   assert.ok(!calls.includes("Emulation.setFocusEmulationEnabled"));
 });
 
+test("on a scrolled page the hit test takes the point in document coordinates and the mouse in viewport coordinates", async () => {
+  const desktop = await savePage();
+  fake.cdp.set("Page.getLayoutMetrics", () => ({ cssLayoutViewport: { clientWidth: 100, clientHeight: 50, pageX: 30.6, pageY: 1200.2 } }));
+  for (const [action, id] of [
+    [CLICK_SAVE, "p1"],
+    [{ hover: { element: "e1" } }, "p2"],
+  ] as const) {
+    const from = fake.cdpCalls.length;
+    assert.equal((await commit(desktop, await prepare(desktop, action, id)))["error"], null);
+    const hitTests = fake.cdpCalls.slice(from).filter((c) => c.method === "DOM.getNodeForLocation");
+    assert.ok(hitTests.length > 0);
+    for (const call of hitTests) {
+      assert.deepEqual(call.params, { x: 40, y: 1205, includeUserAgentShadowDOM: false, ignorePointerEventsNone: true });
+    }
+  }
+  assert.deepEqual(
+    inputs().map((c) => [c.params["type"], c.params["x"], c.params["y"]]),
+    [
+      ["mousePressed", 10, 5],
+      ["mouseReleased", 10, 5],
+      ["mouseMoved", 10, 5],
+    ],
+  );
+});
+
 test("a double right click presses and releases twice with rising click counts", async () => {
   const desktop = await savePage();
   const report = await prepare(desktop, { click: { element: "e1", button: "right", click_count: 2 } });

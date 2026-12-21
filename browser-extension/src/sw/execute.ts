@@ -40,6 +40,8 @@ interface Execution {
 interface Point {
   x: number;
   y: number;
+  pageX: number;
+  pageY: number;
 }
 
 class Stop extends Error {
@@ -283,13 +285,15 @@ async function point(target: ActionTarget, deadline: Deadline): Promise<Point> {
   const viewport = field(await sendCommand(session, "Page.getLayoutMetrics", {}, deadline.left()), "cssLayoutViewport");
   const width = numberField(viewport, "clientWidth") ?? 0;
   const height = numberField(viewport, "clientHeight") ?? 0;
+  const pageX = numberField(viewport, "pageX") ?? 0;
+  const pageY = numberField(viewport, "pageY") ?? 0;
   for (const quad of Array.isArray(quads) ? quads : []) {
     const xs = [0, 2, 4, 6].map((i) => (Array.isArray(quad) ? Number(quad[i]) : NaN));
     const ys = [1, 3, 5, 7].map((i) => (Array.isArray(quad) ? Number(quad[i]) : NaN));
     const x = Math.round(xs.reduce((a, b) => a + b, 0) / 4);
     const y = Math.round(ys.reduce((a, b) => a + b, 0) / 4);
     if (Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < width && y < height) {
-      return { x, y };
+      return { x, y, pageX, pageY };
     }
   }
   throw new Stop("NOT_ACTIONABLE");
@@ -299,7 +303,7 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
   const hit = await sendCommand(
     target.session,
     "DOM.getNodeForLocation",
-    { x: at.x, y: at.y, includeUserAgentShadowDOM: false, ignorePointerEventsNone: true },
+    { x: Math.floor(at.x + at.pageX), y: Math.floor(at.y + at.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: true },
     deadline.left(),
   );
   const node = numberField(hit, "backendNodeId");
