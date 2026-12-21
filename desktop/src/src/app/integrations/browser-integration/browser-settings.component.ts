@@ -309,7 +309,7 @@ const NOT_COVERED: readonly string[] = [
                             </label>
                           }
                         </div>
-                        <p class="text-[11.5px] text-[var(--ink-mute)]">
+                        <p class="text-[11.5px] text-[var(--ink-dim)]">
                           {{ consentHelp(prompt.consent) }}
                         </p>
                         @if (!current.organization.relaxed) {

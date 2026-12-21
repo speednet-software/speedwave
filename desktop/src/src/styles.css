@@ -682,6 +682,9 @@
     border-color: var(--accent-dim);
     background: color-mix(in srgb, var(--accent) 4%, var(--bg));
   }
+  .browser-opt .pill {
+    background: var(--bg);
+  }
   .browser-levels.locked .browser-opt {
     border-style: dashed;
     background: var(--bg-1);
@@ -752,6 +755,9 @@
     border-top-color: color-mix(in srgb, var(--amber) 35%, transparent);
     border-radius: 0 0 6px 6px;
     background: color-mix(in srgb, var(--amber) 7%, transparent);
+  }
+  .browser-opt-confirm .browser-lock {
+    color: var(--ink-dim);
   }
   .browser-confirm-title {
     display: flex;
