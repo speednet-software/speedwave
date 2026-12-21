@@ -1,6 +1,7 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
-import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, textFingerprintOf, type CdpTarget } from "./debugger.ts";
+import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { textFingerprintOf } from "./fingerprint.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";

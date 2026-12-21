@@ -1,3 +1,4 @@
+import { textFingerprintOf } from "./fingerprint.ts";
 import { DIALOG_KINDS, hasControlCharacter, type DialogKind, type Level } from "./protocol.ts";
 import { getSession } from "./state.ts";
 import { field, numberField, stringField } from "./unknown.ts";
@@ -305,14 +306,6 @@ export function cdpErrorCode(error: unknown): number | null {
   } catch {
     return null;
   }
-}
-
-export function textFingerprintOf(text: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  }
-  return `${text.length}:${hash >>> 0}`;
 }
 
 export function onCdpEvent(listener: (tabId: number, event: CdpEvent) => void): void {
