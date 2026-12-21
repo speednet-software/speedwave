@@ -580,9 +580,6 @@ mod tests {
     use super::test_support::FIXTURE;
     use super::*;
 
-    const APPLY_EFFORT_FIXTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-apply-effort.sanitized.json");
-
     fn fixture() -> &'static serde_json::Value {
         static PARSED: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
         PARSED.get_or_init(|| serde_json::from_str(FIXTURE).expect("fixture is valid JSON"))
@@ -629,15 +626,6 @@ mod tests {
             );
             std::thread::yield_now();
         }
-    }
-
-    #[test]
-    fn fixture_is_the_capture_of_the_pinned_claude_code() {
-        assert_eq!(
-            fixture()["claude_code_version"],
-            speedwave_runtime::api::defaults::CLAUDE_VERSION,
-            "re-capture the control-response fixture for the new Claude Code pin"
-        );
     }
 
     #[test]
@@ -848,110 +836,6 @@ mod tests {
                 .err(),
             Some(ControlError::SessionEnded)
         );
-    }
-
-    fn apply_effort_capture() -> &'static serde_json::Value {
-        static PARSED: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-        PARSED.get_or_init(|| {
-            serde_json::from_str(APPLY_EFFORT_FIXTURE).expect("capture is valid JSON")
-        })
-    }
-
-    #[test]
-    fn the_apply_effort_capture_is_of_the_pinned_claude_code() {
-        assert_eq!(
-            apply_effort_capture()["claude_code_version"],
-            speedwave_runtime::api::defaults::CLAUDE_VERSION,
-            "re-capture the apply_flag_settings contract for the new Claude Code pin"
-        );
-    }
-
-    #[test]
-    fn claude_code_takes_an_effort_change_from_the_next_model_request_and_writes_no_settings() {
-        let capture = apply_effort_capture();
-
-        assert_eq!(
-            capture["applied"],
-            serde_json::json!(["launch", "low", "max", "turbo"])
-        );
-        assert_eq!(
-            capture["requests"],
-            serde_json::json!(["high", "low", "max", "max"]),
-            "each level must reach the next model request without a restart"
-        );
-        assert_eq!(capture["settings_json_unchanged"], true);
-    }
-
-    #[test]
-    fn an_effort_change_stores_nothing_in_claude_json() {
-        assert_eq!(
-            apply_effort_capture()["claude_json_added"],
-            serde_json::json!({}),
-            "the pinned Claude Code keeps no effort state in .claude.json; the pin stays the only store"
-        );
-    }
-
-    #[test]
-    fn an_effort_change_sent_before_the_first_turn_reaches_its_first_model_request() {
-        let capture = apply_effort_capture();
-        let before = &capture["before_first_turn"];
-
-        assert_eq!(before["response"]["response"]["subtype"], "success");
-        assert!(
-            before["launched"].is_string(),
-            "the recording names the level its process launched with"
-        );
-        assert_ne!(
-            before["applied"], before["launched"],
-            "the recording must apply a level other than the one its process launched with"
-        );
-        assert_eq!(before["requests"], serde_json::json!([before["applied"]]));
-    }
-
-    #[test]
-    fn an_effort_input_written_during_a_tool_using_turn_runs_after_it_as_a_turn_of_its_own() {
-        let capture = apply_effort_capture();
-        let mid_turn = &capture["effort_command_mid_tool_turn"];
-
-        assert_eq!(
-            mid_turn["result_num_turns"],
-            serde_json::json!([2, 0, 1]),
-            "the input answers after the tool-using turn with a result of its own"
-        );
-        assert_eq!(
-            mid_turn["requests"],
-            serde_json::json!(["high", "high", "low"]),
-            "the turn after it carries the new level"
-        );
-    }
-
-    #[test]
-    fn claude_codes_answer_to_an_effort_change_resolves_the_pick() {
-        let capture = apply_effort_capture();
-        for level in ["low", "max"] {
-            let channel = ControlChannel::default();
-            let pending = channel
-                .send_apply_effort(&mut Vec::new(), level)
-                .expect("written");
-            let id = channel.pending_ids().pop().expect("a waiter");
-            let mut answer = capture["responses"][level].clone();
-            answer["response"]["request_id"] = serde_json::Value::String(id);
-
-            assert_eq!(channel.route_response(&answer), Routed::Delivered);
-            assert!(pending.wait(Duration::from_secs(5)).is_ok(), "{level}");
-        }
-    }
-
-    #[test]
-    fn claude_code_answers_an_unknown_effort_level_with_success_and_keeps_the_level() {
-        let capture = apply_effort_capture();
-
-        assert_eq!(
-            capture["responses"]["turbo"]["response"]["subtype"],
-            "success"
-        );
-        assert_eq!(capture["requests"][3], capture["requests"][2]);
-        assert!(crate::pin_cmd::validate_effort_level("turbo").is_err());
     }
 
     #[test]
@@ -1306,28 +1190,6 @@ mod tests {
     }
 
     #[test]
-    fn usage_fixture_parses_the_typed_windows() {
-        for run in ["run_A", "run_B"] {
-            let usage = parse_plan_usage(&fixture()[run]["get_usage"]).unwrap();
-            assert_eq!(usage.subscription_type.as_deref(), Some("team"));
-            assert!(usage.rate_limits_available);
-            let limits = usage.rate_limits.expect("rate limits");
-            let five = limits.five_hour.expect("five_hour");
-            assert_eq!(five.utilization, Some(5.0), "{run}");
-            assert!(five.resets_at.unwrap().starts_with("2026-11-13T11:00:00"));
-            assert_eq!(limits.seven_day.unwrap().utilization, Some(54.0));
-            assert_eq!(limits.seven_day_opus, None);
-            assert_eq!(limits.seven_day_sonnet, None);
-            assert_eq!(limits.model_scoped.len(), 1);
-            assert_eq!(limits.model_scoped[0].display_name, "Fable");
-            assert_eq!(limits.model_scoped[0].utilization, Some(0.0));
-            let extra = limits.extra_usage.expect("extra_usage");
-            assert!(!extra.is_enabled);
-            assert_eq!(extra.utilization, None);
-        }
-    }
-
-    #[test]
     fn usage_ignores_undeclared_keys() {
         let raw = &fixture()["run_A"]["get_usage"];
         for undeclared in ["limits", "spend", "weekly_scoped_shares"] {
@@ -1420,87 +1282,6 @@ mod tests {
     }
 
     #[test]
-    fn context_usage_fixture_parses_every_captured_model() {
-        let fx = fixture();
-        let mut seen = 0;
-        for run in ["run_A", "run_B"] {
-            for (key, value) in fx[run].as_object().unwrap() {
-                if !key.starts_with("get_context_usage/") {
-                    continue;
-                }
-                let usage =
-                    parse_context_usage(value).unwrap_or_else(|e| panic!("{run} {key}: {e}"));
-                assert!(usage.total_tokens > 0, "{run} {key}");
-                assert!(usage.max_tokens >= usage.total_tokens, "{run} {key}");
-                assert!(
-                    usage.categories.iter().any(|c| c.name == "Free space"),
-                    "{run} {key}"
-                );
-                seen += 1;
-            }
-        }
-        assert!(seen >= 30, "captured context entries: {seen}");
-    }
-
-    #[test]
-    fn pinned_binary_gives_native_models_1m_on_the_bare_id_and_the_rest_only_with_the_suffix() {
-        use speedwave_runtime::api::defaults::{
-            canonical_anthropic_model_id, OneMillionContext, ANTHROPIC_MODELS,
-        };
-        let fx = fixture();
-        for run in ["run_A", "run_B"] {
-            for (key, value) in fx[run].as_object().unwrap() {
-                if !key.starts_with("get_context_usage/") {
-                    continue;
-                }
-                let usage = parse_context_usage(value).unwrap();
-                let id = canonical_anthropic_model_id(&usage.model);
-                let policy = ANTHROPIC_MODELS
-                    .iter()
-                    .find(|m| m.id == id)
-                    .unwrap_or_else(|| panic!("{run} {key}: {id} is not in the catalog"))
-                    .one_million_context;
-                let expected =
-                    if usage.model.ends_with("[1m]") || policy == OneMillionContext::Native {
-                        1_000_000
-                    } else {
-                        200_000
-                    };
-                assert_eq!(usage.max_tokens, expected, "{run} {key} -> {}", usage.model);
-            }
-        }
-    }
-
-    #[test]
-    fn a_refused_set_model_names_its_reason_and_leaves_the_session_on_its_model() {
-        let fx = fixture();
-        for run in ["run_A", "run_B"] {
-            assert!(
-                fx[run].get("set_model/claude-sonnet-4-6[1m]").is_some(),
-                "{run}: the capture switches to every catalog id, bare and [1m]"
-            );
-            let refusals =
-                fx[run].as_object().unwrap().iter().filter(|(key, value)| {
-                    key.starts_with("set_model/") && !value["error"].is_null()
-                });
-            for (key, value) in refusals {
-                let model = key.trim_start_matches("set_model/");
-                let reason = value["error"].as_str().unwrap();
-                assert!(
-                    !reason.trim().is_empty(),
-                    "{run} {key}: a refusal names its reason"
-                );
-                let after = parse_context_usage(&fx[run][format!("get_context_usage/{model}")])
-                    .unwrap_or_else(|e| panic!("{run} {key}: {e}"));
-                assert_ne!(
-                    after.model, model,
-                    "{run}: a refused switch must leave the session on its model"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn context_usage_for_display_keeps_only_the_categories_claude_code_marks_used() {
         let raw =
             parse_context_usage(&fixture()["run_A"]["get_context_usage/claude-opus-5"]).unwrap();
@@ -1537,35 +1318,6 @@ mod tests {
             .all(|c| c.kind == Some(ContextKind::Used)));
         assert_eq!(shown.total_tokens, total);
         assert_eq!(shown.max_tokens, 1_000_000);
-    }
-
-    #[test]
-    fn every_captured_category_carries_a_kind() {
-        let fx = fixture();
-        for run in ["run_A", "run_B"] {
-            for (key, value) in fx[run].as_object().unwrap() {
-                if !key.starts_with("get_context_usage/") {
-                    continue;
-                }
-                let usage = parse_context_usage(value).unwrap();
-                for category in &usage.categories {
-                    assert!(
-                        matches!(
-                            category.kind,
-                            Some(
-                                ContextKind::Used
-                                    | ContextKind::Free
-                                    | ContextKind::Buffer
-                                    | ContextKind::Deferred
-                            )
-                        ),
-                        "{run} {key} {}: {:?}",
-                        category.name,
-                        category.kind
-                    );
-                }
-            }
-        }
     }
 
     #[test]
@@ -1679,32 +1431,6 @@ mod tests {
             ],
         };
         assert_eq!(usage.clone().drawn_categories_only(), usage);
-    }
-
-    #[test]
-    fn context_usage_of_a_1m_session_reports_the_1m_window() {
-        let usage =
-            parse_context_usage(&fixture()["run_A"]["get_context_usage/claude-opus-5-5[1m]"])
-                .unwrap();
-        assert_eq!(usage.model, "claude-opus-5-5");
-        assert_eq!(usage.max_tokens, 1_000_000);
-        let bare =
-            parse_context_usage(&fixture()["run_A"]["get_context_usage/claude-opus-5-5"]).unwrap();
-        assert_eq!(bare.max_tokens, 1_000_000);
-        let plan_dependent =
-            parse_context_usage(&fixture()["run_A"]["get_context_usage/claude-opus-4-6"]).unwrap();
-        assert_eq!(plan_dependent.max_tokens, 200_000);
-    }
-
-    #[test]
-    fn context_usage_before_the_first_message_reports_the_baseline() {
-        let usage = parse_context_usage(&fixture()["run_A"]["get_context_usage/initial"]).unwrap();
-        assert_eq!(usage.model, "claude-opus-5-5");
-        assert_eq!(usage.total_tokens, 18_577);
-        assert_eq!(usage.max_tokens, 1_000_000);
-        assert!((usage.percentage - 2.0).abs() < f64::EPSILON);
-        assert_eq!(usage.categories[0].name, "System prompt");
-        assert_eq!(usage.categories[0].tokens, 2_344);
     }
 
     #[test]

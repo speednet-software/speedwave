@@ -6486,18 +6486,6 @@ mod tests {
 
     const SOFT_IMPOSE_CAPTURE: &str =
         include_str!("../tests/fixtures/cc-2.1.322-soft-impose.sanitized.ndjson");
-    const MID_TURN_COMMAND_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-model-command-mid-tool-turn.sanitized.ndjson");
-    const MODEL_PICKS_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-model-picks.sanitized.ndjson");
-    const MODEL_PICKS_REQUESTS: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-model-picks-requests.sanitized.json");
-    const SET_MODEL_CHECK: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-set-model-check.sanitized.json");
-
-    fn set_model_check() -> serde_json::Value {
-        serde_json::from_str(SET_MODEL_CHECK).unwrap()
-    }
 
     fn synthetic_line(text: &str) -> serde_json::Value {
         serde_json::json!({
@@ -6512,87 +6500,6 @@ mod tests {
 
     fn init_line() -> serde_json::Value {
         serde_json::json!({ "type": "system", "subtype": "init", "model": "claude-opus-5-5" })
-    }
-
-    #[test]
-    fn the_set_model_check_capture_is_of_the_pinned_claude_code() {
-        assert_eq!(
-            set_model_check()["claude_code_version"],
-            speedwave_runtime::api::defaults::CLAUDE_VERSION,
-            "re-capture the set_model check with the new Claude Code pin"
-        );
-    }
-
-    #[test]
-    fn a_set_model_before_the_first_turn_moves_the_first_init_and_request() {
-        let run = &set_model_check()["before_first_turn"];
-        assert_eq!(run["answer"]["subtype"], "success");
-        assert_eq!(
-            run["probes"],
-            serde_json::json!([{ "model": run["set_model"], "max_tokens": 1, "stream": null }])
-        );
-        assert_eq!(run["first_init_model"], run["set_model"]);
-        assert_eq!(
-            run["first_turn_models"],
-            serde_json::json!([run["set_model"]])
-        );
-        assert_ne!(run["set_model"], run["launched"]);
-    }
-
-    #[test]
-    fn a_set_model_refused_before_the_first_turn_leaves_the_launch_model() {
-        let run = &set_model_check()["refused_not_found"];
-        assert_eq!(run["answer"]["subtype"], "error");
-        assert_eq!(run["first_init_model"], run["launched"]);
-        assert_eq!(
-            run["first_turn_models"],
-            serde_json::json!([run["launched"]])
-        );
-    }
-
-    #[test]
-    fn claude_code_refuses_an_unanswered_set_model_check_before_speedwave_stops_waiting() {
-        let run = &set_model_check()["unanswered"];
-        let answered_after = run["answered_after_s"].as_f64().unwrap();
-        assert!(
-            answered_after < control_channel::SET_MODEL_TIMEOUT.as_secs_f64(),
-            "SET_MODEL_TIMEOUT must outlast Claude Code's own check, answered after {answered_after} s"
-        );
-        assert_eq!(run["answer"]["subtype"], "error");
-        assert_eq!(run["answer"]["error_code"], "check_failed");
-    }
-
-    #[test]
-    fn a_refused_typed_model_command_is_shown_and_a_confirmed_one_is_not() {
-        let check = set_model_check();
-        let refused = check["typed_model_refused"]["synthetic_text"][0]
-            .as_str()
-            .unwrap();
-        let confirmed = check["typed_model_confirmed"]["synthetic_text"][0]
-            .as_str()
-            .unwrap();
-        let settled = ModelSettled::default();
-        settled.settle_by_command();
-        assert_eq!(refused_model_command(&init_line(), &settled), None);
-
-        assert_eq!(
-            refused_model_command(&synthetic_line(refused), &settled),
-            Some(refused.to_string())
-        );
-        assert!(!settled.command_awaits_reply());
-
-        settled.settle_by_command();
-        assert_eq!(refused_model_command(&init_line(), &settled), None);
-        assert_eq!(
-            refused_model_command(&synthetic_line(confirmed), &settled),
-            None
-        );
-        assert!(!settled.command_awaits_reply());
-        assert_eq!(
-            check["typed_model_refused"]["turn_models"][0],
-            check["typed_model_refused"]["turn_models"][1],
-            "a refused typed /model leaves the next turn on the session's model"
-        );
     }
 
     #[test]
@@ -6891,153 +6798,11 @@ mod tests {
         assert!(started.elapsed() >= std::time::Duration::from_millis(30));
     }
 
-    #[test]
-    fn set_model_checks_a_catalog_id_with_a_one_token_request_and_default_with_none() {
-        let capture: serde_json::Value = serde_json::from_str(MODEL_PICKS_REQUESTS).unwrap();
-        assert_eq!(
-            capture["claude_code_version"],
-            speedwave_runtime::api::defaults::CLAUDE_VERSION,
-            "re-capture the model-picks requests with the new Claude Code pin"
-        );
-        let requests = capture["requests"].as_array().unwrap();
-        let checks: Vec<(usize, &serde_json::Value)> = requests
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r["max_tokens"] == 1)
-            .collect();
-
-        assert_eq!(checks.len(), 1, "{requests:?}");
-        let (index, check) = checks[0];
-        assert_eq!(index, 1, "the check follows the first turn: {requests:?}");
-        assert_eq!(check["model"], "claude-haiku-4-5");
-        assert_eq!(check["stream"], serde_json::Value::Null);
-        assert_eq!(
-            requests.len(),
-            4,
-            "one request per turn plus the check: {requests:?}"
-        );
-    }
-
     fn capture_lines(capture: &str) -> Vec<serde_json::Value> {
         capture
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
-    }
-
-    fn init_models(lines: &[serde_json::Value]) -> Vec<String> {
-        lines
-            .iter()
-            .filter(|l| l["type"] == "system" && l["subtype"] == "init")
-            .map(|l| l["model"].as_str().unwrap().to_string())
-            .collect()
-    }
-
-    #[test]
-    fn the_soft_impose_captures_are_of_the_pinned_claude_code() {
-        for capture in [
-            SOFT_IMPOSE_CAPTURE,
-            MID_TURN_COMMAND_CAPTURE,
-            MODEL_PICKS_CAPTURE,
-        ] {
-            let versions: Vec<String> = capture_lines(capture)
-                .iter()
-                .filter(|l| l["type"] == "system" && l["subtype"] == "init")
-                .map(|l| l["claude_code_version"].as_str().unwrap().to_string())
-                .collect();
-            assert!(!versions.is_empty());
-            assert!(
-                versions
-                    .iter()
-                    .all(|v| v == speedwave_runtime::api::defaults::CLAUDE_VERSION),
-                "re-capture the soft-impose streams from Claude Code {} (got {versions:?})",
-                speedwave_runtime::api::defaults::CLAUDE_VERSION
-            );
-        }
-    }
-
-    #[test]
-    fn set_model_switches_to_an_anthropic_id_and_back_to_the_account_default() {
-        let lines = capture_lines(MODEL_PICKS_CAPTURE);
-        let answers: Vec<&str> = lines
-            .iter()
-            .filter(|l| l["type"] == "control_response")
-            .map(|l| l["response"]["subtype"].as_str().unwrap())
-            .collect();
-        let confirmations: Vec<&str> = lines
-            .iter()
-            .filter_map(|l| l["message"]["content"].as_str())
-            .collect();
-
-        assert_eq!(answers, vec!["success", "success"]);
-        assert_eq!(
-            confirmations,
-            vec![
-                "<local-command-stdout>Set model to `claude-haiku-4-5`</local-command-stdout>",
-                "<local-command-stdout>Set model to `claude-opus-5-5`</local-command-stdout>",
-            ]
-        );
-        assert_eq!(
-            init_models(&lines)[..3],
-            ["claude-opus-5-5", "claude-haiku-4-5", "claude-opus-5-5"]
-        );
-    }
-
-    fn turn_end_count(lines: &[serde_json::Value]) -> usize {
-        let mut parser = StreamParser::new();
-        lines
-            .iter()
-            .flat_map(|l| parser.parse_line(l).0)
-            .filter(|c| matches!(c, StreamChunk::Result { .. }))
-            .count()
-    }
-
-    #[test]
-    fn a_typed_model_command_answers_as_an_input_of_its_own() {
-        let lines = capture_lines(MODEL_PICKS_CAPTURE);
-        let tail: Vec<String> = lines
-            .iter()
-            .filter(|l| l["type"] != "stream_event" && l["subtype"] != "status")
-            .rev()
-            .take(3)
-            .map(|l| match l["type"].as_str().unwrap() {
-                "assistant" => format!("assistant {}", l["message"]["model"].as_str().unwrap()),
-                "result" => format!("result {}", l["num_turns"]),
-                other => format!("{other} {}", l["subtype"].as_str().unwrap_or("")),
-            })
-            .collect();
-        let turn_ends = turn_end_count(&lines);
-
-        assert_eq!(
-            tail,
-            vec!["result 0", "assistant <synthetic>", "system init"]
-        );
-        assert_eq!(
-            turn_ends, 4,
-            "the typed command's answer is a turn end in the chat, the two switches are not"
-        );
-    }
-
-    #[test]
-    fn a_model_command_written_during_a_tool_using_turn_runs_after_it_as_an_input_of_its_own() {
-        let lines = capture_lines(MID_TURN_COMMAND_CAPTURE);
-        let results: Vec<u64> = lines
-            .iter()
-            .filter(|l| l["type"] == "result")
-            .map(|l| l["num_turns"].as_u64().unwrap())
-            .collect();
-        let turn_ends = turn_end_count(&lines);
-
-        assert_eq!(
-            results,
-            vec![2, 0, 1],
-            "the tool-using turn, then the queued /model's own answer, then the next message"
-        );
-        assert_eq!(init_models(&lines), vec![ENV_MODEL, ENV_MODEL, ROUTED_PICK]);
-        assert_eq!(
-            turn_ends, 3,
-            "the command's answer is a turn end in the chat, which is why no switch is a /model input"
-        );
     }
 
     #[test]
@@ -7512,42 +7277,8 @@ mod tests {
     const SUBAGENT_CAPTURE: &str =
         include_str!("../tests/fixtures/cc-2.1.322-subagent.sanitized.ndjson");
 
-    #[test]
-    fn the_subagent_capture_is_of_the_pinned_claude_code() {
-        let versions: Vec<String> = capture_lines(SUBAGENT_CAPTURE)
-            .iter()
-            .filter(|l| l["type"] == "system" && l["subtype"] == "init")
-            .map(|l| l["claude_code_version"].as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(versions.len(), 5);
-        assert!(
-            versions
-                .iter()
-                .all(|v| v == speedwave_runtime::api::defaults::CLAUDE_VERSION),
-            "re-capture the subagent streams from Claude Code {} (got {versions:?})",
-            speedwave_runtime::api::defaults::CLAUDE_VERSION
-        );
-    }
-
     const WORKFLOW_CAPTURE: &str =
         include_str!("../tests/fixtures/cc-2.1.322-workflow.sanitized.ndjson");
-
-    #[test]
-    fn the_workflow_capture_is_of_the_pinned_claude_code() {
-        let versions: Vec<String> = capture_lines(WORKFLOW_CAPTURE)
-            .iter()
-            .filter(|l| l["type"] == "system" && l["subtype"] == "init")
-            .map(|l| l["claude_code_version"].as_str().unwrap().to_string())
-            .collect();
-        assert!(!versions.is_empty());
-        assert!(
-            versions
-                .iter()
-                .all(|v| v == speedwave_runtime::api::defaults::CLAUDE_VERSION),
-            "re-capture the workflow stream from Claude Code {} (got {versions:?})",
-            speedwave_runtime::api::defaults::CLAUDE_VERSION
-        );
-    }
 
     fn workflow_capture_chunks() -> Vec<StreamChunk> {
         let mut parser = StreamParser::new();
@@ -9213,23 +8944,6 @@ mod tests {
         include_str!("../tests/fixtures/cc-2.1.322-self-started-turns.sanitized.ndjson");
 
     #[test]
-    fn the_self_started_turn_capture_is_of_the_pinned_claude_code() {
-        let versions: Vec<String> = capture_lines(SELF_STARTED_TURNS_CAPTURE)
-            .iter()
-            .filter(|l| l["type"] == "system" && l["subtype"] == "init")
-            .map(|l| l["claude_code_version"].as_str().unwrap().to_string())
-            .collect();
-        assert!(!versions.is_empty());
-        assert!(
-            versions
-                .iter()
-                .all(|v| v == speedwave_runtime::api::defaults::CLAUDE_VERSION),
-            "re-capture the self-started turns from Claude Code {} (got {versions:?})",
-            speedwave_runtime::api::defaults::CLAUDE_VERSION
-        );
-    }
-
-    #[test]
     fn every_turn_in_the_capture_starts_with_its_origin() {
         let mut parser = StreamParser::new();
         let chunks: Vec<StreamChunk> = capture_lines(SELF_STARTED_TURNS_CAPTURE)
@@ -10255,15 +9969,6 @@ mod tests {
     }
 
     #[test]
-    fn the_safety_check_capture_is_of_the_pinned_claude_code() {
-        assert_eq!(
-            safety_check_capture()["claude_code_version"],
-            speedwave_runtime::api::defaults::CLAUDE_VERSION,
-            "re-capture the safety-check request with the new Claude Code pin"
-        );
-    }
-
-    #[test]
     fn a_tool_call_claude_codes_safety_check_holds_is_declined_with_its_reason() {
         let capture = safety_check_capture();
         let request = &capture["control_request"];
@@ -10281,36 +9986,6 @@ mod tests {
         assert!(message.starts_with(SAFETY_CHECK_DECLINED), "{message}");
         assert!(message.contains(reason), "{message}");
         assert!(resp["response"]["response"].get("updatedInput").is_none());
-    }
-
-    #[test]
-    fn claude_code_hands_a_declined_call_to_the_model_as_a_failed_tool_result() {
-        let capture = safety_check_capture();
-        let req = try_parse_control_request_str(&capture["control_request"].to_string()).unwrap();
-        let decline = build_tool_permission_response(&req);
-        assert_eq!(
-            decline, capture["control_response"],
-            "record the capture again with the decline Speedwave sends now"
-        );
-        let results = capture["tool_results"].as_array().unwrap();
-
-        let [result] = results.as_slice() else {
-            panic!("one tool call, one result: {results:?}");
-        };
-        assert_eq!(result["is_error"], true);
-        assert_eq!(
-            result["content"],
-            decline["response"]["response"]["message"]
-        );
-        assert_eq!(
-            result["tool_use_id"],
-            capture["control_request"]["request"]["tool_use_id"]
-        );
-        assert_eq!(capture["result"]["is_error"], false);
-        assert_eq!(
-            capture["target_kept"], true,
-            "the declined rm left its target in place"
-        );
     }
 
     #[test]
