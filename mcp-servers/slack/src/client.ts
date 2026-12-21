@@ -85,11 +85,10 @@ export interface SlackMessage {
   app_id?: string;
   bot_id?: string;
   blocks_text?: string;
-  /** Emoji reactions on the message; absent when it has none. */
   reactions?: SlackReaction[];
 }
 
-/** One emoji reaction: Slack's `name` and `count`, the `users` Slack listed and their resolved `authors`. */
+/** An emoji reaction on a message. */
 export interface SlackReaction {
   name: string;
   count: number;
@@ -692,20 +691,6 @@ function flattenAttachments(attachments: RawAttachment[] | undefined): string | 
 }
 
 /**
- * Reactions as surfaced to the model; `authors` is filled later from the user directory.
- * @param reactions - raw reactions from a message
- */
-function mapReactions(reactions: RawReaction[] | undefined): SlackReaction[] | undefined {
-  if (!reactions?.length) return undefined;
-  return reactions.map((r) => ({
-    name: r.name || '',
-    count: r.count || 0,
-    users: r.users || [],
-    authors: [],
-  }));
-}
-
-/**
  * File metadata subset surfaced to the model.
  * @param files - raw files from a message
  */
@@ -761,6 +746,16 @@ function toHistoryPage(
     has_more: result.has_more ?? Boolean(nextCursor),
     limit_used: limitUsed,
   };
+}
+
+function mapReactions(reactions: RawReaction[] | undefined): SlackReaction[] | undefined {
+  if (!reactions?.length) return undefined;
+  return reactions.map((r) => ({
+    name: r.name || '',
+    count: r.count || 0,
+    users: r.users || [],
+    authors: [],
+  }));
 }
 
 /**

@@ -212,7 +212,15 @@ describe('extended message read', () => {
         await call('getThreadMessages', { channel: CHANNEL, thread_ts: THREAD_TS })
       );
 
-      expect(message.reactions).toHaveLength(2);
+      expect(message.reactions).toEqual([
+        {
+          name: 'white_check_mark',
+          count: 3,
+          users: ['U1', 'U2'],
+          authors: ['Anna Nowak', 'pawelk'],
+        },
+        { name: 'custom_party', count: 1, users: ['U9'], authors: [] },
+      ]);
     });
 
     it('has no reactions field for a message without reactions', async () => {

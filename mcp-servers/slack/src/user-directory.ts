@@ -165,7 +165,7 @@ export function displayNameOf(u: SlackDirectoryUser): string {
 }
 
 /**
- * Set `author` on each message and `authors` on each reaction from the directory; an unknown message sender falls back to the message's `username`, an unknown reactor is omitted. Never throws.
+ * Set message and reaction author names from the directory.
  * @param clients - Slack client container
  * @param messages - Messages to enrich in place
  */
