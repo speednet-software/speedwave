@@ -21,6 +21,7 @@ function baseResponse(overrides: Partial<TelemetryConfigResponse> = {}): Telemet
     log_assistant_responses: false,
     log_tool_details: false,
     log_raw_api_bodies: false,
+    log_tool_names: false,
     metric_export_interval_ms: null,
     logs_export_interval_ms: null,
     locks: {
@@ -36,6 +37,7 @@ function baseResponse(overrides: Partial<TelemetryConfigResponse> = {}): Telemet
       log_assistant_responses: false,
       log_tool_details: false,
       log_raw_api_bodies: false,
+      log_tool_names: false,
       metric_export_interval_ms: false,
       logs_export_interval_ms: false,
     },
@@ -219,6 +221,25 @@ describe('TelemetrySectionComponent', () => {
     return (call?.[1] as { update: Record<string, unknown> }).update;
   }
 
+  it('save() sends log_tool_names', async () => {
+    await create();
+    await component.ngOnInit();
+    component.logToolNames.set(true);
+    expect((await savedUpdate())['log_tool_names']).toBe(true);
+  });
+
+  it('save() omits log_tool_names when it is MDM-locked', async () => {
+    setup(
+      baseResponse({
+        locks: { ...baseResponse().locks, log_tool_names: true },
+        any_locked: true,
+      })
+    );
+    await create();
+    await component.ngOnInit();
+    expect('log_tool_names' in (await savedUpdate())).toBe(false);
+  });
+
   it('save() omits headers when the field was never touched (preserve saved secret)', async () => {
     setup(baseResponse({ has_headers: true }));
     await create();
@@ -271,7 +292,9 @@ describe('TelemetrySectionComponent', () => {
       const spy = vi.spyOn(window, 'confirm').mockReturnValue(true);
       const ev = checkboxEvent(true);
       component.onPrivacyToggle('logUserPrompts', ev);
-      expect(spy).toHaveBeenCalledOnce();
+      expect(spy).toHaveBeenCalledExactlyOnceWith(
+        'This sends the content of your conversations and code to the collector. Continue?'
+      );
       expect(component.logUserPrompts()).toBe(true);
       expect((ev.target as HTMLInputElement).checked).toBe(true);
     });
@@ -284,6 +307,17 @@ describe('TelemetrySectionComponent', () => {
       component.onPrivacyToggle('logUserPrompts', ev);
       expect(component.logUserPrompts()).toBe(false);
       expect((ev.target as HTMLInputElement).checked).toBe(false);
+    });
+
+    it('enabling tool names asks for confirmation and sets the signal', async () => {
+      await create();
+      await component.ngOnInit();
+      const spy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      component.onPrivacyToggle('logToolNames', checkboxEvent(true));
+      expect(spy).toHaveBeenCalledExactlyOnceWith(
+        'This sends the names of the MCP servers, tools and skills Claude uses to the collector. Continue?'
+      );
+      expect(component.logToolNames()).toBe(true);
     });
 
     it('turning a gate OFF never prompts', async () => {

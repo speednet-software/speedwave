@@ -17,6 +17,7 @@ export interface TelemetryLocks {
   log_assistant_responses: boolean;
   log_tool_details: boolean;
   log_raw_api_bodies: boolean;
+  log_tool_names: boolean;
   metric_export_interval_ms: boolean;
   logs_export_interval_ms: boolean;
 }
@@ -36,6 +37,7 @@ export interface TelemetryConfigResponse {
   log_assistant_responses: boolean;
   log_tool_details: boolean;
   log_raw_api_bodies: boolean;
+  log_tool_names: boolean;
   metric_export_interval_ms: number | null;
   logs_export_interval_ms: number | null;
   locks: TelemetryLocks;
@@ -60,6 +62,7 @@ export interface TelemetryConfigUpdate {
   log_assistant_responses?: boolean;
   log_tool_details?: boolean;
   log_raw_api_bodies?: boolean;
+  log_tool_names?: boolean;
   metric_export_interval_ms?: number | null;
   logs_export_interval_ms?: number | null;
 }

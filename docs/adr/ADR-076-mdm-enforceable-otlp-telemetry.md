@@ -46,6 +46,10 @@ The privacy gates that send conversation/code content (`OTEL_LOG_USER_PROMPTS`, 
 - **Org-policy interaction is a known limitation.** A Claude Team/Enterprise org telemetry policy set in the Claude console (server-managed settings) never reaches Claude Code inside Speedwave: server-managed settings are bypassed for any non-default `ANTHROPIC_BASE_URL`, which the per-project proxy always sets.[^7] Speedwave delivers policy through the endpoint-managed channel (`/etc/claude-code/managed-settings.json`) generated from `managed-config.json` instead; admins must be told to use that channel, not the Claude console. This ADR's telemetry `env` block does not conflict with plugin policy; a sibling effort that also writes `/etc/claude-code/managed-settings.json` for plugin policy must merge into a single writer.
 - **DISABLE_TELEMETRY is untouched.** Anthropic's own Statsig-backed operational telemetry is independent of OTLP and out of scope; disabling it breaks feature flags and killswitches, so this feature never sets it.[^6]
 
+## Amendment (RM-86665, 2026-12-21: `log_tool_names`)
+
+`OTEL_LOG_TOOL_NAMES` is modelled as the `log_tool_names` field, the same way as the content gates above, and defaults off. The intent is that events carry MCP server, tool and skill names without `tool_input`. The monitoring page[^1] does not document `OTEL_LOG_TOOL_NAMES`, so this effect is unverified against Claude Code's documentation. MDM locks the field by the presence of the `log_tool_names` key, which `managed-config.json` accepts. Through the hub the MCP names are `speedwave-hub` and `execute_code`, so the setting mainly adds skill names.
+
 ## Footnotes
 
 [^1]: https://code.claude.com/docs/en/monitoring-usage.md - Claude Code monitoring & telemetry: `CLAUDE_CODE_ENABLE_TELEMETRY`, the `OTEL_*` exporter/endpoint/header variables, and the privacy gates including `OTEL_LOG_TOOL_DETAILS` (works with logs export) vs `OTEL_LOG_TOOL_CONTENT` (traces/spans only).

@@ -660,6 +660,22 @@ committed files before the 2.1.322 runs were trusted. What 2.1.322 changes:
   `CLAUDE_CODE_ATTRIBUTION_HEADER=0`), the `custom-title` line, and the
   `syncClaudeAiSkills` and `syncClaudeAiPlugins` settings keys.
 
+**Amendment (RM-86665, 2026-12-21: the captures are not pinned to a version).**
+The statement above that the soft-impose captures are pinned to the Claude Code
+version, and the amendments that record them again at each pin, no longer apply.
+The `cc-*` recordings in `desktop/src-tauri/tests/fixtures/` carry no version, are
+not re-recorded at a bump, and no test compares them to
+`defaults.rs::CLAUDE_VERSION`. The `cc-<version>-` prefix of the paths named in this
+ADR is gone: `cc-soft-impose.sanitized.ndjson`, `cc-safety-check.sanitized.json`,
+`cc-control-responses.sanitized.json` and the three resume recordings remain; the
+`model-command-mid-tool-turn`, `model-picks`, `model-picks-requests`,
+`set-model-check` and `apply-effort` recordings and their tests are removed. What
+they showed (a `/model` input answers as a turn of its own, the one-token check of
+`set_model`, the effect of `apply_flag_settings`) stays as measured behaviour in the
+desktop UI and alignment rules. A bump reads the Claude Code changelog between the
+two pins and acts on entries that touch Speedwave; a single-spec e2e probe on
+`probe/e2e-probe` checks what only a running session shows.
+
 ### 5. Effort control: the launch hold, and its release for live wire control
 
 Empirically, sending `/effort <level>` over the wire is refused whenever a
