@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Scrolled form under a sticky header</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+    <style>
+      header { position: sticky; top: 0; background: #1f2937; color: #fff; padding: 12px 16px; z-index: 1; }
+      header a { color: #fff; margin-right: 16px; }
+      .filler p { margin: 0 0 24px; }
+      #editor { border: 1px solid #888; min-height: 3em; padding: 4px; }
+    </style>
+  </head>
+  <body>
+    <header data-name="header">
+      <strong>Issue tracker</strong>
+      <a href="#edit" data-name="header-edit">Edit</a>
+      <a href="#notes" data-name="header-notes">Notes</a>
+    </header>
+    <h1>Scrolled form under a sticky header</h1>
+    <p>The form is below the first screen and the header stays on top while the page scrolls.</p>
+    <div class="filler" id="filler"></div>
+    <form id="edit" onsubmit="event.preventDefault(); document.getElementById('result').textContent = 'Sent: ' + document.getElementById('subject').value.length + ', ' + document.getElementById('notes').value.length + ' characters';">
+      <h2>Edit issue</h2>
+      <label>Subject <input id="subject" data-name="subject" value="Old subject" /></label>
+      <label>Notes <textarea id="notes" data-name="notes">testtest</textarea></label>
+      <div id="editor" data-name="editor" role="textbox" aria-multiline="true" contenteditable="true" aria-label="Description">Old description</div>
+      <label>Project
+        <select id="project" data-name="project">
+          <option>Speedwave</option>
+          <option>Auditor</option>
+        </select>
+      </label>
+      <button data-name="send">Send</button>
+      <button type="button" data-name="cancel" onclick="document.getElementById('result').textContent = 'Cancelled.'">Cancel</button>
+    </form>
+    <p id="result" class="note">Not sent.</p>
+    <p id="values" class="note"></p>
+    <iframe title="Frame form" src="http://127.0.0.1:8001/frame-form.html" style="width: 100%; height: 420px; border: 1px solid #ccc"></iframe>
+    <footer>
+      <a href="#top" data-name="footer-top">Back to top</a>
+      <a href="index.html" data-name="footer-index">All test pages</a>
+    </footer>
+    <script>
+      const filler = document.getElementById("filler");
+      for (let i = 1; i <= 40; i++) {
+        const p = document.createElement("p");
+        p.textContent = `Journal entry ${i}: the issue was updated.`;
+        filler.append(p);
+      }
+      const show = () => {
+        const subject = document.getElementById("subject").value;
+        const notes = document.getElementById("notes").value;
+        const description = document.getElementById("editor").textContent;
+        document.getElementById("values").textContent = `Subject: "${subject}" Notes: "${notes}" Description: "${description}"`;
+      };
+      for (const id of ["subject", "notes", "editor"]) {
+        document.getElementById(id).addEventListener("input", show);
+      }
+      show();
+    </script>
+  </body>
+</html>
