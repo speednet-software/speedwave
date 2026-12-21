@@ -259,7 +259,44 @@ describe('extended message read', () => {
       ]);
     });
 
-    it('fills defaults for a reaction Slack sent without name, count or users', async () => {
+    it('fills defaults for a named reaction Slack sent without count or users', async () => {
+      api.conversations.history.mockResolvedValue({
+        ok: true,
+        messages: [
+          { ts: '1.0', user: 'U1', text: 'a', type: 'message', reactions: [{ name: 'eyes' }] },
+        ],
+      });
+
+      const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
+
+      expect(message.reactions).toEqual([{ name: 'eyes', count: 0, users: [], authors: [] }]);
+    });
+
+    it('drops a reaction Slack sent without a name and keeps the named one next to it', async () => {
+      api.conversations.history.mockResolvedValue({
+        ok: true,
+        messages: [
+          {
+            ts: '1.0',
+            user: 'U1',
+            text: 'a',
+            type: 'message',
+            reactions: [
+              { count: 2, users: ['U1'] },
+              { name: 'eyes', count: 1, users: ['U1'] },
+            ],
+          },
+        ],
+      });
+
+      const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
+
+      expect(message.reactions).toEqual([
+        { name: 'eyes', count: 1, users: ['U1'], authors: ['Anna Nowak'] },
+      ]);
+    });
+
+    it('omits reactions when the only reaction has no name', async () => {
       api.conversations.history.mockResolvedValue({
         ok: true,
         messages: [{ ts: '1.0', user: 'U1', text: 'a', type: 'message', reactions: [{}] }],
@@ -267,7 +304,7 @@ describe('extended message read', () => {
 
       const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
 
-      expect(message.reactions).toEqual([{ name: '', count: 0, users: [], authors: [] }]);
+      expect(message).not.toHaveProperty('reactions');
     });
   });
 

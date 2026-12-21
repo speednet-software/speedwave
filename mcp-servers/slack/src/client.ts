@@ -749,9 +749,10 @@ function toHistoryPage(
 }
 
 function mapReactions(reactions: RawReaction[] | undefined): SlackReaction[] | undefined {
-  if (!reactions?.length) return undefined;
-  return reactions.map((r) => ({
-    name: r.name || '',
+  const named = reactions?.filter((r) => r.name) ?? [];
+  if (!named.length) return undefined;
+  return named.map((r) => ({
+    name: r.name as string,
     count: r.count || 0,
     users: r.users || [],
     authors: [],
