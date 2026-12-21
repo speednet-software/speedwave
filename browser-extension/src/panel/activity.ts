@@ -9,12 +9,12 @@ export interface NowRow {
   waiting: boolean;
 }
 
-export interface ActivityView {
+interface ActivityView {
   entries: readonly HistoryEntry[];
   now: NowRow | null;
 }
 
-export interface Activity {
+interface Activity {
   node: HTMLElement;
   show(view: ActivityView): void;
 }
@@ -159,12 +159,12 @@ function continuation(rows: readonly Row[], next: readonly HistoryEntry[]): numb
   return null;
 }
 
-function sameStep(a: HistoryEntry, b: HistoryEntry): boolean {
-  return a.session === b.session && a.text === b.text && a.outcome === b.outcome && a.origin === b.origin && a.count <= b.count;
-}
-
 function sameEntry(a: HistoryEntry, b: HistoryEntry): boolean {
   return sameStep(a, b) && a.count === b.count && a.at === b.at;
+}
+
+function sameStep(a: HistoryEntry, b: HistoryEntry): boolean {
+  return a.session === b.session && a.text === b.text && a.outcome === b.outcome && a.origin === b.origin && a.count <= b.count;
 }
 
 function rowNode(entry: HistoryEntry): HTMLElement {

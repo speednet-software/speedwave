@@ -66,16 +66,6 @@ async function addThisTab(projectLabel?: string): Promise<void> {
   await addTab(tab.id, projectLabel);
 }
 
-function setConfirming(next: boolean): void {
-  confirmingEnd = next;
-  void render();
-}
-
-async function endSession(): Promise<void> {
-  confirmingEnd = false;
-  await run({ cmd: "end" }, "Session ended.");
-}
-
 async function render(): Promise<void> {
   const items = await chrome.storage.session.get([
     SESSION_KEYS.link,
@@ -264,6 +254,16 @@ function tabSections(session: SessionState, ready: boolean): HTMLElement[] {
     sections.push(offered);
   }
   return sections;
+}
+
+function setConfirming(next: boolean): void {
+  confirmingEnd = next;
+  void render();
+}
+
+async function endSession(): Promise<void> {
+  confirmingEnd = false;
+  await run({ cmd: "end" }, "Session ended.");
 }
 
 chrome.storage.session.onChanged.addListener(() => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentState, connectionLabel, consentCopy, dockLabel, errorText, linkText, sessionPills, stateLabel, stopText } from "../src/panel/view.ts";
+import { agentState, connectionLabel, consentCopy, dockLabel, errorText, linkText, outcomeText, outcomeTone, sessionPills, stateLabel, stopText } from "../src/panel/view.ts";
 import { LINK_STATES } from "../src/shared/types.ts";
 
 test("every link state has a sentence and a missing host is not called an uninstalled Desktop", () => {
@@ -91,4 +91,15 @@ test("the stop text names Chrome's Cancel bar or Speedwave Desktop by the cause,
     stopText("desktop", "act"),
     "Paused in Speedwave Desktop. The agent cannot read or act in the tabs until you resume here.",
   );
+});
+
+test("a history entry says denied by you, handed to you, or a short reason for its error code, with an icon tone to match", () => {
+  assert.deepEqual([outcomeText("denied"), outcomeTone("denied")], ["denied by you", "no"]);
+  assert.deepEqual([outcomeText("CONSENT_DENIED"), outcomeTone("CONSENT_DENIED")], ["denied by you", "no"]);
+  assert.deepEqual([outcomeText("user_step"), outcomeTone("user_step")], ["handed to you", "you"]);
+  assert.deepEqual([outcomeText("USER_STEP"), outcomeTone("USER_STEP")], ["handed to you", "you"]);
+  assert.deepEqual([outcomeText("CONSENT_PENDING"), outcomeTone("CONSENT_PENDING")], ["waiting for your approval", "wait"]);
+  assert.deepEqual([outcomeText("done"), outcomeTone("done")], ["done", "ok"]);
+  assert.deepEqual([outcomeText("ACTION_FAILED"), outcomeTone("ACTION_FAILED")], ["action failed", "fail"]);
+  assert.deepEqual([outcomeText("INTERNAL"), outcomeTone("INTERNAL")], ["failed (INTERNAL)", "fail"]);
 });

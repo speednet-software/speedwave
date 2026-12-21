@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { activity, type Activity } from "../src/panel/activity.ts";
+import { activity } from "../src/panel/activity.ts";
 import type { HistoryEntry } from "../src/shared/types.ts";
 import { FakeElement, installFakeDocument } from "./support/fake-dom.ts";
 
@@ -8,7 +8,7 @@ const JIRA = "https://jira.example.com";
 const AT_12_04 = new Date(2026, 11, 21, 12, 4, 9).getTime();
 
 let timers: { run: () => void; ms: number }[];
-let panel: Activity;
+let panel: ReturnType<typeof activity>;
 
 beforeEach(() => {
   installFakeDocument();
