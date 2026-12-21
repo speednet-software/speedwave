@@ -4,7 +4,7 @@ import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_
 import { holdsText } from "./classify.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
-import { focusedNodes } from "./focus.ts";
+import { focusedNodes, type FocusHit } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import { selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
@@ -381,7 +381,18 @@ async function focus(run: Execution, target: ActionTarget): Promise<void> {
 }
 
 async function onlyFocus(run: Execution, target: ActionTarget | null): Promise<boolean> {
-  const hits = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
+  return holdsOnlyFocus((await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left())).hits, target);
+}
+
+async function onlyFocusForKey(run: Execution, target: ActionTarget | null): Promise<boolean> {
+  const { hits, droppedFrame } = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
+  if (droppedFrame) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  return holdsOnlyFocus(hits, target);
+}
+
+function holdsOnlyFocus(hits: FocusHit[], target: ActionTarget | null): boolean {
   if (target === null) {
     return hits.length === 0;
   }
@@ -518,7 +529,7 @@ async function pressKey(run: Execution, input: Input, gathered: Gathered, args: 
       throw new Stop("NOT_ACTIONABLE");
     }
     await focus(run, target);
-  } else if (!(await onlyFocus(run, target))) {
+  } else if (!(await onlyFocusForKey(run, target))) {
     throw new Stop("TARGET_CHANGED");
   }
   await sendKey(input, args.key);

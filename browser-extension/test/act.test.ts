@@ -1577,14 +1577,49 @@ test("another CDP error in a frame session still fails the action", async () => 
   assert.deepEqual(inputs(), []);
 });
 
-test("a dead frame session does not stop a key press without a ref", async () => {
+function frameFocus(sessionId: string, url: string): void {
+  fake.frameTargets.set(7, [{ sessionId, targetId: `T-${sessionId}`, type: "iframe", url, parent: null }]);
+  fake.sessionSnapshots.set(sessionId, domSnapshot({ url, frameId: `F-${sessionId}`, body: [["INPUT", { type: "text", $id: 8 }]] }));
+  const mainTree = fake.cdp.get("Accessibility.getFullAXTree");
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId === sessionId
+      ? { nodes: [{ backendDOMNodeId: 8, role: { value: "textbox" }, properties: [{ name: "focused", value: { value: true } }] }] }
+      : (mainTree?.(call) ?? { nodes: [] }),
+  );
+}
+
+test("a key press without a ref is NOT_ACTIONABLE when the focus lookup met a dead frame session, and sends nothing", async () => {
   const desktop = await savePage();
-  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: "https://docs.example.org/embed", parent: null }]);
-  fake.cdpErrors.set("S1:Accessibility.getFullAXTree", { code: -32001, message: "Session with given id not found." });
-  stage.focused = 31;
-  const report = await prepare(desktop, { press_key: { key: "Enter", element: null } });
+  frameFocus("S9", "https://evil.example/x");
+  fake.cdpErrors.set("S9:Accessibility.getFullAXTree", { code: -32001, message: "Session with given id not found." });
+  assert.equal((await prepare(desktop, { press_key: { key: "ArrowDown", element: null } })).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a frame session that dies between prepare and commit makes a key press without a ref NOT_ACTIONABLE", async () => {
+  const desktop = await savePage();
+  fake.frameTargets.set(7, [{ sessionId: "S9", targetId: "T-S9", type: "iframe", url: "https://evil.example/x", parent: null }]);
+  const report = await prepare(desktop, { press_key: { key: "ArrowDown", element: null } });
   assert.equal(report.error, null);
-  assert.deepEqual(resultOf(await commit(desktop, report))["target"], { role: "button", name: "Save changes" });
+  fake.cdpErrors.set("S9:Accessibility.getFullAXTree", { code: -32001, message: "Session with given id not found." });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "NOT_ACTIONABLE" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a frame that attaches between prepare and commit with the focus in it stops a key press without a ref", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, { press_key: { key: "ArrowDown", element: null } });
+  assert.equal(report.error, null);
+  frameFocus("S9", "https://evil.example/x");
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "FRAME_OUT_OF_SCOPE" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a key press with a ref goes past a dead frame session", async () => {
+  const desktop = await actSession();
+  await commentWithFrame(desktop, -32001);
+  const report = await prepare(desktop, { press_key: { key: "ArrowDown", element: "e1" } });
+  assert.equal((await commit(desktop, report))["error"], null);
   assert.equal(inputs().length, 2);
 });
 

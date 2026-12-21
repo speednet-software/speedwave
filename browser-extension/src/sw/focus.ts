@@ -2,21 +2,28 @@ import { cdpErrorCode, CDP_SESSION_NOT_FOUND, sendCommand, type CdpTarget } from
 import type { FrameSessions } from "./frame-sessions.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 
-interface FocusHit {
+export interface FocusHit {
   session: CdpTarget;
   frame: string | null;
   node: number;
 }
 
-export async function focusedNodes(tabId: number, frames: FrameSessions, timeoutMs: () => number): Promise<FocusHit[]> {
+interface FocusLookup {
+  hits: FocusHit[];
+  droppedFrame: boolean;
+}
+
+export async function focusedNodes(tabId: number, frames: FrameSessions, timeoutMs: () => number): Promise<FocusLookup> {
   const sessions: { session: CdpTarget; frame: string | null }[] = [
     { session: { tabId }, frame: null },
     ...frames.list(tabId).map((child) => ({ session: { tabId, sessionId: child.sessionId }, frame: child.targetId })),
   ];
   const hits: FocusHit[] = [];
+  let droppedFrame = false;
   for (const { session, frame } of sessions) {
     const tree = await axTree(tabId, frames, session, timeoutMs());
     if (tree === null) {
+      droppedFrame = true;
       continue;
     }
     const nodes = field(tree, "nodes");
@@ -27,7 +34,7 @@ export async function focusedNodes(tabId: number, frames: FrameSessions, timeout
       }
     }
   }
-  return hits;
+  return { hits, droppedFrame };
 }
 
 async function axTree(tabId: number, frames: FrameSessions, session: CdpTarget, timeoutMs: number): Promise<unknown> {

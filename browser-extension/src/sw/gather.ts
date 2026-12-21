@@ -247,7 +247,10 @@ async function frameSession(frame: string, context: GatherContext): Promise<CdpT
 
 async function focused(page: Snapshot, topOrigin: string, context: GatherContext, passwords: string[]): Promise<Located | null> {
   await context.frames.arm(context.tab.tabId, context.timeoutMs());
-  const hits = await focusedNodes(context.tab.tabId, context.frames, context.timeoutMs);
+  const { hits, droppedFrame } = await focusedNodes(context.tab.tabId, context.frames, context.timeoutMs);
+  if (droppedFrame) {
+    throw new Refusal("NOT_ACTIONABLE");
+  }
   const hit = hits.find((h) => h.frame !== null) ?? hits[0];
   if (hit === undefined) {
     return null;

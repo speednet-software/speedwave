@@ -63,7 +63,7 @@ const NOT_PREPARED_HINT: &str = "The browser no longer holds this prepared actio
 const PREPARE_EXPIRED_HINT: &str = "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.";
 const TARGET_CHANGED_HINT: &str = "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.";
 const TARGET_OBSCURED_HINT: &str = "Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.";
-const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. For pressKey without ref it means no element has the focus: call pressKey again with the ref of the field. Otherwise call readPage again and pick another element, or ask the user.";
+const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. For pressKey without ref it means no element has the focus, or a frame of the page changed while the focus was checked: call pressKey again with the ref of the field. Otherwise call readPage again and pick another element, or ask the user.";
 const DIALOG_OPEN_HINT: &str = "The page shows a dialog. Answer it with dialogRespond first.";
 const ACTION_BLOCKED_HINT: &str =
     "Speedwave does not let the agent take this action. Ask the user to do it.";
