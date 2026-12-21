@@ -1541,6 +1541,65 @@ test("typing and a key press need the only focus of the tab, in every session, o
   assert.equal(inputs().length, 2);
 });
 
+async function commentWithFrame(desktop: FakeDesktop, code: number): Promise<void> {
+  page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40 }]);
+  stage.ax = { 40: { role: "textbox", name: "Comment" } };
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: "https://docs.example.org/embed", parent: null }]);
+  fake.sessionSnapshots.set("S1", domSnapshot({ url: "https://docs.example.org/embed", frameId: "F2", body: [["P", {}, "Embedded"]] }));
+  await readPage(desktop);
+  fake.cdpErrors.set("S1:Accessibility.getFullAXTree", { code, message: code === -32001 ? "Session with given id not found." : "Internal error" });
+}
+
+function frameTreeReads(): number {
+  return fake.cdpCalls.filter((c) => c.method === "Accessibility.getFullAXTree" && c.sessionId === "S1").length;
+}
+
+test("a dead frame session does not stop a type into a field of the main page and leaves the frame list", async () => {
+  const desktop = await actSession();
+  await commentWithFrame(desktop, -32001);
+  const first = await prepare(desktop, { type: { element: "e1", text: "x", replace: false } });
+  assert.equal((await commit(desktop, first))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => c.method),
+    ["Input.insertText"],
+  );
+  assert.equal(frameTreeReads(), 1);
+  const second = await prepare(desktop, { type: { element: "e1", text: "y", replace: false } }, "p2");
+  assert.equal((await commit(desktop, second))["error"], null);
+  assert.equal(frameTreeReads(), 1);
+});
+
+test("another CDP error in a frame session still fails the action", async () => {
+  const desktop = await actSession();
+  await commentWithFrame(desktop, -32000);
+  const report = await prepare(desktop, { type: { element: "e1", text: "x", replace: false } });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "ACTION_FAILED" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a dead frame session does not stop a key press without a ref", async () => {
+  const desktop = await savePage();
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: "https://docs.example.org/embed", parent: null }]);
+  fake.cdpErrors.set("S1:Accessibility.getFullAXTree", { code: -32001, message: "Session with given id not found." });
+  stage.focused = 31;
+  const report = await prepare(desktop, { press_key: { key: "Enter", element: null } });
+  assert.equal(report.error, null);
+  assert.deepEqual(resultOf(await commit(desktop, report))["target"], { role: "button", name: "Save changes" });
+  assert.equal(inputs().length, 2);
+});
+
+test("with the focus in a frame whose session is dead, a type into a field of the main page sends nothing", async () => {
+  const desktop = await actSession();
+  await commentWithFrame(desktop, -32001);
+  fake.cdp.set("DOM.focus", () => {
+    stage.focused = null;
+    return {};
+  });
+  const report = await prepare(desktop, { type: { element: "e1", text: "x", replace: false } });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "NOT_ACTIONABLE" });
+  assert.deepEqual(inputs(), []);
+});
+
 test("wait for a text finds it in a frame session of an allowed origin, not in one of another origin", async () => {
   const desktop = await savePage();
   fake.frameTargets.set(7, [

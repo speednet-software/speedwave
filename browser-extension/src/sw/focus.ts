@@ -1,4 +1,4 @@
-import { sendCommand, type CdpTarget } from "./debugger.ts";
+import { cdpErrorCode, CDP_SESSION_NOT_FOUND, sendCommand, type CdpTarget } from "./debugger.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 
@@ -15,7 +15,11 @@ export async function focusedNodes(tabId: number, frames: FrameSessions, timeout
   ];
   const hits: FocusHit[] = [];
   for (const { session, frame } of sessions) {
-    const nodes = field(await sendCommand(session, "Accessibility.getFullAXTree", {}, timeoutMs()), "nodes");
+    const tree = await axTree(tabId, frames, session, timeoutMs());
+    if (tree === null) {
+      continue;
+    }
+    const nodes = field(tree, "nodes");
     for (const node of Array.isArray(nodes) ? nodes : []) {
       const id = numberField(node, "backendDOMNodeId");
       if (id !== null && stringField(field(node, "role"), "value") !== "RootWebArea" && isFocused(node)) {
@@ -24,6 +28,18 @@ export async function focusedNodes(tabId: number, frames: FrameSessions, timeout
     }
   }
   return hits;
+}
+
+async function axTree(tabId: number, frames: FrameSessions, session: CdpTarget, timeoutMs: number): Promise<unknown> {
+  try {
+    return await sendCommand(session, "Accessibility.getFullAXTree", {}, timeoutMs);
+  } catch (error) {
+    if (session.sessionId === undefined || cdpErrorCode(error) !== CDP_SESSION_NOT_FOUND) {
+      throw error;
+    }
+    frames.drop(tabId, session.sessionId);
+    return null;
+  }
 }
 
 function isFocused(axNode: unknown): boolean {
