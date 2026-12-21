@@ -1385,11 +1385,7 @@ setup_os_subservice_fixture() {
 _plugin_install_recording_block() {
     cat << EOF
 if [ "\$1" = "plugin" ] && [ "\$2" = "install" ]; then
-    if [ "\$4" = "--marketplace" ]; then
-        echo "\$3@\${5##*/}" >> "$TEST_HOME/installed-plugins.log"
-    else
-        echo "\$3" >> "$TEST_HOME/installed-plugins.log"
-    fi
+    echo "\$3" >> "$TEST_HOME/installed-plugins.log"
     exit 0
 fi
 EOF
@@ -1602,6 +1598,9 @@ _stub_claude_recording_all_plugin_calls() {
 #!/bin/bash
 echo "\$*" >> "$TEST_HOME/claude-calls.log"
 if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then exit 1; fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ]; then
+    shift 2; echo "marketplace \$*" >> "$TEST_HOME/plugin-calls.log"; exit 0
+fi
 if [ "\$1" = "plugin" ] && [ "\$2" = "install" ]; then
     shift 2; echo "install \$*" >> "$TEST_HOME/plugin-calls.log"; exit 0
 fi
@@ -1610,16 +1609,84 @@ EOF
     chmod +x "$STUBS_DIR/claude"
 }
 
-@test "passes --marketplace anthropics/<mp> on every install for the official marketplace" {
+@test "adds the official marketplace once and installs every plugin as <plugin>@<marketplace>" {
     _stub_claude_recording_all_plugin_calls
     export SPEEDWAVE_BUNDLED_PLUGINS="frontend-design,example-plugin"
     export SPEEDWAVE_BUNDLED_PLUGIN_MARKETPLACE="claude-plugins-official"
     run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     run cat "$TEST_HOME/plugin-calls.log"
-    [ "${lines[0]}" = "install frontend-design --marketplace anthropics/claude-plugins-official" ]
-    [ "${lines[1]}" = "install example-plugin --marketplace anthropics/claude-plugins-official" ]
+    [ "${lines[0]}" = "marketplace add anthropics/claude-plugins-official" ]
+    [ "${lines[1]}" = "install frontend-design@claude-plugins-official" ]
+    [ "${lines[2]}" = "install example-plugin@claude-plugins-official" ]
+    [ "${#lines[@]}" -eq 3 ]
+}
+
+@test "does not add the official marketplace when Claude Code already knows it" {
+    [ -x "$STUBS_DIR/jq" ] || skip "jq not available on this test host"
+    _stub_claude_recording_all_plugin_calls
+    mkdir -p "$TEST_HOME/.claude/plugins"
+    echo '{"claude-plugins-official":{"source":{"source":"github","repo":"anthropics/claude-plugins-official"}}}' \
+        > "$TEST_HOME/.claude/plugins/known_marketplaces.json"
+    export SPEEDWAVE_BUNDLED_PLUGINS="frontend-design,example-plugin"
+    export SPEEDWAVE_BUNDLED_PLUGIN_MARKETPLACE="claude-plugins-official"
+    run bash "$ENTRYPOINT" true
+    [ "$status" -eq 0 ]
+    run cat "$TEST_HOME/plugin-calls.log"
+    [ "${lines[0]}" = "install frontend-design@claude-plugins-official" ]
+    [ "${lines[1]}" = "install example-plugin@claude-plugins-official" ]
     [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "installs nothing from the official marketplace when adding it fails" {
+    cat > "$STUBS_DIR/claude" << EOF
+#!/bin/bash
+if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ]; then
+    echo "network unreachable" >&2
+    exit 1
+fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "install" ]; then
+    echo "install \$3" >> "$TEST_HOME/plugin-calls.log"
+    exit 0
+fi
+echo "${PINNED_VERSION} (Claude Code)"
+EOF
+    chmod +x "$STUBS_DIR/claude"
+    export SPEEDWAVE_BUNDLED_PLUGINS="frontend-design"
+    export SPEEDWAVE_BUNDLED_PLUGIN_MARKETPLACE="claude-plugins-official"
+    run bash "$ENTRYPOINT" true
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"failed to add bundled-plugin marketplace claude-plugins-official"* ]]
+    [[ "$output" == *"network unreachable"* ]]
+    [ ! -f "$TEST_HOME/plugin-calls.log" ]
+    [ ! -f "$TEST_HOME/.claude/.speedwave-bundled-plugins-installed.v2" ]
+}
+
+@test "mcp-config.json exists before every bundled plugin command runs" {
+    [ -x "$STUBS_DIR/jq" ] || skip "jq not available on this test host"
+    cat > "$STUBS_DIR/claude" << EOF
+#!/bin/bash
+if [ "\$1" = "plugin" ]; then
+    if [ -f "$TEST_HOME/.claude/mcp-config.json" ]; then
+        echo "\$2 with mcp-config" >> "$TEST_HOME/plugin-calls.log"
+    else
+        echo "\$2 without mcp-config" >> "$TEST_HOME/plugin-calls.log"
+    fi
+    exit 0
+fi
+echo "${PINNED_VERSION} (Claude Code)"
+EOF
+    chmod +x "$STUBS_DIR/claude"
+    export SPEEDWAVE_BUNDLED_PLUGINS="frontend-design,example-plugin"
+    export SPEEDWAVE_BUNDLED_PLUGIN_MARKETPLACE="claude-plugins-official"
+    export MCP_HUB_PORT=4321
+    run bash "$ENTRYPOINT" true
+    [ "$status" -eq 0 ]
+    run cat "$TEST_HOME/plugin-calls.log"
+    [ "${#lines[@]}" -eq 3 ]
+    [[ "$output" != *"without mcp-config"* ]]
+    run jq -r '.mcpServers["speedwave-hub"].url' "$TEST_HOME/.claude/mcp-config.json"
+    [ "$output" = "http://mcp-hub:4321" ]
 }
 
 @test "does not pass --marketplace for a custom bundled-plugin marketplace" {
@@ -1650,7 +1717,7 @@ EOF
 echo "\$*" >> "$TEST_HOME/claude-calls.log"
 if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then exit 1; fi
 if [ "\$1" = "plugin" ] && [ "\$2" = "install" ]; then
-    if [ "\$3" = "frontend-design" ]; then
+    if [ "\$3" = "frontend-design@claude-plugins-official" ]; then
         echo "network unreachable" >&2
         exit 1
     fi
@@ -1667,7 +1734,7 @@ EOF
     [[ "$output" == *"failed to install bundled plugin frontend-design@claude-plugins-official"* ]]
     [[ "$output" == *"network unreachable"* ]]
     run cat "$TEST_HOME/plugin-calls.log"
-    [ "${lines[0]}" = "install example-plugin --marketplace anthropics/claude-plugins-official" ]
+    [ "${lines[0]}" = "install example-plugin@claude-plugins-official" ]
     run cat "$TEST_HOME/.speedwave-entrypoint.log"
     [[ "$output" == *"ERROR FAIL"* ]]
     [[ "$output" == *"frontend-design@claude-plugins-official: network unreachable"* ]]
