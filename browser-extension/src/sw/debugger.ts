@@ -82,12 +82,7 @@ export const SELECT_OPTIONS = `function (values) {
   return true;
 }`;
 export const TEXT_FINGERPRINT = `function () {
-  const text = this.textContent ?? "";
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  }
-  return text.length + ":" + (hash >>> 0);
+  return (${textFingerprintOf.toString()})(this.textContent ?? "");
 }`;
 export const SELECT_CONTENTS = `function () {
   if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) {
@@ -310,6 +305,14 @@ export function cdpErrorCode(error: unknown): number | null {
   } catch {
     return null;
   }
+}
+
+export function textFingerprintOf(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  }
+  return `${text.length}:${hash >>> 0}`;
 }
 
 export function onCdpEvent(listener: (tabId: number, event: CdpEvent) => void): void {

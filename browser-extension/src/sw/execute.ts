@@ -1,6 +1,6 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
-import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, textFingerprintOf, type CdpTarget } from "./debugger.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
@@ -394,19 +394,11 @@ async function insertionCheck(
     };
   }
   const shown = await textFingerprint(target, deadline);
-  const wanted = expected === null ? null : fingerprintOf(expected);
+  const wanted = expected === null ? null : textFingerprintOf(expected);
   return async () => {
     const now = await textFingerprint(target, deadline);
     return now !== shown || now === wanted;
   };
-}
-
-function fingerprintOf(text: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  }
-  return `${text.length}:${hash >>> 0}`;
 }
 
 async function axValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
