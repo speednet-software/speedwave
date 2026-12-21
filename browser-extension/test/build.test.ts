@@ -104,3 +104,16 @@ test("bundles have no remote code, network APIs or HTML sinks", () => {
     }
   }
 });
+
+test("the page-world text fingerprint is built from a self-contained function that runs with no bundle scope", () => {
+  for (const variant of ["store", "dev"]) {
+    const sw = read(variant, "sw.js");
+    const template = /var TEXT_FINGERPRINT = `(function \(\) \{\n {2}return \(\$\{(\w+)\.toString\(\)\}\)\(this\.textContent \?\? ""\);\n\})`;/.exec(sw);
+    assert.ok(template, variant);
+    const [, body = "", name = ""] = template;
+    const source = new RegExp(`^function ${name}\\(text\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m").exec(sw)?.[0] ?? "";
+    assert.doesNotMatch(source, /\b(import|require|__\w+)\b/, variant);
+    const page = new Function(`return ${body.replace(`\${${name}.toString()}`, source)}`)() as (this: { textContent: string }) => unknown;
+    assert.equal(page.call({ textContent: "foobar" }), "6:3214735720", variant);
+  }
+});
