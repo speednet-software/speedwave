@@ -10,8 +10,6 @@ export const VIEW_CDP_METHODS = [
   "Page.getFrameTree",
   "Page.getLayoutMetrics",
   "Page.captureScreenshot",
-  "DOM.getFrameOwner",
-  "DOM.getBoxModel",
 ] as const;
 export const BROWSE_CDP_METHODS = [
   "Page.enable",
@@ -37,6 +35,8 @@ const ACT_CDP_METHODS = [
   "DOM.focus",
   "DOM.setFileInputFiles",
   "DOM.resolveNode",
+  "DOM.getFrameOwner",
+  "DOM.getBoxModel",
   "Overlay.enable",
   "Overlay.disable",
   "Overlay.highlightNode",

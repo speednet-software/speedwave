@@ -126,6 +126,10 @@ function actParams(method: string): Record<string, unknown> {
       return { frameId: "F", worldName: ISOLATED_WORLD };
     case "Overlay.highlightNode":
       return { backendNodeId: 5, highlightConfig: { showInfo: false } };
+    case "DOM.getFrameOwner":
+      return { frameId: "F" };
+    case "DOM.getBoxModel":
+      return { backendNodeId: 5 };
     default:
       return {};
   }
@@ -161,10 +165,16 @@ test("an act method is sent only for a session at the act level, the releasing o
   }
 });
 
-test("the frame geometry methods reach CDP at the view level with a frame id or a backend node id only", async () => {
-  storeSession("view");
+test("the frame geometry methods reach CDP only at the act level, with a frame id or a backend node id only", async () => {
   fake.cdp.set("DOM.getFrameOwner", () => ({}));
   fake.cdp.set("DOM.getBoxModel", () => ({}));
+  for (const level of ["view", "browse"] as const) {
+    storeSession(level);
+    await assert.rejects(sendCommand({ tabId: 7 }, "DOM.getFrameOwner", { frameId: "F1" }), /act level/, level);
+    await assert.rejects(sendCommand({ tabId: 7 }, "DOM.getBoxModel", { backendNodeId: 5 }), /act level/, level);
+  }
+  assert.deepEqual(fake.cdpCalls, []);
+  storeSession("act");
   assert.deepEqual(await sendCommand({ tabId: 7 }, "DOM.getFrameOwner", { frameId: "F1" }), {});
   assert.deepEqual(await sendCommand({ tabId: 7, sessionId: "S1" }, "DOM.getBoxModel", { backendNodeId: 5 }), {});
   const refused: [CdpMethod, Record<string, unknown>][] = [
@@ -179,7 +189,7 @@ test("the frame geometry methods reach CDP at the view level with a frame id or 
   for (const [method, params] of refused) {
     await assert.rejects(sendCommand({ tabId: 7 }, method, params), /takes only/, `${method} ${JSON.stringify(params)}`);
   }
-  assert.ok(!fake.cdpCalls.some((c) => Object.keys(c.params).length !== 1));
+  assert.equal(fake.cdpCalls.length, 2);
 });
 
 test("act methods reach CDP only with the parameters the extension's tools use", async () => {
