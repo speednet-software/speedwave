@@ -1041,14 +1041,6 @@ test("type with replace and an empty text clears the field with Delete", async (
   );
 });
 
-test("type with replace into an element that already holds the text sends no keys after the insert", async () => {
-  const desktop = await actSession();
-  isolatedWorld();
-  await gridcell(desktop, "42");
-  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42", replace: true } })))["error"], null);
-  assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
-});
-
 function worldNode(self: object): void {
   fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 9 }));
   fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "obj-2" } }));
@@ -1074,6 +1066,14 @@ function editingNode(parent: object | null): { parentElement: object | null; isC
   return { parentElement: parent, isContentEditable: true, ownerDocument, selected };
 }
 
+test("type with replace into an editing host that already holds the text sends no keys after the insert", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "42");
+  worldNode(editingNode({ isContentEditable: false }));
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42", replace: true } })))["error"], null);
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
+});
+
 test("type with replace on a node inside a larger editing host is NOT_ACTIONABLE and types nothing", async () => {
   const desktop = await actSession();
   await gridcell(desktop, "12");
@@ -1084,6 +1084,17 @@ test("type with replace on a node inside a larger editing host is NOT_ACTIONABLE
     error: "NOT_ACTIONABLE",
   });
   assert.deepEqual(paragraph.selected, []);
+  assert.deepEqual(keyEvents(), []);
+});
+
+test("type with replace on an element that is neither a native field nor an editing host is NOT_ACTIONABLE and types nothing", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  worldNode({ parentElement: null, isContentEditable: false });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42", replace: true } })), {
+    result: null,
+    error: "NOT_ACTIONABLE",
+  });
   assert.deepEqual(keyEvents(), []);
 });
 

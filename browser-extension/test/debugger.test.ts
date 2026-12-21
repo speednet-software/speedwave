@@ -233,7 +233,7 @@ test("each of the extension's world functions reaches CDP on a resolved node, a 
   assert.equal(fake.cdpCalls.length, 3);
 });
 
-test("SELECT_CONTENTS selects a native field's whole value or the contents of the editing host it runs on, focuses nothing and returns nothing", () => {
+test("SELECT_CONTENTS selects a native field's whole value or the contents of the editing host it runs on, throws on any other node, focuses nothing and returns nothing", () => {
   class FakeInput {
     selected = false;
     select(): void {
@@ -273,7 +273,7 @@ test("SELECT_CONTENTS selects a native field's whole value or the contents of th
     assert.equal(run.call(editable(null, true)), undefined);
     assert.equal(ranges.length, 2);
     assert.throws(() => run.call(editable(host, true)));
-    assert.equal(run.call(editable(page, false)), undefined);
+    assert.throws(() => run.call(editable(page, false)));
     assert.equal(ranges.length, 2);
     assert.equal(cleared, 2);
     assert.equal(focused, 0);

@@ -94,10 +94,7 @@ export const SELECT_CONTENTS = `function () {
     this.select();
     return;
   }
-  if (!this.isContentEditable) {
-    return;
-  }
-  if (this.parentElement !== null && this.parentElement.isContentEditable) {
+  if (!this.isContentEditable || (this.parentElement !== null && this.parentElement.isContentEditable)) {
     throw new Error("not an editing host");
   }
   const range = this.ownerDocument.createRange();
