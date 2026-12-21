@@ -88,7 +88,7 @@ impl Default for BrowserSettings {
             level: BrowserLevel::Browse,
             sites: SitesMode::Ask,
             allowlist: Vec::new(),
-            screenshot: true,
+            screenshot: false,
             consent: ConsentMode::Careful,
             sensitive_pages: Vec::new(),
             show_actions: true,
@@ -416,13 +416,23 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_browse_ask_no_rules_and_screenshots() {
+    fn the_defaults_are_browse_ask_no_rules_and_no_screenshots() {
         let settings = BrowserSettings::default();
         assert_eq!(settings.level, BrowserLevel::Browse);
         assert_eq!(settings.sites, SitesMode::Ask);
         assert!(settings.allowlist.is_empty());
-        assert!(settings.screenshot);
+        assert!(!settings.screenshot);
         assert_eq!(settings.validate(), Ok(()));
+    }
+
+    #[test]
+    fn screenshots_stay_off_without_the_field_and_a_stored_value_wins() {
+        let parse = |json: &str| -> BrowserSettings {
+            serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"))
+        };
+        assert!(!parse(r#"{"level":"act","sites":"ask","allowlist":[]}"#).screenshot);
+        assert!(parse(r#"{"screenshot":true}"#).screenshot);
+        assert!(!parse(r#"{"screenshot":false}"#).screenshot);
     }
 
     #[test]
@@ -459,7 +469,7 @@ mod tests {
         assert_eq!(back, settings);
         assert_eq!(
             serde_json::to_string(&BrowserSettings::default()).unwrap_or_default(),
-            r#"{"level":"browse","sites":"ask","allowlist":[],"screenshot":true,"consent":"careful","sensitive_pages":[],"show_actions":true}"#
+            r#"{"level":"browse","sites":"ask","allowlist":[],"screenshot":false,"consent":"careful","sensitive_pages":[],"show_actions":true}"#
         );
     }
 

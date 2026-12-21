@@ -245,7 +245,8 @@ impl Tool {
                 "name": self.name(),
                 "description": format!(
                     "Take a JPEG screenshot of the visible part of one Chrome tab the user added to this \
-                     project's Speedwave session. Form fields and embedded frames are painted over; \
+                     project's Speedwave session. Form fields and embedded frames are painted over; at \
+                     the act level a frame readPage reads stays visible, with its form fields painted. \
                      maskedAreas counts the painted areas. Returns tabRef, origin, width, height and \
                      maskedAreas, and the image as MCP image content. In code the call returns the \
                      content list (these fields as JSON text, then the image); return it to see the image. \
@@ -897,7 +898,7 @@ mod tests {
             .to_string();
         for part in [
             "JPEG",
-            "Form fields and embedded frames are painted over",
+            "Form fields and embedded frames are painted over; at the act level a frame readPage reads stays visible",
             "active tab of a Chrome window that is not minimised",
             "off unless the project turns them on",
             "PII policy",

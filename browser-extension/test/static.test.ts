@@ -93,6 +93,8 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "DOM.focus",
       "DOM.setFileInputFiles",
       "DOM.resolveNode",
+      "DOM.getFrameOwner",
+      "DOM.getBoxModel",
       "Overlay.enable",
       "Overlay.disable",
       "Overlay.highlightNode",
@@ -142,14 +144,16 @@ test("sendCommand checks the allowlist, the level and the parameters before it c
   assert.equal(source.match(/chrome\.debugger\.sendCommand/g)?.length, 1);
 });
 
-test("the DOM, accessibility, overlay and runtime domains are named only by the act modules, form values are read only to classify, and nothing pierces", () => {
+test("the DOM, accessibility, overlay and runtime domains are named only by the act modules and the screenshot's act-level frame geometry, form values are read only to classify, and nothing pierces", () => {
   const actModules = ["src/sw/debugger.ts", "src/sw/execute.ts", "src/sw/focus.ts", "src/sw/gather.ts"];
+  const screenshot = files.find((f) => f.path === "src/sw/screenshot.ts")?.text ?? "";
+  assert.deepEqual([...new Set(screenshot.match(/\bDOM\.[A-Za-z]+/g))], ["DOM.getFrameOwner", "DOM.getBoxModel"]);
   const banned: [string, RegExp, readonly string[]][] = [
     ["pierce", /pierce/i, []],
     ["getDocument", /getDocument/, []],
     ["textValue", /textValue/, []],
     ["inputValue", /inputValue/, ["src/sw/gather.ts"]],
-    ["DOM domain", /\bDOM\.[A-Za-z]/, actModules],
+    ["DOM domain", /\bDOM\.[A-Za-z]/, [...actModules, "src/sw/screenshot.ts"]],
     ["Accessibility domain", /\bAccessibility\./, actModules],
     ["Overlay domain", /\bOverlay\./, actModules],
     ["Runtime domain", /\bRuntime\.[a-z]/, actModules],

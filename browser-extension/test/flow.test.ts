@@ -974,7 +974,10 @@ function shotSnapshot(inputY: number, url = "https://example.com/page"): unknown
 }
 
 function metrics(pageY = 0): unknown {
-  return { cssVisualViewport: { offsetX: 0, offsetY: 0, pageX: 0, pageY, clientWidth: 100, clientHeight: 50, scale: 1, zoom: 1 } };
+  return {
+    cssLayoutViewport: { pageX: 0, pageY, clientWidth: 100, clientHeight: 50 },
+    cssVisualViewport: { offsetX: 0, offsetY: 0, pageX: 0, pageY, clientWidth: 100, clientHeight: 50, scale: 1, zoom: 1 },
+  };
 }
 
 async function screenshotSetup(): Promise<FakeDesktop> {
@@ -1017,6 +1020,8 @@ test("screenshot captures the visible viewport between two snapshots and returns
     { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
     { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
   ]);
+  const arm = fake.cdpCalls.filter((c) => c.method === "Target.setAutoAttach").map((c) => c.params["autoAttach"]);
+  assert.deepEqual(arm, [false, true]);
   assert.deepEqual(canvas.events, ["decode", "paint", "encode"]);
   assert.equal(Buffer.from(canvas.decoded[0] ?? []).toString(), "PNG-SENTINEL-UNMASKED-PIXELS");
   assert.deepEqual(canvas.painted[0], [
@@ -1104,6 +1109,117 @@ test("screenshot of a tab outside the session gives TAB_NOT_IN_SESSION without t
   const before = fake.cdpCalls.length;
   assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t9")), { result: null, error: "TAB_NOT_IN_SESSION" });
   assert.equal(fake.cdpCalls.length, before);
+});
+
+type ShotNode = [string, [number, number, number, number], number];
+
+function frameShot(url: string, frameId: string, nodes: ShotNode[]): unknown {
+  const strings = [url, frameId, "#document", ...nodes.map(([name]) => name)];
+  return {
+    strings,
+    documents: [
+      {
+        documentURL: 0,
+        frameId: 1,
+        scrollOffsetX: 0,
+        scrollOffsetY: 0,
+        nodes: {
+          parentIndex: [-1, ...nodes.map(() => 0)],
+          nodeType: [9, ...nodes.map(() => 1)],
+          nodeName: [2, ...nodes.map((_, i) => i + 3)],
+          backendNodeId: [0, ...nodes.map(([, , id]) => id)],
+        },
+        layout: { nodeIndex: nodes.map((_, i) => i + 1), bounds: nodes.map(([, box]) => box) },
+      },
+    ],
+  };
+}
+
+function borderBox(x: number, y: number, width: number, height: number, edge = 2): unknown {
+  const quad = (l: number, t: number, w: number, h: number) => [l, t, l + w, t, l + w, t + h, l, t + h];
+  return { model: { border: quad(x, y, width, height), content: quad(x + edge, y + edge, width - 2 * edge, height - 2 * edge), width, height } };
+}
+
+const SHOT_PAGE_INPUT = { x: 6, y: 6, width: 28, height: 18 };
+const SHOT_WHOLE_FRAME = { x: 36, y: 6, width: 58, height: 38 };
+const SHOT_FRAME_INPUT = { x: 43, y: 13, width: 18, height: 13 };
+
+async function frameShotSetup(level: "view" | "browse" | "act" = "act", denied: string[] = []): Promise<FakeDesktop> {
+  const desktop = level === "act" ? await actSession() : await browseSession({ level, sites: BROWSE.sites });
+  const state = session();
+  assert.ok(state !== null);
+  fake.session.data.set("session", { ...state, denied });
+  fake.snapshots.set(7, frameShot("https://example.com/page", "MAIN", [["INPUT", [10, 10, 20, 10], 1], ["IFRAME", [40, 10, 50, 30], 50]]));
+  fake.frameTargets.set(7, [childFrame("S1", "https://docs.example.org/frame")]);
+  fake.sessionSnapshots.set("S1", frameShot("https://docs.example.org/frame", "T-S1", [["INPUT", [5, 5, 10, 5], 7], ["DIV", [0, 0, 46, 26], 8]]));
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: SHOT_PNG }));
+  fake.cdp.set("DOM.getFrameOwner", (call) => (call.sessionId === undefined && call.params["frameId"] === "T-S1" ? { backendNodeId: 50 } : {}));
+  fake.cdp.set("DOM.getBoxModel", (call) => (call.params["backendNodeId"] === 50 ? borderBox(40, 10, 50, 30) : {}));
+  return desktop;
+}
+
+function ownerCalls(): { method: string; params: unknown; sessionId: string | null }[] {
+  return fake.cdpCalls.filter((c) => c.method.startsWith("DOM.")).map((c) => ({ method: c.method, params: c.params, sessionId: c.sessionId ?? null }));
+}
+
+test("a screenshot leaves a frame the read rule allows unpainted and paints its form fields where the frame shows them", async () => {
+  const desktop = await frameShotSetup();
+  const res = await result(desktop, desktop.call("s1", "screenshot", "t1"));
+  assert.equal((res["result"] as Record<string, unknown>)["masked"], 2);
+  assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_FRAME_INPUT]);
+  const owner = [
+    { method: "DOM.getFrameOwner", params: { frameId: "T-S1" }, sessionId: null },
+    { method: "DOM.getBoxModel", params: { backendNodeId: 50 }, sessionId: null },
+  ];
+  assert.deepEqual(ownerCalls(), [...owner, ...owner]);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOMSnapshot.captureSnapshot").map((c) => c.sessionId ?? null),
+    [null, "S1", null, "S1"],
+  );
+});
+
+test("a screenshot paints a frame whole when the person declined its site or Chrome marks it an ad, and asks nothing about it", async () => {
+  const declined = await frameShotSetup("act", ["https://docs.example.org"]);
+  await result(declined, declined.call("s1", "screenshot", "t1"));
+  assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+  assert.deepEqual(ownerCalls(), []);
+
+  fake.session.data.set("session", { ...session(), denied: [] });
+  fake.frameTrees.set("S1", { frameTree: { frame: { id: "T-S1", adFrameStatus: { adFrameType: "root" } } } });
+  canvas.painted.length = 0;
+  await result(declined, declined.call("s1", "screenshot", "t1"));
+  assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+  assert.deepEqual(ownerCalls(), []);
+});
+
+for (const level of ["view", "browse"] as const) {
+  test(`a screenshot in a ${level} session paints an allowed frame whole and asks nothing about its place`, async () => {
+    const desktop = await frameShotSetup(level);
+    const res = await result(desktop, desktop.call("s1", "screenshot", "t1"));
+    assert.equal((res["result"] as Record<string, unknown>)["masked"], 2);
+    assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+    assert.deepEqual(ownerCalls(), []);
+  });
+}
+
+test("a screenshot paints an allowed frame whole when its owner or its box cannot be read", async () => {
+  const desktop = await frameShotSetup();
+  fake.cdpErrors.set("7:DOM.getFrameOwner", { code: -32000, message: "Frame with given id does not belong to the target." });
+  await result(desktop, desktop.call("s1", "screenshot", "t1"));
+  assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+  fake.cdpErrors.delete("7:DOM.getFrameOwner");
+  fake.cdp.set("DOM.getBoxModel", () => ({ model: null }));
+  await result(desktop, desktop.call("s1", "screenshot", "t1"));
+  assert.deepEqual(canvas.painted[1], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+});
+
+test("a screenshot of a page whose frame session is on a credential page gives USER_STEP", async () => {
+  const desktop = await frameShotSetup();
+  fake.frameTargets.set(7, [childFrame("S1", "https://github.com/settings/tokens")]);
+  fake.sessionSnapshots.set("S1", frameShot("https://github.com/settings/tokens", "T-S1", []));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "USER_STEP" });
+  assert.deepEqual(canvas.events, []);
 });
 
 test("DOM events with page content reach no console call, no frame to Desktop and no storage write", async () => {

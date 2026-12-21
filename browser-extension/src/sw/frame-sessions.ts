@@ -1,4 +1,4 @@
-import { sendCommand, type CdpEvent } from "./debugger.ts";
+import { sendCommand, type CdpEvent, type CdpTarget } from "./debugger.ts";
 import { field, stringField } from "./unknown.ts";
 
 export const AUTO_ATTACH = {
@@ -12,6 +12,7 @@ const AD_FRAME_TYPES = new Set(["root", "child"]);
 
 export interface ChildSession {
   sessionId: string;
+  parent: string | null;
   targetId: string;
   url: string;
 }
@@ -35,7 +36,7 @@ export class FrameSessions {
     }
     const sessions = this.tabs.get(tabId) ?? new Map<string, ChildSession>();
     this.tabs.set(tabId, sessions);
-    sessions.set(event.sessionId, { sessionId: event.sessionId, targetId: event.targetId, url: event.url });
+    sessions.set(event.sessionId, { sessionId: event.sessionId, parent: event.parent, targetId: event.targetId, url: event.url });
     const waiting = this.pending.get(tabId) ?? new Set<Promise<void>>();
     this.pending.set(tabId, waiting);
     const armed: Promise<void> = sendCommand(
@@ -82,7 +83,14 @@ export class FrameSessions {
   }
 }
 
-export function adFrameIds(frameTree: unknown): string[] {
+export async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Promise<Set<string>> {
+  const trees = await Promise.all(
+    targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)),
+  );
+  return new Set(trees.flatMap(adFrameIds));
+}
+
+function adFrameIds(frameTree: unknown): string[] {
   const ids: string[] = [];
   const visit = (node: unknown): void => {
     const frame = field(node, "frame");
