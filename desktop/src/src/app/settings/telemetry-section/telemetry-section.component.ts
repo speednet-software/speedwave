@@ -416,8 +416,9 @@ class TriStateField<T> {
                     class="mt-2 text-[11px] leading-relaxed text-[var(--red)]"
                     data-testid="telemetry-privacy-warning"
                   >
-                    Enabling these sends the content of your conversations and code to the
-                    collector. Off by default.
+                    Prompts, responses, tool details and raw API bodies send the content of your
+                    conversations and code to the collector. Tool names send only the names of MCP
+                    servers, tools and skills. All are off by default.
                   </p>
                   <div class="mt-2 space-y-1.5 text-[11px] text-[var(--ink)]">
                     <label class="flex items-center gap-1.5">
@@ -667,10 +668,11 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
     ev: Event
   ): void {
     const on = eventChecked(ev);
-    if (
-      on &&
-      !confirm('This sends the content of your conversations and code to the collector. Continue?')
-    ) {
+    const warning =
+      field === 'logToolNames'
+        ? 'This sends the names of the MCP servers, tools and skills Claude uses to the collector. Continue?'
+        : 'This sends the content of your conversations and code to the collector. Continue?';
+    if (on && !confirm(warning)) {
       (ev.target as HTMLInputElement).checked = false;
       return;
     }

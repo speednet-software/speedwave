@@ -1909,7 +1909,7 @@ fn refused_model_command(line: &serde_json::Value, settled: &ModelSettled) -> Op
 
 const SAFETY_CHECK: &str = "safetyCheck";
 
-pub(crate) const SAFETY_CHECK_DECLINED: &str = "Speedwave runs Claude Code with no one to approve a tool call, so it declines every call Claude Code's safety check holds for manual approval. Change the call so the check no longer applies, or ask the user to run it themselves";
+const SAFETY_CHECK_DECLINED: &str = "Speedwave runs Claude Code with no one to approve a tool call, so it declines every call Claude Code's safety check holds for manual approval. Run it with an explicit, resolved target, or ask the user to run it themselves";
 
 pub fn build_tool_permission_response(request: &ControlRequest) -> serde_json::Value {
     let decision = match &request.safety_check {

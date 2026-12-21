@@ -292,7 +292,9 @@ describe('TelemetrySectionComponent', () => {
       const spy = vi.spyOn(window, 'confirm').mockReturnValue(true);
       const ev = checkboxEvent(true);
       component.onPrivacyToggle('logUserPrompts', ev);
-      expect(spy).toHaveBeenCalledOnce();
+      expect(spy).toHaveBeenCalledExactlyOnceWith(
+        'This sends the content of your conversations and code to the collector. Continue?'
+      );
       expect(component.logUserPrompts()).toBe(true);
       expect((ev.target as HTMLInputElement).checked).toBe(true);
     });
@@ -312,7 +314,9 @@ describe('TelemetrySectionComponent', () => {
       await component.ngOnInit();
       const spy = vi.spyOn(window, 'confirm').mockReturnValue(true);
       component.onPrivacyToggle('logToolNames', checkboxEvent(true));
-      expect(spy).toHaveBeenCalledOnce();
+      expect(spy).toHaveBeenCalledExactlyOnceWith(
+        'This sends the names of the MCP servers, tools and skills Claude uses to the collector. Continue?'
+      );
       expect(component.logToolNames()).toBe(true);
     });
 
