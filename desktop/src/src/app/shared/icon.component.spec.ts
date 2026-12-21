@@ -32,6 +32,7 @@ const ICON_NAMES: readonly IconName[] = [
   'play',
   'replay',
   'stop',
+  'lock',
 ];
 
 const SHAPE_SELECTORS = ['path', 'line', 'polygon', 'polyline', 'circle'];

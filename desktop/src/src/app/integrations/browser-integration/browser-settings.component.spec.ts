@@ -469,33 +469,56 @@ describe('BrowserSettingsComponent', () => {
     expect((el('browser-level-act') as HTMLInputElement).disabled).toBe(false);
   });
 
-  it('asks before it turns acting on and saves the chosen consent mode', async () => {
+  it('asks inside the act card before it turns acting on and saves the chosen consent mode', async () => {
     current = view({ settings: settings({ level: 'browse' }) });
     await render();
     await check('browser-level-act');
     expect(saved()).toEqual([]);
-    const prompt = el('browser-act-prompt')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    const card = el('browser-level-act-card') as HTMLElement;
+    const prompt = card.querySelector('[data-testid="browser-act-prompt"]');
+    expect(prompt).not.toBeNull();
+    const text = prompt?.textContent?.replace(/\s+/g, ' ') ?? '';
     for (const part of [
-      'Let the agent act in your browser?',
-      'The agent clicks, types and submits forms on the sites allowed for this project, signed in as you. Before it acts on a site, it asks you in the Speedwave panel in Chrome.',
-      'Careful (recommended)',
-      'Before the first action on each site in a task, including ordinary clicks. Deleting always asks.',
+      'Confirm to let the agent act as you',
+      'It clicks, types, submits forms and uploads project files on the allowed sites, signed in as you.',
+      'Before it acts, it asks you in the Speedwave panel in Chrome.',
+      'Signing in, one-time codes, payments, CAPTCHAs and granting access always stay with you.',
+      'Ask before acting',
+      'Careful · recommended',
       'Relaxed',
-      'Only before typing, submitting, deleting and uploading. Other clicks run without asking.',
-      'Signing in, codes, payments, CAPTCHAs and granting access stay with you.',
+      'Asks before the first action on each site in a task, ordinary clicks included. Deleting always asks.',
+      'Turn on Browse and act',
+      'Keep Browse',
     ]) {
-      expect(prompt).toContain(part);
+      expect(text).toContain(part);
     }
-    expect(prompt).not.toMatch(FORBIDDEN_WORDS);
+    expect(text).not.toMatch(FORBIDDEN_WORDS);
+    expect((el('browser-act-consent-careful') as HTMLInputElement).checked).toBe(true);
+    expect(el('browser-level-act-state')?.textContent?.trim()).toBe('not on yet');
+    expect(el('browser-level-browse-state')?.textContent?.trim()).toBe('on');
     await check('browser-act-consent-relaxed');
+    expect(prompt?.textContent).toContain(
+      'Asks only before typing, submitting, deleting and uploading. Other clicks run without asking.'
+    );
     (el('browser-act-turn-on') as HTMLButtonElement).click();
     await settle();
     expect(saved()).toEqual([settings({ level: 'act', consent: 'relaxed' })]);
     expect(el('browser-act-prompt')).toBeNull();
+    const after = el('browser-level-act-card') as HTMLElement;
+    expect(after.querySelector('[data-testid="browser-consent"]')).not.toBeNull();
+    expect(after.querySelector('[data-testid="browser-show-actions-row"]')).not.toBeNull();
     expect((el('browser-level-act') as HTMLInputElement).checked).toBe(true);
+    expect(el('browser-level-act-state')?.textContent?.trim()).toBe('on');
   });
 
-  it('keeps the level when the person cancels the prompt', async () => {
+  it('starts the act prompt on Careful even when Relaxed is saved', async () => {
+    current = view({ settings: settings({ level: 'browse', consent: 'relaxed' }) });
+    await render();
+    await check('browser-level-act');
+    expect((el('browser-act-consent-careful') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('keeps the level when the person keeps the previous level', async () => {
     current = view({ settings: settings({ level: 'browse' }) });
     await render();
     await check('browser-level-act');
@@ -507,38 +530,23 @@ describe('BrowserSettingsComponent', () => {
     expect((el('browser-level-act') as HTMLInputElement).checked).toBe(false);
   });
 
-  it('shows the consent modes, show actions and trusted sites at the act level', async () => {
-    current = view({
-      settings: settings({
-        level: 'act',
-        allowlist: [
-          { site: 'https://jira.example.com', build_urls: false, trusted: false },
-          { site: '*.example.org', build_urls: false, trusted: false },
-        ],
-      }),
-      locks: { relaxed: false, trusted_sites: ['*.example.org'] },
-    });
+  it('changes the consent mode and show actions in the act card without changing the level', async () => {
+    current = view({ settings: settings({ level: 'act' }) });
     await render();
-    expect(el('browser-consent')?.textContent).toContain('Careful (recommended)');
+    const card = el('browser-level-act-card') as HTMLElement;
+    expect(card.querySelector('[data-testid="browser-consent"]')?.textContent).toContain(
+      'Careful · recommended'
+    );
     await check('browser-consent-relaxed');
-    expect(saved().at(-1)?.consent).toBe('relaxed');
+    expect(saved().at(-1)).toEqual(settings({ level: 'act', consent: 'relaxed' }));
     await check('browser-show-actions', false);
-    expect(saved().at(-1)?.show_actions).toBe(false);
+    expect(saved().at(-1)).toEqual(
+      settings({ level: 'act', consent: 'relaxed', show_actions: false })
+    );
     expect(el('browser-show-actions-row')?.textContent?.replace(/\s+/g, ' ')).toContain(
-      'Brings the tab to the front, outlines the element and marks the click point before each action. Off: the agent works in background tabs.'
+      'Brings the tab to the front and marks the element before each action. Off: the agent works in background tabs.'
     );
-    const row = el('browser-site-row-https://jira.example.com')?.textContent?.replace(/\s+/g, ' ');
-    expect(row).toContain(
-      'Agent acts here without asking The agent types, clicks and submits on this site without asking. Deleting still asks. Text on this site can lead the agent to act for it.'
-    );
-    expect(row).not.toMatch(FORBIDDEN_WORDS);
-    await check('browser-site-trusted-https://jira.example.com');
-    expect(saved().at(-1)?.allowlist[0]).toEqual({
-      site: 'https://jira.example.com',
-      build_urls: false,
-      trusted: true,
-    });
-    expect((el('browser-site-trusted-*.example.org') as HTMLInputElement).disabled).toBe(true);
+    expect(el('browser-consent')?.closest('[data-testid="browser-level-act-card"]')).not.toBeNull();
   });
 
   it('shows the organization locks of relaxed, trusted sites and sensitive pages', async () => {
