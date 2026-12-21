@@ -385,24 +385,24 @@ pub struct ActionOutput {
     /// Dialog kind.
     #[serde(deserialize_with = "nullable")]
     pub dialog: Option<DialogKind>,
-    /// Element that got the key of `press_key`.
+    /// Key target.
     #[serde(deserialize_with = "nullable")]
     pub target: Option<KeyTarget>,
-    /// Characters in the field before `type`.
+    /// Length before.
     #[serde(deserialize_with = "nullable")]
     pub length_before: Option<u32>,
-    /// Characters in the field after `type`.
+    /// Length after.
     #[serde(deserialize_with = "nullable")]
     pub length_after: Option<u32>,
 }
 
-/// Element that got a key.
+/// Key target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeyTarget {
-    /// Accessibility role.
+    /// Role.
     pub role: AxRole,
-    /// Accessible name.
+    /// Name.
     #[schemars(length(max = MAX_TARGET_NAME_CHARS))]
     pub name: String,
 }

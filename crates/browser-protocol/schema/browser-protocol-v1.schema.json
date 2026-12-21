@@ -176,7 +176,7 @@
           "description": "Effect."
         },
         "length_after": {
-          "description": "Characters in the field after `type`.",
+          "description": "Length after.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -185,7 +185,7 @@
           ]
         },
         "length_before": {
-          "description": "Characters in the field before `type`.",
+          "description": "Length before.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -222,7 +222,7 @@
               "type": "null"
             }
           ],
-          "description": "Element that got the key of `press_key`."
+          "description": "Key target."
         }
       },
       "required": [
@@ -913,16 +913,16 @@
     },
     "KeyTarget": {
       "additionalProperties": false,
-      "description": "Element that got a key.",
+      "description": "Key target.",
       "properties": {
         "name": {
-          "description": "Accessible name.",
+          "description": "Name.",
           "maxLength": 512,
           "type": "string"
         },
         "role": {
           "$ref": "#/$defs/AxRole",
-          "description": "Accessibility role."
+          "description": "Role."
         }
       },
       "required": [
@@ -1459,7 +1459,7 @@
               "type": "null"
             }
           ],
-          "description": "Element to focus first."
+          "description": "Element."
         },
         "key": {
           "$ref": "#/$defs/Key",
@@ -1881,7 +1881,7 @@
           "description": "Element."
         },
         "replace": {
-          "description": "Whether the text replaces the field's contents.",
+          "description": "Replace.",
           "type": "boolean"
         },
         "text": {

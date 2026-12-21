@@ -61,7 +61,7 @@ pub struct TypeArgs {
     /// Text.
     #[schemars(length(max = MAX_ACTION_TEXT_CHARS))]
     pub text: String,
-    /// Whether the text replaces the field's contents.
+    /// Replace.
     pub replace: bool,
 }
 
@@ -82,7 +82,7 @@ pub struct SelectArgs {
 pub struct PressKeyArgs {
     /// Key.
     pub key: Key,
-    /// Element to focus first.
+    /// Element.
     #[serde(deserialize_with = "nullable")]
     pub element: Option<LinkRef>,
 }
