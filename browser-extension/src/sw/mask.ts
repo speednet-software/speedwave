@@ -1,4 +1,4 @@
-import { asSnapshot, numbers, stringAt } from "./snapshot.ts";
+import { asSnapshot, documentOrigins, numbers, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
 const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED"]);
@@ -61,6 +61,7 @@ interface Doc {
   session: string | null;
   root: boolean;
   frame: string;
+  origin: string | null;
   scroll: Shift | null;
   read: () => MaskedNode[];
 }
@@ -138,7 +139,9 @@ function documents(layers: readonly Layer[]): Doc[] {
 }
 
 function layerDocs(layer: Layer): Doc[] {
-  const { strings, documents } = asSnapshot(layer.snapshot);
+  const snapshot = asSnapshot(layer.snapshot);
+  const { strings, documents } = snapshot;
+  const origins = documentOrigins(snapshot);
   return documents.map((doc, index) => {
     const scrollX = numberField(doc, "scrollOffsetX");
     const scrollY = numberField(doc, "scrollOffsetY");
@@ -146,6 +149,7 @@ function layerDocs(layer: Layer): Doc[] {
       session: layer.session,
       root: index === 0,
       frame: stringAt(strings, field(doc, "frameId")),
+      origin: origins[index] ?? null,
       scroll: scrollX === null || scrollY === null ? null : { x: scrollX, y: scrollY },
       read: () => maskedNodes(doc, strings),
     };
@@ -192,9 +196,13 @@ function placeFrame(doc: Doc, owner: FrameOwner, placed: Map<Doc, Placed>, views
   const view = views.get(owner.session);
   const parent = [...placed]
     .filter(([d]) => d.session === owner.session)
-    .flatMap(([, p]) => p.nodes.filter((n) => n.backendId === owner.node).map((node) => ({ node, shift: p.shift })))[0];
+    .flatMap(([d, p]) => p.nodes.filter((n) => n.backendId === owner.node).map((node) => ({ doc: d, node, shift: p.shift })))[0];
   const model = boxModel(owner.box);
   if (view === undefined || parent === undefined || !FRAME_ELEMENTS.has(parent.node.name) || model === null || doc.scroll === null) {
+    return null;
+  }
+  const underPage = parent.doc.session === null && parent.doc.root;
+  if (!underPage && (doc.origin === null || doc.origin !== parent.doc.origin)) {
     return null;
   }
   const border = moved(model.border, view);

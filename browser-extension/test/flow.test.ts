@@ -1012,14 +1012,12 @@ test("screenshot captures the visible viewport between two snapshots and returns
   assert.deepEqual(shotCalls(), [
     { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
     { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
-    { method: "Page.getFrameTree", params: {}, sessionId: null },
     {
       method: "Page.captureScreenshot",
       params: { format: "png", fromSurface: true, captureBeyondViewport: false, clip },
       sessionId: null,
     },
     { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
-    { method: "Page.getFrameTree", params: {}, sessionId: null },
     { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
   ]);
   const arm = fake.cdpCalls.filter((c) => c.method === "Target.setAutoAttach").map((c) => c.params["autoAttach"]);
@@ -1146,8 +1144,8 @@ const SHOT_PAGE_INPUT = { x: 6, y: 6, width: 28, height: 18 };
 const SHOT_WHOLE_FRAME = { x: 36, y: 6, width: 58, height: 38 };
 const SHOT_FRAME_INPUT = { x: 43, y: 13, width: 18, height: 13 };
 
-async function frameShotSetup(denied: string[] = []): Promise<FakeDesktop> {
-  const desktop = await browseSession();
+async function frameShotSetup(level: "view" | "browse" | "act" = "act", denied: string[] = []): Promise<FakeDesktop> {
+  const desktop = level === "act" ? await actSession() : await browseSession({ level, sites: BROWSE.sites });
   const state = session();
   assert.ok(state !== null);
   fake.session.data.set("session", { ...state, denied });
@@ -1182,7 +1180,7 @@ test("a screenshot leaves a frame the read rule allows unpainted and paints its 
 });
 
 test("a screenshot paints a frame whole when the person declined its site or Chrome marks it an ad, and asks nothing about it", async () => {
-  const declined = await frameShotSetup(["https://docs.example.org"]);
+  const declined = await frameShotSetup("act", ["https://docs.example.org"]);
   await result(declined, declined.call("s1", "screenshot", "t1"));
   assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
   assert.deepEqual(ownerCalls(), []);
@@ -1194,6 +1192,16 @@ test("a screenshot paints a frame whole when the person declined its site or Chr
   assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
   assert.deepEqual(ownerCalls(), []);
 });
+
+for (const level of ["view", "browse"] as const) {
+  test(`a screenshot in a ${level} session paints an allowed frame whole and asks nothing about its place`, async () => {
+    const desktop = await frameShotSetup(level);
+    const res = await result(desktop, desktop.call("s1", "screenshot", "t1"));
+    assert.equal((res["result"] as Record<string, unknown>)["masked"], 2);
+    assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+    assert.deepEqual(ownerCalls(), []);
+  });
+}
 
 test("a screenshot paints an allowed frame whole when its owner or its box cannot be read", async () => {
   const desktop = await frameShotSetup();

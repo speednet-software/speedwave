@@ -169,6 +169,13 @@ test("a nested frame is painted unless it has an owner too; a nested owner sits 
   assert.deepEqual(maskRects(withChild(frames(nested, inner), [innerOwner]), VIEW, IMAGE), [PAGE_INPUT, WHOLE_FRAME]);
 });
 
+test("a nested frame of another origin than its parent frame stays painted whole even with an owner", () => {
+  const nested: Doc = { frame: "F1", url: "https://sheet.example/", scroll: [0, 5], nodes: [["IFRAME", [0, 0, 50, 40], 60]] };
+  const inner: Doc = { frame: "F2", url: "https://example.com/", scroll: [0, 0], nodes: [["INPUT", [1, 1, 5, 5], 61]] };
+  const innerOwner = { frame: "F2", session: "S1", node: 60, box: box([0, -5, 50, 40]) };
+  assert.deepEqual(maskRects(withChild(frames(nested, inner), [OWNER, innerOwner]), VIEW, IMAGE), [PAGE_INPUT, { x: 98, y: 43, width: 58, height: 48 }]);
+});
+
 test("a same-process frame of the tab's snapshot opens through its owner like a frame session", () => {
   const page = frames({ frame: "MAIN", nodes: [["IFRAME", [100, 50, 200, 100], 50]] }, { ...CHILD, frame: "F1" });
   assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [OWNER] }], VIEW, IMAGE), [{ x: 108, y: 63, width: 38, height: 18 }]);
