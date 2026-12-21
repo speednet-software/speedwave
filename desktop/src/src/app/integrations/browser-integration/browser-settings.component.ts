@@ -160,7 +160,11 @@ const NOT_COVERED: readonly string[] = [
           }
         </div>
 
-        <section class="browser-section" aria-labelledby="browser-access-title" data-testid="browser-access">
+        <section
+          class="browser-section"
+          aria-labelledby="browser-access-title"
+          data-testid="browser-access"
+        >
           <div class="mb-3.5 flex items-baseline gap-2">
             <h3 id="browser-access-title" class="text-[13px] font-semibold text-[var(--ink)]">
               Access
@@ -192,7 +196,8 @@ const NOT_COVERED: readonly string[] = [
               } @else {
                 <span
                   >Read-only is on ({{ readOnlyReason(current.read_only) }}). Your saved level,
-                  {{ levelLabel(current.settings.level) }}, applies again when you turn it off.</span
+                  {{ levelLabel(current.settings.level) }}, applies again when you turn it
+                  off.</span
                 >
               }
             </p>
@@ -204,195 +209,198 @@ const NOT_COVERED: readonly string[] = [
             [disabled]="current.read_only !== null"
           >
             <legend class="mb-2 text-[12px] text-[var(--ink-dim)]">Level</legend>
-          @for (level of levels; track level.value) {
-            @let selected = shownLevel() === level.value;
-            <div
-              class="browser-opt"
-              [attr.data-selected]="selected"
-              [attr.data-testid]="'browser-level-' + level.value + '-card'"
-            >
-              <label class="browser-opt-head">
-                <input
-                  type="radio"
-                  name="browser-level"
-                  class="browser-opt-radio"
-                  [value]="level.value"
-                  [checked]="selected"
-                  [disabled]="busy() || aboveOrganization(level.value) || actUnavailable(level.value)"
-                  [attr.data-testid]="'browser-level-' + level.value"
-                  (change)="onLevel(level.value)"
-                />
-                <span
-                  class="browser-opt-title"
-                  [attr.data-testid]="'browser-level-' + level.value + '-label'"
-                  >{{ level.label }}</span
-                >
-                <span>
-                  @if (levelState(level.value); as state) {
-                    <span
-                      class="pill"
-                      [class.green]="state === 'on'"
-                      [class.amber]="state === 'not on yet'"
-                      [attr.data-testid]="'browser-level-' + level.value + '-state'"
-                      >{{ state }}</span
-                    >
-                  }
-                </span>
-                <span class="browser-opt-desc">{{ level.description }}</span>
-                <span class="browser-opt-caps">
-                  @for (cap of level.caps; track cap) {
-                    <span class="browser-cap">{{ level.value === 'view' ? cap : '+ ' + cap }}</span>
-                  }
-                </span>
-                @if (aboveOrganization(level.value)) {
-                  <span class="browser-opt-foot browser-lock" data-testid="browser-level-org">
-                    <app-icon name="lock" class="h-3 w-3" />
-                    Your organization allows at most
-                    {{ levelLabel(current.organization.max_level) }}.
-                  </span>
-                } @else if (level.value === 'act' && !current.act_available) {
-                  <span class="browser-opt-foot browser-lock" data-testid="browser-level-update">
-                    Update the Speedwave extension to let the agent act.
-                  </span>
-                }
-              </label>
-              @if (level.value === 'act' && selected && actBodyShown()) {
-                @if (actPrompt(); as prompt) {
-                  <div
-                    class="browser-opt-body browser-opt-confirm"
-                    role="group"
-                    aria-labelledby="browser-act-title"
-                    data-testid="browser-act-prompt"
+            @for (level of levels; track level.value) {
+              @let selected = shownLevel() === level.value;
+              <div
+                class="browser-opt"
+                [attr.data-selected]="selected"
+                [attr.data-testid]="'browser-level-' + level.value + '-card'"
+              >
+                <label class="browser-opt-head">
+                  <input
+                    type="radio"
+                    name="browser-level"
+                    class="browser-opt-radio"
+                    [value]="level.value"
+                    [checked]="selected"
+                    [disabled]="
+                      busy() || aboveOrganization(level.value) || actUnavailable(level.value)
+                    "
+                    [attr.data-testid]="'browser-level-' + level.value"
+                    (change)="onLevel(level.value)"
+                  />
+                  <span
+                    class="browser-opt-title"
+                    [attr.data-testid]="'browser-level-' + level.value + '-label'"
+                    >{{ level.label }}</span
                   >
-                    <p id="browser-act-title" class="browser-confirm-title">
-                      <app-icon name="alert-triangle" class="h-3.5 w-3.5 text-[var(--amber)]" />
-                      Confirm to let the agent act as you
-                    </p>
-                    <ul class="list-disc space-y-0.5 pl-4 text-[12px] text-[var(--ink-dim)]">
-                      <li>
-                        It clicks, types, submits forms and uploads project files on the allowed
-                        sites, signed in as you.
-                      </li>
-                      <li>Before it acts, it asks you in the Speedwave panel in Chrome.</li>
-                      <li>
-                        Signing in, one-time codes, payments, CAPTCHAs and granting access always
-                        stay with you.
-                      </li>
-                    </ul>
-                    <fieldset class="grid gap-1.5">
-                      <legend class="mb-1.5 text-[12px] font-medium text-[var(--ink)]">
-                        Ask before acting
-                      </legend>
-                      <div class="browser-segmented">
-                        @for (mode of consentModes; track mode.value) {
-                          <label>
-                            <input
-                              type="radio"
-                              name="browser-act-consent"
-                              class="sr-only"
-                              [value]="mode.value"
-                              [checked]="prompt.consent === mode.value"
-                              [disabled]="relaxedLocked(mode.value)"
-                              [attr.data-testid]="'browser-act-consent-' + mode.value"
-                              (change)="actPrompt.set({ consent: mode.value })"
-                            />
-                            <span>{{ mode.label }}</span>
-                          </label>
-                        }
-                      </div>
-                      <p class="text-[11.5px] text-[var(--ink-mute)]">
-                        {{ consentHelp(prompt.consent) }}
-                      </p>
-                      @if (!current.organization.relaxed) {
-                        <p class="browser-lock" data-testid="browser-act-consent-org">
-                          <app-icon name="lock" class="h-3 w-3" />
-                          Your organization allows only Careful.
-                        </p>
-                      }
-                    </fieldset>
-                    <div class="flex gap-2">
-                      <button
-                        type="button"
-                        class="browser-btn browser-btn-primary"
-                        [disabled]="busy()"
-                        data-testid="browser-act-turn-on"
-                        (click)="confirmAct()"
+                  <span>
+                    @if (levelState(level.value); as state) {
+                      <span
+                        class="pill"
+                        [class.green]="state === 'on'"
+                        [class.amber]="state === 'not on yet'"
+                        [attr.data-testid]="'browser-level-' + level.value + '-state'"
+                        >{{ state }}</span
                       >
-                        Turn on Browse and act
-                      </button>
-                      <button
-                        type="button"
-                        class="browser-btn"
-                        [disabled]="busy()"
-                        data-testid="browser-act-cancel"
-                        (click)="cancelAct()"
-                      >
-                        Keep {{ levelLabel(current.settings.level) }}
-                      </button>
-                    </div>
-                  </div>
-                } @else {
-                  <div class="browser-opt-body">
-                    <fieldset class="grid gap-1.5" data-testid="browser-consent">
-                      <legend class="mb-1.5 text-[12px] font-medium text-[var(--ink)]">
-                        Ask before acting
-                      </legend>
-                      <div class="browser-segmented">
-                        @for (mode of consentModes; track mode.value) {
-                          <label>
-                            <input
-                              type="radio"
-                              name="browser-consent"
-                              class="sr-only"
-                              [value]="mode.value"
-                              [checked]="current.settings.consent === mode.value"
-                              [disabled]="busy() || relaxedLocked(mode.value)"
-                              [attr.data-testid]="'browser-consent-' + mode.value"
-                              (change)="saveWith({ consent: mode.value })"
-                            />
-                            <span>{{ mode.label }}</span>
-                          </label>
-                        }
-                      </div>
-                      <p class="text-[11.5px] text-[var(--ink-mute)]">
-                        {{ consentHelp(current.settings.consent) }}
-                      </p>
-                      @if (!current.organization.relaxed) {
-                        <p class="browser-lock" data-testid="browser-consent-org">
-                          <app-icon name="lock" class="h-3 w-3" />
-                          Your organization allows only Careful.
-                        </p>
-                      }
-                    </fieldset>
+                    }
+                  </span>
+                  <span class="browser-opt-desc">{{ level.description }}</span>
+                  <span class="browser-opt-caps">
+                    @for (cap of level.caps; track cap) {
+                      <span class="browser-cap">{{
+                        level.value === 'view' ? cap : '+ ' + cap
+                      }}</span>
+                    }
+                  </span>
+                  @if (aboveOrganization(level.value)) {
+                    <span class="browser-opt-foot browser-lock" data-testid="browser-level-org">
+                      <app-icon name="lock" class="h-3 w-3" />
+                      Your organization allows at most
+                      {{ levelLabel(current.organization.max_level) }}.
+                    </span>
+                  } @else if (level.value === 'act' && !current.act_available) {
+                    <span class="browser-opt-foot browser-lock" data-testid="browser-level-update">
+                      Update the Speedwave extension to let the agent act.
+                    </span>
+                  }
+                </label>
+                @if (level.value === 'act' && selected && actBodyShown()) {
+                  @if (actPrompt(); as prompt) {
                     <div
-                      class="flex items-start justify-between gap-4"
-                      data-testid="browser-show-actions-row"
+                      class="browser-opt-body browser-opt-confirm"
+                      role="group"
+                      aria-labelledby="browser-act-title"
+                      data-testid="browser-act-prompt"
                     >
-                      <div>
-                        <div class="text-[12px] font-medium text-[var(--ink)]">
-                          Show what the agent does
+                      <p id="browser-act-title" class="browser-confirm-title">
+                        <app-icon name="alert-triangle" class="h-3.5 w-3.5 text-[var(--amber)]" />
+                        Confirm to let the agent act as you
+                      </p>
+                      <ul class="list-disc space-y-0.5 pl-4 text-[12px] text-[var(--ink-dim)]">
+                        <li>
+                          It clicks, types, submits forms and uploads project files on the allowed
+                          sites, signed in as you.
+                        </li>
+                        <li>Before it acts, it asks you in the Speedwave panel in Chrome.</li>
+                        <li>
+                          Signing in, one-time codes, payments, CAPTCHAs and granting access always
+                          stay with you.
+                        </li>
+                      </ul>
+                      <fieldset class="grid gap-1.5">
+                        <legend class="mb-1.5 text-[12px] font-medium text-[var(--ink)]">
+                          Ask before acting
+                        </legend>
+                        <div class="browser-segmented">
+                          @for (mode of consentModes; track mode.value) {
+                            <label>
+                              <input
+                                type="radio"
+                                name="browser-act-consent"
+                                class="sr-only"
+                                [value]="mode.value"
+                                [checked]="prompt.consent === mode.value"
+                                [disabled]="relaxedLocked(mode.value)"
+                                [attr.data-testid]="'browser-act-consent-' + mode.value"
+                                (change)="actPrompt.set({ consent: mode.value })"
+                              />
+                              <span>{{ mode.label }}</span>
+                            </label>
+                          }
                         </div>
-                        <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
-                          Brings the tab to the front and marks the element before each action.
-                          Off: the agent works in background tabs.
+                        <p class="text-[11.5px] text-[var(--ink-mute)]">
+                          {{ consentHelp(prompt.consent) }}
                         </p>
+                        @if (!current.organization.relaxed) {
+                          <p class="browser-lock" data-testid="browser-act-consent-org">
+                            <app-icon name="lock" class="h-3 w-3" />
+                            Your organization allows only Careful.
+                          </p>
+                        }
+                      </fieldset>
+                      <div class="flex gap-2">
+                        <button
+                          type="button"
+                          class="browser-btn browser-btn-primary"
+                          [disabled]="busy()"
+                          data-testid="browser-act-turn-on"
+                          (click)="confirmAct()"
+                        >
+                          Turn on Browse and act
+                        </button>
+                        <button
+                          type="button"
+                          class="browser-btn"
+                          [disabled]="busy()"
+                          data-testid="browser-act-cancel"
+                          (click)="cancelAct()"
+                        >
+                          Keep {{ levelLabel(current.settings.level) }}
+                        </button>
                       </div>
-                      <app-toggle
-                        testId="browser-show-actions"
-                        ariaLabel="Show what the agent does"
-                        [checked]="current.settings.show_actions"
-                        [disabled]="busy()"
-                        (changed)="onShowActions($event)"
-                      />
                     </div>
-                  </div>
+                  } @else {
+                    <div class="browser-opt-body">
+                      <fieldset class="grid gap-1.5" data-testid="browser-consent">
+                        <legend class="mb-1.5 text-[12px] font-medium text-[var(--ink)]">
+                          Ask before acting
+                        </legend>
+                        <div class="browser-segmented">
+                          @for (mode of consentModes; track mode.value) {
+                            <label>
+                              <input
+                                type="radio"
+                                name="browser-consent"
+                                class="sr-only"
+                                [value]="mode.value"
+                                [checked]="current.settings.consent === mode.value"
+                                [disabled]="busy() || relaxedLocked(mode.value)"
+                                [attr.data-testid]="'browser-consent-' + mode.value"
+                                (change)="saveWith({ consent: mode.value })"
+                              />
+                              <span>{{ mode.label }}</span>
+                            </label>
+                          }
+                        </div>
+                        <p class="text-[11.5px] text-[var(--ink-mute)]">
+                          {{ consentHelp(current.settings.consent) }}
+                        </p>
+                        @if (!current.organization.relaxed) {
+                          <p class="browser-lock" data-testid="browser-consent-org">
+                            <app-icon name="lock" class="h-3 w-3" />
+                            Your organization allows only Careful.
+                          </p>
+                        }
+                      </fieldset>
+                      <div
+                        class="flex items-start justify-between gap-4"
+                        data-testid="browser-show-actions-row"
+                      >
+                        <div>
+                          <div class="text-[12px] font-medium text-[var(--ink)]">
+                            Show what the agent does
+                          </div>
+                          <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
+                            Brings the tab to the front and marks the element before each action.
+                            Off: the agent works in background tabs.
+                          </p>
+                        </div>
+                        <app-toggle
+                          testId="browser-show-actions"
+                          ariaLabel="Show what the agent does"
+                          [checked]="current.settings.show_actions"
+                          [disabled]="busy()"
+                          (changed)="onShowActions($event)"
+                        />
+                      </div>
+                    </div>
+                  }
                 }
-              }
-            </div>
-          }
+              </div>
+            }
           </fieldset>
         </section>
-
 
         @if (shownLevel() !== 'view') {
           <section
@@ -403,16 +411,25 @@ const NOT_COVERED: readonly string[] = [
             <h3 id="browser-sites-title" class="mb-3.5 text-[13px] font-semibold text-[var(--ink)]">
               Sites
             </h3>
-            <fieldset class="flex items-center justify-between gap-4" data-testid="browser-sites-mode">
+            <fieldset
+              class="flex items-center justify-between gap-4"
+              data-testid="browser-sites-mode"
+            >
               <div>
                 <legend class="text-[12.5px] text-[var(--ink)]">New sites</legend>
                 @if (current.settings.sites === 'ask') {
-                  <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]" data-testid="browser-sites-ask-help">
+                  <p
+                    class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]"
+                    data-testid="browser-sites-ask-help"
+                  >
                     When the agent needs a site not on the list, it asks you in the Chrome panel.
                     Approving adds the site here.
                   </p>
                 } @else {
-                  <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]" data-testid="browser-sites-list-help">
+                  <p
+                    class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]"
+                    data-testid="browser-sites-list-help"
+                  >
                     The agent works only on the sites below. Nothing new is asked.
                   </p>
                 }
@@ -531,8 +548,7 @@ const NOT_COVERED: readonly string[] = [
                         @if (row.removed) {
                           <tr class="removed" data-testid="browser-site-removed">
                             <td [attr.colspan]="trustedColumn() ? 4 : 3">
-                              Removed <span class="mono">{{ row.rule.site }}</span
-                              >.
+                              Removed <span class="mono">{{ row.rule.site }}</span>.
                               <button
                                 type="button"
                                 class="browser-btn browser-btn-ghost ml-2"
@@ -624,127 +640,157 @@ const NOT_COVERED: readonly string[] = [
                   </table>
                 </div>
               }
-              <p class="mt-1.5 text-right font-mono text-[11px] text-[var(--ink-mute)]" data-testid="browser-site-count">
+              <p
+                class="mt-1.5 text-right font-mono text-[11px] text-[var(--ink-mute)]"
+                data-testid="browser-site-count"
+              >
                 {{ current.settings.allowlist.length }} of {{ maxSites }} sites
               </p>
             </div>
           </section>
         }
 
-        <section class="browser-section" aria-labelledby="browser-protection-title" data-testid="browser-protection">
-          <h3 id="browser-protection-title" class="mb-3.5 text-[13px] font-semibold text-[var(--ink)]">
-            Protection
-          </h3>
-        <div data-testid="browser-screenshot-row">
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-[12px] text-[var(--ink)]"
-              >Let the agent take screenshots of added tabs</span
-            >
+        <section
+          class="browser-section"
+          aria-labelledby="browser-protection-title"
+          data-testid="browser-protection"
+        >
+          <div class="mb-3.5 flex items-baseline gap-2">
+            <h3 id="browser-protection-title" class="text-[13px] font-semibold text-[var(--ink)]">
+              Protection
+            </h3>
+            <p class="text-[12px] text-[var(--ink-mute)]">
+              Pages the agent never reads, and screenshots.
+            </p>
+          </div>
+          <div class="flex items-start justify-between gap-4" data-testid="browser-screenshot-row">
+            <div>
+              <div class="text-[12.5px] text-[var(--ink)]">Screenshots of added tabs</div>
+              @if (current.pii_policy_active) {
+                <p
+                  class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]"
+                  data-testid="browser-screenshot-pii"
+                >
+                  Screenshots are off while this project's PII policy is on. Change it in
+                  <a
+                    [href]="'/settings#' + securitySection"
+                    (click)="openSettings($event, securitySection)"
+                    class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
+                    data-testid="browser-screenshot-pii-link"
+                    >Security settings</a
+                  >.
+                </p>
+              } @else {
+                <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
+                  The agent can capture an image of a tab you added. Images go to the model like
+                  page text.
+                </p>
+              }
+            </div>
             <app-toggle
               testId="browser-screenshot"
-              ariaLabel="Let the agent take screenshots of added tabs"
+              ariaLabel="Screenshots of added tabs"
               [checked]="current.settings.screenshot"
               [disabled]="busy() || current.pii_policy_active"
               (changed)="onScreenshot($event)"
             />
           </div>
-          @if (current.pii_policy_active) {
-            <p class="mt-1 text-[11px] text-[var(--ink-mute)]" data-testid="browser-screenshot-pii">
-              Screenshots are off while this project's PII policy is on. Change it in
-              <a
-                [href]="'/settings#' + securitySection"
-                (click)="openSettings($event, securitySection)"
-                class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
-                data-testid="browser-screenshot-pii-link"
-                >Security settings</a
-              >.
-            </p>
-          }
-        </div>
 
-        <div data-testid="browser-sensitive-pages">
-          <p class="text-[12px] text-[var(--ink)]">Sensitive pages</p>
-          <p class="mt-1 text-[11px] text-[var(--ink-mute)]">
-            The agent does not read these pages and hands every action on them to you. Use patterns
-            such as <span class="mono">gitlab.example.com/-/user_settings/*</span>.
-          </p>
-          <ul class="mt-1">
-            @for (page of current.organization.sensitive_pages; track page) {
-              <li
-                class="flex items-center gap-3 py-1"
-                [attr.data-testid]="'browser-sensitive-org-' + page"
-              >
-                <span class="mono min-w-0 break-all text-[12px] text-[var(--ink)]">{{ page }}</span>
-                <span class="ml-auto shrink-0 text-[11px] text-[var(--ink-mute)]"
-                  >Set by your organization</span
-                >
-              </li>
+          <div class="mt-[18px]" data-testid="browser-sensitive-pages">
+            <div class="text-[12.5px] text-[var(--ink)]">Sensitive pages</div>
+            <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
+              The agent does not read these pages and hands every action on them to you. Use
+              patterns such as <span class="mono">gitlab.example.com/-/user_settings/*</span>.
+            </p>
+            @if (
+              current.organization.sensitive_pages.length +
+                current.settings.sensitive_pages.length >
+              0
+            ) {
+              <ul class="browser-plist">
+                @for (page of current.organization.sensitive_pages; track page) {
+                  <li [attr.data-testid]="'browser-sensitive-org-' + page">
+                    <span class="min-w-0 flex-1 break-all text-[var(--ink)]">{{ page }}</span>
+                    <span class="browser-lock shrink-0 font-sans">
+                      <app-icon name="lock" class="h-3 w-3" />
+                      Set by your organization
+                    </span>
+                  </li>
+                }
+                @for (page of current.settings.sensitive_pages; track page) {
+                  <li [attr.data-testid]="'browser-sensitive-row-' + page">
+                    <span class="min-w-0 flex-1 break-all text-[var(--ink)]">{{ page }}</span>
+                    <button
+                      type="button"
+                      class="browser-btn browser-btn-ghost browser-btn-icon shrink-0"
+                      [disabled]="busy()"
+                      [attr.aria-label]="'Remove ' + page"
+                      title="Remove"
+                      [attr.data-testid]="'browser-sensitive-remove-' + page"
+                      (click)="removePage(page)"
+                    >
+                      <app-icon name="trash" class="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                }
+              </ul>
             }
-            @for (page of current.settings.sensitive_pages; track page) {
-              <li
-                class="flex items-center gap-3 py-1"
-                [attr.data-testid]="'browser-sensitive-row-' + page"
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                class="browser-input flex-[1_1_260px]"
+                placeholder="gitlab.example.com/-/user_settings/*"
+                aria-label="Sensitive page to add"
+                data-testid="browser-sensitive-input"
+                [value]="pageDraft()"
+                [disabled]="busy()"
+                (input)="onPageDraft($event)"
+                (keydown.enter)="addPage()"
+              />
+              <button
+                type="button"
+                class="browser-btn"
+                data-testid="browser-sensitive-add"
+                [disabled]="busy() || pageDraft().trim() === ''"
+                (click)="addPage()"
               >
-                <span class="mono min-w-0 break-all text-[12px] text-[var(--ink)]">{{ page }}</span>
-                <button
-                  type="button"
-                  class="pill accent ml-auto shrink-0 hover:bg-[var(--accent-soft)]"
-                  [disabled]="busy()"
-                  [attr.aria-label]="'Remove ' + page"
-                  [attr.data-testid]="'browser-sensitive-remove-' + page"
-                  (click)="removePage(page)"
-                >
-                  Remove
-                </button>
-              </li>
-            }
-          </ul>
-          <div class="mt-1 flex items-center gap-2">
-            <input
-              type="text"
-              class="mono min-w-0 flex-1 rounded border border-[var(--line)] bg-transparent px-2 py-1 text-[12px] text-[var(--ink)]"
-              placeholder="gitlab.example.com/-/user_settings/*"
-              aria-label="Sensitive page to add"
-              data-testid="browser-sensitive-input"
-              [value]="pageDraft()"
-              [disabled]="busy()"
-              (input)="onPageDraft($event)"
-              (keydown.enter)="addPage()"
-            />
-            <button
-              type="button"
-              class="pill accent hover:bg-[var(--accent-soft)]"
-              data-testid="browser-sensitive-add"
-              [disabled]="busy() || pageDraft().trim() === ''"
-              (click)="addPage()"
-            >
-              Add
-            </button>
+                Add page
+              </button>
+            </div>
           </div>
-        </div>
         </section>
 
         <div class="browser-section">
-        <details
-          class="rounded border border-[var(--line)] p-3 text-[11.5px] leading-relaxed text-[var(--ink-dim)]"
-          data-testid="browser-not-covered"
-        >
-          <summary class="cursor-pointer text-[12px] text-[var(--ink)]">
-            What these levels do not cover
-          </summary>
-          <ul class="mt-1 list-disc space-y-1 pl-4">
-            @for (item of notCovered; track item) {
-              <li>{{ item }}</li>
-            }
-          </ul>
-          <p class="mt-2" data-testid="browser-not-covered-closing">
-            To reduce the risk: add only the sites the project needs, use a separate browser profile
-            without your personal accounts, and keep other integrations read-only while the agent
-            works with sensitive pages. On a Mac managed by your organization, Microsoft Single Sign
-            On can sign a separate browser profile in to your work account. Use the agent on a
-            client's systems only where the client's AI rules allow it.
-          </p>
-        </details>
+          <details
+            class="browser-limits rounded border border-[var(--line)]"
+            data-testid="browser-not-covered"
+          >
+            <summary>
+              <app-icon
+                name="chevron-right"
+                class="browser-limits-chevron h-3 w-3 text-[var(--ink-mute)]"
+              />
+              What these settings do not protect against
+              <span class="pill" data-testid="browser-not-covered-count">{{
+                notCovered.length
+              }}</span>
+            </summary>
+            <div class="pb-3 pl-8 pr-3 text-[12px] text-[var(--ink-dim)]">
+              <ul class="mb-2.5 list-disc space-y-1 pl-4">
+                @for (item of notCovered; track item) {
+                  <li>{{ item }}</li>
+                }
+              </ul>
+              <p data-testid="browser-not-covered-closing">
+                To reduce the risk: add only the sites the project needs, use a separate browser
+                profile without your personal accounts, and keep other integrations read-only while
+                the agent works with sensitive pages. On a Mac managed by your organization,
+                Microsoft Single Sign On can sign a separate browser profile in to your work
+                account. Use the agent on a client's systems only where the client's AI rules allow
+                it.
+              </p>
+            </div>
+          </details>
         </div>
       </div>
     }
@@ -899,7 +945,6 @@ export class BrowserSettingsComponent {
     if (current.effective_level === 'act' && !current.act_available) return 'browse';
     return current.effective_level;
   }
-
 
   protected levelLabel(level: BrowserLevel): string {
     return LEVEL_LABELS[level];

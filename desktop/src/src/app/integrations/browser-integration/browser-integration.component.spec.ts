@@ -489,7 +489,7 @@ describe('BrowserIntegrationComponent', () => {
         e.getAttribute('title') ?? '',
       ]),
     ].join('\n');
-    expect(shown).toContain('What these levels do not cover');
+    expect(shown).toContain('What these settings do not protect against');
     expect(shown).not.toMatch(BANNED_WORDS);
     byTestId(root, 'browser-pair')?.click();
     await settle();

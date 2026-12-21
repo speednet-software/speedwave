@@ -230,13 +230,22 @@ describe('BrowserSettingsComponent', () => {
 
   it('sums up the effective level and why it is lower than the saved one', async () => {
     const cases: Array<[Partial<BrowserSettingsView>, string, string]> = [
-      [{ read_only: 'organization', effective_level: 'view' }, 'View only', 'read-only set by your organization'],
+      [
+        { read_only: 'organization', effective_level: 'view' },
+        'View only',
+        'read-only set by your organization',
+      ],
       [{ read_only: 'project', effective_level: 'view' }, 'View only', 'project read-only mode'],
       [{ read_only: 'integration', effective_level: 'view' }, 'View only', 'Always read-only'],
       [
         {
           effective_level: 'view',
-          organization: { max_level: 'view', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+          organization: {
+            max_level: 'view',
+            relaxed: true,
+            trusted_sites: true,
+            sensitive_pages: [],
+          },
         },
         'View only',
         'capped by your organization',
@@ -345,9 +354,13 @@ describe('BrowserSettingsComponent', () => {
     await render();
     expect((el('browser-level-browse') as HTMLInputElement).disabled).toBe(true);
     expect((el('browser-level-view') as HTMLInputElement).disabled).toBe(false);
-    const foot = el('browser-level-browse-card')?.querySelector('[data-testid="browser-level-org"]');
+    const foot = el('browser-level-browse-card')?.querySelector(
+      '[data-testid="browser-level-org"]'
+    );
     expect(foot?.textContent?.trim()).toBe('Your organization allows at most View only.');
-    expect(el('browser-level-view-card')?.querySelector('[data-testid="browser-level-org"]')).toBeNull();
+    expect(
+      el('browser-level-view-card')?.querySelector('[data-testid="browser-level-org"]')
+    ).toBeNull();
     expect(el('browser-level-browse-state')?.textContent?.trim()).toBe('saved');
   });
 
@@ -377,14 +390,15 @@ describe('BrowserSettingsComponent', () => {
     );
   });
 
-  it('lists what the levels do not cover, word for word', async () => {
+  it('lists what the settings do not protect against, word for word', async () => {
     await render();
     const field = el('browser-not-covered') as HTMLDetailsElement;
     expect(field.tagName).toBe('DETAILS');
     expect(field.open).toBe(false);
-    expect(field.querySelector('summary')?.textContent?.trim()).toBe(
-      'What these levels do not cover'
+    expect(field.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'What these settings do not protect against 12'
     );
+    expect(el('browser-not-covered-count')?.textContent?.trim()).toBe(`${NOT_COVERED.length}`);
     const items = Array.from(field.querySelectorAll('li')).map((li) =>
       li.textContent?.replace(/\s+/g, ' ').trim()
     );
@@ -476,9 +490,9 @@ describe('BrowserSettingsComponent', () => {
       }),
     });
     await render();
-    expect(el('browser-site-build-urls-https://gitlab.example.com')?.getAttribute('aria-label')).toBe(
-      'Types addresses on https://gitlab.example.com'
-    );
+    expect(
+      el('browser-site-build-urls-https://gitlab.example.com')?.getAttribute('aria-label')
+    ).toBe('Types addresses on https://gitlab.example.com');
     expect(el('browser-site-trusted-https://gitlab.example.com')?.getAttribute('aria-label')).toBe(
       'Acts without asking on https://gitlab.example.com'
     );
@@ -783,9 +797,13 @@ describe('BrowserSettingsComponent', () => {
 
   it('saves the screenshot switch', async () => {
     await render();
-    expect(el('browser-screenshot-row')?.textContent).toContain(
-      'Let the agent take screenshots of added tabs'
+    const row = el('browser-screenshot-row')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(row).toContain('Screenshots of added tabs');
+    expect(row).toContain(
+      'The agent can capture an image of a tab you added. Images go to the model like page text.'
     );
+    expect(el('browser-screenshot')?.getAttribute('aria-label')).toBe('Screenshots of added tabs');
+    expect(el('browser-protection')?.contains(el('browser-screenshot-row'))).toBe(true);
     await check('browser-screenshot');
     expect(saved()).toEqual([settings({ screenshot: true })]);
   });
@@ -815,7 +833,9 @@ describe('BrowserSettingsComponent', () => {
     const update = el('browser-level-act-card')?.querySelector(
       '[data-testid="browser-level-update"]'
     );
-    expect(update?.textContent?.trim()).toBe('Update the Speedwave extension to let the agent act.');
+    expect(update?.textContent?.trim()).toBe(
+      'Update the Speedwave extension to let the agent act.'
+    );
     fixture.destroy();
     current = view({ act_available: false, settings: settings({ level: 'act' }) });
     fixture = TestBed.createComponent(BrowserSettingsComponent);
@@ -932,6 +952,7 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-sensitive-org-*.bank.example/admin/*')?.textContent).toContain(
       'Set by your organization'
     );
+    expect(el('browser-sensitive-org-*.bank.example/admin/*')?.querySelector('svg')).not.toBeNull();
     expect(el('browser-sensitive-remove-*.bank.example/admin/*')).toBeNull();
   });
 
@@ -948,9 +969,15 @@ describe('BrowserSettingsComponent', () => {
     await settle();
     expect(saved().at(-1)?.sensitive_pages).toEqual(['gitlab.example.com/-/user_settings/*']);
     expect(input.value).toBe('');
-    (
-      el('browser-sensitive-remove-gitlab.example.com/-/user_settings/*') as HTMLButtonElement
-    ).click();
+    expect(el('browser-sensitive-add')?.textContent?.trim()).toBe('Add page');
+    expect(el('browser-protection')?.contains(el('browser-sensitive-pages'))).toBe(true);
+    const remove = el(
+      'browser-sensitive-remove-gitlab.example.com/-/user_settings/*'
+    ) as HTMLButtonElement;
+    expect(remove.getAttribute('aria-label')).toBe('Remove gitlab.example.com/-/user_settings/*');
+    expect(remove.textContent?.trim()).toBe('');
+    expect(remove.querySelector('svg')).not.toBeNull();
+    remove.click();
     await settle();
     expect(saved().at(-1)?.sensitive_pages).toEqual([]);
   });
