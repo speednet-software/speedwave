@@ -75,6 +75,6 @@ Every field is optional; omit it to leave it user-editable.
 | `log_tool_names`                                                                           | MCP server, tool and skill names (default off). |
 | `metric_export_interval_ms` / `logs_export_interval_ms`                                    | Export intervals in milliseconds.               |
 
-`log_tool_names` adds names only, without tool input. Through the hub, the MCP names are always `speedwave-hub` and `execute_code`, so the setting mainly adds skill names.
+`log_tool_names` adds names only, without tool input. Through the hub, the MCP names are `speedwave-hub` and `execute_code`, so the setting mainly adds skill names.
 
 Design and enforcement details: [ADR-076](../adr/ADR-076-mdm-enforceable-otlp-telemetry.md).
