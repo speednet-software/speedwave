@@ -1223,6 +1223,15 @@ test("an empty input or textarea, which the accessibility tree gives without a v
   }
 });
 
+test("type into an input that holds no text, such as a checkbox, reports no lengths", async () => {
+  const desktop = await actSession();
+  page(["LABEL", { for: "c" }, "Agree"], ["INPUT", { id: "c", type: "checkbox", $id: 40 }]);
+  stage.ax = { 40: { role: "checkbox", name: "Agree" } };
+  await readPage(desktop);
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x", replace: false } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [null, null]);
+});
+
 test("type with replace and an empty text on a textarea reports length 0 after it, though the accessibility tree drops the empty value", async () => {
   const desktop = await actSession();
   isolatedWorld();

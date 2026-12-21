@@ -1,6 +1,7 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
 import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { holdsText } from "./classify.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes } from "./focus.ts";
@@ -339,7 +340,7 @@ async function typeText(run: Execution, input: Input, target: ActionTarget, args
     throw new Stop("NOT_ACTIONABLE");
   }
   await focus(run, target);
-  const before = native ? await nativeValue(target, deadline) : await axValue(target, deadline);
+  const before = await fieldValue(target, deadline);
   const took = native ? null : await insertionCheck(target, before, replace ? text : null, deadline);
   if (replace) {
     await callInWorld(target, SELECT_CONTENTS, null, deadline);
@@ -358,13 +359,14 @@ async function typeText(run: Execution, input: Input, target: ActionTarget, args
       await typeKeys(run, input, target, text);
     }
   }
-  const after = native ? await nativeValue(target, deadline) : await axValue(target, deadline);
+  const after = await fieldValue(target, deadline);
   return { ...NO_DETAIL, length_before: lengthOf(before), length_after: lengthOf(after) };
 }
 
-async function nativeValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
+async function fieldValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
   const node = await axNode(target, deadline);
-  return node !== undefined && field(node, "value") === undefined ? "" : stringField(field(node, "value"), "value");
+  const value = field(node, "value");
+  return node !== undefined && value === undefined && holdsText(target.tag, target.inputType) ? "" : stringField(value, "value");
 }
 
 function lengthOf(value: string | null): number | null {
