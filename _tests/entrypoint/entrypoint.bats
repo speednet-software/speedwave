@@ -1610,6 +1610,7 @@ EOF
 }
 
 @test "adds the official marketplace once and installs every plugin as <plugin>@<marketplace>" {
+    [ -x "$STUBS_DIR/jq" ] || skip "jq not available on this test host"
     _stub_claude_recording_all_plugin_calls
     export SPEEDWAVE_BUNDLED_PLUGINS="frontend-design,example-plugin"
     export SPEEDWAVE_BUNDLED_PLUGIN_MARKETPLACE="claude-plugins-official"
@@ -1639,6 +1640,7 @@ EOF
 }
 
 @test "installs nothing from the official marketplace when adding it fails" {
+    [ -x "$STUBS_DIR/jq" ] || skip "jq not available on this test host"
     cat > "$STUBS_DIR/claude" << EOF
 #!/bin/bash
 if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ]; then
@@ -1660,6 +1662,31 @@ EOF
     [[ "$output" == *"network unreachable"* ]]
     [ ! -f "$TEST_HOME/plugin-calls.log" ]
     [ ! -f "$TEST_HOME/.claude/.speedwave-bundled-plugins-installed.v2" ]
+}
+
+@test "a failed marketplace add keeps the marker entry of an already installed plugin and installs nothing" {
+    [ -x "$STUBS_DIR/jq" ] || skip "jq not available on this test host"
+    cat > "$STUBS_DIR/claude" << EOF
+#!/bin/bash
+if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ]; then
+    echo "network unreachable" >&2
+    exit 1
+fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "install" ]; then
+    echo "install \$3" >> "$TEST_HOME/plugin-calls.log"
+    exit 0
+fi
+echo "${PINNED_VERSION} (Claude Code)"
+EOF
+    chmod +x "$STUBS_DIR/claude"
+    _plant_installed_plugins "frontend-design@claude-plugins-official"
+    export SPEEDWAVE_BUNDLED_PLUGINS="frontend-design,example-plugin"
+    export SPEEDWAVE_BUNDLED_PLUGIN_MARKETPLACE="claude-plugins-official"
+    run bash "$ENTRYPOINT" true
+    [ "$status" -eq 0 ]
+    [ ! -f "$TEST_HOME/plugin-calls.log" ]
+    run cat "$TEST_HOME/.claude/.speedwave-bundled-plugins-installed.v2"
+    [ "$output" = "frontend-design@claude-plugins-official#found" ]
 }
 
 @test "mcp-config.json exists before every bundled plugin command runs" {

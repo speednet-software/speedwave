@@ -336,7 +336,7 @@ if [ -n "${SPEEDWAVE_BUNDLED_PLUGINS:-}" ]; then
     fi
     if [ -n "${SPEEDWAVE_BUNDLED_PLUGINS}" ] && [ "${_all_recorded}" -eq 0 ]; then
         _new_marker="$(mktemp)"
-        _mp_state=0
+        _mp_state=unchecked
         if [ -n "${_retired_keep}" ]; then
             echo "${_retired_keep}" >> "${_new_marker}"
         fi
@@ -356,19 +356,19 @@ if [ -n "${SPEEDWAVE_BUNDLED_PLUGINS:-}" ]; then
                 _diag INFO SKIP "${_plugin}@${_mp} (already installed)"
                 continue
             fi
-            if [ "${_mp}" = "claude-plugins-official" ] && [ "${_mp_state}" -eq 0 ]; then
+            if [ "${_mp}" = "claude-plugins-official" ] && [ "${_mp_state}" = unchecked ]; then
                 if [ "$(_marketplace_known "${_mp}")" = "true" ]; then
-                    _mp_state=1
+                    _mp_state=ready
                 elif _err="$(timeout 150 claude plugin marketplace add "anthropics/${_mp}" 2>&1 >/dev/null)"; then
-                    _mp_state=1
+                    _mp_state=ready
                     _diag INFO OK "marketplace ${_mp}"
                 else
-                    _mp_state=2
+                    _mp_state=failed
                     echo "WARNING: failed to add bundled-plugin marketplace ${_mp}: ${_err} (continuing)" >&2
                     _diag ERROR FAIL "marketplace ${_mp}: ${_err}"
                 fi
             fi
-            [ "${_mp_state}" -ne 2 ] || continue
+            [ "${_mp_state}" != failed ] || continue
             if _err="$(timeout 120 claude plugin install "${_plugin}@${_mp}" 2>&1 >/dev/null)"; then
                 echo "${_plugin}@${_mp}" >> "${_new_marker}"
                 _diag INFO OK "${_plugin}@${_mp}"
