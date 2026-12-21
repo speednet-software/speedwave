@@ -1205,10 +1205,43 @@ test("type with replace on an editing host selects the host's own contents, then
   assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
 });
 
-test("type into a field without an accessibility value reports no lengths", async () => {
+test("an empty input or textarea, which the accessibility tree gives without a value, reports length 0", async () => {
   const desktop = await actSession();
-  await commentField(desktop);
-  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x", replace: false } })));
+  for (const [tag, id] of [
+    ["INPUT", "p1"],
+    ["TEXTAREA", "p2"],
+  ] as const) {
+    page(["LABEL", { for: "c" }, "Comment"], [tag, { id: "c", $id: 40 }]);
+    stage.ax = { 40: { role: "textbox", name: "Comment" } };
+    await readPage(desktop);
+    fake.cdp.set("Input.insertText", (call) => {
+      stage.ax[40] = { role: "textbox", name: "Comment", value: String(call.params["text"]) };
+      return {};
+    });
+    const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "ab", replace: false } }, id)));
+    assert.deepEqual([result["length_before"], result["length_after"]], [0, 2], tag);
+  }
+});
+
+test("type with replace and an empty text on a textarea reports length 0 after it, though the accessibility tree drops the empty value", async () => {
+  const desktop = await actSession();
+  isolatedWorld();
+  page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40 }]);
+  stage.ax = { 40: { role: "textbox", name: "Comment", value: "test" } };
+  await readPage(desktop);
+  fake.cdp.set("Input.dispatchKeyEvent", () => {
+    stage.ax[40] = { role: "textbox", name: "Comment" };
+    return {};
+  });
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "", replace: true } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [4, 0]);
+});
+
+test("typing into an editing host without an accessibility value reports no lengths", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, undefined);
+  pageTextAfterInsert({ before: "12", after: "1242" });
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42", replace: false } })));
   assert.deepEqual([result["length_before"], result["length_after"]], [null, null]);
 });
 

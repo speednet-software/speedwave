@@ -339,7 +339,7 @@ async function typeText(run: Execution, input: Input, target: ActionTarget, args
     throw new Stop("NOT_ACTIONABLE");
   }
   await focus(run, target);
-  const before = await axValue(target, deadline);
+  const before = native ? await nativeValue(target, deadline) : await axValue(target, deadline);
   const took = native ? null : await insertionCheck(target, before, replace ? text : null, deadline);
   if (replace) {
     await callInWorld(target, SELECT_CONTENTS, null, deadline);
@@ -358,8 +358,13 @@ async function typeText(run: Execution, input: Input, target: ActionTarget, args
       await typeKeys(run, input, target, text);
     }
   }
-  const after = await axValue(target, deadline);
+  const after = native ? await nativeValue(target, deadline) : await axValue(target, deadline);
   return { ...NO_DETAIL, length_before: lengthOf(before), length_after: lengthOf(after) };
+}
+
+async function nativeValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
+  const node = await axNode(target, deadline);
+  return node !== undefined && field(node, "value") === undefined ? "" : stringField(field(node, "value"), "value");
 }
 
 function lengthOf(value: string | null): number | null {
