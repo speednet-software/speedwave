@@ -27,22 +27,29 @@
         ...extra,
       });
       const request = (id, v, taskAllowed = true) => ({ consentId: id, session: "s1", prepareId: id, tab: "t1", digest: id, taskAllowed, view: v });
-      const typing = view({ type: { element: "e1", text: TEXT_500 } });
+      const typing = view({ type: { element: "e1", text: TEXT_500, replace: false } });
       const click = { click: { element: "e1", button: "left", click_count: 1 } };
       const fields = Array.from({ length: 8 }, (_, i) => ({ name: i % 2 === 0 ? WORD_200 : "Summary", length: i * 70 }));
       const step = { session: "s1", tab: "t1", step: "show_password", origin: ORIGIN_LONG };
+      const start = Date.now() - 50 * 60_000;
       const history = [
-        { session: "s1", text: `Clicking "${WORD_200}"`, outcome: "TARGET_OBSCURED", count: 1 },
-        { session: "s1", text: `Opening ${new URL(ORIGIN_LONG).host}`, outcome: "denied", count: 12 },
+        ...Array.from({ length: 10 }, (_, i) => ({ session: "s1", text: `Clicking "Row ${i + 1}"`, outcome: "done", count: 1, at: start + i * 60_000, origin: "https://jira.example.com" })),
+        { session: "s1", text: "Listing tabs", outcome: "done", count: 1, at: start + 11 * 60_000, origin: "" },
+        { session: "s1", text: `Clicking "${WORD_200}"`, outcome: "TARGET_OBSCURED", count: 1, at: start + 12 * 60_000, origin: ORIGIN_LONG },
+        { session: "s1", text: `Opening ${new URL(ORIGIN_LONG).host}`, outcome: "denied", count: 12, at: start + 13 * 60_000, origin: ORIGIN_LONG },
       ];
       const STATES = {
         "type-500": { requests: [request("k1", typing), request("k2", typing), request("k3", typing)], steps: [step], now: { session: "s1", view: typing } },
-        "word-200": { requests: [request("k1", view({ type: { element: "e1", text: WORD_200 } }))], steps: [step], now: { session: "s1", view: typing } },
+        "word-200": { requests: [request("k1", view({ type: { element: "e1", text: WORD_200, replace: false } }))], steps: [step], now: { session: "s1", view: typing } },
         submit: { requests: [request("k1", view(click, { kind: "submit", fields }))], steps: [step], now: { session: "s1", view: typing } },
         delete: { requests: [request("k1", view(click, { kind: "delete", row: TEXT_500 }), false)], steps: [step], now: { session: "s1", view: typing } },
         step: { requests: [], steps: [step], now: { session: "s1", view: typing } },
         stopped: { requests: [], steps: [], now: null, halted: true },
         history: { requests: [], steps: [step], now: { session: "s1", view: typing }, noSite: true },
+        working: { requests: [], steps: [], now: { session: "s1", view: typing }, noSite: true },
+        idle: { link: "ready", noSession: true },
+        unpaired: { link: "unpaired", noSession: true },
+        code: { link: "code", noSession: true },
       };
       const name = location.hash.slice(1) in STATES ? location.hash.slice(1) : "type-500";
       const act = STATES[name];
@@ -55,7 +62,10 @@
         showActions: true,
         groupId: 1,
         nextRef: 2,
-        tabs: [{ ref: "t1", tabId: 7, origin: ORIGIN_LONG, title: WORD_200, paused: false, blocker: null, originUnconfirmed: false, heldOrigin: null, openedByAgent: false, links: [], elements: [], nextElement: 1, passwordFields: [] }],
+        tabs: [
+          { ref: "t1", tabId: 7, origin: ORIGIN_LONG, title: WORD_200, paused: false, blocker: null, originUnconfirmed: false, heldOrigin: null, openedByAgent: false, links: [], elements: [], nextElement: 1, passwordFields: [] },
+          { ref: "t2", tabId: 8, origin: "https://jira.example.com", title: "Short title", paused: false, blocker: null, originUnconfirmed: false, heldOrigin: null, openedByAgent: false, links: [], elements: [], nextElement: 1, passwordFields: [] },
+        ],
         offered: [],
         halted: act.halted === true,
         stoppedBy: act.halted === true ? "person" : null,
@@ -67,11 +77,13 @@
         sitesNotAdded: [],
       };
       const items = {
-        link: { state: "ready", code: null, error: null },
-        session,
+        link: { state: act.link ?? "ready", code: act.link === "code" ? "482913" : null, error: null },
         active_project: PROJECT_60,
-        act: { requests: act.requests, steps: act.steps, now: act.now, history },
+        act: { requests: act.requests ?? [], steps: act.steps ?? [], now: act.now ?? null, history },
       };
+      if (act.noSession !== true) {
+        items.session = session;
+      }
       window.chrome = {
         storage: { session: { get: async () => structuredClone(items), onChanged: { addListener: () => undefined } } },
         runtime: { sendMessage: async () => ({ ok: true, detail: "" }) },
@@ -87,15 +99,22 @@
           return r.top >= 0 && r.bottom <= innerHeight && (hit === node || node.contains(hit)) ? "visible" : `hidden (${Math.round(r.top)} to ${Math.round(r.bottom)} of ${innerHeight})`;
         };
         const button = (label) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+        const titles = [...document.querySelectorAll(".tabs .title")];
+        const removes = [...document.querySelectorAll(".tabs .btn.icon")];
+        const body = document.querySelector(".body");
         return {
           state: name,
           viewport: `${innerWidth}x${innerHeight}`,
           deny: visible(button("Deny")),
           allowOnce: visible(button("Allow once")),
-          step: visible(document.querySelector(".step-note")),
-          pause: visible(button("Pause agent") ?? button("Resume agent")),
-          historyRows: document.querySelectorAll(".history-entry").length,
-          horizontalScroll: document.documentElement.scrollWidth > innerWidth,
+          pause: visible(button("Pause") ?? button("Resume")),
+          endSession: visible(button("End session")),
+          historyInDock: document.querySelectorAll(".dock .act-list, .dock .now-row").length,
+          historyRows: [...document.querySelectorAll(".act-list li")].filter((li) => !li.hidden).length,
+          titlesCut: titles.every((t) => getComputedStyle(t).textOverflow === "ellipsis" && t.scrollWidth >= t.clientWidth),
+          removeButtonsInside: removes.every((b) => b.getBoundingClientRect().right <= innerWidth),
+          fonts: [...document.fonts].filter((f) => f.status === "loaded").map((f) => `${f.family} ${f.weight}`),
+          horizontalScroll: document.documentElement.scrollWidth > innerWidth || (body !== null && body.scrollWidth > body.clientWidth),
         };
       };
     </script>
