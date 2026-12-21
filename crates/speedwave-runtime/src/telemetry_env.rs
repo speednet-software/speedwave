@@ -255,6 +255,16 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_log_tool_names_set_to_off_is_emitted_as_zero() {
+        let mut t = enabled_sample();
+        t.log_tool_names = false;
+        t.locked_keys.insert("OTEL_LOG_TOOL_NAMES".into());
+        let m = locked_env_map(&t);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("OTEL_LOG_TOOL_NAMES").unwrap(), "0");
+    }
+
+    #[test]
     fn disabled_emits_only_master_switch_off() {
         let mut t = enabled_sample();
         t.enabled = false;
