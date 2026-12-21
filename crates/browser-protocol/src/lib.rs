@@ -50,6 +50,7 @@ pub use schema::protocol_schema;
 pub use sites::{denied, SitesPolicy, FIXED_DENYLIST};
 pub use version::{negotiate, UpdateSide, VersionRange};
 pub use wire::{
-    AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId, InvalidValue,
-    JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site, TabRef,
+    AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId,
+    InvalidValue, JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site,
+    TabRef,
 };

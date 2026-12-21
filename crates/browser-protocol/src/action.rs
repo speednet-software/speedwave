@@ -249,7 +249,9 @@ impl ActionArgs {
     pub fn is_consistent(&self) -> bool {
         match self {
             Self::Click(a) => (1..=2).contains(&a.click_count),
-            Self::Type(a) => (a.replace || !a.text.is_empty()) && fits(&a.text, MAX_ACTION_TEXT_CHARS),
+            Self::Type(a) => {
+                (a.replace || !a.text.is_empty()) && fits(&a.text, MAX_ACTION_TEXT_CHARS)
+            }
             Self::Select(a) => {
                 (1..=MAX_OPTIONS).contains(&a.values.len())
                     && a.values.iter().all(|v| fits(v, MAX_OPTION_CHARS))

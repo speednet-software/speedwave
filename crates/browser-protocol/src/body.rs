@@ -12,8 +12,8 @@ use crate::consts::{
 };
 use crate::sites::SitesPolicy;
 use crate::wire::{
-    nullable, AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId, JpegImage,
-    LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
+    nullable, AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId,
+    JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
 };
 
 /// Pairing id.

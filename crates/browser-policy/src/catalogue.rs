@@ -1062,7 +1062,10 @@ mod tests {
         assert!(keys.contains("pass ref"), "{keys}");
         assert!(keys.contains(MARKER_NAME), "{keys}");
         assert!(skill.contains("`replace: true`"), "{skill}");
-        assert!(skill.contains("`pressKey({ tabRef, key, ref })`"), "{skill}");
+        assert!(
+            skill.contains("`pressKey({ tabRef, key, ref })`"),
+            "{skill}"
+        );
         let type_input = &Tool::Type.definition()["inputSchema"];
         assert_eq!(type_input["properties"]["replace"]["type"], "boolean");
         assert_eq!(type_input["properties"]["text"].get("minLength"), None);
@@ -1070,7 +1073,10 @@ mod tests {
         assert_eq!(key_input["properties"]["ref"], element_property());
         assert_eq!(key_input["required"], json!(["tabRef", "key"]));
         let key_output = &Tool::PressKey.definition()["outputSchema"];
-        assert_eq!(key_output["required"], json!(["tabRef", "origin", "target"]));
+        assert_eq!(
+            key_output["required"],
+            json!(["tabRef", "origin", "target"])
+        );
     }
 
     #[test]

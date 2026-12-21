@@ -1623,8 +1623,7 @@ mod tests {
     fn type_replaces_the_field_only_when_asked_and_clears_it_with_an_empty_text() {
         let act = browse_policy(false, BrowserLevel::Act);
         let session = agent_session();
-        let call =
-            |args: Value| decide("type", &args, Reach::Session(&session), acting(&act));
+        let call = |args: Value| decide("type", &args, Reach::Session(&session), acting(&act));
         let typing = |text: &str, replace: bool| {
             ActionArgs::Type(TypeArgs {
                 element: LinkRef::new("e40").unwrap_or_else(|_| panic!("ref")),
@@ -1633,15 +1632,21 @@ mod tests {
             })
         };
         assert_eq!(
-            ready(call(json!({"tabRef": "t1", "ref": "e40", "text": "test", "replace": true}))),
+            ready(call(
+                json!({"tabRef": "t1", "ref": "e40", "text": "test", "replace": true})
+            )),
             typing("test", true)
         );
         assert_eq!(
-            ready(call(json!({"tabRef": "t1", "ref": "e40", "text": "", "replace": true}))),
+            ready(call(
+                json!({"tabRef": "t1", "ref": "e40", "text": "", "replace": true})
+            )),
             typing("", true)
         );
         assert_eq!(
-            ready(call(json!({"tabRef": "t1", "ref": "e40", "text": "test", "replace": null}))),
+            ready(call(
+                json!({"tabRef": "t1", "ref": "e40", "text": "test", "replace": null})
+            )),
             typing("test", false)
         );
         for args in [
@@ -1649,7 +1654,11 @@ mod tests {
             json!({"tabRef": "t1", "ref": "e40", "text": ""}),
             json!({"tabRef": "t1", "ref": "e40", "text": "x", "replace": "yes"}),
         ] {
-            assert_eq!(denial(call(args.clone())).code, ErrorCode::InvalidArgument, "{args}");
+            assert_eq!(
+                denial(call(args.clone())).code,
+                ErrorCode::InvalidArgument,
+                "{args}"
+            );
         }
     }
 
