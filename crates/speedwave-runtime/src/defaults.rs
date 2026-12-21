@@ -496,6 +496,7 @@ pub(crate) fn base_env() -> HashMap<String, String> {
     env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
     env.insert("IS_SANDBOX".into(), "1".into());
     env.insert("CLAUDE_CODE_NO_FLICKER".into(), "1".into());
+    env.insert("CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP".into(), "1".into());
     env.insert("WAYLAND_DISPLAY".into(), "speedwave-clipboard".into());
     env.insert(
         "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT".into(),
@@ -661,6 +662,16 @@ mod tests {
              the flag keeps the behaviour future-proof against any change to the user \
              mapping. Other layers (cap_drop ALL, read-only FS, no tokens, per-project \
              network) make this safe."
+        );
+    }
+
+    #[test]
+    fn base_env_restores_config_from_backup() {
+        let env = base_env();
+        assert_eq!(
+            env.get("CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP")
+                .map(String::as_str),
+            Some("1")
         );
     }
 
