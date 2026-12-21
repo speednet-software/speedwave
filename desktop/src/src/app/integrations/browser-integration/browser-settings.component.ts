@@ -14,6 +14,7 @@ import { browserSettings, setBrowserSettings } from '../../services/tauri-comman
 import {
   BrowserConsentMode,
   BrowserLevel,
+  BrowserReadOnlyCause,
   BrowserSettings,
   BrowserSettingsView,
   BrowserSiteRule,
@@ -37,25 +38,45 @@ const LEVEL_LABELS: Readonly<Record<BrowserLevel, string>> = {
   act: 'Browse and act',
 };
 
-const LEVELS: readonly { value: BrowserLevel; label: string; description: string }[] = [
+const LEVELS: readonly {
+  value: BrowserLevel;
+  label: string;
+  description: string;
+  caps: readonly string[];
+}[] = [
   {
     value: 'view',
     label: LEVEL_LABELS.view,
-    description: 'Reads the tabs you add. Does not load pages or send input.',
+    description: 'Reads the tabs you add to the session. Does not open pages or send input.',
+    caps: ['reads added tabs', 'screenshots'],
   },
   {
     value: 'browse',
     label: LEVEL_LABELS.browse,
     description:
-      'Also opens pages, follows links and scrolls on the sites allowed for this project. Opening a page can change things on that site: it can mark a message as read, record a visit under your name, or use up a one-time link.',
+      'Also opens pages, follows links and scrolls on the allowed sites. Opening a page can change things there: mark a message as read, record a visit, use up a one-time link.',
+    caps: ['opens pages', 'follows links', 'scrolls'],
   },
   {
     value: 'act',
     label: LEVEL_LABELS.act,
     description:
-      'Also clicks, types, chooses options and uploads files from this project on the allowed sites, signed in as you. You approve actions in the Speedwave panel in Chrome.',
+      'Also clicks, types, chooses options and uploads project files on the allowed sites, signed in as you.',
+    caps: ['clicks', 'types', 'submits forms', 'uploads files'],
   },
 ];
+
+const READ_ONLY_REASONS: Readonly<Record<BrowserReadOnlyCause, string>> = {
+  organization: 'set by your organization',
+  project: 'for this project',
+  integration: 'for this integration',
+};
+
+const SUMMARY_READ_ONLY: Readonly<Record<BrowserReadOnlyCause, string>> = {
+  organization: 'read-only set by your organization',
+  project: 'project read-only mode',
+  integration: 'Always read-only',
+};
 
 const CONSENT_MODES: readonly { value: BrowserConsentMode; label: string; description: string }[] =
   [
@@ -102,11 +123,76 @@ const NOT_COVERED: readonly string[] = [
   template: `
     @let current = view();
     @if (current !== null) {
-      <div class="space-y-4" data-testid="browser-settings">
-        <fieldset data-testid="browser-level" class="browser-levels">
-          <legend class="text-[12px] text-[var(--ink)]">
-            What the agent can do in your browser
-          </legend>
+      <div data-testid="browser-settings">
+        <div class="browser-summary" role="status" data-testid="browser-summary">
+          <span class="mr-1 text-[12px] text-[var(--ink-dim)]">In this project the agent can</span>
+          <span
+            class="mr-1 text-[13px] font-semibold text-[var(--ink)]"
+            data-testid="browser-summary-level"
+            >{{ levelLabel(agentLevel() ?? 'view') }}</span
+          >
+          @if (agentLevel() === 'act') {
+            <span class="pill">asks: {{ consentShort(current.settings.consent) }}</span>
+          }
+          <span class="pill">{{ current.settings.allowlist.length }} sites</span>
+          <span class="pill">{{
+            current.settings.sites === 'ask' ? 'asks about new sites' : 'listed sites only'
+          }}</span>
+          @if (current.settings.screenshot && !current.pii_policy_active) {
+            <span class="pill">screenshots</span>
+          }
+          @if (summaryReason(); as reason) {
+            <span class="browser-lock" data-testid="browser-summary-reason">
+              <app-icon name="lock" class="h-3 w-3" />
+              {{ reason }}
+            </span>
+          }
+        </div>
+
+        <section class="browser-section" aria-labelledby="browser-access-title" data-testid="browser-access">
+          <div class="mb-3.5 flex items-baseline gap-2">
+            <h3 id="browser-access-title" class="text-[13px] font-semibold text-[var(--ink)]">
+              Access
+            </h3>
+            <p class="text-[12px] text-[var(--ink-mute)]">
+              What the agent can do in your browser for this project.
+            </p>
+          </div>
+          <app-integration-access
+            [project]="project()"
+            [service]="browserService"
+            displayName="Browser"
+            (saved)="reload()"
+          />
+          @if (current.read_only !== null) {
+            <p class="browser-note" data-testid="browser-level-status">
+              <app-icon name="lock" class="mt-0.5 h-3.5 w-3.5 text-[var(--ink-mute)]" />
+              @if (current.read_only === 'project') {
+                <span
+                  >Read-only is on (<a
+                    [href]="'/settings#' + settingsSection"
+                    (click)="openSettings($event, settingsSection)"
+                    class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
+                    data-testid="browser-level-settings-link"
+                    >for this project</a
+                  >). Your saved level, {{ levelLabel(current.settings.level) }}, applies again when
+                  you turn it off.</span
+                >
+              } @else {
+                <span
+                  >Read-only is on ({{ readOnlyReason(current.read_only) }}). Your saved level,
+                  {{ levelLabel(current.settings.level) }}, applies again when you turn it off.</span
+                >
+              }
+            </p>
+          }
+          <fieldset
+            data-testid="browser-level"
+            class="browser-levels mt-4"
+            [class.locked]="current.read_only !== null"
+            [disabled]="current.read_only !== null"
+          >
+            <legend class="mb-2 text-[12px] text-[var(--ink-dim)]">Level</legend>
           @for (level of levels; track level.value) {
             @let selected = shownLevel() === level.value;
             <div
@@ -142,6 +228,22 @@ const NOT_COVERED: readonly string[] = [
                   }
                 </span>
                 <span class="browser-opt-desc">{{ level.description }}</span>
+                <span class="browser-opt-caps">
+                  @for (cap of level.caps; track cap) {
+                    <span class="browser-cap">{{ level.value === 'view' ? cap : '+ ' + cap }}</span>
+                  }
+                </span>
+                @if (aboveOrganization(level.value)) {
+                  <span class="browser-opt-foot browser-lock" data-testid="browser-level-org">
+                    <app-icon name="lock" class="h-3 w-3" />
+                    Your organization allows at most
+                    {{ levelLabel(current.organization.max_level) }}.
+                  </span>
+                } @else if (level.value === 'act' && !current.act_available) {
+                  <span class="browser-opt-foot browser-lock" data-testid="browser-level-update">
+                    Update the Speedwave extension to let the agent act.
+                  </span>
+                }
               </label>
               @if (level.value === 'act' && selected && actBodyShown()) {
                 @if (actPrompt(); as prompt) {
@@ -277,62 +379,15 @@ const NOT_COVERED: readonly string[] = [
               }
             </div>
           }
-          @if (!current.act_available && !aboveOrganization('act')) {
-            <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-update">
-              Update the Speedwave extension to let the agent act.
-            </p>
-          }
-          @if (levelsCapped()) {
-            <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-org">
-              Your organization allows at most {{ levelLabel(current.organization.max_level) }}.
-            </p>
-          }
-          @if (current.read_only === 'organization') {
-            <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-status">
-              Currently view only, set by your organization.
-            </p>
-          } @else if (current.read_only !== null) {
-            <p class="mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="browser-level-status">
-              Currently view only, from
-              <a
-                [href]="'/settings#' + settingsSection"
-                (click)="openSettings($event, settingsSection)"
-                class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
-                data-testid="browser-level-settings-link"
-                >read-only mode</a
-              >.
-            </p>
-          }
-        </fieldset>
+          </fieldset>
+        </section>
 
-        <details
-          class="rounded border border-[var(--line)] p-3 text-[11.5px] leading-relaxed text-[var(--ink-dim)]"
-          data-testid="browser-not-covered"
-        >
-          <summary class="cursor-pointer text-[12px] text-[var(--ink)]">
-            What these levels do not cover
-          </summary>
-          <ul class="mt-1 list-disc space-y-1 pl-4">
-            @for (item of notCovered; track item) {
-              <li>{{ item }}</li>
-            }
-          </ul>
-          <p class="mt-2" data-testid="browser-not-covered-closing">
-            To reduce the risk: add only the sites the project needs, use a separate browser profile
-            without your personal accounts, and keep other integrations read-only while the agent
-            works with sensitive pages. On a Mac managed by your organization, Microsoft Single Sign
-            On can sign a separate browser profile in to your work account. Use the agent on a
-            client's systems only where the client's AI rules allow it.
-          </p>
-        </details>
 
-        <app-integration-access
-          [project]="project()"
-          [service]="browserService"
-          displayName="Browser"
-        />
-
-        <fieldset data-testid="browser-sites">
+        <section class="browser-section" aria-labelledby="browser-sites-title" data-testid="browser-sites">
+          <h3 id="browser-sites-title" class="mb-3.5 text-[13px] font-semibold text-[var(--ink)]">
+            Sites
+          </h3>
+        <fieldset data-testid="browser-sites-mode">
           <legend class="text-[12px] text-[var(--ink)]">Sites:</legend>
           <div class="mt-1 flex flex-wrap gap-4">
             @for (mode of sitesModes; track mode.value) {
@@ -455,6 +510,12 @@ const NOT_COVERED: readonly string[] = [
           }
         </div>
 
+        </section>
+
+        <section class="browser-section" aria-labelledby="browser-protection-title" data-testid="browser-protection">
+          <h3 id="browser-protection-title" class="mb-3.5 text-[13px] font-semibold text-[var(--ink)]">
+            Protection
+          </h3>
         <div data-testid="browser-screenshot-row">
           <div class="flex items-center justify-between gap-3">
             <span class="text-[12px] text-[var(--ink)]"
@@ -542,6 +603,30 @@ const NOT_COVERED: readonly string[] = [
             </button>
           </div>
         </div>
+        </section>
+
+        <div class="browser-section">
+        <details
+          class="rounded border border-[var(--line)] p-3 text-[11.5px] leading-relaxed text-[var(--ink-dim)]"
+          data-testid="browser-not-covered"
+        >
+          <summary class="cursor-pointer text-[12px] text-[var(--ink)]">
+            What these levels do not cover
+          </summary>
+          <ul class="mt-1 list-disc space-y-1 pl-4">
+            @for (item of notCovered; track item) {
+              <li>{{ item }}</li>
+            }
+          </ul>
+          <p class="mt-2" data-testid="browser-not-covered-closing">
+            To reduce the risk: add only the sites the project needs, use a separate browser profile
+            without your personal accounts, and keep other integrations read-only while the agent
+            works with sensitive pages. On a Mac managed by your organization, Microsoft Single Sign
+            On can sign a separate browser profile in to your work account. Use the agent on a
+            client's systems only where the client's AI rules allow it.
+          </p>
+        </details>
+        </div>
       </div>
     }
     @if (error()) {
@@ -584,6 +669,30 @@ export class BrowserSettingsComponent {
         if (project) void this.load(project);
       });
     });
+  }
+
+  protected reload(): void {
+    const project = this.project();
+    if (project) void this.load(project);
+  }
+
+  protected summaryReason(): string | null {
+    const current = this.view();
+    if (!current) return null;
+    if (current.read_only !== null) return SUMMARY_READ_ONLY[current.read_only];
+    if (this.aboveOrganization(current.settings.level)) return 'capped by your organization';
+    if (current.settings.level === 'act' && !current.act_available) {
+      return 'the Speedwave extension needs an update to act';
+    }
+    return null;
+  }
+
+  protected consentShort(mode: BrowserConsentMode): string {
+    return mode === 'careful' ? 'Careful' : 'Relaxed';
+  }
+
+  protected readOnlyReason(cause: BrowserReadOnlyCause): string {
+    return READ_ONLY_REASONS[cause];
   }
 
   protected openSettings(event: Event, section: string): void {
@@ -662,9 +771,6 @@ export class BrowserSettingsComponent {
     return current.effective_level;
   }
 
-  protected levelsCapped(): boolean {
-    return this.levels.some((level) => this.aboveOrganization(level.value));
-  }
 
   protected levelLabel(level: BrowserLevel): string {
     return LEVEL_LABELS[level];

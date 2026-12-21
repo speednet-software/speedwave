@@ -129,6 +129,8 @@ describe('BrowserSettingsComponent', () => {
         }
         case 'get_integration_access':
           return { mode: 'full', global_read_only: false, global_locked: false };
+        case 'set_integration_access_mode':
+          return { mode: args?.['mode'], global_read_only: false, global_locked: false };
         default:
           return undefined;
       }
@@ -155,20 +157,110 @@ describe('BrowserSettingsComponent', () => {
 
   it('offers the three levels with their descriptions', async () => {
     await render();
-    const control = el('browser-level')?.textContent ?? '';
-    expect(control).toContain('What the agent can do in your browser');
+    const control = el('browser-level')?.textContent?.replace(/\s+/g, ' ') ?? '';
     expect(el('browser-level-view-label')?.textContent?.trim()).toBe('View only');
-    expect(control).toContain('Reads the tabs you add. Does not load pages or send input.');
+    expect(control).toContain(
+      'Reads the tabs you add to the session. Does not open pages or send input.'
+    );
     expect(el('browser-level-browse-label')?.textContent?.trim()).toBe('Browse');
     expect(control).toContain(
-      'Also opens pages, follows links and scrolls on the sites allowed for this project. Opening a page can change things on that site: it can mark a message as read, record a visit under your name, or use up a one-time link.'
+      'Also opens pages, follows links and scrolls on the allowed sites. Opening a page can change things there: mark a message as read, record a visit, use up a one-time link.'
     );
     expect(el('browser-level-act-label')?.textContent?.trim()).toBe('Browse and act');
     expect(control).toContain(
-      'Also clicks, types, chooses options and uploads files from this project on the allowed sites, signed in as you. You approve actions in the Speedwave panel in Chrome.'
+      'Also clicks, types, chooses options and uploads project files on the allowed sites, signed in as you.'
     );
+    expect(control).toContain('+ submits forms');
     expect((el('browser-level-view') as HTMLInputElement).checked).toBe(true);
+    expect(el('browser-level-view-state')?.textContent?.trim()).toBe('on');
     expect(el('browser-level-status')).toBeNull();
+  });
+
+  it('orders the summary, access, sites, protection and the closed list of limits', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
+    await render();
+    const order = [
+      'browser-summary',
+      'browser-access',
+      'integration-access',
+      'browser-level',
+      'browser-sites',
+      'browser-protection',
+      'browser-not-covered',
+    ].map((id) => el(id) as HTMLElement);
+    for (let i = 1; i < order.length; i++) {
+      expect(
+        order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING,
+        `${i}`
+      ).toBeTruthy();
+    }
+    expect(el('browser-access')?.contains(el('integration-access'))).toBe(true);
+    expect(el('browser-access')?.querySelector('[data-testid]')?.getAttribute('data-testid')).toBe(
+      'integration-access'
+    );
+  });
+
+  it('sums up what the agent can do in this project', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        consent: 'relaxed',
+        sites: 'ask',
+        screenshot: true,
+        allowlist: [
+          { site: 'https://a.example.com', build_urls: true, trusted: false },
+          { site: 'https://b.example.com', build_urls: true, trusted: false },
+        ],
+      }),
+    });
+    await render();
+    const parts = Array.from(el('browser-summary')?.children ?? []).map((c) =>
+      c.textContent?.trim()
+    );
+    expect(parts).toEqual([
+      'In this project the agent can',
+      'Browse and act',
+      'asks: Relaxed',
+      '2 sites',
+      'asks about new sites',
+      'screenshots',
+    ]);
+    expect(el('browser-summary-reason')).toBeNull();
+  });
+
+  it('sums up the effective level and why it is lower than the saved one', async () => {
+    const cases: Array<[Partial<BrowserSettingsView>, string, string]> = [
+      [{ read_only: 'organization', effective_level: 'view' }, 'View only', 'read-only set by your organization'],
+      [{ read_only: 'project', effective_level: 'view' }, 'View only', 'project read-only mode'],
+      [{ read_only: 'integration', effective_level: 'view' }, 'View only', 'Always read-only'],
+      [
+        {
+          effective_level: 'view',
+          organization: { max_level: 'view', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+        },
+        'View only',
+        'capped by your organization',
+      ],
+    ];
+    for (const [overrides, level, reason] of cases) {
+      fixture.destroy();
+      current = view({ settings: settings({ level: 'browse', sites: 'list' }), ...overrides });
+      fixture = TestBed.createComponent(BrowserSettingsComponent);
+      await render();
+      expect(el('browser-summary-level')?.textContent?.trim()).toBe(level);
+      expect(el('browser-summary-reason')?.textContent?.trim()).toBe(reason);
+      expect(el('browser-summary')?.textContent).toContain('listed sites only');
+    }
+  });
+
+  it('sums up Browse while the extension cannot act yet', async () => {
+    current = view({ settings: settings({ level: 'act' }), act_available: false });
+    await render();
+    expect(el('browser-summary-level')?.textContent?.trim()).toBe('Browse');
+    expect(el('browser-summary-reason')?.textContent?.trim()).toBe(
+      'the Speedwave extension needs an update to act'
+    );
+    expect(el('browser-summary')?.textContent).not.toContain('asks:');
   });
 
   it('saves the chosen level for its project', async () => {
@@ -181,7 +273,30 @@ describe('BrowserSettingsComponent', () => {
     expect((el('browser-level-browse') as HTMLInputElement).checked).toBe(true);
   });
 
-  it('says when read-only mode makes the browser view only and links to the switch', async () => {
+  it('locks the levels while the integration is always read-only and keeps the saved one', async () => {
+    current = view({
+      settings: settings({ level: 'act' }),
+      effective_level: 'view',
+      read_only: 'integration',
+    });
+    await render();
+    const field = el('browser-level') as HTMLFieldSetElement;
+    expect(field.disabled).toBe(true);
+    expect(field.classList).toContain('locked');
+    expect(el('browser-level-status')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Read-only is on (for this integration). Your saved level, Browse and act, applies again when you turn it off.'
+    );
+    expect(el('browser-level-settings-link')).toBeNull();
+    expect((el('browser-level-act') as HTMLInputElement).checked).toBe(true);
+    expect(el('browser-level-act-state')?.textContent?.trim()).toBe('saved');
+    expect(el('browser-level-view-state')?.textContent?.trim()).toBe('on');
+    expect(el('browser-consent')).toBeNull();
+    expect(
+      el('browser-level-status')!.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it('says when read-only mode of the project locks the levels and links to the switch', async () => {
     current = view({
       settings: settings({ level: 'browse' }),
       effective_level: 'view',
@@ -189,29 +304,39 @@ describe('BrowserSettingsComponent', () => {
     });
     await render();
     expect(el('browser-level-status')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Currently view only, from read-only mode.'
+      'Read-only is on (for this project). Your saved level, Browse, applies again when you turn it off.'
     );
     const link = el('browser-level-settings-link') as HTMLAnchorElement;
+    expect(link.textContent?.trim()).toBe('for this project');
     expect(link.getAttribute('href')).toBe('/settings#section-access');
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     link.click();
     expect(navigate).toHaveBeenCalledWith(['/settings'], { fragment: 'section-access' });
   });
 
-  it('says when the organization makes the browser view only', async () => {
+  it('says when the organization locks the levels', async () => {
     current = view({
       settings: settings({ level: 'browse' }),
       effective_level: 'view',
       read_only: 'organization',
     });
     await render();
-    expect(el('browser-level-status')?.textContent?.trim()).toBe(
-      'Currently view only, set by your organization.'
+    expect(el('browser-level-status')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Read-only is on (set by your organization). Your saved level, Browse, applies again when you turn it off.'
     );
     expect(el('browser-level-settings-link')).toBeNull();
   });
 
-  it('disables the levels above the organization limit and says so', async () => {
+  it('reloads the settings after the always read-only switch is saved', async () => {
+    await render();
+    await settle();
+    const before = calls.filter((c) => c.cmd === 'browser_settings').length;
+    await check('integration-access-always');
+    await settle();
+    expect(calls.filter((c) => c.cmd === 'browser_settings').length).toBe(before + 1);
+  });
+
+  it('disables the levels above the organization limit and says so in their cards', async () => {
     current = view({
       settings: settings({ level: 'browse' }),
       effective_level: 'view',
@@ -220,9 +345,10 @@ describe('BrowserSettingsComponent', () => {
     await render();
     expect((el('browser-level-browse') as HTMLInputElement).disabled).toBe(true);
     expect((el('browser-level-view') as HTMLInputElement).disabled).toBe(false);
-    expect(el('browser-level-org')?.textContent?.trim()).toBe(
-      'Your organization allows at most View only.'
-    );
+    const foot = el('browser-level-browse-card')?.querySelector('[data-testid="browser-level-org"]');
+    expect(foot?.textContent?.trim()).toBe('Your organization allows at most View only.');
+    expect(el('browser-level-view-card')?.querySelector('[data-testid="browser-level-org"]')).toBeNull();
+    expect(el('browser-level-browse-state')?.textContent?.trim()).toBe('saved');
   });
 
   it('has no organization line when the organization allows every offered level', async () => {
@@ -459,9 +585,10 @@ describe('BrowserSettingsComponent', () => {
     current = view({ act_available: false });
     await render();
     expect((el('browser-level-act') as HTMLInputElement).disabled).toBe(true);
-    expect(el('browser-level-update')?.textContent?.trim()).toBe(
-      'Update the Speedwave extension to let the agent act.'
+    const update = el('browser-level-act-card')?.querySelector(
+      '[data-testid="browser-level-update"]'
     );
+    expect(update?.textContent?.trim()).toBe('Update the Speedwave extension to let the agent act.');
     fixture.destroy();
     current = view({ act_available: false, settings: settings({ level: 'act' }) });
     fixture = TestBed.createComponent(BrowserSettingsComponent);

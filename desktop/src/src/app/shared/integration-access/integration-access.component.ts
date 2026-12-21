@@ -5,6 +5,7 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -80,6 +81,7 @@ export class IntegrationAccessComponent {
   readonly project = input<string | null>(null);
   readonly service = input.required<string>();
   readonly displayName = input('');
+  readonly saved = output<void>();
 
   protected readonly settingsSection = READ_ONLY_SECTION_ID;
   protected readonly view = signal<IntegrationAccessView | null>(null);
@@ -138,6 +140,7 @@ export class IntegrationAccessComponent {
       });
       if (this.project() === project && this.service() === service) this.view.set(next);
       this.projectState.requestRestartFor(project);
+      this.saved.emit();
     } catch (e: unknown) {
       this.error.set(errorText(e));
       await this.load(project, service);
