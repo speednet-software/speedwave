@@ -97,14 +97,12 @@ export const SELECT_CONTENTS = `function () {
   if (!this.isContentEditable) {
     return;
   }
-  let host = this;
-  while (host.parentElement !== null && host.parentElement.isContentEditable) {
-    host = host.parentElement;
+  if (this.parentElement !== null && this.parentElement.isContentEditable) {
+    throw new Error("not an editing host");
   }
-  host.focus();
-  const range = host.ownerDocument.createRange();
-  range.selectNodeContents(host);
-  const selection = host.ownerDocument.getSelection();
+  const range = this.ownerDocument.createRange();
+  range.selectNodeContents(this);
+  const selection = this.ownerDocument.getSelection();
   selection.removeAllRanges();
   selection.addRange(range);
 }`;

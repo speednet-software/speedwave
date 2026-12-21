@@ -461,6 +461,9 @@ async function callInWorld(target: ActionTarget, functionDeclaration: string, ar
       { objectId, functionDeclaration, arguments: argument === null ? [] : [{ value: argument }], returnByValue: true },
       deadline.left(),
     );
+    if (field(answer, "exceptionDetails") !== undefined) {
+      throw new Stop("NOT_ACTIONABLE");
+    }
     return field(field(answer, "result"), "value");
   } finally {
     await sendCommand(session, "Runtime.releaseObject", { objectId }).catch(() => undefined);

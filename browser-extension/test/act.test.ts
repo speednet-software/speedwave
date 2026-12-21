@@ -1025,6 +1025,58 @@ test("type with replace into an element that already holds the text sends no key
   assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
 });
 
+function worldNode(self: object): void {
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 9 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "obj-2" } }));
+  fake.cdp.set("Runtime.callFunctionOn", (call) => {
+    const declared = new Function("HTMLInputElement", "HTMLTextAreaElement", `return ${String(call.params["functionDeclaration"])}`)(
+      class {},
+      class {},
+    ) as (this: object) => unknown;
+    try {
+      return { result: { type: "undefined", value: declared.call(self) } };
+    } catch {
+      return { result: { type: "object", subtype: "error" }, exceptionDetails: { exceptionId: 1, text: "Uncaught", lineNumber: 0, columnNumber: 0 } };
+    }
+  });
+}
+
+function editingNode(parent: object | null): { parentElement: object | null; isContentEditable: true; ownerDocument: object; selected: unknown[] } {
+  const selected: unknown[] = [];
+  const ownerDocument = {
+    createRange: () => ({ selectNodeContents: (node: unknown) => selected.push(node) }),
+    getSelection: () => ({ removeAllRanges: () => undefined, addRange: () => undefined }),
+  };
+  return { parentElement: parent, isContentEditable: true, ownerDocument, selected };
+}
+
+test("type with replace on a node inside a larger editing host is NOT_ACTIONABLE and types nothing", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  const paragraph = editingNode(editingNode(null));
+  worldNode(paragraph);
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42", replace: true } })), {
+    result: null,
+    error: "NOT_ACTIONABLE",
+  });
+  assert.deepEqual(paragraph.selected, []);
+  assert.deepEqual(keyEvents(), []);
+});
+
+test("type with replace on an editing host selects the host's own contents, then inserts", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  const host = editingNode({ isContentEditable: false });
+  worldNode(host);
+  fake.cdp.set("Input.insertText", () => {
+    stage.ax[50] = { role: "gridcell", name: "C10", value: "42" };
+    return {};
+  });
+  assert.equal((await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42", replace: true } })))["error"], null);
+  assert.deepEqual(host.selected, [host]);
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
+});
+
 test("type into a field without an accessibility value reports no lengths", async () => {
   const desktop = await actSession();
   await commentField(desktop);

@@ -233,7 +233,7 @@ test("each of the extension's world functions reaches CDP on a resolved node, a 
   assert.equal(fake.cdpCalls.length, 3);
 });
 
-test("SELECT_CONTENTS selects a native field's whole value or the whole editing host around a contenteditable node, and returns nothing", () => {
+test("SELECT_CONTENTS selects a native field's whole value or the contents of the editing host it runs on, focuses nothing and returns nothing", () => {
   class FakeInput {
     selected = false;
     select(): void {
@@ -256,24 +256,27 @@ test("SELECT_CONTENTS selects a native field's whole value or the whole editing 
       createRange: () => ({ selectNodeContents: (node: unknown) => ranges.push(node) }),
       getSelection: () => ({ removeAllRanges: () => cleared++, addRange: () => undefined }),
     };
-    let focused: unknown = null;
+    let focused = 0;
     const editable = (parent: unknown, isContentEditable: boolean) => ({
       parentElement: parent,
       isContentEditable,
       ownerDocument: doc,
       focus(): void {
-        focused = this;
+        focused++;
       },
     });
     const page = editable(null, false);
     const host = editable(page, true);
-    const paragraph = editable(host, true);
-    assert.equal(run.call(paragraph), undefined);
-    assert.equal(focused, host);
+    assert.equal(run.call(host), undefined);
     assert.deepEqual(ranges, [host]);
     assert.equal(cleared, 1);
+    assert.equal(run.call(editable(null, true)), undefined);
+    assert.equal(ranges.length, 2);
+    assert.throws(() => run.call(editable(host, true)));
     assert.equal(run.call(editable(page, false)), undefined);
-    assert.deepEqual(ranges, [host]);
+    assert.equal(ranges.length, 2);
+    assert.equal(cleared, 2);
+    assert.equal(focused, 0);
   } finally {
     delete globals["HTMLInputElement"];
     delete globals["HTMLTextAreaElement"];
