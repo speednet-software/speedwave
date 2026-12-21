@@ -351,6 +351,9 @@ async function typeText(run: Execution, input: Input, target: ActionTarget, args
   if (took !== null) {
     await sleep(INSERT_SETTLE_MS);
     if (!(await took())) {
+      if (text === "") {
+        throw new Stop("NOT_ACTIONABLE");
+      }
       await typeKeys(run, input, target, text);
     }
   }

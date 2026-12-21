@@ -1081,6 +1081,71 @@ function editingNode(parent: object | null): { parentElement: object | null; isC
   return { parentElement: parent, isContentEditable: true, ownerDocument, selected };
 }
 
+test("type with replace and an empty text on an editing host whose text Delete leaves unchanged does not end as a success", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  worldNode(editingNode({ isContentEditable: false }));
+  assert.deepEqual(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "", replace: true } })), {
+    result: null,
+    error: "INPUT_UNCONFIRMED",
+  });
+  assert.deepEqual(keyEvents(), [
+    ["Input.dispatchKeyEvent", "rawKeyDown", null],
+    ["Input.dispatchKeyEvent", "keyUp", null],
+  ]);
+});
+
+test("type with replace and an empty text on an editing host that is already empty is a success", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "");
+  worldNode(editingNode({ isContentEditable: false }));
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "", replace: true } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [0, 0]);
+});
+
+test("type with replace and an empty text on an editing host that Delete empties is a success", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  worldNode(editingNode({ isContentEditable: false }));
+  fake.cdp.set("Input.dispatchKeyEvent", () => {
+    stage.ax[50] = { role: "gridcell", name: "C10", value: "" };
+    return {};
+  });
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "", replace: true } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [2, 0]);
+});
+
+test("type with replace on an input selects its value and leaves exactly the new text", async () => {
+  const desktop = await actSession();
+  isolatedWorld();
+  page(["LABEL", { for: "n" }, "Name"], ["INPUT", { id: "n", type: "text", $id: 41 }]);
+  stage.ax = { 41: { role: "textbox", name: "Name", value: "Old name" } };
+  await readPage(desktop);
+  fake.cdp.set("Input.insertText", (call) => {
+    stage.ax[41] = { role: "textbox", name: "Name", value: String(call.params["text"]) };
+    return {};
+  });
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "Zoë \u{1F600}", replace: true } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [8, 5]);
+  assert.deepEqual(fake.cdpCalls.find((c) => c.method === "Runtime.callFunctionOn")?.params["functionDeclaration"], SELECT_CONTENTS);
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "Zoë \u{1F600}"]]);
+});
+
+test("type with replace on a field that is empty before the action leaves exactly the new text", async () => {
+  const desktop = await actSession();
+  isolatedWorld();
+  page(["LABEL", { for: "n" }, "Name"], ["INPUT", { id: "n", type: "text", $id: 41 }]);
+  stage.ax = { 41: { role: "textbox", name: "Name", value: "" } };
+  await readPage(desktop);
+  fake.cdp.set("Input.insertText", (call) => {
+    stage.ax[41] = { role: "textbox", name: "Name", value: String(call.params["text"]) };
+    return {};
+  });
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "42", replace: true } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [0, 2]);
+  assert.deepEqual(keyEvents(), [["Input.insertText", null, "42"]]);
+});
+
 test("type with replace into an editing host that already holds the text sends no keys after the insert", async () => {
   const desktop = await actSession();
   await gridcell(desktop, "42");
