@@ -85,6 +85,16 @@ export interface SlackMessage {
   app_id?: string;
   bot_id?: string;
   blocks_text?: string;
+  /** Emoji reactions on the message; absent when it has none. */
+  reactions?: SlackReaction[];
+}
+
+/** One emoji reaction: Slack's `name` and `count`, the `users` Slack listed and their resolved `authors`. */
+export interface SlackReaction {
+  name: string;
+  count: number;
+  users: string[];
+  authors: string[];
 }
 
 /** Metadata of a file shared in a message. */
@@ -660,6 +670,13 @@ interface RawMessage {
   app_id?: string;
   bot_id?: string;
   blocks?: RawBlockNode[];
+  reactions?: RawReaction[];
+}
+
+interface RawReaction {
+  name?: string;
+  count?: number;
+  users?: string[];
 }
 
 /**
@@ -672,6 +689,20 @@ function flattenAttachments(attachments: RawAttachment[] | undefined): string | 
     .map((a) => [a.title, a.text].filter(Boolean).join(': ') || a.fallback || '')
     .filter(Boolean);
   return parts.length ? parts.join('\n') : undefined;
+}
+
+/**
+ * Reactions as surfaced to the model; `authors` is filled later from the user directory.
+ * @param reactions - raw reactions from a message
+ */
+function mapReactions(reactions: RawReaction[] | undefined): SlackReaction[] | undefined {
+  if (!reactions?.length) return undefined;
+  return reactions.map((r) => ({
+    name: r.name || '',
+    count: r.count || 0,
+    users: r.users || [],
+    authors: [],
+  }));
 }
 
 /**
@@ -720,6 +751,7 @@ function toHistoryPage(
     app_id: msg.app_id,
     bot_id: msg.bot_id,
     blocks_text: flattenBlocks(msg.blocks),
+    reactions: mapReactions(msg.reactions),
   }));
 
   const nextCursor = result.response_metadata?.next_cursor || undefined;

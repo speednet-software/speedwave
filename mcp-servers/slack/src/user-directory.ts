@@ -165,7 +165,7 @@ export function displayNameOf(u: SlackDirectoryUser): string {
 }
 
 /**
- * Set `author` on each message from the directory; unknown IDs fall back to the message's `username`. Never throws.
+ * Set `author` on each message and `authors` on each reaction from the directory; an unknown message sender falls back to the message's `username`, an unknown reactor is omitted. Never throws.
  * @param clients - Slack client container
  * @param messages - Messages to enrich in place
  */
@@ -179,6 +179,12 @@ export async function enrichMessagesWithAuthors(
     const author = entry ? displayNameOf(entry) : msg.username;
     if (author) {
       msg.author = author;
+    }
+    for (const reaction of msg.reactions ?? []) {
+      reaction.authors = reaction.users.flatMap((id) => {
+        const reactor = directory?.get(id);
+        return reactor ? [displayNameOf(reactor)] : [];
+      });
     }
   }
   return messages;
