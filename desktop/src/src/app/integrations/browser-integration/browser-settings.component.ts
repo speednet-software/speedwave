@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   effect,
   inject,
   input,
@@ -19,6 +20,7 @@ import {
   BrowserSettingsView,
   BrowserSiteRule,
   BrowserSitesMode,
+  MAX_SITE_RULES,
 } from '../../models/browser';
 import { READ_ONLY_SECTION_ID } from '../../models/access';
 import { SECURITY_SECTION_ID } from '../../models/security-policy';
@@ -95,9 +97,18 @@ const CONSENT_MODES: readonly { value: BrowserConsentMode; label: string; descri
   ];
 
 const SITES_MODES: readonly { value: BrowserSitesMode; label: string }[] = [
-  { value: 'list', label: 'Only sites on the list' },
+  { value: 'list', label: 'Only listed sites' },
   { value: 'ask', label: 'Ask about new sites' },
 ];
+
+const FILTER_THRESHOLD = 8;
+
+const UNDO_MS = 6000;
+
+const BUILD_URLS_WILDCARD_RULE =
+  'The agent can build page addresses only for an exact site address.';
+
+const TRUSTED_WILDCARD_RULE = 'The agent can act without asking only on an exact site address.';
 
 const NOT_COVERED: readonly string[] = [
   'A page can contain text written to mislead the agent.',
@@ -383,134 +394,242 @@ const NOT_COVERED: readonly string[] = [
         </section>
 
 
-        <section class="browser-section" aria-labelledby="browser-sites-title" data-testid="browser-sites">
-          <h3 id="browser-sites-title" class="mb-3.5 text-[13px] font-semibold text-[var(--ink)]">
-            Sites
-          </h3>
-        <fieldset data-testid="browser-sites-mode">
-          <legend class="text-[12px] text-[var(--ink)]">Sites:</legend>
-          <div class="mt-1 flex flex-wrap gap-4">
-            @for (mode of sitesModes; track mode.value) {
-              <label class="flex items-center gap-2 text-[12px] text-[var(--ink)]">
-                <input
-                  type="radio"
-                  name="browser-sites"
-                  [value]="mode.value"
-                  [checked]="current.settings.sites === mode.value"
-                  [disabled]="busy()"
-                  [attr.data-testid]="'browser-sites-' + mode.value"
-                  (change)="saveWith({ sites: mode.value })"
-                />
-                {{ mode.label }}
-              </label>
-            }
-          </div>
-          @if (current.settings.sites === 'ask') {
-            <p class="mt-1 text-[11px] text-[var(--ink-mute)]" data-testid="browser-sites-ask-help">
-              You approve each new site when the agent first needs it. Read the site name before you
-              approve.
-            </p>
-          }
-        </fieldset>
-
-        <div data-testid="browser-allowlist">
-          @if (current.settings.level === 'act' && !current.organization.trusted_sites) {
-            <p class="mb-1 text-[11px] text-[var(--ink-mute)]" data-testid="browser-trusted-org">
-              Your organization does not allow sites where the agent acts without asking.
-            </p>
-          }
-          @if (current.settings.allowlist.length > 0) {
-            <ul class="mb-2">
-              @for (rule of current.settings.allowlist; track rule.site) {
-                <li
-                  class="flex items-center gap-3 py-1"
-                  [attr.data-testid]="'browser-site-row-' + rule.site"
-                >
-                  <span class="mono text-[12px] text-[var(--ink)]">{{ rule.site }}</span>
-                  @let wildcard = isWildcard(rule);
-                  <app-toggle
-                    [testId]="'browser-site-build-urls-' + rule.site"
-                    [ariaLabel]="'Let the agent build page addresses for ' + rule.site"
-                    [checked]="rule.build_urls"
-                    [disabled]="busy() || (wildcard && !rule.build_urls)"
-                    (changed)="onBuildUrls(rule, $event)"
-                  />
-                  <span class="text-[11px] text-[var(--ink-mute)]">
-                    <span class="text-[var(--ink)]">Agent can type addresses</span>
-                    {{
-                      wildcard
-                        ? 'Only for an exact site address.'
-                        : 'The agent can send any text to this site in the page address.'
-                    }}
-                  </span>
-                  @if (current.settings.level === 'act') {
-                    <app-toggle
-                      [testId]="'browser-site-trusted-' + rule.site"
-                      [ariaLabel]="'Agent acts on ' + rule.site + ' without asking'"
-                      [checked]="rule.trusted"
-                      [disabled]="busy() || trustedLocked(rule)"
-                      (changed)="onTrusted(rule, $event)"
+        @if (shownLevel() !== 'view') {
+          <section
+            class="browser-section"
+            aria-labelledby="browser-sites-title"
+            data-testid="browser-sites"
+          >
+            <h3 id="browser-sites-title" class="mb-3.5 text-[13px] font-semibold text-[var(--ink)]">
+              Sites
+            </h3>
+            <fieldset class="flex items-center justify-between gap-4" data-testid="browser-sites-mode">
+              <div>
+                <legend class="text-[12.5px] text-[var(--ink)]">New sites</legend>
+                @if (current.settings.sites === 'ask') {
+                  <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]" data-testid="browser-sites-ask-help">
+                    When the agent needs a site not on the list, it asks you in the Chrome panel.
+                    Approving adds the site here.
+                  </p>
+                } @else {
+                  <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]" data-testid="browser-sites-list-help">
+                    The agent works only on the sites below. Nothing new is asked.
+                  </p>
+                }
+              </div>
+              <div class="browser-segmented shrink-0">
+                @for (mode of sitesModes; track mode.value) {
+                  <label>
+                    <input
+                      type="radio"
+                      name="browser-sites"
+                      class="sr-only"
+                      [value]="mode.value"
+                      [checked]="current.settings.sites === mode.value"
+                      [disabled]="busy()"
+                      [attr.data-testid]="'browser-sites-' + mode.value"
+                      (change)="saveWith({ sites: mode.value })"
                     />
-                    <span class="text-[11px] text-[var(--ink-mute)]">
-                      <span class="text-[var(--ink)]">Agent acts here without asking</span>
-                      {{
-                        wildcard
-                          ? 'Only for an exact site address.'
-                          : 'The agent types, clicks and submits on this site without asking. Deleting still asks. Text on this site can lead the agent to act for it.'
-                      }}
-                    </span>
-                  }
-                  <button
-                    type="button"
-                    class="pill accent ml-auto hover:bg-[var(--accent-soft)]"
-                    [disabled]="busy()"
-                    [attr.aria-label]="'Remove ' + rule.site"
-                    [attr.data-testid]="'browser-site-remove-' + rule.site"
-                    (click)="removeSite(rule)"
-                  >
-                    Remove
-                  </button>
-                </li>
-              }
-            </ul>
-          }
-          <div class="flex items-center gap-2">
-            <input
-              type="text"
-              class="mono min-w-0 flex-1 rounded border border-[var(--line)] bg-transparent px-2 py-1 text-[12px] text-[var(--ink)]"
-              placeholder="https://example.com or *.example.com"
-              aria-label="Site to allow"
-              data-testid="browser-site-input"
-              [value]="draft()"
-              [disabled]="busy()"
-              (input)="onDraft($event)"
-              (keydown.enter)="addSite()"
-            />
-            <button
-              type="button"
-              class="pill accent hover:bg-[var(--accent-soft)]"
-              data-testid="browser-site-add"
-              [disabled]="busy() || draft().trim() === ''"
-              (click)="addSite()"
-            >
-              Add
-            </button>
-          </div>
-          @for (shortened of current.shortened_sites; track shortened.site) {
-            <p
-              class="mt-1 text-[11px] text-[var(--ink-mute)]"
-              role="status"
-              data-testid="browser-site-saved-as"
-            >
-              Saved as {{ shortened.site }}.
-              @if (shortened.path_dropped) {
-                Sites are saved without a path, so the agent can open any page of this site.
-              }
-            </p>
-          }
-        </div>
+                    <span>{{ mode.label }}</span>
+                  </label>
+                }
+              </div>
+            </fieldset>
 
-        </section>
+            <dl class="browser-legend" data-testid="browser-sites-legend">
+              <dt>Types addresses</dt>
+              <dd>
+                The agent may type any address on this site, so text from the conversation can end
+                up in a URL. Off: it only follows links found on pages.
+              </dd>
+              @if (trustedColumn()) {
+                <dt>Acts without asking</dt>
+                <dd>
+                  Typing, clicking and submitting on this site run without your approval. Deleting
+                  still asks. Text on the site can steer the agent.
+                </dd>
+              }
+            </dl>
+
+            <div data-testid="browser-allowlist">
+              <div class="mb-2 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  class="browser-input flex-[1_1_260px]"
+                  placeholder="https://example.com or *.example.com"
+                  aria-label="Site to allow"
+                  data-testid="browser-site-input"
+                  [value]="draft()"
+                  [disabled]="busy()"
+                  (input)="onDraft($event)"
+                  (keydown.enter)="addSite()"
+                />
+                <button
+                  type="button"
+                  class="browser-btn browser-btn-primary"
+                  data-testid="browser-site-add"
+                  [disabled]="busy() || draft().trim() === '' || atSiteLimit()"
+                  (click)="addSite()"
+                >
+                  Add site
+                </button>
+                @if (current.settings.allowlist.length > filterThreshold) {
+                  <input
+                    type="text"
+                    class="browser-input w-[180px] font-sans"
+                    placeholder="Filter sites"
+                    aria-label="Filter sites"
+                    data-testid="browser-site-filter"
+                    [value]="filter()"
+                    (input)="onFilter($event)"
+                  />
+                }
+              </div>
+              @for (shortened of current.shortened_sites; track shortened.site) {
+                <p
+                  class="mb-2 text-[11.5px] text-[var(--ink-mute)]"
+                  role="status"
+                  data-testid="browser-site-saved-as"
+                >
+                  Saved as {{ shortened.site }}.
+                  @if (shortened.path_dropped) {
+                    Sites are saved without a path, so the agent can open any page of this site.
+                  }
+                </p>
+              }
+              @if (trustedColumn() && !current.organization.trusted_sites) {
+                <p class="browser-lock mb-2" data-testid="browser-trusted-org">
+                  <app-icon name="lock" class="h-3 w-3" />
+                  Your organization does not allow sites where the agent acts without asking.
+                </p>
+              }
+              @if (current.settings.allowlist.length === 0 && removed() === null) {
+                <p
+                  class="rounded border border-[var(--line)] p-4 text-center text-[12px] text-[var(--ink-mute)]"
+                  data-testid="browser-sites-empty"
+                >
+                  No sites yet.
+                </p>
+              } @else {
+                <div
+                  class="browser-table-wrap"
+                  [class.scroll]="current.settings.allowlist.length > filterThreshold"
+                >
+                  <table class="browser-sites-table" data-testid="browser-sites-table">
+                    <thead>
+                      <tr>
+                        <th>Site</th>
+                        <th class="c">Types addresses</th>
+                        @if (trustedColumn()) {
+                          <th class="c">Acts without asking</th>
+                        }
+                        <th class="x"><span class="sr-only">Remove</span></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (row of siteRows(); track row.rule.site) {
+                        @if (row.removed) {
+                          <tr class="removed" data-testid="browser-site-removed">
+                            <td [attr.colspan]="trustedColumn() ? 4 : 3">
+                              Removed <span class="mono">{{ row.rule.site }}</span
+                              >.
+                              <button
+                                type="button"
+                                class="browser-btn browser-btn-ghost ml-2"
+                                [disabled]="busy()"
+                                data-testid="browser-site-undo"
+                                (click)="undoRemove()"
+                              >
+                                Undo
+                              </button>
+                            </td>
+                          </tr>
+                        } @else {
+                          @let rule = row.rule;
+                          @let wildcard = isWildcard(rule);
+                          <tr [attr.data-testid]="'browser-site-row-' + rule.site">
+                            <td>
+                              <div class="browser-site">
+                                <span class="browser-site-fav">{{ siteLetter(rule) }}</span>
+                                <span class="browser-site-addr"
+                                  ><span class="browser-site-scheme">{{ siteScheme(rule) }}</span
+                                  >{{ siteHost(rule) }}</span
+                                >
+                                @if (wildcard) {
+                                  <span class="pill">all subdomains</span>
+                                }
+                              </div>
+                            </td>
+                            <td class="c">
+                              <span class="inline-flex items-center gap-2">
+                                <app-toggle
+                                  [testId]="'browser-site-build-urls-' + rule.site"
+                                  [ariaLabel]="'Types addresses on ' + rule.site"
+                                  [checked]="rule.build_urls"
+                                  [disabled]="busy() || (wildcard && !rule.build_urls)"
+                                  (changed)="onBuildUrls(rule, $event)"
+                                />
+                                @if (wildcard) {
+                                  <span class="browser-na" [attr.title]="buildUrlsWildcardRule"
+                                    >exact sites only</span
+                                  >
+                                }
+                              </span>
+                            </td>
+                            @if (trustedColumn()) {
+                              <td class="c">
+                                <span class="inline-flex items-center gap-2">
+                                  <app-toggle
+                                    [testId]="'browser-site-trusted-' + rule.site"
+                                    [ariaLabel]="'Acts without asking on ' + rule.site"
+                                    [checked]="rule.trusted"
+                                    [disabled]="busy() || trustedLocked(rule)"
+                                    (changed)="onTrusted(rule, $event)"
+                                  />
+                                  @if (wildcard) {
+                                    <span class="browser-na" [attr.title]="trustedWildcardRule"
+                                      >exact sites only</span
+                                    >
+                                  }
+                                </span>
+                              </td>
+                            }
+                            <td class="c">
+                              <button
+                                type="button"
+                                class="browser-btn browser-btn-ghost browser-btn-icon"
+                                [disabled]="busy()"
+                                [attr.aria-label]="'Remove ' + rule.site"
+                                title="Remove"
+                                [attr.data-testid]="'browser-site-remove-' + rule.site"
+                                (click)="removeSite(rule)"
+                              >
+                                <app-icon name="trash" class="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        }
+                      } @empty {
+                        <tr>
+                          <td
+                            [attr.colspan]="trustedColumn() ? 4 : 3"
+                            class="text-center text-[var(--ink-mute)]"
+                            data-testid="browser-site-no-match"
+                          >
+                            No site matches "{{ filter() }}".
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
+              <p class="mt-1.5 text-right font-mono text-[11px] text-[var(--ink-mute)]" data-testid="browser-site-count">
+                {{ current.settings.allowlist.length }} of {{ maxSites }} sites
+              </p>
+            </div>
+          </section>
+        }
 
         <section class="browser-section" aria-labelledby="browser-protection-title" data-testid="browser-protection">
           <h3 id="browser-protection-title" class="mb-3.5 text-[13px] font-semibold text-[var(--ink)]">
@@ -652,9 +771,16 @@ export class BrowserSettingsComponent {
   protected readonly draft = signal('');
   protected readonly pageDraft = signal('');
   protected readonly actPrompt = signal<{ consent: BrowserConsentMode } | null>(null);
+  protected readonly filter = signal('');
+  protected readonly removed = signal<{ rule: BrowserSiteRule; index: number } | null>(null);
+  protected readonly maxSites = MAX_SITE_RULES;
+  protected readonly filterThreshold = FILTER_THRESHOLD;
+  protected readonly buildUrlsWildcardRule = BUILD_URLS_WILDCARD_RULE;
+  protected readonly trustedWildcardRule = TRUSTED_WILDCARD_RULE;
 
   private readonly tauri = inject(TauriService);
   private readonly router = inject(Router);
+  private undoTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** Reloads the settings when the project changes. */
   constructor() {
@@ -666,9 +792,12 @@ export class BrowserSettingsComponent {
         this.draft.set('');
         this.pageDraft.set('');
         this.actPrompt.set(null);
+        this.filter.set('');
+        this.clearRemoved();
         if (project) void this.load(project);
       });
     });
+    inject(DestroyRef).onDestroy(() => clearTimeout(this.undoTimer));
   }
 
   protected reload(): void {
@@ -780,6 +909,40 @@ export class BrowserSettingsComponent {
     return rule.site.startsWith('*.');
   }
 
+  protected trustedColumn(): boolean {
+    return this.view()?.settings.level === 'act';
+  }
+
+  protected atSiteLimit(): boolean {
+    return (this.view()?.settings.allowlist.length ?? 0) >= MAX_SITE_RULES;
+  }
+
+  protected siteRows(): { rule: BrowserSiteRule; removed: boolean }[] {
+    const rows = (this.view()?.settings.allowlist ?? []).map((rule) => ({ rule, removed: false }));
+    const removed = this.removed();
+    if (removed) {
+      rows.splice(Math.min(removed.index, rows.length), 0, { rule: removed.rule, removed: true });
+    }
+    const needle = this.filter().trim().toLowerCase();
+    return needle ? rows.filter((row) => row.rule.site.toLowerCase().includes(needle)) : rows;
+  }
+
+  protected siteScheme(rule: BrowserSiteRule): string {
+    return /^https?:\/\//.exec(rule.site)?.[0] ?? '';
+  }
+
+  protected siteHost(rule: BrowserSiteRule): string {
+    return rule.site.slice(this.siteScheme(rule).length);
+  }
+
+  protected siteLetter(rule: BrowserSiteRule): string {
+    return this.siteHost(rule).replace(/^\*\./, '').charAt(0);
+  }
+
+  protected onFilter(event: Event): void {
+    this.filter.set((event.target as HTMLInputElement).value);
+  }
+
   protected onDraft(event: Event): void {
     this.draft.set((event.target as HTMLInputElement).value);
   }
@@ -788,6 +951,7 @@ export class BrowserSettingsComponent {
     const site = this.draft().trim();
     const current = this.view();
     if (!site || !current) return;
+    this.clearRemoved();
     const saved = await this.saveWith({
       allowlist: [
         ...current.settings.allowlist,
@@ -800,9 +964,24 @@ export class BrowserSettingsComponent {
   protected async removeSite(rule: BrowserSiteRule): Promise<void> {
     const current = this.view();
     if (!current) return;
-    await this.saveWith({
+    const index = current.settings.allowlist.findIndex((r) => r.site === rule.site);
+    this.clearRemoved();
+    const saved = await this.saveWith({
       allowlist: current.settings.allowlist.filter((r) => r.site !== rule.site),
     });
+    if (!saved) return;
+    this.removed.set({ rule, index });
+    this.undoTimer = setTimeout(() => this.removed.set(null), UNDO_MS);
+  }
+
+  protected async undoRemove(): Promise<void> {
+    const removed = this.removed();
+    const current = this.view();
+    if (!removed || !current) return;
+    this.clearRemoved();
+    const allowlist = [...current.settings.allowlist];
+    allowlist.splice(Math.min(removed.index, allowlist.length), 0, removed.rule);
+    await this.saveWith({ allowlist });
   }
 
   protected async onBuildUrls(rule: BrowserSiteRule, event: Event): Promise<void> {
@@ -880,6 +1059,11 @@ export class BrowserSettingsComponent {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  private clearRemoved(): void {
+    clearTimeout(this.undoTimer);
+    this.removed.set(null);
   }
 
   private async load(project: string): Promise<void> {

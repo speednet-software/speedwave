@@ -394,50 +394,246 @@ describe('BrowserSettingsComponent', () => {
     );
   });
 
-  it('switches the sites mode and explains the ask mode', async () => {
+  it('shows the sites only at a level that opens pages', async () => {
     await render();
-    expect(el('browser-sites')?.textContent).toContain('Sites:');
-    expect(el('browser-sites')?.textContent).toContain('Only sites on the list');
-    expect(el('browser-sites')?.textContent).toContain('Ask about new sites');
+    expect(el('browser-sites')).toBeNull();
+    await check('browser-level-browse');
+    expect(el('browser-sites')).not.toBeNull();
+  });
+
+  it('shows the sites while acting waits for its confirmation', async () => {
+    await render();
+    await check('browser-level-act');
+    expect(el('browser-act-prompt')).not.toBeNull();
+    expect(el('browser-sites')).not.toBeNull();
+  });
+
+  it('switches the sites mode and explains both modes', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
+    await render();
+    const mode = el('browser-sites-mode')?.textContent ?? '';
+    expect(mode).toContain('New sites');
+    expect(mode).toContain('Only listed sites');
+    expect(mode).toContain('Ask about new sites');
+    expect(el('browser-sites-list-help')?.textContent?.trim()).toBe(
+      'The agent works only on the sites below. Nothing new is asked.'
+    );
     expect(el('browser-sites-ask-help')).toBeNull();
     await check('browser-sites-ask');
-    expect(saved()).toEqual([settings({ sites: 'ask' })]);
-    expect(el('browser-sites-ask-help')?.textContent?.trim()).toBe(
-      'You approve each new site when the agent first needs it. Read the site name before you approve.'
+    expect(saved()).toEqual([settings({ level: 'browse', sites: 'ask' })]);
+    expect(el('browser-sites-ask-help')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'When the agent needs a site not on the list, it asks you in the Chrome panel. Approving adds the site here.'
     );
   });
 
-  it('adds, changes and removes allowlist rules', async () => {
+  it('explains the switch columns once, in a legend above the table', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        allowlist: [
+          { site: 'https://a.example.com', build_urls: true, trusted: false },
+          { site: 'https://b.example.com', build_urls: true, trusted: false },
+        ],
+      }),
+    });
+    await render();
+    const legend = el('browser-sites-legend') as HTMLElement;
+    expect(legend.tagName).toBe('DL');
+    const text = legend.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(text).toContain(
+      'Types addresses The agent may type any address on this site, so text from the conversation can end up in a URL. Off: it only follows links found on pages.'
+    );
+    expect(text).toContain(
+      'Acts without asking Typing, clicking and submitting on this site run without your approval. Deleting still asks. Text on the site can steer the agent.'
+    );
+    expect(text).not.toMatch(FORBIDDEN_WORDS);
+    expect(
+      legend.compareDocumentPosition(el('browser-sites-table')!) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    const row = el('browser-site-row-https://a.example.com')?.textContent ?? '';
+    expect(row).not.toContain('Types addresses');
+    expect(row.trim()).toContain('a.example.com');
+  });
+
+  it('has no column for acting without asking below the act level', async () => {
+    current = view({
+      settings: settings({
+        level: 'browse',
+        allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+      }),
+    });
+    await render();
+    expect(el('browser-sites-legend')?.textContent).not.toContain('Acts without asking');
+    expect(el('browser-sites-table')?.querySelectorAll('th').length).toBe(3);
+    expect(el('browser-site-trusted-https://a.example.com')).toBeNull();
+  });
+
+  it('names the site in the label of every switch and of the remove button', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        allowlist: [{ site: 'https://gitlab.example.com', build_urls: true, trusted: false }],
+      }),
+    });
+    await render();
+    expect(el('browser-site-build-urls-https://gitlab.example.com')?.getAttribute('aria-label')).toBe(
+      'Types addresses on https://gitlab.example.com'
+    );
+    expect(el('browser-site-trusted-https://gitlab.example.com')?.getAttribute('aria-label')).toBe(
+      'Acts without asking on https://gitlab.example.com'
+    );
+    const remove = el('browser-site-remove-https://gitlab.example.com') as HTMLButtonElement;
+    expect(remove.getAttribute('aria-label')).toBe('Remove https://gitlab.example.com');
+    expect(remove.textContent?.trim()).toBe('');
+    expect(remove.querySelector('svg')).not.toBeNull();
+  });
+
+  it('adds and changes allowlist rules', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     const input = el('browser-site-input') as HTMLInputElement;
     input.value = 'https://example.com';
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
+    expect(el('browser-site-add')?.textContent?.trim()).toBe('Add site');
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }] })
+      settings({
+        level: 'browse',
+        allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }],
+      })
     );
-    expect(el('browser-site-row-https://example.com')?.textContent).toContain(
-      'Agent can type addresses'
-    );
-    expect(el('browser-site-row-https://example.com')?.textContent).toContain(
-      'The agent can send any text to this site in the page address.'
-    );
+    expect(el('browser-site-row-https://example.com')).not.toBeNull();
     expect((el('browser-site-input') as HTMLInputElement).value).toBe('');
 
     await check('browser-site-build-urls-https://example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: 'https://example.com', build_urls: false, trusted: false }] })
+      settings({
+        level: 'browse',
+        allowlist: [{ site: 'https://example.com', build_urls: false, trusted: false }],
+      })
     );
+  });
 
-    (el('browser-site-remove-https://example.com') as HTMLButtonElement).click();
+  it('removes a rule at once and puts it back with its flags on Undo', async () => {
+    const rules = [
+      { site: 'https://a.example.com', build_urls: true, trusted: false },
+      { site: 'https://b.example.com', build_urls: false, trusted: true },
+      { site: 'https://c.example.com', build_urls: true, trusted: false },
+    ];
+    current = view({ settings: settings({ level: 'act', allowlist: rules }) });
+    await render();
+    (el('browser-site-remove-https://b.example.com') as HTMLButtonElement).click();
     await settle();
-    expect(saved().at(-1)).toEqual(settings());
-    expect(el('browser-site-row-https://example.com')).toBeNull();
+    expect(saved().at(-1)?.allowlist).toEqual([rules[0], rules[2]]);
+    expect(el('browser-site-row-https://b.example.com')).toBeNull();
+    const removed = el('browser-site-removed') as HTMLElement;
+    expect(removed.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Removed https://b.example.com. Undo'
+    );
+    expect(removed.previousElementSibling?.getAttribute('data-testid')).toBe(
+      'browser-site-row-https://a.example.com'
+    );
+    (el('browser-site-undo') as HTMLButtonElement).click();
+    await settle();
+    expect(saved().at(-1)?.allowlist).toEqual(rules);
+    expect(el('browser-site-removed')).toBeNull();
+    expect(el('browser-site-row-https://b.example.com')).not.toBeNull();
+  });
+
+  it('drops the Undo row after six seconds', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      current = view({
+        settings: settings({
+          level: 'browse',
+          allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+        }),
+      });
+      await render();
+      (el('browser-site-remove-https://a.example.com') as HTMLButtonElement).click();
+      await settle();
+      expect(el('browser-site-removed')).not.toBeNull();
+      vi.advanceTimersByTime(5900);
+      fixture.detectChanges();
+      expect(el('browser-site-removed')).not.toBeNull();
+      vi.advanceTimersByTime(200);
+      fixture.detectChanges();
+      expect(el('browser-site-removed')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('filters the sites when the list has more than eight', async () => {
+    const sites = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        site: `https://site${i}.example.com`,
+        build_urls: true,
+        trusted: false,
+      }));
+    current = view({ settings: settings({ level: 'browse', allowlist: sites(8) }) });
+    await render();
+    expect(el('browser-site-filter')).toBeNull();
+    expect(el('browser-sites-table')?.closest('.scroll')).toBeNull();
+    fixture.destroy();
+    current = view({ settings: settings({ level: 'browse', allowlist: sites(9) }) });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    const filter = el('browser-site-filter') as HTMLInputElement;
+    expect(filter.getAttribute('aria-label')).toBe('Filter sites');
+    expect(el('browser-sites-table')?.closest('.scroll')).not.toBeNull();
+    filter.value = 'SITE3';
+    filter.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el('browser-site-row-https://site3.example.com')).not.toBeNull();
+    expect(el('browser-site-row-https://site4.example.com')).toBeNull();
+    filter.value = 'nothing';
+    filter.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el('browser-site-no-match')?.textContent?.trim()).toBe('No site matches "nothing".');
+  });
+
+  it('counts the sites against the limit and stops adding at the limit', async () => {
+    current = view({
+      settings: settings({
+        level: 'browse',
+        allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+      }),
+    });
+    await render();
+    expect(el('browser-site-count')?.textContent?.trim()).toBe('1 of 100 sites');
+    fixture.destroy();
+    current = view({
+      settings: settings({
+        level: 'browse',
+        allowlist: Array.from({ length: 100 }, (_, i) => ({
+          site: `https://site${i}.example.com`,
+          build_urls: true,
+          trusted: false,
+        })),
+      }),
+    });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    expect(el('browser-site-count')?.textContent?.trim()).toBe('100 of 100 sites');
+    const input = el('browser-site-input') as HTMLInputElement;
+    input.value = 'https://more.example.com';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect((el('browser-site-add') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('says there are no sites yet', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
+    await render();
+    expect(el('browser-sites-empty')?.textContent?.trim()).toBe('No sites yet.');
+    expect(el('browser-sites-table')).toBeNull();
   });
 
   it('says which origin it saved for a pasted address and that the path is not saved', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     shorten = {
       from: 'https://www.r-gol.com/buty?x=1#a',
@@ -456,12 +652,21 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-site-saved-as')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Saved as https://www.r-gol.com. Sites are saved without a path, so the agent can open any page of this site.'
     );
+    expect(
+      el('browser-site-input')!.compareDocumentPosition(el('browser-site-saved-as')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      el('browser-site-saved-as')!.compareDocumentPosition(el('browser-sites-table')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
 
     await check('browser-site-build-urls-https://www.r-gol.com', false);
     expect(el('browser-site-saved-as')).toBeNull();
   });
 
   it('says which origin it saved for an address with only a trailing slash', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     shorten = {
       from: 'https://www.r-gol.com/',
@@ -479,6 +684,7 @@ describe('BrowserSettingsComponent', () => {
   });
 
   it('adds a wildcard without built addresses', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     const input = el('browser-site-input') as HTMLInputElement;
     input.value = '  *.example.com ';
@@ -487,38 +693,57 @@ describe('BrowserSettingsComponent', () => {
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }] })
+      settings({
+        level: 'browse',
+        allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }],
+      })
     );
+    expect(el('browser-site-row-*.example.com')?.textContent).toContain('all subdomains');
   });
 
-  it('lets the agent build addresses only for an exact site', async () => {
+  it('lets the agent type addresses and act without asking only on an exact site', async () => {
     current = view({
       settings: settings({
+        level: 'act',
         allowlist: [
           { site: '*.example.com', build_urls: false, trusted: false },
           { site: 'https://jira.example.com', build_urls: false, trusted: false },
         ],
       }),
+      locks: { relaxed: false, trusted_sites: ['*.example.com'] },
     });
     await render();
     const wildcard = el('browser-site-build-urls-*.example.com') as HTMLInputElement;
     expect(wildcard.disabled).toBe(true);
-    expect(el('browser-site-row-*.example.com')?.textContent).toContain(
-      'Only for an exact site address.'
+    expect((el('browser-site-trusted-*.example.com') as HTMLInputElement).disabled).toBe(true);
+    const notes = el('browser-site-row-*.example.com')?.querySelectorAll('.browser-na') ?? [];
+    expect(Array.from(notes).map((n) => n.textContent?.trim())).toEqual([
+      'exact sites only',
+      'exact sites only',
+    ]);
+    expect(notes[0].getAttribute('title')).toBe(
+      'The agent can build page addresses only for an exact site address.'
     );
-    expect(el('browser-site-row-*.example.com')?.textContent).not.toContain(
-      'The agent can send any text to this site in the page address.'
+    expect(notes[1].getAttribute('title')).toBe(
+      'The agent can act without asking only on an exact site address.'
     );
     const exact = el('browser-site-build-urls-https://jira.example.com') as HTMLInputElement;
     expect(exact.disabled).toBe(false);
     expect(el('browser-site-row-https://jira.example.com')?.textContent).not.toContain(
-      'Only for an exact site address.'
+      'exact sites only'
     );
+    await check('browser-site-trusted-https://jira.example.com');
+    expect(saved().at(-1)?.allowlist[1]).toEqual({
+      site: 'https://jira.example.com',
+      build_urls: false,
+      trusted: true,
+    });
   });
 
   it('lets a stored wildcard flag be turned off but not on', async () => {
     current = view({
       settings: settings({
+        level: 'browse',
         allowlist: [{ site: '*.example.com', build_urls: true, trusted: false }],
       }),
     });
@@ -526,13 +751,14 @@ describe('BrowserSettingsComponent', () => {
     const wildcard = el('browser-site-build-urls-*.example.com') as HTMLInputElement;
     expect(wildcard.checked).toBe(true);
     expect(wildcard.disabled).toBe(false);
-    expect(el('browser-site-row-*.example.com')?.textContent).toContain(
-      'Only for an exact site address.'
-    );
+    expect(el('browser-site-row-*.example.com')?.textContent).toContain('exact sites only');
 
     await check('browser-site-build-urls-*.example.com', false);
     expect(saved().at(-1)).toEqual(
-      settings({ allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }] })
+      settings({
+        level: 'browse',
+        allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }],
+      })
     );
     expect((el('browser-site-build-urls-*.example.com') as HTMLInputElement).disabled).toBe(true);
 
@@ -542,6 +768,7 @@ describe('BrowserSettingsComponent', () => {
   });
 
   it('shows the error of an invalid rule and keeps the stored settings', async () => {
+    current = view({ settings: settings({ level: 'browse' }) });
     await render();
     saveError = 'Invalid site "example.com": use https://host or *.domain.';
     const input = el('browser-site-input') as HTMLInputElement;
@@ -701,6 +928,7 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-trusted-org')?.textContent?.trim()).toBe(
       'Your organization does not allow sites where the agent acts without asking.'
     );
+    expect(el('browser-sites')?.contains(el('browser-trusted-org'))).toBe(true);
     expect(el('browser-sensitive-org-*.bank.example/admin/*')?.textContent).toContain(
       'Set by your organization'
     );

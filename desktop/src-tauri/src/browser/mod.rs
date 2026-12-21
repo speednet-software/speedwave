@@ -740,6 +740,15 @@ mod tests {
     }
 
     #[test]
+    fn max_site_rules_matches_ts_mirror() {
+        let max = speedwave_browser_protocol::MAX_SITE_RULES;
+        assert!(
+            TS.contains(&format!("export const MAX_SITE_RULES = {max};")),
+            "models/browser.ts MAX_SITE_RULES must equal speedwave_browser_protocol::MAX_SITE_RULES ({max})"
+        );
+    }
+
+    #[test]
     fn settings_match_ts_mirror() {
         let view = settings_sample();
         assert_eq!(
