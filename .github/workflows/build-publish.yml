@@ -236,7 +236,7 @@ jobs:
         run: |
           echo "config={\"version\":\"$VERSION\"}" >> "$GITHUB_OUTPUT"
 
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb
         env:
           GITHUB_TOKEN: ${{ secrets.GH_AUTOMATION_PAT }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
