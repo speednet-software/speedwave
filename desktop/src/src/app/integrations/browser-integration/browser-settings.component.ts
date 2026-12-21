@@ -862,6 +862,10 @@ export class BrowserSettingsComponent {
     return null;
   }
 
+  protected actBodyShown(): boolean {
+    return this.view()?.read_only === null && !this.aboveOrganization('act');
+  }
+
   protected consentShort(mode: BrowserConsentMode): string {
     return mode === 'careful' ? 'Careful' : 'Relaxed';
   }
@@ -889,10 +893,6 @@ export class BrowserSettingsComponent {
 
   protected relaxedLocked(mode: BrowserConsentMode): boolean {
     return mode === 'relaxed' && !!this.view()?.locks.relaxed;
-  }
-
-  protected trustedLocked(rule: BrowserSiteRule): boolean {
-    return !!this.view()?.locks.trusted_sites.includes(rule.site);
   }
 
   protected onLevel(level: BrowserLevel): void {
@@ -931,10 +931,6 @@ export class BrowserSettingsComponent {
     return null;
   }
 
-  protected actBodyShown(): boolean {
-    return this.view()?.read_only === null && !this.aboveOrganization('act');
-  }
-
   protected consentHelp(mode: BrowserConsentMode): string {
     return CONSENT_MODES.find((m) => m.value === mode)?.description ?? '';
   }
@@ -948,10 +944,6 @@ export class BrowserSettingsComponent {
 
   protected levelLabel(level: BrowserLevel): string {
     return LEVEL_LABELS[level];
-  }
-
-  protected isWildcard(rule: BrowserSiteRule): boolean {
-    return rule.site.startsWith('*.');
   }
 
   protected trustedColumn(): boolean {
@@ -972,16 +964,16 @@ export class BrowserSettingsComponent {
     return needle ? rows.filter((row) => row.rule.site.toLowerCase().includes(needle)) : rows;
   }
 
-  protected siteScheme(rule: BrowserSiteRule): string {
-    return /^https?:\/\//.exec(rule.site)?.[0] ?? '';
+  protected siteLetter(rule: BrowserSiteRule): string {
+    return this.siteHost(rule).replace(/^\*\./, '').charAt(0);
   }
 
   protected siteHost(rule: BrowserSiteRule): string {
     return rule.site.slice(this.siteScheme(rule).length);
   }
 
-  protected siteLetter(rule: BrowserSiteRule): string {
-    return this.siteHost(rule).replace(/^\*\./, '').charAt(0);
+  protected siteScheme(rule: BrowserSiteRule): string {
+    return /^https?:\/\//.exec(rule.site)?.[0] ?? '';
   }
 
   protected onFilter(event: Event): void {
@@ -1051,6 +1043,14 @@ export class BrowserSettingsComponent {
         r.site === rule.site ? { ...r, trusted } : r
       ),
     });
+  }
+
+  protected isWildcard(rule: BrowserSiteRule): boolean {
+    return rule.site.startsWith('*.');
+  }
+
+  protected trustedLocked(rule: BrowserSiteRule): boolean {
+    return !!this.view()?.locks.trusted_sites.includes(rule.site);
   }
 
   protected async onShowActions(event: Event): Promise<void> {
