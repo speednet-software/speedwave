@@ -87,22 +87,6 @@ fn mcp_tools_list() -> serde_json::Value {
     use serde_json::json;
     json!({ "tools": [
         {
-            "name": "openFile",
-            "description": "Opens a file in the editor with optional text selection",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "filePath": { "type": "string", "description": "Path to the file to open" },
-                    "preview": { "type": "boolean", "description": "Open in preview mode" },
-                    "startText": { "type": "string", "description": "Text to start selection at" },
-                    "endText": { "type": "string", "description": "Text to end selection at" },
-                    "selectToEndOfLine": { "type": "boolean" },
-                    "makeFrontmost": { "type": "boolean" }
-                },
-                "required": ["filePath"]
-            }
-        },
-        {
             "name": "openDiff",
             "description": "Opens a diff view for a file",
             "inputSchema": {
@@ -142,48 +126,6 @@ fn mcp_tools_list() -> serde_json::Value {
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
-            "name": "getOpenEditors",
-            "description": "Returns all currently open editor tabs",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "getWorkspaceFolders",
-            "description": "Returns workspace folders open in the IDE",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "getCurrentSelection",
-            "description": "Gets the text selection in the active editor",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "getLatestSelection",
-            "description": "Gets the most recent text selection",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "checkDocumentDirty",
-            "description": "Checks if a document has unsaved changes",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "filePath": { "type": "string" }
-                },
-                "required": ["filePath"]
-            }
-        },
-        {
-            "name": "saveDocument",
-            "description": "Saves a document",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "filePath": { "type": "string" }
-                },
-                "required": ["filePath"]
-            }
-        },
-        {
             "name": "executeCode",
             "description": "Executes code in a Jupyter kernel",
             "inputSchema": {
@@ -216,17 +158,8 @@ fn mcp_tool_error(text: &str) -> serde_json::Value {
 fn dispatch_tool_call(name: &str, _args: Option<&serde_json::Value>) -> serde_json::Value {
     use serde_json::json;
     match name {
-        "openFile" => mcp_tool_error(
-            "No IDE connected — file not opened. Connect an IDE in Speedwave Health Dashboard.",
-        ),
         "openDiff" => mcp_tool_error("No IDE connected — diff not opened."),
-        "getCurrentSelection" => mcp_tool_result(&json!({"selection": null}).to_string()),
-        "getLatestSelection" => mcp_tool_result(&json!({"selection": null}).to_string()),
-        "getOpenEditors" => mcp_tool_result(&json!({"editors": []}).to_string()),
-        "getWorkspaceFolders" => mcp_tool_result(&json!({"folders": ["/workspace"]}).to_string()),
         "getDiagnostics" => mcp_tool_result(&json!({"diagnostics": []}).to_string()),
-        "checkDocumentDirty" => mcp_tool_result(&json!({"dirty": false}).to_string()),
-        "saveDocument" => mcp_tool_error("No IDE connected — document not saved."),
         "close_tab" => mcp_tool_error("No IDE connected."),
         "closeAllDiffTabs" => mcp_tool_error("No IDE connected."),
         "executeCode" => mcp_tool_error("executeCode is not supported in stub mode"),
@@ -1072,11 +1005,11 @@ mod tests {
     }
 
     #[test]
-    fn test_dispatch_tools_list_returns_all_12_tools() {
+    fn test_dispatch_tools_list_returns_all_5_tools() {
         let resp = dispatch_method("tools/list", None, serde_json::json!(1));
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12, "expected 12 IDE tools");
+        assert_eq!(tools.len(), 5, "expected 5 IDE tools");
     }
 
     #[test]
@@ -1091,20 +1024,6 @@ mod tests {
     }
 
     #[test]
-    fn test_dispatch_tools_call_get_workspace_folders() {
-        let params = serde_json::json!({
-            "name": "getWorkspaceFolders",
-            "arguments": {}
-        });
-        let resp = dispatch_method("tools/call", Some(&params), serde_json::json!(1));
-        let result = resp.result.unwrap();
-        assert!(result["content"].is_array());
-        let content = &result["content"][0];
-        assert_eq!(content["type"], "text");
-        assert!(content["text"].as_str().unwrap().contains("/workspace"));
-    }
-
-    #[test]
     fn test_dispatch_tools_call_execute_code_returns_error() {
         let params = serde_json::json!({
             "name": "executeCode",
@@ -1116,34 +1035,16 @@ mod tests {
     }
 
     #[test]
-    fn test_dispatch_tools_call_read_only_stubs_return_success() {
-        for name in [
-            "getCurrentSelection",
-            "getLatestSelection",
-            "getOpenEditors",
-            "getWorkspaceFolders",
-            "getDiagnostics",
-            "checkDocumentDirty",
-        ] {
-            let params = serde_json::json!({"name": name, "arguments": {}});
-            let resp = dispatch_method("tools/call", Some(&params), serde_json::json!(1));
-            let result = resp.result.unwrap();
-            assert_eq!(
-                result["isError"], false,
-                "read-only stub for {name} must return success"
-            );
-        }
+    fn test_dispatch_tools_call_get_diagnostics_returns_success() {
+        let params = serde_json::json!({"name": "getDiagnostics", "arguments": {}});
+        let resp = dispatch_method("tools/call", Some(&params), serde_json::json!(1));
+        let result = resp.result.unwrap();
+        assert_eq!(result["isError"], false);
     }
 
     #[test]
     fn test_dispatch_tools_call_action_stubs_return_error() {
-        for name in [
-            "openFile",
-            "openDiff",
-            "saveDocument",
-            "close_tab",
-            "closeAllDiffTabs",
-        ] {
+        for name in ["openDiff", "close_tab", "closeAllDiffTabs"] {
             let params = serde_json::json!({"name": name, "arguments": {}});
             let resp = dispatch_method("tools/call", Some(&params), serde_json::json!(1));
             let result = resp.result.unwrap();
