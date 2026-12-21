@@ -66,7 +66,6 @@ class Stop extends Error {
 
 class Input {
   private sent = false;
-  private pressed = false;
   private readonly tab: CdpTarget;
   private readonly deadline: Deadline;
 
@@ -83,16 +82,12 @@ class Input {
 
   async mouse(target: CdpTarget, params: Record<string, unknown>): Promise<void> {
     const left = this.deadline.left();
-    this.pressed = true;
+    this.sent = true;
     await sendCommand(target, "Input.dispatchMouseEvent", params, left);
   }
 
   failureCode(cause: ErrorCode): ErrorCode {
     return this.sent ? "INPUT_UNCONFIRMED" : cause;
-  }
-
-  errorCode(cause: ErrorCode): ErrorCode {
-    return this.pressed ? "INPUT_UNCONFIRMED" : this.failureCode(cause);
   }
 }
 
@@ -150,7 +145,7 @@ export async function execute(run: Execution): Promise<OpResult> {
     if (error instanceof Stop) {
       return failure(input.failureCode(error.code));
     }
-    return failure(input.errorCode(await actionFailure(run.sessionId, run.tab, error)));
+    return failure(input.failureCode(await actionFailure(run.sessionId, run.tab, error)));
   } finally {
     if (emulated) {
       await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);

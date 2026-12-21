@@ -438,6 +438,22 @@ test("a double right click presses and releases twice with rising click counts",
   );
 });
 
+test("a target that changes between the clicks of a double click is INPUT_UNCONFIRMED", async () => {
+  const desktop = await savePage();
+  const report = await prepare(desktop, { click: { element: "e1", button: "left", click_count: 2 } });
+  let checks = 0;
+  stage.hit = () => (++checks <= 2 ? 31 : 32);
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.deepEqual(
+    inputs().map((c) => [c.params["type"], c.params["clickCount"]]),
+    [
+      ["mousePressed", 1],
+      ["mouseReleased", 1],
+      ["mousePressed", 2],
+    ],
+  );
+});
+
 test("with show_actions off the action runs in the background with focus emulation and no outline", async () => {
   const desktop = await savePage({ showActions: false });
   const report = await prepare(desktop, CLICK_SAVE);
@@ -460,14 +476,14 @@ test("a label swapped in the same place between prepare and commit is TARGET_CHA
   assert.deepEqual(inputs(), []);
 });
 
-test("another element under the point before the press, or after it, stops the click before the next event", async () => {
+test("another element under the point before the press is TARGET_OBSCURED, after it INPUT_UNCONFIRMED, and stops the click", async () => {
   const desktop = await savePage();
   stage.hit = () => 32;
   assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE)), { result: null, error: "TARGET_OBSCURED" });
   assert.deepEqual(inputs(), []);
   let checks = 0;
   stage.hit = () => (++checks === 1 ? 31 : 32);
-  assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE, "p2")), { result: null, error: "TARGET_CHANGED" });
+  assert.deepEqual(await commit(desktop, await prepare(desktop, CLICK_SAVE, "p2")), { result: null, error: "INPUT_UNCONFIRMED" });
   assert.deepEqual(
     inputs().map((c) => c.params["type"]),
     ["mousePressed"],
