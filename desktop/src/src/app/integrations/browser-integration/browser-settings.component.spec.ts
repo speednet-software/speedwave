@@ -825,6 +825,7 @@ describe('BrowserSettingsComponent', () => {
     );
     const link = el('browser-screenshot-pii-link') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/settings#section-security');
+    expect(el('browser-summary')?.textContent).not.toContain('screenshots');
   });
 
   it('has no screenshot PII line without a PII policy', async () => {

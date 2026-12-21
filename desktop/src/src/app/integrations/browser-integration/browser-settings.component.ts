@@ -149,7 +149,7 @@ const NOT_COVERED: readonly string[] = [
           <span class="pill">{{
             current.settings.sites === 'ask' ? 'asks about new sites' : 'listed sites only'
           }}</span>
-          @if (current.settings.screenshot && !current.pii_policy_active) {
+          @if (current.settings.screenshot) {
             <span class="pill">screenshots</span>
           }
           @if (summaryReason(); as reason) {
