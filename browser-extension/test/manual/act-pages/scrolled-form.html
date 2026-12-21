@@ -49,6 +49,14 @@
         p.textContent = `Journal entry ${i}: the issue was updated.`;
         filler.append(p);
       }
+      if (new URLSearchParams(location.search).get("layer") === "1") {
+        const form = document.getElementById("edit");
+        const layer = document.createElement("div");
+        layer.dataset.name = "layer";
+        layer.style.cssText = "position: absolute; inset: 0; pointer-events: none; background: transparent";
+        form.style.position = "relative";
+        form.append(layer);
+      }
       const show = () => {
         const subject = document.getElementById("subject").value;
         const notes = document.getElementById("notes").value;

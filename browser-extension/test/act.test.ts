@@ -329,7 +329,7 @@ test("on a scrolled page the hit test takes the point in document coordinates an
     const hitTests = fake.cdpCalls.slice(from).filter((c) => c.method === "DOM.getNodeForLocation");
     assert.ok(hitTests.length > 0);
     for (const call of hitTests) {
-      assert.deepEqual(call.params, { x: 40, y: 1205, includeUserAgentShadowDOM: false, ignorePointerEventsNone: true });
+      assert.deepEqual(call.params, { x: 40, y: 1205, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false });
     }
   }
   assert.deepEqual(
@@ -339,6 +339,19 @@ test("on a scrolled page the hit test takes the point in document coordinates an
       ["mouseReleased", 10, 5],
       ["mouseMoved", 10, 5],
     ],
+  );
+});
+
+test("the hit test skips layers that take no pointer events", async () => {
+  const desktop = await savePage();
+  fake.cdp.set("DOM.getNodeForLocation", (call) => ({
+    backendNodeId: call.params["ignorePointerEventsNone"] === false ? stage.aimed : 32,
+    frameId: "main",
+  }));
+  assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => c.params["type"]),
+    ["mousePressed", "mouseReleased"],
   );
 });
 

@@ -324,7 +324,7 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
   const hit = await sendCommand(
     target.session,
     "DOM.getNodeForLocation",
-    { x: Math.floor(at.x + at.pageX), y: Math.floor(at.y + at.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: true },
+    { x: Math.floor(at.x + at.pageX), y: Math.floor(at.y + at.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: false },
     deadline.left(),
   );
   const node = numberField(hit, "backendNodeId");
