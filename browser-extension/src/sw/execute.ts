@@ -384,14 +384,6 @@ async function onlyFocus(run: Execution, target: ActionTarget | null): Promise<b
   return holdsOnlyFocus((await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left())).hits, target);
 }
 
-async function onlyFocusForKey(run: Execution, target: ActionTarget | null): Promise<boolean> {
-  const { hits, droppedFrame } = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
-  if (droppedFrame) {
-    throw new Stop("NOT_ACTIONABLE");
-  }
-  return holdsOnlyFocus(hits, target);
-}
-
 function holdsOnlyFocus(hits: FocusHit[], target: ActionTarget | null): boolean {
   if (target === null) {
     return hits.length === 0;
@@ -534,6 +526,14 @@ async function pressKey(run: Execution, input: Input, gathered: Gathered, args: 
   }
   await sendKey(input, args.key);
   return { ...NO_DETAIL, target: target === null ? null : keyTarget(gathered) };
+}
+
+async function onlyFocusForKey(run: Execution, target: ActionTarget | null): Promise<boolean> {
+  const { hits, droppedFrame } = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
+  if (droppedFrame) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  return holdsOnlyFocus(hits, target);
 }
 
 async function sendKey(input: Input, key: Key): Promise<void> {
