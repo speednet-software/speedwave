@@ -996,6 +996,12 @@
   .browser-limits summary::-webkit-details-marker {
     display: none;
   }
+  .browser-dot {
+    background: var(--ink-mute);
+  }
+  .browser-dot.green {
+    background: var(--green);
+  }
   .browser-limits[open] .browser-limits-chevron {
     transform: rotate(90deg);
   }

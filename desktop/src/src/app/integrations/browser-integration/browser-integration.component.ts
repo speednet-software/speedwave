@@ -66,66 +66,27 @@ const UNPACKED_WARNING =
               {{ fallbackMarker }}
             </p>
           }
-          @if (current?.pairing?.pending) {
-            <form class="flex items-center gap-2" (submit)="onConnect($event)">
-              <input
-                type="text"
-                inputmode="numeric"
-                maxlength="6"
-                autocomplete="off"
-                class="mono w-28 rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1"
-                aria-label="Pairing code"
-                placeholder="000000"
-                [value]="code()"
-                (input)="onCodeInput($event)"
-                data-testid="browser-code"
-              />
-              <button
-                type="submit"
-                class="mono shrink-0 whitespace-nowrap rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                [disabled]="busy() || code().length !== 6"
-                data-testid="browser-connect"
-              >
-                Connect
-              </button>
-              <span class="text-[11px] text-[var(--ink-mute)]">
-                Enter the code the Speedwave panel in Chrome shows ({{
-                  current?.pairing?.expires_in_s
-                }}
-                s left).
-              </span>
-            </form>
-            @if (current?.pairing?.unpacked) {
-              <p class="text-[12px] text-[var(--amber)]" data-testid="browser-unpacked">
-                {{ unpackedWarning }}
-              </p>
-            }
-          } @else {
-            <div class="flex items-center gap-3">
-              <button
-                type="button"
-                class="mono shrink-0 whitespace-nowrap rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                [disabled]="busy()"
-                data-testid="browser-pair"
-                (click)="onPair()"
-              >
-                Pair a browser
-              </button>
-              <span class="text-[11px] text-[var(--ink-mute)]" data-testid="browser-pair-hint">
-                Load the Speedwave extension from a folder outside your Speedwave projects: the
-                agent can change files inside a project.
-              </span>
-            </div>
-          }
           @if (current?.pairings?.length) {
             <ul class="divide-y divide-[var(--line)]" data-testid="browser-pairings">
               @for (pairing of current?.pairings ?? []; track pairing.pairing_id) {
                 <li class="py-1.5" data-testid="browser-pairing">
-                  <div class="flex items-center gap-3">
+                  <div class="flex flex-wrap items-center gap-2.5">
+                    <span
+                      class="dot browser-dot"
+                      [class.green]="pairing.connected"
+                      data-testid="browser-pairing-dot"
+                    ></span>
                     <span class="text-[var(--ink)]">{{ pairing.label }}</span>
                     <span class="mono text-[11px] text-[var(--ink-mute)]">{{
                       pairing.browser
                     }}</span>
+                    @if (pairedOn(pairing); as date) {
+                      <span
+                        class="mono text-[11px] text-[var(--ink-mute)]"
+                        data-testid="browser-pairing-created"
+                        >paired {{ date }}</span
+                      >
+                    }
                     <span
                       class="mono text-[11px] text-[var(--ink-mute)]"
                       data-testid="browser-pairing-state"
@@ -182,18 +143,21 @@ const UNPACKED_WARNING =
                   </div>
                   @if (session) {
                     <div
-                      class="mt-1 flex items-center gap-3 pl-4 text-[12px]"
+                      class="mt-2 flex flex-wrap items-center gap-2.5 rounded border border-[var(--line)] bg-[var(--bg)] px-2.5 py-2 text-[12px]"
                       data-testid="browser-session"
                     >
-                      <span class="text-[var(--ink)]">{{ session.project }}</span>
-                      <span class="mono text-[11px] text-[var(--ink-mute)]"
-                        >{{ session.tabs }} tab(s)</span
+                      <span class="dot browser-dot" [class.green]="!session.stopped"></span>
+                      <span class="text-[var(--ink)]">Session open in {{ session.project }}</span>
+                      <span
+                        class="mono text-[11px] text-[var(--ink-mute)]"
+                        data-testid="browser-session-tabs"
+                        >{{ session.tabs }} {{ session.tabs === 1 ? 'tab' : 'tabs' }}</span
                       >
                       @if (session.stopped) {
                         <span
                           class="mono text-[11px] text-[var(--amber)]"
                           data-testid="browser-session-stopped"
-                          >Stopped</span
+                          >Paused</span
                         >
                       }
                       @if (session.tabs === 0 && !session.stopped) {
@@ -208,11 +172,11 @@ const UNPACKED_WARNING =
                           type="button"
                           class="ml-auto btn-outline-accent shrink-0 whitespace-nowrap px-3 py-1 text-[11px]"
                           [disabled]="busy()"
-                          title="Stops the agent's actions in this browser. Resume it in the Speedwave panel in Chrome."
+                          title="Pauses the agent in this browser. Resume it in the Speedwave panel in Chrome."
                           data-testid="browser-session-stop"
                           (click)="onStopSession(session)"
                         >
-                          Stop
+                          Pause
                         </button>
                       }
                       @if (session.acts && session.stopped) {
@@ -238,10 +202,61 @@ const UNPACKED_WARNING =
               }
             </ul>
           }
+          @if (current?.pairing?.pending) {
+            <form class="flex items-center gap-2" (submit)="onConnect($event)">
+              <input
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                autocomplete="off"
+                class="mono w-28 rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1"
+                aria-label="Pairing code"
+                placeholder="000000"
+                [value]="code()"
+                (input)="onCodeInput($event)"
+                data-testid="browser-code"
+              />
+              <button
+                type="submit"
+                class="mono shrink-0 whitespace-nowrap rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                [disabled]="busy() || code().length !== 6"
+                data-testid="browser-connect"
+              >
+                Connect
+              </button>
+              <span class="text-[11px] text-[var(--ink-mute)]">
+                Enter the code the Speedwave panel in Chrome shows ({{
+                  current?.pairing?.expires_in_s
+                }}
+                s left).
+              </span>
+            </form>
+            @if (current?.pairing?.unpacked) {
+              <p class="text-[12px] text-[var(--amber)]" data-testid="browser-unpacked">
+                {{ unpackedWarning }}
+              </p>
+            }
+          } @else {
+            <div class="flex items-center gap-3">
+              <button
+                type="button"
+                class="mono shrink-0 whitespace-nowrap rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                [disabled]="busy()"
+                data-testid="browser-pair"
+                (click)="onPair()"
+              >
+                {{ current?.pairings?.length ? 'Pair another browser' : 'Pair a browser' }}
+              </button>
+              <span class="text-[11px] text-[var(--ink-mute)]" data-testid="browser-pair-hint">
+                Load the Speedwave extension from a folder outside your Speedwave projects: the
+                agent can change files inside a project.
+              </span>
+            </div>
+          }
         </div>
       }
       @if (current?.enabled && project()) {
-        <div class="border-t border-[var(--line)] px-4 py-3">
+        <div class="border-t border-[var(--line)]">
           <app-browser-settings [project]="project()" />
         </div>
       }
@@ -327,6 +342,12 @@ export class BrowserIntegrationComponent {
         await browserPairingRevoke<BrowserStatus>(this.tauri, { pairingId: pairing.pairing_id })
       );
     });
+  }
+
+  protected pairedOn(pairing: BrowserPairing): string {
+    const created = new Date(pairing.created);
+    if (Number.isNaN(created.getTime())) return '';
+    return created.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   }
 
   protected sessionOf(pairing: BrowserPairing): BrowserSession | undefined {
