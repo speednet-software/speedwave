@@ -29,6 +29,7 @@ export interface Gathered {
   historyEntry: number | null;
   passwords: string[];
   name: string;
+  role: string;
   row: string;
   fields: FieldLength[];
 }

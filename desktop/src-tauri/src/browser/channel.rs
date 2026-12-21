@@ -4147,6 +4147,9 @@ pub(super) mod tests {
                             effect: ActionEffect::None,
                             selected: None,
                             dialog: None,
+                            target: None,
+                            length_before: None,
+                            length_after: None,
                         })
                     });
                     let _ = reply.send(OpResultBody {
@@ -4780,6 +4783,9 @@ pub(super) mod tests {
                     effect: ActionEffect::Dialog,
                     selected: None,
                     dialog: Some(speedwave_browser_protocol::DialogKind::BeforeUnload),
+                    target: None,
+                    length_before: None,
+                    length_after: None,
                 })),
                 ..script(ActionKind::Navigate)
             },

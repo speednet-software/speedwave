@@ -1,20 +1,23 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
-import { ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import { selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
+  AX_ROLE_PATTERN,
   failure,
   hasControlCharacter,
   MAX_OPTION_CHARS,
   MAX_OPTIONS,
+  MAX_TARGET_NAME_CHARS,
   type ActionArgs,
   type ActionEffect,
   type ErrorCode,
   type Key,
+  type KeyTarget,
   type OpResult,
 } from "./protocol.ts";
 import { redactSecrets } from "./secrets.ts";
@@ -22,6 +25,7 @@ import { actionFailure, confirmRead, describeTab, event, notify } from "./sessio
 import { childCaptures } from "./read-page.ts";
 import { extractPage } from "./text.ts";
 import { field, numberField, stringField } from "./unknown.ts";
+import { charCount } from "../shared/chars.ts";
 import type { SessionTab } from "../shared/types.ts";
 
 interface Execution {
@@ -35,6 +39,13 @@ interface Execution {
   frames: FrameSessions;
   highlighted: ActionTarget | null;
   check(): Promise<Gathered | ErrorCode>;
+}
+
+interface Detail {
+  selected: string[] | null;
+  target: KeyTarget | null;
+  length_before: number | null;
+  length_after: number | null;
 }
 
 interface Point {
@@ -93,6 +104,8 @@ const WAIT_POLL_MS = 250;
 const HIGHLIGHT = { r: 10, g: 102, b: 194, a: 0.25 };
 const OUTLINE = { r: 10, g: 102, b: 194, a: 0.9 };
 const MARKER_SIZE = 12;
+const NO_DETAIL: Detail = { selected: null, target: null, length_before: null, length_after: null };
+const FALLBACK_ROLE = "generic";
 const KEY_CODES: Record<Key, { code: string; keyCode: number }> = {
   ArrowUp: { code: "ArrowUp", keyCode: 38 },
   ArrowDown: { code: "ArrowDown", keyCode: 40 },
@@ -113,6 +126,7 @@ export async function execute(run: Execution): Promise<OpResult> {
   const tabTarget: CdpTarget = { tabId: run.tab.tabId };
   const deadline = run.browse.deadline;
   const pointer = "click" in action || "hover" in action;
+  const emulated = !("close_tab" in action) && (!run.showActions || "type" in action || "select" in action || "press_key" in action);
   const input = new Input(tabTarget, deadline);
   try {
     if (run.showActions && !("wait" in action) && !("close_tab" in action)) {
@@ -120,7 +134,8 @@ export async function execute(run: Execution): Promise<OpResult> {
       if (run.highlighted !== null) {
         await highlight(run.highlighted, pointer, deadline).catch(() => undefined);
       }
-    } else if (!run.showActions && !("close_tab" in action)) {
+    }
+    if (emulated) {
       await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: true }, deadline.left());
     }
     const fresh = await run.check();
@@ -137,7 +152,7 @@ export async function execute(run: Execution): Promise<OpResult> {
     }
     return failure(input.errorCode(await actionFailure(run.sessionId, run.tab, error)));
   } finally {
-    if (!run.showActions && !("close_tab" in action)) {
+    if (emulated) {
       await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
     }
   }
@@ -160,7 +175,7 @@ async function perform(run: Execution, gathered: Gathered, input: Input): Promis
   return withEffects(run, input, gathered.target, async (tracker) => {
     const target = gathered.target;
     if ("press_key" in action) {
-      return pressKey(run, input, target, action.press_key.key);
+      return pressKey(run, input, gathered, action.press_key);
     }
     if (target === null) {
       throw new Stop("NOT_ACTIONABLE");
@@ -172,7 +187,7 @@ async function perform(run: Execution, gathered: Gathered, input: Input): Promis
       return hover(target, run.browse.deadline);
     }
     if ("type" in action) {
-      return typeText(run, input, target, action.type.text);
+      return typeText(run, input, target, action.type);
     }
     if ("select" in action) {
       return select(run, input, target, action.select.values, tracker);
@@ -189,17 +204,17 @@ async function withEffects(
   run: Execution,
   input: Input,
   target: ActionTarget | null,
-  work: (tracker: Tracker) => Promise<string[] | null>,
+  work: (tracker: Tracker) => Promise<Detail>,
 ): Promise<OpResult> {
   const tracker = run.watch.track(run.tab.tabId);
   const deadline = run.browse.deadline;
   try {
     await watchDialogs(run, target);
-    const done = work(tracker).then((selected) => ({ selected }));
+    const done = work(tracker).then((detail) => ({ detail }));
     done.catch(() => undefined);
     const first = await deadline.wait(Promise.race([done, tracker.dialog.then((dialog) => ({ dialog }))]));
     if ("dialog" in first) {
-      return actionResult(run.tab.ref, run.tab.origin, "dialog", null, first.dialog);
+      return actionResult(run.tab.ref, run.tab.origin, "dialog", NO_DETAIL, first.dialog);
     }
     await Promise.race([tracker.navigation, sleep(SETTLE_MS)]);
     const effect: ActionEffect = tracker.newTab ? "new_tab" : tracker.navigated ? "navigated" : "none";
@@ -208,7 +223,7 @@ async function withEffects(
     if (refused !== null || live.origin === null) {
       return failure(input.failureCode(refused ?? "TAB_NOT_IN_SESSION"));
     }
-    return actionResult(run.tab.ref, live.origin, effect, first.selected, null);
+    return actionResult(run.tab.ref, live.origin, effect, first.detail, null);
   } finally {
     tracker.stop();
   }
@@ -221,8 +236,9 @@ async function watchDialogs(run: Execution, target: ActionTarget | null): Promis
   }
 }
 
-function actionResult(tab: string, origin: string, effect: ActionEffect, selected: string[] | null, dialog: OpenDialog | null): OpResult {
-  return { result: { tab, origin, effect, selected, dialog: dialog?.type ?? null }, error: null };
+function actionResult(tab: string, origin: string, effect: ActionEffect, detail: Detail, dialog: OpenDialog | null): OpResult {
+  const { selected, target, length_before, length_after } = detail;
+  return { result: { tab, origin, effect, selected, dialog: dialog?.type ?? null, target, length_before, length_after }, error: null };
 }
 
 async function highlight(target: ActionTarget, marker: boolean, deadline: Deadline): Promise<void> {
@@ -260,7 +276,7 @@ async function highlight(target: ActionTarget, marker: boolean, deadline: Deadli
   }
 }
 
-async function click(input: Input, target: ActionTarget, button: "left" | "right", count: number, deadline: Deadline): Promise<null> {
+async function click(input: Input, target: ActionTarget, button: "left" | "right", count: number, deadline: Deadline): Promise<Detail> {
   const at = await aim(target, deadline);
   const mouse = (type: string, clickCount: number): Promise<void> => input.mouse(target.session, { type, x: at.x, y: at.y, button, clickCount });
   for (let clickCount = 1; clickCount <= count; clickCount++) {
@@ -270,13 +286,13 @@ async function click(input: Input, target: ActionTarget, button: "left" | "right
     }
     await mouse("mouseReleased", clickCount);
   }
-  return null;
+  return NO_DETAIL;
 }
 
-async function hover(target: ActionTarget, deadline: Deadline): Promise<null> {
+async function hover(target: ActionTarget, deadline: Deadline): Promise<Detail> {
   const at = await aim(target, deadline);
   await sendCommand(target.session, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y }, deadline.left());
-  return null;
+  return NO_DETAIL;
 }
 
 async function aim(target: ActionTarget, deadline: Deadline): Promise<Point> {
@@ -319,23 +335,36 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
   return node !== null && target.hitArea.has(node);
 }
 
-async function typeText(run: Execution, input: Input, target: ActionTarget, text: string): Promise<null> {
+async function typeText(run: Execution, input: Input, target: ActionTarget, args: { text: string; replace: boolean }): Promise<Detail> {
+  const { text, replace } = args;
+  const deadline = run.browse.deadline;
   const native = target.tag === "INPUT" || target.tag === "TEXTAREA";
   if (!native && hasControlCharacter(text)) {
     throw new Stop("NOT_ACTIONABLE");
   }
   await focus(run, target);
-  if (native) {
+  const before = await axValue(target, deadline);
+  const took = native ? null : await insertionCheck(target, before, replace ? text : null, deadline);
+  if (replace) {
+    await callInWorld(target, SELECT_CONTENTS, null, deadline);
+  }
+  if (replace && text === "") {
+    await sendKey(input, "Delete");
+  } else {
     await input.send("Input.insertText", { text });
-    return null;
   }
-  const took = await insertionCheck(target, run.browse.deadline);
-  await input.send("Input.insertText", { text });
-  await sleep(INSERT_SETTLE_MS);
-  if (!(await took())) {
-    await typeKeys(run, input, target, text);
+  if (took !== null) {
+    await sleep(INSERT_SETTLE_MS);
+    if (!(await took())) {
+      await typeKeys(run, input, target, text);
+    }
   }
-  return null;
+  const after = await axValue(target, deadline);
+  return { ...NO_DETAIL, length_before: lengthOf(before), length_after: lengthOf(after) };
+}
+
+function lengthOf(value: string | null): number | null {
+  return value === null ? null : charCount(value);
 }
 
 async function focus(run: Execution, target: ActionTarget): Promise<void> {
@@ -354,19 +383,35 @@ async function onlyFocus(run: Execution, target: ActionTarget | null): Promise<b
   return hits.length === 1 && hit !== undefined && hit.node === target.node && hit.session.sessionId === target.session.sessionId;
 }
 
-async function insertionCheck(target: ActionTarget, deadline: Deadline): Promise<() => Promise<boolean>> {
-  const before = await axValue(target, deadline);
+async function insertionCheck(
+  target: ActionTarget,
+  before: string | null,
+  expected: string | null,
+  deadline: Deadline,
+): Promise<() => Promise<boolean>> {
   if (before !== null) {
     return async () => {
       const after = await axValue(target, deadline);
       if (after === null) {
         throw new Stop("NOT_ACTIONABLE");
       }
-      return after !== before;
+      return after !== before || after === expected;
     };
   }
   const shown = await textFingerprint(target, deadline);
-  return async () => (await textFingerprint(target, deadline)) !== shown;
+  const wanted = expected === null ? null : fingerprintOf(expected);
+  return async () => {
+    const now = await textFingerprint(target, deadline);
+    return now !== shown || now === wanted;
+  };
+}
+
+function fingerprintOf(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  }
+  return `${text.length}:${hash >>> 0}`;
 }
 
 async function axValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
@@ -432,7 +477,7 @@ async function typeKeys(run: Execution, input: Input, target: ActionTarget, text
   }
 }
 
-async function select(run: Execution, input: Input, target: ActionTarget, values: string[], tracker: Tracker): Promise<string[]> {
+async function select(run: Execution, input: Input, target: ActionTarget, values: string[], tracker: Tracker): Promise<Detail> {
   const deadline = run.browse.deadline;
   const wanted = values.map((value) => target.options.find((o) => o.value === value || o.label === value));
   if (target.tag !== "SELECT" || wanted.some((o) => o === undefined)) {
@@ -452,7 +497,7 @@ async function select(run: Execution, input: Input, target: ActionTarget, values
   if (selected === null || !sameSet(selected, labels)) {
     throw new Stop("NOT_ACTIONABLE");
   }
-  return selected.slice(0, MAX_OPTIONS).map((label) => [...redactSecrets(label)].slice(0, MAX_OPTION_CHARS).join(""));
+  return { ...NO_DETAIL, selected: selected.slice(0, MAX_OPTIONS).map((label) => [...redactSecrets(label)].slice(0, MAX_OPTION_CHARS).join("")) };
 }
 
 function sameSet(selected: string[] | null, wanted: string[]): boolean {
@@ -465,10 +510,21 @@ async function selectInWorld(target: ActionTarget, values: string[], deadline: D
   }
 }
 
-async function pressKey(run: Execution, input: Input, target: ActionTarget | null, key: Key): Promise<null> {
-  if (!(await onlyFocus(run, target))) {
+async function pressKey(run: Execution, input: Input, gathered: Gathered, args: { key: Key; element: string | null }): Promise<Detail> {
+  const target = gathered.target;
+  if (args.element !== null) {
+    if (target === null) {
+      throw new Stop("NOT_ACTIONABLE");
+    }
+    await focus(run, target);
+  } else if (!(await onlyFocus(run, target))) {
     throw new Stop("TARGET_CHANGED");
   }
+  await sendKey(input, args.key);
+  return { ...NO_DETAIL, target: target === null ? null : keyTarget(gathered) };
+}
+
+async function sendKey(input: Input, key: Key): Promise<void> {
   const { code, keyCode } = KEY_CODES[key];
   const down =
     key === "Enter"
@@ -476,15 +532,21 @@ async function pressKey(run: Execution, input: Input, target: ActionTarget | nul
       : { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode };
   await input.send("Input.dispatchKeyEvent", down);
   await input.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
-  return null;
 }
 
-async function upload(target: ActionTarget, files: string[], deadline: Deadline): Promise<null> {
+function keyTarget(gathered: Gathered): KeyTarget {
+  return {
+    role: AX_ROLE_PATTERN.test(gathered.role) ? gathered.role : FALLBACK_ROLE,
+    name: [...redactSecrets(gathered.name)].slice(0, MAX_TARGET_NAME_CHARS).join(""),
+  };
+}
+
+async function upload(target: ActionTarget, files: string[], deadline: Deadline): Promise<Detail> {
   if (target.tag !== "INPUT" || target.inputType !== "file") {
     throw new Stop("NOT_ACTIONABLE");
   }
   await sendCommand(target.session, "DOM.setFileInputFiles", { files, backendNodeId: target.node }, deadline.left());
-  return null;
+  return NO_DETAIL;
 }
 
 async function waitFor(run: Execution, wait: { ms: number | null; text: string | null; navigation: boolean | null }): Promise<OpResult> {
@@ -536,7 +598,7 @@ async function respond(run: Execution, answer: { accept: boolean; prompt_text: s
   const params = answer.prompt_text === null ? { accept: answer.accept } : { accept: answer.accept, promptText: answer.prompt_text };
   await sendCommand(session, "Page.handleJavaScriptDialog", params, run.browse.deadline.left());
   run.watch.dialogClosed(run.tab.tabId);
-  return actionResult(run.tab.ref, run.tab.origin, "none", null, dialog);
+  return actionResult(run.tab.ref, run.tab.origin, "none", NO_DETAIL, dialog);
 }
 
 async function navigateBy(run: Execution, gathered: Gathered): Promise<OpResult> {
@@ -553,7 +615,7 @@ async function navigateBy(run: Execution, gathered: Gathered): Promise<OpResult>
     done.catch(() => undefined);
     const first = await Promise.race([done, tracker.dialog.then((dialog) => ({ dialog }))]);
     if (first !== null && typeof first === "object" && "dialog" in first) {
-      return actionResult(run.tab.ref, run.tab.origin, "dialog", null, first.dialog);
+      return actionResult(run.tab.ref, run.tab.origin, "dialog", NO_DETAIL, first.dialog);
     }
     return first;
   } finally {

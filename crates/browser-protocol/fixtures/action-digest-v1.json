@@ -12,13 +12,23 @@
       "name": "right double click"
     },
     {
-      "action_digest": "blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE",
-      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"Gotowe, PR #12\"}},\"ttl_ms\":600000}",
+      "action_digest": "0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"Gotowe, PR #12\",\"replace\":false}},\"ttl_ms\":600000}",
       "name": "type"
     },
     {
-      "action_digest": "XbNDsA4wMoswdxcqZe5jMZD_BYcGu-vMSId0pZRMCDw",
-      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"Zażółć \\\"gęślą\\\" jaźń\\n\\t😀\"}},\"ttl_ms\":600000}",
+      "action_digest": "9B082aaSoUpLtiaKaUGXr_2Gn-dtka-HeNjVJ3h8msA",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"test\",\"replace\":true}},\"ttl_ms\":600000}",
+      "name": "type replacing the field"
+    },
+    {
+      "action_digest": "ceT0xbckGDU-bnoh0jdusCywCBVzUJrIFN1_JT5X85s",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"\",\"replace\":true}},\"ttl_ms\":600000}",
+      "name": "type clearing the field"
+    },
+    {
+      "action_digest": "nwMWuBFgRrDBOkgpZX74KSKUp6OWY7eOJSQJnQuLT_U",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"Zażółć \\\"gęślą\\\" jaźń\\n\\t😀\",\"replace\":false}},\"ttl_ms\":600000}",
       "name": "type unicode and control characters"
     },
     {
@@ -27,9 +37,14 @@
       "name": "select"
     },
     {
-      "action_digest": "FN_0ASj5oJ8dW6vyytq3gTRfh09saL3BWfOiAKoEUts",
-      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"press_key\":{\"key\":\"ArrowDown\"}},\"ttl_ms\":600000}",
+      "action_digest": "Y2LDqHsz5CY5Q1AY9tE5xyoZtFYoAYH3rFLtd2aeNII",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"press_key\":{\"key\":\"ArrowDown\",\"element\":null}},\"ttl_ms\":600000}",
       "name": "press_key"
+    },
+    {
+      "action_digest": "uZH-z65EG2CuOjJzEBAK5FHvAHoH335zTkdCNvQqjik",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"press_key\":{\"key\":\"Backspace\",\"element\":\"e42\"}},\"ttl_ms\":600000}",
+      "name": "press_key on an element"
     },
     {
       "action_digest": "UXFDx6i-Bg77v1ofYwQybOhVIW9yjvzyDwlOuuR9u78",

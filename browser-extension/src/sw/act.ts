@@ -4,6 +4,7 @@ import { trackOp } from "./badge.ts";
 import { base64urlEncode } from "./bytes.ts";
 import { checkTarget } from "./consent.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
+import { sendCommand } from "./debugger.ts";
 import { closeDownloadWindow, openDownloadWindow } from "./downloads.ts";
 import { execute } from "./execute.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
@@ -11,8 +12,8 @@ import type { ActionTarget, Gathered } from "./action-target.ts";
 import { gather, type GatherContext } from "./gather.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import type { PageWatch } from "./page-watch.ts";
-import { failure, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
-import { confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
+import { failure, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
+import { actionFailure, confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
 import { actionDescription } from "../shared/descriptions.ts";
@@ -54,7 +55,7 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
   if ("error" in live) {
     return refused(live.error);
   }
-  const gathered = await gather(body.action, gatherContext(live.session, live.tab, context, deadline));
+  const gathered = await gatherFocus(body.action, gatherContext(live.session, live.tab, context, deadline));
   if (typeof gathered === "string") {
     return refused(gathered);
   }
@@ -240,6 +241,23 @@ function gatherContext(session: SessionState, tab: SessionTab, context: ActConte
     dialog: context.watch.dialog(tab.tabId),
     timeoutMs: () => deadline.left(),
   };
+}
+
+async function gatherFocus(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {
+  if (!("press_key" in action) || action.press_key.element !== null) {
+    return gather(action, context);
+  }
+  const tab = { tabId: context.tab.tabId };
+  try {
+    await sendCommand(tab, "Emulation.setFocusEmulationEnabled", { enabled: true }, context.timeoutMs());
+  } catch (error) {
+    return actionFailure(context.sessionId, context.tab, error);
+  }
+  try {
+    return await gather(action, context);
+  } finally {
+    await sendCommand(tab, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+  }
 }
 
 function approvedDestination(action: Bodies["op.prepare"]["action"], gathered: Gathered): Promise<ErrorCode | null> {

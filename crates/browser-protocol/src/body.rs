@@ -12,7 +12,7 @@ use crate::consts::{
 };
 use crate::sites::SitesPolicy;
 use crate::wire::{
-    nullable, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId, JpegImage,
+    nullable, AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId, JpegImage,
     LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
 };
 
@@ -28,6 +28,7 @@ pub type Digest = Bytes<32>;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
 const MAX_TITLE_CHARS: usize = 512;
+const MAX_TARGET_NAME_CHARS: usize = 512;
 
 /// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -384,6 +385,26 @@ pub struct ActionOutput {
     /// Dialog kind.
     #[serde(deserialize_with = "nullable")]
     pub dialog: Option<DialogKind>,
+    /// Element that got the key of `press_key`.
+    #[serde(deserialize_with = "nullable")]
+    pub target: Option<KeyTarget>,
+    /// Characters in the field before `type`.
+    #[serde(deserialize_with = "nullable")]
+    pub length_before: Option<u32>,
+    /// Characters in the field after `type`.
+    #[serde(deserialize_with = "nullable")]
+    pub length_after: Option<u32>,
+}
+
+/// Element that got a key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyTarget {
+    /// Accessibility role.
+    pub role: AxRole,
+    /// Accessible name.
+    #[schemars(length(max = MAX_TARGET_NAME_CHARS))]
+    pub name: String,
 }
 
 /// Wait result.

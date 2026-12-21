@@ -207,6 +207,10 @@ fn is_extension_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }
 
+fn is_ax_role(value: &str) -> bool {
+    (1..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
 fn is_brand(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
@@ -403,6 +407,14 @@ checked_string!(
     "browser brand",
     "^[A-Za-z0-9 ._-]{1,64}$",
     is_brand
+);
+
+checked_string!(
+    /// Accessibility role.
+    AxRole,
+    "accessibility role",
+    "^[A-Za-z]{1,64}$",
+    is_ax_role
 );
 
 checked_string!(

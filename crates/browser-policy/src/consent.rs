@@ -669,6 +669,7 @@ mod tests {
         ActionArgs::Type(TypeArgs {
             element: element(),
             text: "Gotowe".into(),
+            replace: false,
         })
     }
 
@@ -683,7 +684,7 @@ mod tests {
     }
 
     fn press(key: Key) -> ActionArgs {
-        ActionArgs::PressKey(PressKeyArgs { key })
+        ActionArgs::PressKey(PressKeyArgs { key, element: None })
     }
 
     fn wait() -> ActionArgs {

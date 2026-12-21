@@ -11,12 +11,12 @@ use serde_json::{json, Value};
 use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, extension_origin,
     pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, protocol_schema,
-    session_keys, ActionArgs, ActionEffect, ActionKind, ActionOutput, AuthHelloBody, Body,
+    session_keys, ActionArgs, ActionEffect, AxRole, ActionKind, ActionOutput, AuthHelloBody, Body,
     BrowserBrand, BrowserInfo, ByeBody, ByeReason, Channel, ClickArgs, ClosedTabOutput,
     ConsentAnswer, ConsentAnswerBody, ConsentId, ConsentRequestBody, DesktopHelloBody, DialogKind,
     DialogRespondArgs, Digest, Direction, EcdhKeyPair, EmptyBody, ErrorBody, ErrorCode, EventBody,
     EventKind, ExtHelloBody, ExtPolicy, ExtensionId, FrameId, FrameReceiver, FrameSender,
-    HistoryStep, HostHelloBody, HoverArgs, InstallId, InstanceId, JpegImage, Key, Level, Limits,
+    HistoryStep, HostHelloBody, HoverArgs, InstallId, InstanceId, JpegImage, Key, KeyTarget, Level, Limits,
     LinkRef, ListTabsOutput, MouseButton, NavigateArgs, Nonce, Op, OpCallBody, OpCancelBody,
     OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, Origin, PagePattern,
     PageUrl, PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairTranscript,
@@ -169,6 +169,23 @@ fn prepares() -> Vec<(&'static str, OpPrepareBody)> {
             prepare(ActionArgs::Type(TypeArgs {
                 element: element("e40"),
                 text: "Gotowe, PR #12".into(),
+                replace: false,
+            })),
+        ),
+        (
+            "type replacing the field",
+            prepare(ActionArgs::Type(TypeArgs {
+                element: element("e40"),
+                text: "test".into(),
+                replace: true,
+            })),
+        ),
+        (
+            "type clearing the field",
+            prepare(ActionArgs::Type(TypeArgs {
+                element: element("e40"),
+                text: String::new(),
+                replace: true,
             })),
         ),
         (
@@ -176,6 +193,7 @@ fn prepares() -> Vec<(&'static str, OpPrepareBody)> {
             prepare(ActionArgs::Type(TypeArgs {
                 element: element("e40"),
                 text: "Zażółć \"gęślą\" jaźń\n\t😀\u{7f}".into(),
+                replace: false,
             })),
         ),
         (
@@ -189,6 +207,14 @@ fn prepares() -> Vec<(&'static str, OpPrepareBody)> {
             "press_key",
             prepare(ActionArgs::PressKey(PressKeyArgs {
                 key: Key::ArrowDown,
+                element: None,
+            })),
+        ),
+        (
+            "press_key on an element",
+            prepare(ActionArgs::PressKey(PressKeyArgs {
+                key: Key::Backspace,
+                element: Some(element("e42")),
             })),
         ),
         (
@@ -1029,6 +1055,48 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                     effect: ActionEffect::Navigated,
                     selected: None,
                     dialog: None,
+                    target: None,
+                    length_before: None,
+                    length_after: None,
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result press_key",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::Action(ActionOutput {
+                    tab: tab(),
+                    origin: origin(),
+                    effect: ActionEffect::None,
+                    selected: None,
+                    dialog: None,
+                    target: Some(KeyTarget {
+                        role: AxRole::new("textbox").unwrap(),
+                        name: "Notatki".into(),
+                    }),
+                    length_before: None,
+                    length_after: None,
+                })),
+                error: None,
+            }),
+        ),
+        (
+            "op.result type",
+            Direction::ExtensionToDesktop,
+            Some(session()),
+            Body::OpResult(OpResultBody {
+                result: Some(OpOutput::Action(ActionOutput {
+                    tab: tab(),
+                    origin: origin(),
+                    effect: ActionEffect::None,
+                    selected: None,
+                    dialog: None,
+                    target: None,
+                    length_before: Some(8),
+                    length_after: Some(4),
                 })),
                 error: None,
             }),
@@ -1044,6 +1112,9 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                     effect: ActionEffect::None,
                     selected: Some(vec!["Code Review".into()]),
                     dialog: None,
+                    target: None,
+                    length_before: None,
+                    length_after: None,
                 })),
                 error: None,
             }),
@@ -1059,6 +1130,9 @@ fn valid_frames(v: &Vector, d: &Derived) -> Vec<Value> {
                     effect: ActionEffect::Dialog,
                     selected: None,
                     dialog: Some(DialogKind::Confirm),
+                    target: None,
+                    length_before: None,
+                    length_after: None,
                 })),
                 error: None,
             }),
@@ -1404,8 +1478,8 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             "press_key with modifiers",
             "op.prepare press_key",
             ToExt,
-            "{\"key\":\"ArrowDown\"}",
-            "{\"key\":\"ArrowDown\",\"modifiers\":[\"Control\"]}",
+            "{\"key\":\"ArrowDown\",\"element\":null}",
+            "{\"key\":\"ArrowDown\",\"element\":null,\"modifiers\":[\"Control\"]}",
         ),
         (
             "two actions in one prepare",
@@ -1448,6 +1522,34 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             ToExt,
             "\"text\":\"Gotowe, PR #12\"",
             "\"text\":\"\"",
+        ),
+        (
+            "typing without the replace switch",
+            "op.prepare type",
+            ToExt,
+            ",\"replace\":false",
+            "",
+        ),
+        (
+            "press_key without the element",
+            "op.prepare press_key",
+            ToExt,
+            ",\"element\":null",
+            "",
+        ),
+        (
+            "press_key on a malformed element",
+            "op.prepare press_key on an element",
+            ToExt,
+            "\"e42\"",
+            "\"#e42\"",
+        ),
+        (
+            "key target with a role that is not a word",
+            "op.result press_key",
+            ToDesktop,
+            "\"textbox\"",
+            "\"text box\"",
         ),
         (
             "wait for a time and a text",

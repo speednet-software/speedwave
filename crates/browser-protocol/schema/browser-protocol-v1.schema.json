@@ -175,6 +175,24 @@
           "$ref": "#/$defs/ActionEffect",
           "description": "Effect."
         },
+        "length_after": {
+          "description": "Characters in the field after `type`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "length_before": {
+          "description": "Characters in the field before `type`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "origin": {
           "$ref": "#/$defs/Origin",
           "description": "Page origin."
@@ -194,14 +212,28 @@
         "tab": {
           "$ref": "#/$defs/TabRef",
           "description": "Tab."
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Element that got the key of `press_key`."
         }
       },
       "required": [
         "dialog",
         "effect",
+        "length_after",
+        "length_before",
         "origin",
         "selected",
-        "tab"
+        "tab",
+        "target"
       ],
       "type": "object"
     },
@@ -223,6 +255,10 @@
         "pairing_id"
       ],
       "type": "object"
+    },
+    "AxRole": {
+      "pattern": "^[A-Za-z]{1,64}$",
+      "type": "string"
     },
     "Base64Url16": {
       "pattern": "^[A-Za-z0-9_-]{22}$",
@@ -875,6 +911,26 @@
       ],
       "type": "string"
     },
+    "KeyTarget": {
+      "additionalProperties": false,
+      "description": "Element that got a key.",
+      "properties": {
+        "name": {
+          "description": "Accessible name.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/AxRole",
+          "description": "Accessibility role."
+        }
+      },
+      "required": [
+        "name",
+        "role"
+      ],
+      "type": "object"
+    },
     "Level": {
       "enum": [
         "view",
@@ -1394,12 +1450,24 @@
       "additionalProperties": false,
       "description": "Arguments of `press_key`.",
       "properties": {
+        "element": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Element to focus first."
+        },
         "key": {
           "$ref": "#/$defs/Key",
           "description": "Key."
         }
       },
       "required": [
+        "element",
         "key"
       ],
       "type": "object"
@@ -1812,15 +1880,19 @@
           "$ref": "#/$defs/LinkRef",
           "description": "Element."
         },
+        "replace": {
+          "description": "Whether the text replaces the field's contents.",
+          "type": "boolean"
+        },
         "text": {
           "description": "Text.",
           "maxLength": 65536,
-          "minLength": 1,
           "type": "string"
         }
       },
       "required": [
         "element",
+        "replace",
         "text"
       ],
       "type": "object"

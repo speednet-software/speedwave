@@ -87,7 +87,26 @@ export const TEXT_FINGERPRINT = `function () {
   }
   return text.length + ":" + (hash >>> 0);
 }`;
-const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_FINGERPRINT];
+export const SELECT_CONTENTS = `function () {
+  if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) {
+    this.select();
+    return;
+  }
+  if (!this.isContentEditable) {
+    return;
+  }
+  let host = this;
+  while (host.parentElement !== null && host.parentElement.isContentEditable) {
+    host = host.parentElement;
+  }
+  host.focus();
+  const range = host.ownerDocument.createRange();
+  range.selectNodeContents(host);
+  const selection = host.ownerDocument.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}`;
+const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS];
 export const CDP_COMMAND_TIMEOUT_MS = 20_000;
 const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
 const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;

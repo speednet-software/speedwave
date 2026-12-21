@@ -239,6 +239,7 @@ export const CAPABILITY_LEVEL_ACT = "level.act";
 export const MAX_PREPARE_TTL_MS = 600_000;
 export const MAX_ACTION_TEXT_CHARS = 65_536;
 export const MAX_OPTION_CHARS = 512;
+export const MAX_TARGET_NAME_CHARS = 512;
 export const MAX_OPTIONS = 100;
 export const MAX_WAIT_TEXT_CHARS = 512;
 export const MAX_WAIT_MS = 60_000;
@@ -305,12 +306,20 @@ export interface ClosedTabResult {
   tab: string;
 }
 
+export interface KeyTarget {
+  role: string;
+  name: string;
+}
+
 interface ActionResult {
   tab: string;
   origin: string;
   effect: ActionEffect;
   selected: string[] | null;
   dialog: DialogKind | null;
+  target: KeyTarget | null;
+  length_before: number | null;
+  length_after: number | null;
 }
 
 interface WaitResult {
@@ -334,9 +343,9 @@ export interface UploadFile {
 
 export type ActionArgs =
   | { click: { element: string; button: MouseButton; click_count: number } }
-  | { type: { element: string; text: string } }
+  | { type: { element: string; text: string; replace: boolean } }
   | { select: { element: string; values: string[] } }
-  | { press_key: { key: Key } }
+  | { press_key: { key: Key; element: string | null } }
   | { hover: { element: string } }
   | { wait: { ms: number | null; text: string | null; navigation: boolean | null } }
   | { dialog_respond: { accept: boolean; prompt_text: string | null } }
@@ -455,6 +464,7 @@ function isObject(value: JsonValue | undefined): value is JsonObject {
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const LINK_REF_PATTERN = /^e[1-9][0-9]{0,15}$/;
+export const AX_ROLE_PATTERN = /^[A-Za-z]{1,64}$/;
 const PAGE_URL_FORBIDDEN = /[\x00-\x20\x7f]/;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
 const ABSOLUTE_PATH = /^(\/(?![\\/])|[A-Za-z]:[\\/])/;
@@ -669,6 +679,9 @@ const actionResult = obj({
   effect: oneOf(ACTION_EFFECTS),
   selected: nullable(arrayOf(strMax(MAX_OPTION_CHARS), MAX_OPTIONS)),
   dialog: nullable(oneOf(DIALOG_KINDS)),
+  target: nullable(obj({ role: pattern(AX_ROLE_PATTERN, "an accessibility role"), name: strMax(MAX_TARGET_NAME_CHARS) })),
+  length_before: nullable(u32),
+  length_after: nullable(u32),
 });
 const waitResult = obj({ tab: idString, met: bool });
 const closedTabResult = obj({ tab: idString });
@@ -820,6 +833,14 @@ const dialogArgs: Check = (value, path) => {
   }
 };
 
+const typeArgs: Check = (value, path) => {
+  obj({ element: linkRef, text: strMax(MAX_ACTION_TEXT_CHARS), replace: bool })(value, path);
+  const args = value as JsonObject;
+  if (args["text"] === "" && args["replace"] !== true) {
+    badFrame(`${path}.text must not be empty without replace`);
+  }
+};
+
 const navigateArgs: Check = (value, path) => {
   obj({ url: nullable(pageUrl), link: nullable(linkRef), history: nullable(oneOf(HISTORY_STEPS)) })(value, path);
   exactlyOne(value as JsonObject, ["url", "link", "history"], path);
@@ -827,9 +848,9 @@ const navigateArgs: Check = (value, path) => {
 
 const ACTION_ARGS: Record<Action, Check> = {
   click: obj({ element: linkRef, button: oneOf(MOUSE_BUTTONS), click_count: uintIn(1, 2) }),
-  type: obj({ element: linkRef, text: strIn(1, MAX_ACTION_TEXT_CHARS) }),
+  type: typeArgs,
   select: obj({ element: linkRef, values: arrayOf(strMax(MAX_OPTION_CHARS), MAX_OPTIONS, 1) }),
-  press_key: obj({ key: oneOf(KEYS) }),
+  press_key: obj({ key: oneOf(KEYS), element: nullable(linkRef) }),
   hover: obj({ element: linkRef }),
   wait: waitArgs,
   dialog_respond: dialogArgs,

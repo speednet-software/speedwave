@@ -19,7 +19,7 @@ pub use action::{
 pub use body::{
     ActionOutput, AuthHelloBody, Body, BrowserInfo, ByeBody, ClosedTabOutput, ConsentAnswerBody,
     ConsentRequestBody, DesktopHelloBody, Digest, EmptyBody, ErrorBody, EventBody, ExtHelloBody,
-    ExtPolicy, HostHelloBody, Limits, ListTabsOutput, Nonce, OpCallBody, OpCancelBody,
+    ExtPolicy, HostHelloBody, KeyTarget, Limits, ListTabsOutput, Nonce, OpCallBody, OpCancelBody,
     OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, PairOfferBody,
     PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport, ProjectActiveBody,
     ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionOpenBody,
@@ -50,6 +50,6 @@ pub use schema::protocol_schema;
 pub use sites::{denied, SitesPolicy, FIXED_DENYLIST};
 pub use version::{negotiate, UpdateSide, VersionRange};
 pub use wire::{
-    BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId, InvalidValue,
+    AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId, InvalidValue,
     JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site, TabRef,
 };

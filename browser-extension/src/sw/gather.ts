@@ -108,7 +108,10 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
   if ("click" in action || "type" in action || "select" in action || "hover" in action || "upload" in action) {
     located = await locate(elementArgument(action), page, topOrigin, context, passwords);
   } else if ("press_key" in action) {
-    located = await focused(page, topOrigin, context, passwords);
+    located =
+      action.press_key.element === null
+        ? await focused(page, topOrigin, context, passwords)
+        : await locate(action.press_key.element, page, topOrigin, context, passwords);
     if (located === null && EDITING_KEYS.has(action.press_key.key)) {
       throw new Refusal("NOT_ACTIONABLE");
     }
@@ -155,6 +158,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     historyEntry,
     passwords,
     name: located === null ? "" : located.node.name || located.node.text,
+    role: located?.node.role ?? "",
     row: located?.nearbyText ?? "",
     fields: located?.form?.fields.map((f) => ({ name: f.name, length: charCount(f.value) })) ?? [],
   };
@@ -193,6 +197,7 @@ async function pageAction(action: ActionArgs, context: GatherContext): Promise<G
     historyEntry: null,
     passwords: [],
     name: "",
+    role: "",
     row: "",
     fields: [],
   };

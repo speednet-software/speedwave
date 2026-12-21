@@ -681,6 +681,9 @@ fn each_output_sample_reads_as_its_own_variant_only() {
             effect: ActionEffect::None,
             selected: None,
             dialog: None,
+            target: None,
+            length_before: None,
+            length_after: None,
         })
         .unwrap(),
         serde_json::to_value(WaitOutput {

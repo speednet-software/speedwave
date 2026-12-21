@@ -33,6 +33,7 @@ import {
   MAX_HOST_PATH_CHARS,
   MAX_PREPARE_TTL_MS,
   MAX_OPTION_CHARS,
+  MAX_TARGET_NAME_CHARS,
   MAX_OPTIONS,
   MAX_UPLOAD_BYTES,
   MAX_WAIT_TEXT_CHARS,
@@ -49,6 +50,7 @@ import {
   FRAME_TYPES,
   HOST_ORIGIN_MAX_LENGTH,
   LABEL_MAX_LENGTH,
+  AX_ROLE_PATTERN,
   JPEG_IMAGE_PATTERN,
   LEVELS,
   isSite,
@@ -208,6 +210,7 @@ test("closed lists and patterns match the protocol schema", () => {
   assert.deepEqual([...DIALOG_KINDS], defs["DialogKind"]?.enum);
   assert.equal(LINK_REF_PATTERN.source, new RegExp(defs["LinkRef"]?.pattern ?? "").source);
   assert.equal(JPEG_IMAGE_PATTERN.source, new RegExp(defs["JpegImage"]?.pattern ?? "").source);
+  assert.equal(AX_ROLE_PATTERN.source, new RegExp(defs["AxRole"]?.pattern ?? "").source);
   assert.equal(ORIGIN_PATTERN.source, new RegExp(defs["Origin"]?.pattern ?? "").source);
   assert.equal(BROWSER_BRAND_PATTERN.source, new RegExp(defs["BrowserBrand"]?.pattern ?? "").source);
   assert.equal(EXTENSION_ID_PATTERN.source, new RegExp(defs["ExtensionId"]?.pattern ?? "").source);
@@ -240,6 +243,7 @@ test("length limits match the protocol schema", () => {
   assert.equal(MAX_UPLOAD_FILES, defs["UploadArgs"]?.properties?.["files"]?.maxItems);
   assert.equal(MAX_HOST_PATH_CHARS, defs["UploadFile"]?.properties?.["path"]?.maxLength);
   assert.equal(MAX_OPTIONS, defs["ActionOutput"]?.properties?.["selected"]?.maxItems);
+  assert.equal(MAX_TARGET_NAME_CHARS, defs["KeyTarget"]?.properties?.["name"]?.maxLength);
 });
 
 test("the action digest of every case of the protocol digest fixture reproduces", async () => {

@@ -638,6 +638,7 @@ mod tests {
         let typed = ActionArgs::Type(TypeArgs {
             element: element.clone(),
             text: "Zażółć".into(),
+            replace: false,
         });
         assert_eq!(ActionName::of(&typed), ActionName::Type);
         assert_eq!(ActionRecord::sizes(&typed), (Some(6), None, None));

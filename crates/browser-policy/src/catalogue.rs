@@ -441,21 +441,28 @@ impl Tool {
                 "description": format!(
                     "Type text into a field of one Chrome tab of this project's Speedwave session, such as \
                      a comment box, a form field, a code editor or a spreadsheet cell. Pass tabRef, the ref \
-                     of the field and text. The text is inserted where the field's cursor is; to replace a \
-                     value, clear the field first (for example pressKey Backspace). Letters and digits go \
-                     only through this tool; text with line breaks or other control characters goes only \
-                     into native input and textarea fields. The user sees the whole text before approving it. Returns tabRef, \
-                     origin and length, the number of characters typed. {act_terms} {}",
+                     of the field and text. The text is inserted where the field's cursor is; with replace: \
+                     true it replaces the field's whole value, and an empty text with replace: true clears \
+                     the field. Letters and digits go only through this tool; text with line breaks or \
+                     other control characters goes only into native input and textarea fields. The user \
+                     sees the whole text, and whether it replaces the value, before approving it. Returns \
+                     tabRef, origin, length, the number of characters typed, and lengthBefore and \
+                     lengthAfter, the number of characters in the field before and after (null when the \
+                     field does not tell). {act_terms} {}",
                     when_not_in_session()
                 ),
                 "keywords": ["browser", "chrome", "tab", "type", "text", "field", "form", "act"],
-                "example": "await browser.type({ tabRef: 't1', ref: 'e40', text: 'Done, PR #12' })",
+                "example": "await browser.type({ tabRef: 't1', ref: 'e40', text: 'Done, PR #12', replace: true })",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "tabRef": tab_ref_property(),
                         "ref": element_property(),
-                        "text": { "type": "string", "minLength": 1, "description": "The text to type." },
+                        "text": { "type": "string", "description": "The text to type." },
+                        "replace": {
+                            "type": "boolean",
+                            "description": "true replaces the field's whole value; false (the default) inserts at the cursor.",
+                        },
                     },
                     "required": ["tabRef", "ref", "text"],
                 },
@@ -465,8 +472,10 @@ impl Tool {
                         "tabRef": { "type": "string" },
                         "origin": { "type": "string" },
                         "length": { "type": "integer" },
+                        "lengthBefore": { "type": ["integer", "null"] },
+                        "lengthAfter": { "type": ["integer", "null"] },
                     },
-                    "required": ["tabRef", "origin", "length"],
+                    "required": ["tabRef", "origin", "length", "lengthBefore", "lengthAfter"],
                 },
             }),
             Self::Select => json!({
@@ -507,16 +516,20 @@ impl Tool {
             Self::PressKey => json!({
                 "name": self.name(),
                 "description": format!(
-                    "Press one key in one Chrome tab of this project's Speedwave session, on the element \
-                     that has the focus. key is one of {}. Enter counts as submitting a form, Backspace \
-                     and Delete as typing. Tab, letters, digits and shortcuts with Ctrl or Cmd are not \
-                     available: type text with the type tool and move to a field by its ref. Returns tabRef \
-                     and origin. {act_terms} {}",
+                    "Press one key in one Chrome tab of this project's Speedwave session. key is one of \
+                     {}. Pass ref to focus that element first and press the key there; without ref the key \
+                     goes to the element that has the focus, and Enter, Backspace or Delete with no focused \
+                     element fail with NOT_ACTIONABLE: pass ref. Enter counts as submitting a form, \
+                     Backspace and Delete as typing. Tab, letters, digits and shortcuts with Ctrl or Cmd \
+                     are not available: type text with the type tool, and replace a field's value with \
+                     type and replace: true. Returns tabRef, origin and target, the role and the name of \
+                     the element that got the key (the name between {MARKER_NAME} markers, as in \
+                     readPage), or null when the key went to the page itself. {act_terms} {}",
                     Key::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "),
                     when_not_in_session()
                 ),
                 "keywords": ["browser", "chrome", "tab", "key", "keyboard", "press", "act"],
-                "example": "await browser.pressKey({ tabRef: 't1', key: 'ArrowDown' })",
+                "example": "await browser.pressKey({ tabRef: 't1', key: 'Backspace', ref: 'e40' })",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -525,10 +538,26 @@ impl Tool {
                             "type": "string",
                             "enum": Key::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
                         },
+                        "ref": element_property(),
                     },
                     "required": ["tabRef", "key"],
                 },
-                "outputSchema": tab_output_schema(),
+                "outputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "tabRef": { "type": "string" },
+                        "origin": { "type": "string" },
+                        "target": {
+                            "type": ["object", "null"],
+                            "properties": {
+                                "role": { "type": "string" },
+                                "name": { "type": "string" },
+                            },
+                            "required": ["role", "name"],
+                        },
+                    },
+                    "required": ["tabRef", "origin", "target"],
+                },
             }),
             Self::Hover => json!({
                 "name": self.name(),
@@ -1016,6 +1045,32 @@ mod tests {
         let keys = description(Tool::PressKey);
         assert!(keys.contains("Tab, letters, digits"), "{keys}");
         assert!(description(Tool::ReadPage).contains("[Save changes](#e31)"));
+    }
+
+    #[test]
+    fn type_and_press_key_teach_replace_and_ref_instead_of_clearing_with_backspace() {
+        let skill = include_str!(
+            "../../../containers/claude-resources/skills/integrations/browser/SKILL.md"
+        );
+        let typing = description(Tool::Type);
+        let keys = description(Tool::PressKey);
+        for text in [typing.as_str(), keys.as_str(), skill] {
+            assert!(!text.contains("clear the field first"), "{text}");
+        }
+        assert!(typing.contains("replace: true"), "{typing}");
+        assert!(typing.contains("lengthBefore"), "{typing}");
+        assert!(keys.contains("pass ref"), "{keys}");
+        assert!(keys.contains(MARKER_NAME), "{keys}");
+        assert!(skill.contains("`replace: true`"), "{skill}");
+        assert!(skill.contains("`pressKey({ tabRef, key, ref })`"), "{skill}");
+        let type_input = &Tool::Type.definition()["inputSchema"];
+        assert_eq!(type_input["properties"]["replace"]["type"], "boolean");
+        assert_eq!(type_input["properties"]["text"].get("minLength"), None);
+        let key_input = &Tool::PressKey.definition()["inputSchema"];
+        assert_eq!(key_input["properties"]["ref"], element_property());
+        assert_eq!(key_input["required"], json!(["tabRef", "key"]));
+        let key_output = &Tool::PressKey.definition()["outputSchema"];
+        assert_eq!(key_output["required"], json!(["tabRef", "origin", "target"]));
     }
 
     #[test]

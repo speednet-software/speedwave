@@ -59,8 +59,10 @@ pub struct TypeArgs {
     /// Element.
     pub element: LinkRef,
     /// Text.
-    #[schemars(length(min = 1, max = MAX_ACTION_TEXT_CHARS))]
+    #[schemars(length(max = MAX_ACTION_TEXT_CHARS))]
     pub text: String,
+    /// Whether the text replaces the field's contents.
+    pub replace: bool,
 }
 
 /// Arguments of `select`.
@@ -80,6 +82,9 @@ pub struct SelectArgs {
 pub struct PressKeyArgs {
     /// Key.
     pub key: Key,
+    /// Element to focus first.
+    #[serde(deserialize_with = "nullable")]
+    pub element: Option<LinkRef>,
 }
 
 /// Arguments of `hover`.
@@ -185,6 +190,7 @@ impl ActionArgs {
             Self::Type(a) => {
                 push_field(out, Some(a.element.as_str()));
                 push_field(out, Some(&a.text));
+                push_field(out, Some(bool_text(a.replace)));
             }
             Self::Select(a) => {
                 push_field(out, Some(a.element.as_str()));
@@ -193,7 +199,10 @@ impl ActionArgs {
                     push_lp(out, value.as_bytes());
                 }
             }
-            Self::PressKey(a) => push_field(out, Some(a.key.as_str())),
+            Self::PressKey(a) => {
+                push_field(out, Some(a.key.as_str()));
+                push_field(out, a.element.as_ref().map(LinkRef::as_str));
+            }
             Self::Hover(a) => push_field(out, Some(a.element.as_str())),
             Self::Wait(a) => {
                 push_field(out, a.ms.map(|ms| ms.to_string()).as_deref());
@@ -240,7 +249,7 @@ impl ActionArgs {
     pub fn is_consistent(&self) -> bool {
         match self {
             Self::Click(a) => (1..=2).contains(&a.click_count),
-            Self::Type(a) => !a.text.is_empty() && fits(&a.text, MAX_ACTION_TEXT_CHARS),
+            Self::Type(a) => (a.replace || !a.text.is_empty()) && fits(&a.text, MAX_ACTION_TEXT_CHARS),
             Self::Select(a) => {
                 (1..=MAX_OPTIONS).contains(&a.values.len())
                     && a.values.iter().all(|v| fits(v, MAX_OPTION_CHARS))
@@ -362,10 +371,11 @@ mod tests {
         let typing = prepare(ActionArgs::Type(TypeArgs {
             element: element(),
             text: "Gotowe, PR #12".into(),
+            replace: false,
         }));
         assert_eq!(
             digest_text(&typing),
-            "YxyKQS7WDw9OYZIHKMWGrA7UdYLVy6xRMrBv0-uzKHQ"
+            "AIyvbS9pKqEcUtBqGOq9L-ouluw0-iK2vbV07acxBjk"
         );
         assert_eq!(
             digest_text(&dialog(None)),
@@ -454,6 +464,7 @@ mod tests {
             prepare(ActionArgs::Type(TypeArgs {
                 element: element(),
                 text,
+                replace: false,
             }))
         };
         assert!(typing("ż".repeat(MAX_ACTION_TEXT_CHARS)).is_consistent());
@@ -561,17 +572,58 @@ mod tests {
     }
 
     #[test]
+    fn the_digest_binds_the_key_target_and_the_replace_switch() {
+        let key = |element: Option<LinkRef>| {
+            digest_text(&prepare(ActionArgs::PressKey(PressKeyArgs {
+                key: Key::Backspace,
+                element,
+            })))
+        };
+        let typing = |replace: bool| {
+            digest_text(&prepare(ActionArgs::Type(TypeArgs {
+                element: element(),
+                text: "test".into(),
+                replace,
+            })))
+        };
+        let all = [key(None), key(Some(element())), typing(false), typing(true)];
+        let unique: std::collections::BTreeSet<&String> = all.iter().collect();
+        assert_eq!(unique.len(), all.len());
+    }
+
+    #[test]
+    fn an_empty_text_types_only_as_a_replacement() {
+        let typing = |text: &str, replace: bool| {
+            prepare(ActionArgs::Type(TypeArgs {
+                element: element(),
+                text: text.into(),
+                replace,
+            }))
+            .is_consistent()
+        };
+        assert!(typing("", true));
+        assert!(!typing("", false));
+        assert!(typing("x", false));
+        assert!(typing(&"ż".repeat(MAX_ACTION_TEXT_CHARS), true));
+        assert!(!typing(&"ż".repeat(MAX_ACTION_TEXT_CHARS + 1), true));
+    }
+
+    #[test]
     fn the_action_is_one_key_named_after_it_and_nothing_else_parses() {
-        let text = serde_json::to_string(&ActionArgs::PressKey(PressKeyArgs { key: Key::Enter }))
-            .unwrap_or_default();
-        assert_eq!(text, r#"{"press_key":{"key":"Enter"}}"#);
+        let text = serde_json::to_string(&ActionArgs::PressKey(PressKeyArgs {
+            key: Key::Enter,
+            element: None,
+        }))
+        .unwrap_or_default();
+        assert_eq!(text, r#"{"press_key":{"key":"Enter","element":null}}"#);
         let close = serde_json::to_string(&ActionArgs::CloseTab(EmptyBody {})).unwrap_or_default();
         assert_eq!(close, r#"{"close_tab":{}}"#);
         for bad in [
-            r#"{"press_key":{"key":"Enter"},"hover":{"element":"e1"}}"#,
-            r#"{"press_key":{"key":"Tab"}}"#,
-            r#"{"press_key":{"key":"Enter","modifiers":[]}}"#,
-            r#"{"press_key":{"key":"Enter","key":"Escape"}}"#,
+            r#"{"press_key":{"key":"Enter","element":null},"hover":{"element":"e1"}}"#,
+            r#"{"press_key":{"key":"Tab","element":null}}"#,
+            r#"{"press_key":{"key":"Enter","element":null,"modifiers":[]}}"#,
+            r#"{"press_key":{"key":"Enter","element":null,"key":"Escape"}}"#,
+            r##"{"press_key":{"key":"Enter","element":"#e1"}}"##,
             r#"{"evaluate":{}}"#,
             r#""close_tab""#,
             r#"{"wait":{"ms":1,"text":null}}"#,

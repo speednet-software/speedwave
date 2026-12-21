@@ -9,7 +9,13 @@ export type PerAction<T> = { [A in Action]: (args: ArgsOf<A>, view: ActionView) 
 
 const DESCRIPTION: PerAction<string> = {
   click: (_args, view) => `Clicking ${target(view, "an unnamed element")}`,
-  type: (args, view) => `Typing ${lengthText(charCount(args.text))} in ${target(view, "an unnamed field")}`,
+  type: (args, view) => {
+    const field = target(view, "an unnamed field");
+    if (!args.replace) {
+      return `Typing ${lengthText(charCount(args.text))} in ${field}`;
+    }
+    return args.text === "" ? `Clearing ${field}` : `Replacing the value with ${lengthText(charCount(args.text))} in ${field}`;
+  },
   select: (args, view) => `Choosing ${plural(args.values.length, "option")} in ${target(view, "an unnamed field")}`,
   press_key: (args) => `Pressing ${args.key}`,
   hover: (_args, view) => `Pointing at ${target(view, "an unnamed element")}`,

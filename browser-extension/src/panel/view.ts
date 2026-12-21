@@ -93,7 +93,7 @@ const STEP_REASON: Record<UserStep, string> = {
 
 const REQUEST_COPY: PerAction<RequestCopy> = {
   click: (args, view) => named(view, clickVerb(view, args.button, args.click_count), "an unnamed element"),
-  type: (args, view) => named(view, `type ${lengthText(charCount(args.text))} in`, "an unnamed field"),
+  type: (args, view) => named(view, typeVerb(args.text, args.replace), "an unnamed field"),
   select: (args, view) => named(view, `choose ${plural(args.values.length, "option")} in`, "an unnamed field"),
   press_key: (args, view) => (view.name === "" ? { verb: `press ${args.key}`, name: null } : { verb: `press ${args.key} in`, name: view.name }),
   hover: (_args, view) => named(view, "point at", "an unnamed element"),
@@ -293,6 +293,13 @@ function clickVerb(view: ActionView, button: string, clicks: number): string {
     return "double-click";
   }
   return button === "right" ? "right-click" : "click";
+}
+
+function typeVerb(text: string, replace: boolean): string {
+  if (!replace) {
+    return `type ${lengthText(charCount(text))} in`;
+  }
+  return text === "" ? "clear" : `replace the value with ${lengthText(charCount(text))} in`;
 }
 
 function navigateVerb(url: string | null, history: string | null): string {
