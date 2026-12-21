@@ -85,6 +85,24 @@ const MESSAGE_SCHEMA = {
       description:
         'Text of the message blocks, one line per block as "<block type>: <text>" (footers and app messages carry text only here)',
     },
+    reactions: {
+      type: 'array',
+      description:
+        'Emoji reactions on the message; absent when it has none. `users` can be shorter than `count` when Slack returns a truncated list; `authors` lists the names of the `users` that could be resolved',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Emoji name without colons, as Slack returns it' },
+          count: { type: 'number', description: 'Number of reactions, as counted by Slack' },
+          users: { type: 'array', items: { type: 'string' }, description: 'User IDs who reacted' },
+          authors: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Names of the users who reacted; an ID without a name is omitted',
+          },
+        },
+      },
+    },
   },
 };
 

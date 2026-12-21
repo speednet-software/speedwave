@@ -85,6 +85,15 @@ export interface SlackMessage {
   app_id?: string;
   bot_id?: string;
   blocks_text?: string;
+  reactions?: SlackReaction[];
+}
+
+/** An emoji reaction on a message. */
+export interface SlackReaction {
+  name: string;
+  count: number;
+  users: string[];
+  authors: string[];
 }
 
 /** Metadata of a file shared in a message. */
@@ -660,6 +669,13 @@ interface RawMessage {
   app_id?: string;
   bot_id?: string;
   blocks?: RawBlockNode[];
+  reactions?: RawReaction[];
+}
+
+interface RawReaction {
+  name?: string;
+  count?: number;
+  users?: string[];
 }
 
 /**
@@ -720,6 +736,7 @@ function toHistoryPage(
     app_id: msg.app_id,
     bot_id: msg.bot_id,
     blocks_text: flattenBlocks(msg.blocks),
+    reactions: mapReactions(msg.reactions),
   }));
 
   const nextCursor = result.response_metadata?.next_cursor || undefined;
@@ -729,6 +746,17 @@ function toHistoryPage(
     has_more: result.has_more ?? Boolean(nextCursor),
     limit_used: limitUsed,
   };
+}
+
+function mapReactions(reactions: RawReaction[] | undefined): SlackReaction[] | undefined {
+  const named = reactions?.filter((r) => r.name) ?? [];
+  if (!named.length) return undefined;
+  return named.map((r) => ({
+    name: r.name as string,
+    count: r.count || 0,
+    users: r.users || [],
+    authors: [],
+  }));
 }
 
 /**
