@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { onCdpEvent, type CdpEvent } from "../src/sw/debugger.ts";
-import { adFrameIds, AUTO_ATTACH, FrameSessions } from "../src/sw/frame-sessions.ts";
+import { adFrames, AUTO_ATTACH, FrameSessions } from "../src/sw/frame-sessions.ts";
 import { installFakeChrome, type FakeChrome } from "./support/fake-chrome.ts";
 
 let fake: FakeChrome;
@@ -19,8 +19,8 @@ function frame(sessionId: string, parent: string | null, type = "iframe") {
   return { sessionId, targetId: `T-${sessionId}`, type, url: `https://example.com/${sessionId}`, parent };
 }
 
-test("adFrameIds collects root and child ad frames from the whole tree", () => {
-  const tree = {
+test("adFrames collects root and child ad frames from the whole tree of every target and skips trees it cannot read", async () => {
+  fake.frameTrees.set("7", {
     frameTree: {
       frame: { id: "main", adFrameStatus: { adFrameType: "none" } },
       childFrames: [
@@ -29,10 +29,12 @@ test("adFrameIds collects root and child ad frames from the whole tree", () => {
         { frame: null },
       ],
     },
-  };
-  assert.deepEqual(adFrameIds(tree), ["ad-root", "ad-child"]);
-  assert.deepEqual(adFrameIds(null), []);
-  assert.deepEqual(adFrameIds({ frameTree: "x" }), []);
+  });
+  fake.frameTrees.set("S1", { frameTree: "x" });
+  fake.frameTrees.set("S2", { frameTree: { frame: { id: "ad-s2", adFrameStatus: { adFrameType: "root" } } } });
+  fake.cdpErrors.set("S3:Page.getFrameTree", { code: -32000, message: "Internal error" });
+  const targets = [{ tabId: 7 }, ...["S1", "S2", "S3"].map((sessionId) => ({ tabId: 7, sessionId }))];
+  assert.deepEqual([...(await adFrames(targets, 200))], ["ad-root", "ad-child", "ad-s2"]);
 });
 
 test("arm turns auto-attach off and on for the tab, then arms every iframe session it reports, recursively", async () => {

@@ -7,7 +7,7 @@ import {
   type CdpTarget,
 } from "./debugger.ts";
 import { ElementBook } from "./elements.ts";
-import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
+import { adFrames, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
 import { documentUrls } from "./snapshot.ts";
 import { failure, MAX_SKIPPED_FRAMES, type ErrorCode, type OpResult } from "./protocol.ts";
@@ -35,13 +35,6 @@ export async function childCaptures(
     }),
   );
   return read.filter((entry) => entry !== null);
-}
-
-async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Promise<Set<string>> {
-  const trees = await Promise.all(
-    targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)),
-  );
-  return new Set(trees.flatMap(adFrameIds));
 }
 
 interface PageRead {

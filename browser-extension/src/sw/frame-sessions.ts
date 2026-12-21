@@ -1,4 +1,4 @@
-import { sendCommand, type CdpEvent } from "./debugger.ts";
+import { sendCommand, type CdpEvent, type CdpTarget } from "./debugger.ts";
 import { field, stringField } from "./unknown.ts";
 
 export const AUTO_ATTACH = {
@@ -83,7 +83,14 @@ export class FrameSessions {
   }
 }
 
-export function adFrameIds(frameTree: unknown): string[] {
+export async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Promise<Set<string>> {
+  const trees = await Promise.all(
+    targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)),
+  );
+  return new Set(trees.flatMap(adFrameIds));
+}
+
+function adFrameIds(frameTree: unknown): string[] {
   const ids: string[] = [];
   const visit = (node: unknown): void => {
     const frame = field(node, "frame");
