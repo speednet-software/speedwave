@@ -1600,16 +1600,20 @@ test("while a commit runs the panel shows the action it carries out, and nothing
   assert.equal(actState().now, null);
 });
 
-test("each read and action leaves one history entry with its result, a repeat counts on the last entry, and the last two stay", async () => {
+test("each read and action leaves one history entry with its result, site and time, a repeat counts on the last entry and moves its time", async () => {
   const desktop = await savePage();
-  assert.deepEqual(actState().history, [{ session: "s1", text: "Reading the page", outcome: "done", count: 1 }]);
+  const site = "https://example.com";
+  assert.deepEqual(actState().history, [{ session: "s1", text: "Reading the page", outcome: "done", count: 1, at: 1_000_000, origin: site }]);
+  now += 2_500;
   await readPage(desktop);
-  assert.deepEqual(actState().history, [{ session: "s1", text: "Reading the page", outcome: "done", count: 2 }]);
+  assert.deepEqual(actState().history, [{ session: "s1", text: "Reading the page", outcome: "done", count: 2, at: 1_002_500, origin: site }]);
   await result(desktop, desktop.call("s1", "list_tabs", null));
+  now += 1_000;
   assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], null);
   assert.deepEqual(actState().history, [
-    { session: "s1", text: "Listing tabs", outcome: "done", count: 1 },
-    { session: "s1", text: 'Clicking "Save changes"', outcome: "done", count: 1 },
+    { session: "s1", text: "Reading the page", outcome: "done", count: 2, at: 1_002_500, origin: site },
+    { session: "s1", text: "Listing tabs", outcome: "done", count: 1, at: 1_002_500, origin: "" },
+    { session: "s1", text: 'Clicking "Save changes"', outcome: "done", count: 1, at: 1_003_500, origin: site },
   ]);
 });
 
@@ -1625,6 +1629,7 @@ test("a failed action keeps its error code, a denied one says denied and a user 
   assert.deepEqual(
     actState().history.map((h) => [h.text, h.outcome]),
     [
+      ["Reading the page", "done"],
       ['Clicking "Save changes"', "TARGET_OBSCURED"],
       ['Clicking "Save changes"', "denied"],
     ],
@@ -1633,7 +1638,14 @@ test("a failed action keeps its error code, a denied one says denied and a user 
   stage.ax = { 43: { role: "textbox", name: "Password" } };
   const password = /#(e\d+)/.exec(await readPage(desktop))?.[1];
   assert.equal((await prepare(desktop, { type: { element: password, text: "hunter2", replace: false } }, "p3")).report?.user_step, "password");
-  assert.deepEqual(actState().history.at(-1), { session: "s1", text: 'Typing 7 characters in "Password"', outcome: "user_step", count: 1 });
+  assert.deepEqual(actState().history.at(-1), {
+    session: "s1",
+    text: 'Typing 7 characters in "Password"',
+    outcome: "user_step",
+    count: 1,
+    at: now,
+    origin: "https://example.com",
+  });
 });
 
 test("Deny of a site in the panel tells Desktop with site.denied and leaves a denied entry in the history", async () => {
@@ -1652,7 +1664,7 @@ test("Deny of a site in the panel tells Desktop with site.denied and leaves a de
     { kind: "site.denied", tab: null, origin: "https://new.example", title: null, blocker: null },
   );
   assert.doesNotMatch(JSON.stringify(desktop.received), /q=1/);
-  assert.deepEqual(actState().history.at(-1), { session: "s1", text: "Site new.example", outcome: "denied", count: 1 });
+  assert.deepEqual(actState().history.at(-1), { session: "s1", text: "Site new.example", outcome: "denied", count: 1, at: now, origin: "https://new.example" });
 });
 
 test("site.request from Desktop puts its site in the panel prompt without an address, unless the site was declined or the frame names another session", async () => {

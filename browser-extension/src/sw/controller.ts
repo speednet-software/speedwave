@@ -271,7 +271,7 @@ export function createController(deps: ControllerDeps): Controller {
           forgetActions();
           return { ok: true, detail: "ended" };
         case "consent":
-          await decideConsent(request.origin, request.address, request.allow, env);
+          await decideConsent(request.origin, request.address, request.allow, env, navigation.now());
           return { ok: true, detail: request.allow ? "allowed" : "denied" };
         case "answer":
           await answerConsent(request.consentId, request.digest, request.answer, act);

@@ -1,8 +1,8 @@
 import { showWaitingActions } from "./badge.ts";
-import { SESSION_KEYS, type ActionRequest, type ActionView, type ActState, type HistoryOutcome, type UserStepNote } from "../shared/types.ts";
+import { SESSION_KEYS, type ActionRequest, type ActionView, type ActState, type HistoryEntry, type UserStepNote } from "../shared/types.ts";
 
 const MAX_REQUESTS = 20;
-const MAX_HISTORY = 2;
+const MAX_HISTORY = 50;
 
 const state: ActState = { requests: [], steps: [], now: null, history: [] };
 
@@ -53,13 +53,13 @@ export function showNow(session: string, view: ActionView | null): Promise<void>
   return publish();
 }
 
-export function addHistory(session: string, text: string, outcome: HistoryOutcome): Promise<void> {
-  const kept = state.history.filter((h) => h.session === session);
+export function addHistory(entry: Omit<HistoryEntry, "count">): Promise<void> {
+  const kept = state.history.filter((h) => h.session === entry.session);
   const last = kept.at(-1);
-  if (last?.text === text && last.outcome === outcome) {
-    state.history = [...kept.slice(0, -1), { ...last, count: last.count + 1 }];
+  if (last?.text === entry.text && last.outcome === entry.outcome && last.origin === entry.origin) {
+    state.history = [...kept.slice(0, -1), { ...last, count: last.count + 1, at: entry.at }];
   } else {
-    state.history = [...kept, { session, text, outcome, count: 1 }].slice(-MAX_HISTORY);
+    state.history = [...kept, { ...entry, count: 1 }].slice(-MAX_HISTORY);
   }
   return publish();
 }

@@ -85,7 +85,7 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
     view,
   });
   if (userStep !== null) {
-    await addHistory(sessionId, actionDescription(view), "user_step");
+    await addHistory({ session: sessionId, text: actionDescription(view), outcome: "user_step", origin: view.topOrigin, at: context.navigation.now() });
   }
   return {
     prepare_id: body.prepare_id,
@@ -112,7 +112,13 @@ export function commitAction(sessionId: string, body: Bodies["op.commit"], conte
       return failure("NOT_PREPARED");
     }
     const result = context.navigation.now() > entry.expiresAt ? failure("PREPARE_EXPIRED") : await trackOp(() => commitPrepared(entry, context));
-    await addHistory(entry.session, actionDescription(entry.view), result.error ?? "done");
+    await addHistory({
+      session: entry.session,
+      text: actionDescription(entry.view),
+      outcome: result.error ?? "done",
+      origin: entry.view.topOrigin,
+      at: context.navigation.now(),
+    });
     return result;
   });
 }
@@ -183,7 +189,13 @@ export async function answerConsent(consentId: string, digest: string, answer: C
   await context.answer(request.session, { consent_id: consentId, action_digest: digest, answer });
   await closeRequests((r) => r.consentId !== consentId);
   if (answer === "deny") {
-    await addHistory(request.session, actionDescription(request.view), "denied");
+    await addHistory({
+      session: request.session,
+      text: actionDescription(request.view),
+      outcome: "denied",
+      origin: request.view.topOrigin,
+      at: context.navigation.now(),
+    });
   }
 }
 

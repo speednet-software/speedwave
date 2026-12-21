@@ -65,7 +65,8 @@ export async function runOp(
     return failure("NO_SESSION");
   }
   const result = await sessionOp(session, body, env, context);
-  await addHistory(session.id, opDescription(body), result.error ?? "done");
+  const origin = body.op === "list_tabs" ? "" : (session.tabs.find((t) => t.ref === body.tab)?.origin ?? "");
+  await addHistory({ session: session.id, text: opDescription(body), outcome: result.error ?? "done", origin, at: context.navigation.now() });
   return result;
 }
 

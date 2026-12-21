@@ -121,6 +121,8 @@ export interface HistoryEntry {
   text: string;
   outcome: HistoryOutcome;
   count: number;
+  at: number;
+  origin: string;
 }
 
 export interface ActState {
