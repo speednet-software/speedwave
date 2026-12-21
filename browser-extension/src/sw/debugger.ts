@@ -141,7 +141,7 @@ export interface CdpTarget {
 }
 
 export type FrameEvent =
-  | { kind: "attached"; sessionId: string; targetId: string; type: string; url: string }
+  | { kind: "attached"; sessionId: string; parent: string | null; targetId: string; type: string; url: string }
   | { kind: "detached"; sessionId: string };
 
 export type PageEvent =
@@ -310,14 +310,14 @@ export function onCdpEvent(listener: (tabId: number, event: CdpEvent) => void): 
     if (source.tabId === undefined || !(CDP_EVENTS as readonly string[]).includes(method)) {
       return;
     }
-    const event = method.startsWith("Target.") ? frameEvent(method, params) : pageEvent(source, method, params);
+    const event = method.startsWith("Target.") ? frameEvent(source, method, params) : pageEvent(source, method, params);
     if (event !== null) {
       listener(source.tabId, event);
     }
   });
 }
 
-function frameEvent(method: string, params: unknown): FrameEvent | null {
+function frameEvent(source: chrome.debugger.DebuggerSession, method: string, params: unknown): FrameEvent | null {
   const sessionId = stringField(params, "sessionId");
   if (sessionId === null) {
     return null;
@@ -329,7 +329,9 @@ function frameEvent(method: string, params: unknown): FrameEvent | null {
   const targetId = stringField(info, "targetId");
   const type = stringField(info, "type");
   const url = stringField(info, "url");
-  return targetId !== null && type !== null && url !== null ? { kind: "attached", sessionId, targetId, type, url } : null;
+  return targetId !== null && type !== null && url !== null
+    ? { kind: "attached", sessionId, parent: source.sessionId ?? null, targetId, type, url }
+    : null;
 }
 
 function pageEvent(source: chrome.debugger.DebuggerSession, method: string, params: unknown): PageEvent | null {

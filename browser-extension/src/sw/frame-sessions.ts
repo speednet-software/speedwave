@@ -12,6 +12,7 @@ const AD_FRAME_TYPES = new Set(["root", "child"]);
 
 export interface ChildSession {
   sessionId: string;
+  parent: string | null;
   targetId: string;
   url: string;
 }
@@ -35,7 +36,7 @@ export class FrameSessions {
     }
     const sessions = this.tabs.get(tabId) ?? new Map<string, ChildSession>();
     this.tabs.set(tabId, sessions);
-    sessions.set(event.sessionId, { sessionId: event.sessionId, targetId: event.targetId, url: event.url });
+    sessions.set(event.sessionId, { sessionId: event.sessionId, parent: event.parent, targetId: event.targetId, url: event.url });
     const waiting = this.pending.get(tabId) ?? new Set<Promise<void>>();
     this.pending.set(tabId, waiting);
     const armed: Promise<void> = sendCommand(

@@ -49,8 +49,11 @@ test("arm turns auto-attach off and on for the tab, then arms every iframe sessi
   );
   assert.deepEqual(fake.cdpCalls[1]?.params, AUTO_ATTACH);
   assert.deepEqual(
-    frames.list(7).map((s) => s.sessionId),
-    ["S1", "S2"],
+    frames.list(7).map((s) => [s.sessionId, s.parent]),
+    [
+      ["S1", null],
+      ["S2", "S1"],
+    ],
   );
 });
 
