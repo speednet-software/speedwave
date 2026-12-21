@@ -4,6 +4,20 @@ import { charCount } from "../shared/chars.ts";
 import { byAction, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
 import type { ActionView, HistoryOutcome, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
 
+export type AgentState = "paused" | "waiting" | "step" | "working" | "idle";
+
+interface AgentActivity {
+  halted: boolean;
+  asking: boolean;
+  step: boolean;
+  running: boolean;
+}
+
+interface DockLabel {
+  label: string;
+  sub: string;
+}
+
 interface ConsentCopy {
   host: string;
   body: string;
@@ -26,6 +40,30 @@ const STATE_TEXT: Record<LinkState, string> = {
   update_extension: "Update the Speedwave extension to work with this Speedwave Desktop.",
   update_desktop: "Update Speedwave Desktop to work with this extension.",
   failed: "The connection to Speedwave Desktop failed.",
+};
+
+const CONNECTION_LABEL: Record<LinkState, string> = {
+  disconnected: "Not connected",
+  connecting: "Connecting",
+  host_missing: "Not connected",
+  host_forbidden: "Not connected",
+  desktop_unavailable: "Not connected",
+  unpaired: "Not paired",
+  pairing: "Pairing",
+  code: "Pairing",
+  authenticating: "Connecting",
+  ready: "Connected",
+  update_extension: "Not connected",
+  update_desktop: "Not connected",
+  failed: "Not connected",
+};
+
+const STATE_LABEL: Record<AgentState, string> = {
+  paused: "Paused",
+  waiting: "Waiting for you",
+  step: "Your turn",
+  working: "Agent working",
+  idle: "Agent idle",
 };
 
 interface RequestCopy {
@@ -104,14 +142,16 @@ const REQUEST_COPY: PerAction<RequestCopy> = {
   close_tab: () => ({ verb: "close the tab", name: null }),
 };
 
+export type OutcomeTone = "ok" | "no" | "you" | "wait" | "fail";
+
 const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
   done: "done",
-  denied: "denied",
-  user_step: "you do it",
-  USER_STEP: "you do it",
-  HUMAN_TAKEOVER_REQUIRED: "you do it",
-  USER_DENIED: "denied",
-  CONSENT_DENIED: "denied",
+  denied: "denied by you",
+  user_step: "handed to you",
+  USER_STEP: "handed to you",
+  HUMAN_TAKEOVER_REQUIRED: "handed to you",
+  USER_DENIED: "denied by you",
+  CONSENT_DENIED: "denied by you",
   CONSENT_PENDING: "waiting for your approval",
   CONSENT_EXPIRED: "approval expired",
   PREPARE_EXPIRED: "expired",
@@ -146,6 +186,17 @@ const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
   ACTION_BLOCKED_BY_POLICY: "not allowed at this level",
   BROWSE_DISABLED: "not allowed at this level",
   ACT_DISABLED: "not allowed at this level",
+};
+
+const OUTCOME_TONE: Partial<Record<HistoryOutcome, OutcomeTone>> = {
+  done: "ok",
+  denied: "no",
+  USER_DENIED: "no",
+  CONSENT_DENIED: "no",
+  user_step: "you",
+  USER_STEP: "you",
+  HUMAN_TAKEOVER_REQUIRED: "you",
+  CONSENT_PENDING: "wait",
 };
 
 const ANSWER_FLASH: Record<ConsentAnswer, string> = {
@@ -195,8 +246,44 @@ export function errorText(code: string): string {
   return text === undefined ? `Something went wrong (${code}).` : `${text} (${code})`;
 }
 
-export function sessionSummary(session: Pick<SessionState, "projectLabel" | "level" | "sites">): string {
-  return `${session.projectLabel} · ${LEVEL_TEXT[session.level]} · ${SITES_TEXT[session.sites.mode]}`;
+export function connectionLabel(state: LinkState): string {
+  return CONNECTION_LABEL[state];
+}
+
+export function sessionPills(session: Pick<SessionState, "level" | "sites">): string[] {
+  return [LEVEL_TEXT[session.level], SITES_TEXT[session.sites.mode]];
+}
+
+export function agentState(now: AgentActivity): AgentState {
+  if (now.halted) {
+    return "paused";
+  }
+  if (now.asking) {
+    return "waiting";
+  }
+  if (now.step) {
+    return "step";
+  }
+  return now.running ? "working" : "idle";
+}
+
+export function stateLabel(state: AgentState): string {
+  return STATE_LABEL[state];
+}
+
+export function dockLabel(state: AgentState, tabs: number): DockLabel {
+  switch (state) {
+    case "working":
+      return { label: "Agent is working", sub: `in ${plural(tabs, "tab")}` };
+    case "waiting":
+      return { label: "Agent is waiting", sub: "for your decision above" };
+    case "step":
+      return { label: "Agent is waiting", sub: "for you to finish your step" };
+    case "paused":
+      return { label: "Agent is paused", sub: "resume to let it continue" };
+    case "idle":
+      return { label: "Agent is idle", sub: `${plural(tabs, "tab")} in the session` };
+  }
 }
 
 export function stopText(cause: StopCause | null, level: Level): string {
@@ -245,6 +332,10 @@ export function requestCopy(view: ActionView): RequestCopy {
 
 export function outcomeText(outcome: HistoryOutcome): string {
   return OUTCOME_TEXT[outcome] ?? `failed (${outcome})`;
+}
+
+export function outcomeTone(outcome: HistoryOutcome): OutcomeTone {
+  return OUTCOME_TONE[outcome] ?? "fail";
 }
 
 export function answerFlash(answer: ConsentAnswer): string {
