@@ -1117,21 +1117,26 @@ impl StreamParser {
         if is_error {
             let result_text = parsed["result"].as_str().unwrap_or("");
             let error_text = if result_text.trim().is_empty() {
-                log::warn!(
-                    "result message has is_error=true but empty result text; \
+                if let Some(message) = startup_failure_message(parsed) {
+                    log::warn!("result message reports a startup failure");
+                    message
+                } else {
+                    log::warn!(
+                        "result message has is_error=true but empty result text; \
                      returning placeholder error chunk"
-                );
-                log::debug!(
-                    "empty-error result payload: subtype={:?} fields={:?}",
-                    parsed["subtype"].as_str(),
-                    parsed
-                        .as_object()
-                        .map(|o| o.keys().cloned().collect::<Vec<_>>())
-                        .unwrap_or_default()
-                );
-                "The LLM returned an error without details. \
+                    );
+                    log::debug!(
+                        "empty-error result payload: subtype={:?} fields={:?}",
+                        parsed["subtype"].as_str(),
+                        parsed
+                            .as_object()
+                            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+                            .unwrap_or_default()
+                    );
+                    "The LLM returned an error without details. \
                      Check the provider server logs or try a different model."
-                    .to_string()
+                        .to_string()
+                }
             } else {
                 log::warn!(
                     "turn ended with an API error ({} chars)",
@@ -1485,6 +1490,25 @@ impl StreamParser {
             (None, log_entry)
         }
     }
+}
+
+fn startup_failure_message(parsed: &serde_json::Value) -> Option<String> {
+    let reason = parsed["startup_failure_reason"].as_str()?;
+    let details = parsed["errors"]
+        .as_array()
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(|e| e.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    Some(if details.is_empty() {
+        format!("Claude Code failed to start: {reason}")
+    } else {
+        format!("Claude Code failed to start ({reason}): {details}")
+    })
 }
 
 fn utilization_fraction_to_percent(fraction: f64) -> Option<f64> {
@@ -8544,6 +8568,35 @@ mod tests {
         assert_eq!(entry.prefix, "RESULT");
         assert_eq!(entry.message, "error: 20 chars, kind=None");
     }
+    #[test]
+    fn parse_result_startup_failure_shows_reason_and_errors() {
+        let mut parser = StreamParser::new();
+        let line = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"startup_failure_reason":"config_file_invalid","errors":["Claude configuration file at /home/speedwave/.claude.json is corrupted: Unexpected end of JSON input"]}"#;
+        let (chunk, _) = parse_line_full(&mut parser, line);
+        match chunk.unwrap() {
+            StreamChunk::Error { content, .. } => {
+                assert!(content.contains("config_file_invalid"), "{content}");
+                assert!(content.contains("is corrupted"), "{content}");
+                assert!(!content.contains("without details"), "{content}");
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_result_startup_failure_without_errors_shows_reason() {
+        let mut parser = StreamParser::new();
+        let line =
+            r#"{"type":"result","is_error":true,"startup_failure_reason":"config_file_invalid"}"#;
+        let (chunk, _) = parse_line_full(&mut parser, line);
+        match chunk.unwrap() {
+            StreamChunk::Error { content, .. } => {
+                assert!(content.contains("config_file_invalid"), "{content}");
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
     #[test]
     fn parse_result_error_with_empty_result_returns_placeholder_error() {
         let mut parser = StreamParser::new();
