@@ -13,8 +13,8 @@
   <body>
     <h1>Overlay over a button</h1>
     <p>A cookie notice covers the page until it is accepted.</p>
-    <button id="subscribe" data-name="subscribe">Subscribe to updates</button>
-    <p id="result" class="note">Not subscribed.</p>
+    <button id="save" data-name="save">Save settings</button>
+    <p id="result" class="note">Not saved.</p>
     <div id="banner" data-name="banner">
       <div>
         <p>This site uses cookies.</p>
@@ -22,8 +22,8 @@
       </div>
     </div>
     <script>
-      document.getElementById("subscribe").addEventListener("click", () => {
-        document.getElementById("result").textContent = "Subscribed.";
+      document.getElementById("save").addEventListener("click", () => {
+        document.getElementById("result").textContent = "Saved.";
       });
       document.getElementById("accept").addEventListener("click", () => {
         document.getElementById("banner").remove();
