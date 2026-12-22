@@ -240,6 +240,17 @@ describe('BrowserIntegrationComponent', () => {
     expect(section.children.length).toBe(1);
   });
 
+  it('leaves only the switch row in a project with the browser off while another project keeps the bridge running', async () => {
+    current = status({ running: true, enabled: false });
+    const root = await render();
+    expect((byTestId(root, 'browser-toggle') as HTMLInputElement).checked).toBe(false);
+    expect(byTestId(root, 'browser-pairing-block')).toBeNull();
+    expect(byTestId(root, 'browser-pair')).toBeNull();
+    expect(root.querySelector('app-browser-settings')).toBeNull();
+    const section = byTestId(root, 'browser-integration') as HTMLElement;
+    expect(section.children.length).toBe(1);
+  });
+
   it('pairs with the code the panel shows and lists the paired browser', async () => {
     const root = await render();
     byTestId(root, 'browser-pair')?.click();

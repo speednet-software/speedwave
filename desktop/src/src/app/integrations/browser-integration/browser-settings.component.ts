@@ -902,7 +902,9 @@ export class BrowserSettingsComponent {
   }
 
   protected trustedCount(): number {
-    return this.view()?.settings.allowlist.filter((rule) => rule.trusted).length ?? 0;
+    const view = this.view();
+    if (!view?.organization.trusted_sites) return 0;
+    return view.settings.allowlist.filter((rule) => rule.trusted).length;
   }
 
   protected extensionTooOld(): boolean {

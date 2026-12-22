@@ -64,7 +64,7 @@ const UNPACKED_WARNING =
           (changed)="onToggle($event)"
         />
       </div>
-      @if (current?.running) {
+      @if (current?.running && enabled()) {
         <div class="browser-pairing" data-testid="browser-pairing-block">
           @if (current?.bridge_mode === 'ipv4_fallback') {
             <p class="text-[12px] text-[var(--amber)]" data-testid="browser-fallback">

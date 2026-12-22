@@ -1052,6 +1052,14 @@ describe('BrowserSettingsComponent', () => {
     fixture = TestBed.createComponent(BrowserSettingsComponent);
     await render();
     expect(el('browser-summary-trusted')).toBeNull();
+    fixture.destroy();
+    current = view({
+      organization: { max_level: 'act', relaxed: true, trusted_sites: false, sensitive_pages: [] },
+      settings: settings({ level: 'act', allowlist }),
+    });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    expect(el('browser-summary-trusted')).toBeNull();
   });
 
   it('offers acting only to an extension that announced it', async () => {
