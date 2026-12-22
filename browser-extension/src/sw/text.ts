@@ -197,9 +197,9 @@ function documentText(doc: unknown, strings: string[], refs: DocRefs): string {
       writer.text("- ");
     }
     const element = refs.element;
-    if (name === "A" && id !== undefined && view.attribute(i, "href") !== null) {
+    if (name === "A" && id !== undefined && rendered.has(i) && view.attribute(i, "href") !== null) {
       writer.openLink();
-      closers.unshift(() => writer.closeLink(() => refs.link(id), element === null ? "" : view.fallbackLabel(i, name)));
+      closers.unshift(() => writer.closeLink(() => refs.link(id), element === null ? "" : view.linkName(i)));
     } else if (element !== null && id !== undefined && rendered.has(i) && view.interactive(i, name)) {
       writer.openLink();
       closers.unshift(() => writer.closeLink(() => element(id), view.fallbackLabel(i, name)));

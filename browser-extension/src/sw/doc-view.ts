@@ -80,21 +80,22 @@ export class DocView {
     return this.firstOf(index, ["aria-label", "title", "value", "alt"]) ?? this.attribute(index, "role") ?? name.toLowerCase();
   }
 
+  linkName(index: number): string {
+    return (
+      (this.labelledBy(index) || null) ??
+      this.firstOf(index, ["aria-label"]) ??
+      this.imageAlt(index) ??
+      this.svgTitle(index) ??
+      this.firstOf(index, ["title", "value", "alt"]) ??
+      ""
+    );
+  }
+
   fieldLabel(index: number, name: string): string {
-    const labelledBy = this.attribute(index, "aria-labelledby");
-    const byIds =
-      labelledBy === null
-        ? ""
-        : this.short(
-            labelledBy
-              .split(/\s+/)
-              .map((id) => this.textOf(this.inTree(this.idIndex(), index, id)))
-              .join(" "),
-          );
     const id = this.attribute(index, "id");
     const forId = id === null ? undefined : this.inTree(this.labelIndex(), index, id);
     return (
-      (byIds || null) ??
+      (this.labelledBy(index) || null) ??
       this.firstOf(index, ["aria-label"]) ??
       (this.short(this.textOf(forId)) || null) ??
       (this.short(this.textOf(this.enclosingLabel(index))) || null) ??
@@ -160,6 +161,31 @@ export class DocView {
       }
     }
     return null;
+  }
+
+  private labelledBy(index: number): string {
+    const labelledBy = this.attribute(index, "aria-labelledby");
+    return labelledBy === null
+      ? ""
+      : this.short(
+          labelledBy
+            .split(/\s+/)
+            .map((id) => this.textOf(this.inTree(this.idIndex(), index, id)))
+            .join(" "),
+        );
+  }
+
+  private imageAlt(index: number): string | null {
+    const image = this.descendants(index).find((i) => this.nameOf(i) === "IMG" && this.rendered.has(i));
+    return image === undefined ? null : this.firstOf(image, ["alt"]);
+  }
+
+  private svgTitle(index: number): string | null {
+    const title = this.descendants(index).find((i) => {
+      const svg = this.nameOf(i) === "TITLE" ? this.ancestor(i, (at) => this.nameOf(at) === "SVG") : null;
+      return svg !== null && this.rendered.has(svg);
+    });
+    return title === undefined ? null : this.short(this.allText(title)) || null;
   }
 
   private firstOf(index: number, names: readonly string[]): string | null {

@@ -360,3 +360,38 @@ test("a read takes frames of at most 64 other origins and lists a frame of a fur
   assert.doesNotMatch(extract.text, /frame 64/);
   assert.deepEqual(extract.skippedFrames, [{ origin: "https://f64.example", reason: "origin_not_allowed" }]);
 });
+
+const UNNAMED_LINKS = domSnapshot({
+  url: "https://example.com/",
+  body: [
+    ["P", {}, "Start"],
+    ["A", { href: "/hidden", "aria-label": "Hidden help", $id: 1, $hidden: true }],
+    ["A", { href: "/inner", $id: 2 }, ["SPAN", { $hidden: true }, "Only hidden text"]],
+    ["A", { href: "/home", $id: 3 }, ["IMG", { alt: "Home", $id: 4 }]],
+    ["A", { href: "/gone", $id: 5 }, ["IMG", { alt: "Hidden image", $id: 6, $hidden: true }], ["IMG", { alt: "Shown image", $id: 7 }]],
+    ["SPAN", { id: "lbl" }, "Reports"],
+    ["A", { href: "/reports", "aria-labelledby": "lbl", $id: 8 }],
+    ["A", { href: "/settings", $id: 9 }, ["svg", {}, ["title", { $hidden: true }, "Settings"]]],
+    ["A", { href: "/blank", $id: 10 }],
+    ["A", { href: "/icon", $id: 13 }, ["svg", { $hidden: true }, ["title", {}, "Hidden icon"]]],
+    ["A", { href: "/help", title: "Help", $id: 11 }],
+    ["DIV", { role: "button", tabindex: "0", $id: 12 }],
+    ["P", {}, "End"],
+  ],
+});
+
+test("at the act level a link takes its name from aria-labelledby, a rendered image or an svg title, and a hidden or unnamed link gets no reference", () => {
+  const book = new ElementBook([], 1);
+  const extract = extractPage([tab(UNNAMED_LINKS)], new Set(), () => false, book);
+  assert.equal(extract.text, ["Start", "[Home](#e1)[Shown image](#e2)Reports[Reports](#e3)[Settings](#e4)[Help](#e5)", "[button](#e6)", "End"].join("\n"));
+  assert.doesNotMatch(extract.text, /\[a\]|Hidden help|Only hidden text|Hidden image|Hidden icon/);
+  assert.deepEqual(
+    book.entries.map((e) => e.node),
+    [3, 5, 8, 9, 11, 12],
+  );
+});
+
+test("at the browse level unnamed links stay out of the text as before", () => {
+  const extract = extractPage([tab(UNNAMED_LINKS)], new Set());
+  assert.doesNotMatch(extract.text, /\[a\]|Hidden help|Only hidden text|Home|Shown image|Settings/);
+});
