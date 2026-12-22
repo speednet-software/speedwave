@@ -26,7 +26,7 @@ pub(super) enum DetectorState {
 }
 
 pub(super) struct ServiceState {
-    pub(super) detector: RwLock<DetectorState>,
+    detector: RwLock<DetectorState>,
     token: String,
     pub(super) inference: tokio::sync::Semaphore,
     queue: Arc<tokio::sync::Semaphore>,
@@ -49,7 +49,7 @@ impl ServiceState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
     }
 
-    pub(super) fn ready(&self) -> Result<Arc<dyn SpanDetector>, &'static str> {
+    fn ready(&self) -> Result<Arc<dyn SpanDetector>, &'static str> {
         match &*self
             .detector
             .read()

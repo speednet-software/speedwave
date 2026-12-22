@@ -1,17 +1,19 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use speedwave_runtime::api::pii_ner_service::{
     demand_for_start, project_wants_ner, DetectorHost, Guardian,
 };
 
 static DETECTOR: OnceLock<Arc<DetectorHost>> = OnceLock::new();
-static GUARDIAN: OnceLock<Guardian> = OnceLock::new();
+static GUARDIAN: Mutex<Option<Guardian>> = Mutex::new(None);
 
 pub(crate) fn start_guardian(host: Arc<DetectorHost>) {
     let _ = DETECTOR.set(Arc::clone(&host));
     match Guardian::watch_running_stacks(host) {
         Ok(guardian) => {
-            let _ = GUARDIAN.set(guardian);
+            *GUARDIAN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(guardian);
         }
         Err(e) => log::error!("PII NER detector guardian did not start: {e}"),
     }
@@ -28,6 +30,15 @@ pub(crate) fn ensure_for_start(project: &str) {
             }
         }
     }
+}
+
+pub(crate) fn stop_guardian() {
+    drop(
+        GUARDIAN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take(),
+    );
 }
 
 pub(crate) fn stop_service() {

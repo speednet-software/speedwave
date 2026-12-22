@@ -16,6 +16,13 @@ pub struct Guardian {
 }
 
 impl Guardian {
+    /// Watches the running stacks.
+    pub fn watch_running_stacks(host: Arc<DetectorHost>) -> anyhow::Result<Self> {
+        Self::spawn(host, || {
+            demand_for_running_stacks(&crate::runtime::detect_runtime())
+        })
+    }
+
     fn spawn(
         host: Arc<DetectorHost>,
         demand: impl Fn() -> Demand + Send + 'static,
@@ -30,13 +37,6 @@ impl Guardian {
                 }
                 last_failure = failure;
             }
-        })
-    }
-
-    /// Watches the running stacks.
-    pub fn watch_running_stacks(host: Arc<DetectorHost>) -> anyhow::Result<Self> {
-        Self::spawn(host, || {
-            demand_for_running_stacks(&crate::runtime::detect_runtime())
         })
     }
 

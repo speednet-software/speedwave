@@ -1,6 +1,6 @@
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnsureOutcome {
+enum EnsureOutcome {
     Ready,
     NeedsElevation,
     Failed,
@@ -8,7 +8,7 @@ pub(crate) enum EnsureOutcome {
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
+fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
     match code {
         Some(0) => EnsureOutcome::Ready,
         Some(3) => EnsureOutcome::NeedsElevation,

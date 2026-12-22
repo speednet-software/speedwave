@@ -1024,6 +1024,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
             }
             Err(e) => log::warn!("plugin bridges cleanup skipped, mutex poisoned: {e}"),
         }
+        crate::pii_ner_service::stop_guardian();
         pii_ner.release_at_exit();
         crate::browser::stop_service();
         match mcp_os.lock() {

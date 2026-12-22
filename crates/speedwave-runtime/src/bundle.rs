@@ -642,6 +642,29 @@ pub fn hash_inputs_resolvable(build_root: &Path) -> bool {
         .all(|input| resolve_hash_input(build_root, input).is_ok())
 }
 
+/// Path of a script of the bundle's `windows` directory.
+#[cfg(target_os = "windows")]
+pub fn resolve_bundled_windows_script(name: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    let from_env = std::env::var(crate::consts::BUNDLE_RESOURCES_ENV)
+        .ok()
+        .map(|resources_dir| {
+            std::path::PathBuf::from(resources_dir)
+                .join("windows")
+                .join(name)
+        });
+    let beside = exe_dir.join("resources").join("windows").join(name);
+    let dev = exe_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("windows").join(name));
+    [from_env, Some(beside), dev]
+        .into_iter()
+        .flatten()
+        .find(|candidate| candidate.exists())
+}
+
 fn digest_paths(paths: &[(&str, &Path)]) -> anyhow::Result<String> {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     for (prefix, path) in paths {
@@ -839,29 +862,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
-}
-
-/// Path of a script of the bundle's `windows` directory.
-#[cfg(target_os = "windows")]
-pub fn resolve_bundled_windows_script(name: &str) -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let exe_dir = exe.parent()?;
-    let from_env = std::env::var(crate::consts::BUNDLE_RESOURCES_ENV)
-        .ok()
-        .map(|resources_dir| {
-            std::path::PathBuf::from(resources_dir)
-                .join("windows")
-                .join(name)
-        });
-    let beside = exe_dir.join("resources").join("windows").join(name);
-    let dev = exe_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.join("windows").join(name));
-    [from_env, Some(beside), dev]
-        .into_iter()
-        .flatten()
-        .find(|candidate| candidate.exists())
 }
 
 #[cfg(test)]

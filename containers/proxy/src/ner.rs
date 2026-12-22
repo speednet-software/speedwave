@@ -412,7 +412,7 @@ pub(crate) mod test_support {
             Self::for_test_retrying(cfg, Duration::from_millis(300), Duration::from_millis(20))
         }
 
-        pub(crate) fn for_test_retrying(
+        pub(super) fn for_test_retrying(
             cfg: NerConfig,
             retry_window: Duration,
             retry_interval: Duration,

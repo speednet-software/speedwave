@@ -26,7 +26,7 @@ enum LockDisposition {
     Keep,
 }
 
-pub(super) struct PiiNerService {
+struct PiiNerService {
     port: u16,
     lock_path: PathBuf,
     shutdown_tx: Option<broadcast::Sender<()>>,
@@ -76,7 +76,7 @@ impl DetectorHost {
         }
     }
 
-    pub(super) fn ensure_in(
+    fn ensure_in(
         &self,
         data_dir: &Path,
         demand: impl FnOnce() -> Demand,
@@ -95,7 +95,7 @@ impl DetectorHost {
     }
 
     #[cfg(test)]
-    pub(super) fn port(&self) -> Option<u16> {
+    fn port(&self) -> Option<u16> {
         self.slot().as_ref().map(PiiNerService::port)
     }
 
@@ -147,10 +147,10 @@ fn served_by_another_process(data_dir: &Path) -> bool {
 }
 
 fn accepts_connections(port: u16) -> bool {
-    crate::compose::host_bind_address()
+    let resolved = crate::compose::host_bind_address()
         .ok()
-        .and_then(|address| (address.as_str(), port).to_socket_addrs().ok()?.next())
-        .is_some_and(|socket| TcpStream::connect_timeout(&socket, PROBE_TIMEOUT).is_ok())
+        .and_then(|address| (address.as_str(), port).to_socket_addrs().ok()?.next());
+    resolved.is_none_or(|socket| TcpStream::connect_timeout(&socket, PROBE_TIMEOUT).is_ok())
 }
 
 fn skip_firewall_rule() {
@@ -186,11 +186,10 @@ impl PiiNerService {
                 .name("pii_ner::serve".into())
                 .spawn(move || run_server(listener, router, server_shutdown, ready_tx))?,
         );
-        match ready_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => anyhow::bail!("PII NER detector server failed to start: {e}"),
-            Err(e) => anyhow::bail!("PII NER detector server ready signal timed out: {e}"),
-        }
+        ready_rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|e| anyhow::anyhow!("PII NER detector server ready signal timed out: {e}"))?
+            .map_err(|e| anyhow::anyhow!("PII NER detector server failed to start: {e}"))?;
 
         let relay = Arc::new(RelayedPort::new(port));
         let lock = LockFile::new(LockService::PiiNer, std::process::id(), port, token);
@@ -299,6 +298,20 @@ impl Drop for PiiNerService {
     }
 }
 
+fn bind_listener(plan: BindPlan) -> anyhow::Result<std::net::TcpListener> {
+    match plan {
+        BindPlan::LockPortOnly(port) => bind_with_retry("pii-ner", Some(port)).inspect_err(|_| {
+            log::error!(
+                "PII NER detector not started: port {port} of the lock is taken by another program"
+            );
+        }),
+        BindPlan::LockPortThenAny(port) => {
+            bind_with_retry("pii-ner", Some(port)).or_else(|_| bind_with_retry("pii-ner", None))
+        }
+        BindPlan::AnyPort => bind_with_retry("pii-ner", None),
+    }
+}
+
 fn run_server(
     listener: std::net::TcpListener,
     router: axum::Router,
@@ -332,20 +345,6 @@ async fn serve(
         log::error!("PII NER detector server stopped with an error: {e}");
     }
     Ok(())
-}
-
-fn bind_listener(plan: BindPlan) -> anyhow::Result<std::net::TcpListener> {
-    match plan {
-        BindPlan::LockPortOnly(port) => bind_with_retry("pii-ner", Some(port)).inspect_err(|_| {
-            log::error!(
-                "PII NER detector not started: port {port} of the lock is taken by another program"
-            );
-        }),
-        BindPlan::LockPortThenAny(port) => {
-            bind_with_retry("pii-ner", Some(port)).or_else(|_| bind_with_retry("pii-ner", None))
-        }
-        BindPlan::AnyPort => bind_with_retry("pii-ner", None),
-    }
 }
 
 #[cfg(test)]
@@ -383,15 +382,33 @@ mod tests {
         lock::read(&lock_path(dir), LockService::PiiNer).unwrap()
     }
 
-    fn wait_until_loaded(service: &PiiNerService) {
+    fn detect_over_http(dir: &Path, port: u16) -> (u16, String) {
+        use std::io::{Read, Write};
+        let token = read_lock(dir).auth_token;
+        let address = crate::compose::host_bind_address().unwrap();
+        let body = r#"{"texts":["Jan Kowalski"]}"#;
+        let mut stream = TcpStream::connect((address.as_str(), port)).unwrap();
+        write!(
+            stream,
+            "POST /v1/detect HTTP/1.1\r\nHost: detector\r\nConnection: close\r\n{}: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            consts::PII_NER_AUTH_HEADER,
+            body.len()
+        )
+        .unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let status = raw.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, raw)
+    }
+
+    fn answer_after_loading(dir: &Path, port: u16) -> (u16, String) {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while matches!(
-            *service.state.detector.read().unwrap(),
-            DetectorState::Loading
-        ) && std::time::Instant::now() < deadline
-        {
+        let mut answer = detect_over_http(dir, port);
+        while answer.1.contains("still loading") && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
+            answer = detect_over_http(dir, port);
         }
+        answer
     }
 
     #[test]
@@ -415,11 +432,8 @@ mod tests {
             "a started service ensures its relay"
         );
 
-        wait_until_loaded(&service);
-        assert!(
-            service.state.ready().is_ok(),
-            "loader result must be published"
-        );
+        let (status, _) = answer_after_loading(tmp.path(), port);
+        assert_eq!(status, 200, "loader result must be published");
 
         service.stop(LockDisposition::Remove).unwrap();
         assert!(!lock_path(tmp.path()).exists());
@@ -528,6 +542,32 @@ mod tests {
             .unwrap();
 
         assert_eq!(host.port(), Some(port));
+    }
+
+    struct FailingAddressing;
+
+    impl crate::compose::HostAddressingComputer for FailingAddressing {
+        fn compute(&self) -> anyhow::Result<crate::compose::HostAddressing> {
+            anyhow::bail!("no address in this test")
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn a_lock_is_honoured_while_the_host_address_cannot_be_resolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let silent = bind_with_retry("test", None).unwrap();
+        let port = silent.local_addr().unwrap().port();
+        drop(silent);
+        write_lock(tmp.path(), std::process::id(), port, "tok");
+        let _unresolvable = crate::compose::pin_addressing_computer(FailingAddressing);
+        let host = test_host();
+
+        host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
+            .unwrap();
+
+        assert_eq!(host.port(), None);
+        assert_eq!(read_lock(tmp.path()).port, port);
     }
 
     #[test]
@@ -657,12 +697,8 @@ mod tests {
 
         assert_eq!(second.port(), Some(port));
         assert_eq!(read_lock(tmp.path()).auth_token, token);
-        let slot = second.slot();
-        let service = slot.as_ref().unwrap();
-        wait_until_loaded(service);
-        assert_eq!(
-            service.state.ready().map(|_| ()).unwrap_err(),
-            "PII detector failed to load"
-        );
+        let (status, raw) = answer_after_loading(tmp.path(), port);
+        assert_eq!(status, 503);
+        assert!(raw.contains("PII detector failed to load"), "{raw}");
     }
 }

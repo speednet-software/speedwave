@@ -115,33 +115,40 @@ mod imp {
     }
 
     fn ensure_relay_blocking(bind_port: u16, queued_generation: u64) {
-        let Some(relay_port) = crate::compose::mirror_relay_port(bind_port) else {
-            return;
-        };
-        sweep_orphan_relay_units_once();
-        let upstream = match crate::compose::host_bind_address() {
+        if let Some(relay_port) = crate::compose::mirror_relay_port(bind_port) {
+            sweep_orphan_relay_units_once();
+            let upstream = relay_upstream(bind_port);
+            let script = logic::relay_setup_script(
+                logic::RelayRoute {
+                    relay_port,
+                    bind_port,
+                },
+                crate::consts::MIRROR_RELAY_GATEWAY_IP,
+                &upstream,
+            );
+            let _ops = relay_ops_lock();
+            let current_generation = PORT_GENERATIONS.snapshot(bind_port);
+            if logic::ensure_should_proceed(queued_generation, current_generation) {
+                run_relay_setup(bind_port, relay_port, &upstream, &script);
+            } else {
+                log::debug!("skipping relay ensure for retired bind {bind_port}");
+            }
+        }
+    }
+
+    fn relay_upstream(bind_port: u16) -> String {
+        match crate::compose::host_bind_address() {
             Ok(addr) => addr,
             Err(e) => {
                 log::warn!("host_bind_address unavailable while ensuring relay for bind {bind_port} ({e}); assuming 127.0.0.1");
                 "127.0.0.1".to_string()
             }
-        };
-        let gateway = crate::consts::MIRROR_RELAY_GATEWAY_IP;
-        let script = logic::relay_setup_script(
-            logic::RelayRoute {
-                relay_port,
-                bind_port,
-            },
-            gateway,
-            &upstream,
-        );
-        let _ops = relay_ops_lock();
-        let current_generation = PORT_GENERATIONS.snapshot(bind_port);
-        if !logic::ensure_should_proceed(queued_generation, current_generation) {
-            log::debug!("skipping relay ensure for retired bind {bind_port}");
-            return;
         }
-        match run_in_distro_root(&script).map(|out| logic::classify_relay_output(&out)) {
+    }
+
+    fn run_relay_setup(bind_port: u16, relay_port: u16, upstream: &str, script: &str) {
+        let gateway = crate::consts::MIRROR_RELAY_GATEWAY_IP;
+        match run_in_distro_root(script).map(|out| logic::classify_relay_output(&out)) {
             Ok(logic::RelayOutcome::Created) => {
                 FAILED_RELAY_PORTS.record_success(bind_port);
                 log::info!("relay up: {gateway}:{relay_port} -> {upstream}:{bind_port}");
