@@ -315,30 +315,33 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
         }
     };
     let external = match cfg.ner.as_deref() {
-        None => None,
+        None => Ok(None),
         Some(ner) => match ner.detect_batch(&pii::collect_scan_leaves(&parsed)).await {
-            NerOutcome::Spans(spans) => Some(spans),
+            NerOutcome::Spans(spans) => Ok(Some(spans)),
             NerOutcome::Unavailable(reason) => {
                 ner.warn_unavailable(&reason);
                 audit::write_ner_unavailable(cfg.audit_dir.as_deref());
-                return (
+                Err((
                     StatusCode::SERVICE_UNAVAILABLE,
                     Json(json!({"error": "PII NER detector unavailable"})),
                 )
-                    .into_response();
+                    .into_response())
             }
         },
     };
-    let report = match pii::scan_request_with_external(policy, key, &mut parsed, external) {
-        Ok(report) => report,
-        Err(e) => {
+    let scanned = external.and_then(|external| {
+        pii::scan_request_with_external(policy, key, &mut parsed, external).map_err(|e| {
             log::error!("PII scan failed, rejecting /v1/messages: {e}");
-            return (
+            (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": "PII scan failed"})),
             )
-                .into_response();
-        }
+                .into_response()
+        })
+    });
+    let report = match scanned {
+        Ok(report) => report,
+        Err(rejection) => return rejection,
     };
     audit::write_pii_audit(cfg.audit_dir.as_deref(), &report.detections);
     audit::write_pii_audit_with_source(

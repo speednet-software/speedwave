@@ -1,3 +1,4 @@
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -17,6 +18,7 @@ use crate::mirror_relay::RelayedPort;
 
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
 const START_LOCK_FILE: &str = "pii-ner.start.lock";
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LockDisposition {
@@ -35,28 +37,43 @@ pub(super) struct PiiNerService {
     state: Arc<ServiceState>,
 }
 
-/// The detector this process serves, if any.
-#[derive(Default)]
+/// The detector this process serves.
 pub struct DetectorHost {
     slot: Mutex<Option<PiiNerService>>,
+    firewall: fn(),
 }
 
 impl DetectorHost {
-    /// Starts the detector in this process when `demand` asks for one and no process serves it;
-    /// `demand` is evaluated only when no process does.
+    /// A host that ensures the Windows firewall rule before it binds.
+    pub fn with_firewall_rule() -> Self {
+        Self::new(crate::firewall::ensure_firewall_rule)
+    }
+
+    /// A host that never creates the Windows firewall rule.
+    pub fn without_firewall_rule() -> Self {
+        Self::new(skip_firewall_rule)
+    }
+
+    /// Starts the detector here when needed and nobody serves it.
     pub fn ensure(&self, demand: impl FnOnce() -> Demand) -> anyhow::Result<()> {
         self.ensure_in(consts::data_dir(), demand, production_loader)
     }
 
-    /// Stops the detector and removes its lock file.
+    /// Stops the detector and removes its lock.
     pub fn stop(&self) {
         self.stop_with(LockDisposition::Remove);
     }
 
-    /// Stops the detector at process exit and leaves the lock file, so that the next process
-    /// to take it over binds the same port.
+    /// Stops the detector and keeps its lock.
     pub fn release_at_exit(&self) {
         self.stop_with(LockDisposition::Keep);
+    }
+
+    fn new(firewall: fn()) -> Self {
+        Self {
+            slot: Mutex::new(None),
+            firewall,
+        }
     }
 
     pub(super) fn ensure_in(
@@ -67,11 +84,10 @@ impl DetectorHost {
     ) -> anyhow::Result<()> {
         let mut slot = self.slot();
         let held_here = slot.is_some();
-        let live_elsewhere =
-            !held_here && crate::compose::live_pii_ner_service_in(data_dir).is_some();
+        let live_elsewhere = !held_here && served_by_another_process(data_dir);
         let mut result = Ok(());
         if holder_missing(held_here, live_elsewhere) {
-            result = start_exclusive(data_dir, demand(), loader).map(|started| {
+            result = start_exclusive(data_dir, demand(), self.firewall, loader).map(|started| {
                 *slot = started;
             });
         }
@@ -103,6 +119,7 @@ impl DetectorHost {
 fn start_exclusive(
     data_dir: &Path,
     demand: Demand,
+    firewall: fn(),
     loader: fn() -> Loader,
 ) -> anyhow::Result<Option<PiiNerService>> {
     speedwave_fs::with_file_lock_in(&data_dir.join(START_LOCK_FILE), || {
@@ -110,9 +127,9 @@ fn start_exclusive(
         let lock_port = lock::read(&lock_path, LockService::PiiNer).map(|l| l.port);
         let plan = bind_plan(demand, lock_port);
         let mut started = None;
-        if crate::compose::live_pii_ner_service_in(data_dir).is_none() {
+        if !served_by_another_process(data_dir) {
             if let Some(plan) = plan {
-                let service = PiiNerService::start(data_dir, plan, loader())?;
+                let service = PiiNerService::start(data_dir, plan, firewall, loader())?;
                 log::info!(
                     "PII NER detector service listening on port {}",
                     service.port()
@@ -124,9 +141,35 @@ fn start_exclusive(
     })
 }
 
+fn served_by_another_process(data_dir: &Path) -> bool {
+    crate::compose::live_pii_ner_service_in(data_dir)
+        .is_some_and(|live| accepts_connections(live.port))
+}
+
+fn accepts_connections(port: u16) -> bool {
+    crate::compose::host_bind_address()
+        .ok()
+        .and_then(|address| (address.as_str(), port).to_socket_addrs().ok()?.next())
+        .is_some_and(|socket| TcpStream::connect_timeout(&socket, PROBE_TIMEOUT).is_ok())
+}
+
+fn skip_firewall_rule() {
+    if cfg!(windows) {
+        log::info!(
+            "the Windows firewall rule is not created from the CLI; containers reach the \
+             PII NER detector only while the rule made by the Desktop app exists"
+        );
+    }
+}
+
 impl PiiNerService {
-    fn start(data_dir: &Path, plan: BindPlan, loader: Loader) -> anyhow::Result<Self> {
-        crate::firewall::ensure_firewall_rule();
+    fn start(
+        data_dir: &Path,
+        plan: BindPlan,
+        firewall: fn(),
+        loader: Loader,
+    ) -> anyhow::Result<Self> {
+        firewall();
         let lock_path = data_dir.join(consts::PII_NER_LOCK_FILE);
         let listener = bind_listener(plan)?;
         let port = listener.local_addr()?.port();
@@ -137,38 +180,12 @@ impl PiiNerService {
         let (shutdown_tx, _) = broadcast::channel(1);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let router = build_router(Arc::clone(&state), MAX_BODY_BYTES);
-        let mut server_shutdown = shutdown_tx.subscribe();
-        let server_thread = std::thread::Builder::new()
-            .name("pii_ner::serve".into())
-            .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(format!("tokio runtime: {e}")));
-                        return;
-                    }
-                };
-                rt.block_on(async move {
-                    listener.set_nonblocking(true).ok();
-                    let listener = match tokio::net::TcpListener::from_std(listener) {
-                        Ok(l) => l,
-                        Err(e) => {
-                            let _ = ready_tx.send(Err(format!("TcpListener::from_std: {e}")));
-                            return;
-                        }
-                    };
-                    let _ = ready_tx.send(Ok(()));
-                    let serve = axum::serve(listener, router).with_graceful_shutdown(async move {
-                        let _ = server_shutdown.recv().await;
-                    });
-                    if let Err(e) = serve.await {
-                        log::error!("PII NER detector server stopped with an error: {e}");
-                    }
-                });
-            })?;
+        let server_shutdown = shutdown_tx.subscribe();
+        let mut server_thread = Some(
+            std::thread::Builder::new()
+                .name("pii_ner::serve".into())
+                .spawn(move || run_server(listener, router, server_shutdown, ready_tx))?,
+        );
         match ready_rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => anyhow::bail!("PII NER detector server failed to start: {e}"),
@@ -177,11 +194,14 @@ impl PiiNerService {
 
         let relay = Arc::new(RelayedPort::new(port));
         let lock = LockFile::new(LockService::PiiNer, std::process::id(), port, token);
-        if let Err(e) = lock::write(&lock_path, &lock) {
-            let _ = shutdown_tx.send(());
-            let _ = server_thread.join();
-            return Err(e).context("writing the pii-ner lock; service rolled back");
-        }
+        lock::write(&lock_path, &lock)
+            .inspect_err(|_| {
+                let _ = shutdown_tx.send(());
+                if let Some(handle) = server_thread.take() {
+                    let _ = handle.join();
+                }
+            })
+            .context("writing the pii-ner lock; service rolled back")?;
 
         let watchdog_lock_path = lock_path.clone();
         let watchdog_relay = Arc::clone(&relay);
@@ -235,7 +255,7 @@ impl PiiNerService {
             lock_path,
             shutdown_tx: Some(shutdown_tx),
             watchdog_stop: Some(watchdog_stop),
-            server_thread: Some(server_thread),
+            server_thread,
             watchdog_thread: Some(watchdog_thread),
             relay: Some(relay),
             state,
@@ -279,6 +299,41 @@ impl Drop for PiiNerService {
     }
 }
 
+fn run_server(
+    listener: std::net::TcpListener,
+    router: axum::Router,
+    shutdown: broadcast::Receiver<()>,
+    ready_tx: std::sync::mpsc::Sender<Result<(), String>>,
+) {
+    let outcome = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio runtime: {e}"))
+        .and_then(|rt| rt.block_on(serve(listener, router, shutdown, &ready_tx)));
+    if let Err(e) = outcome {
+        let _ = ready_tx.send(Err(e));
+    }
+}
+
+async fn serve(
+    listener: std::net::TcpListener,
+    router: axum::Router,
+    mut shutdown: broadcast::Receiver<()>,
+    ready_tx: &std::sync::mpsc::Sender<Result<(), String>>,
+) -> Result<(), String> {
+    listener.set_nonblocking(true).ok();
+    let listener = tokio::net::TcpListener::from_std(listener)
+        .map_err(|e| format!("TcpListener::from_std: {e}"))?;
+    let _ = ready_tx.send(Ok(()));
+    let serving = axum::serve(listener, router).with_graceful_shutdown(async move {
+        let _ = shutdown.recv().await;
+    });
+    if let Err(e) = serving.await {
+        log::error!("PII NER detector server stopped with an error: {e}");
+    }
+    Ok(())
+}
+
 fn bind_listener(plan: BindPlan) -> anyhow::Result<std::net::TcpListener> {
     match plan {
         BindPlan::LockPortOnly(port) => bind_with_retry("pii-ner", Some(port)).inspect_err(|_| {
@@ -302,6 +357,10 @@ mod tests {
     use crate::mirror_relay::recorder::{calls_for_port, RelayOp};
 
     const DEAD_PID: u32 = u32::MAX - 7;
+
+    fn test_host() -> DetectorHost {
+        DetectorHost::new(|| ())
+    }
 
     fn fake_loader() -> Loader {
         Box::new(|| Ok(Arc::new(FakeDetector) as Arc<dyn SpanDetector>))
@@ -340,7 +399,7 @@ mod tests {
     fn start_writes_lock_and_token_then_stop_removes_the_lock() {
         let tmp = tempfile::tempdir().unwrap();
         let mut service =
-            PiiNerService::start(tmp.path(), BindPlan::AnyPort, fake_loader()).unwrap();
+            PiiNerService::start(tmp.path(), BindPlan::AnyPort, || (), fake_loader()).unwrap();
         let lock = read_lock(tmp.path());
         assert_eq!(lock.port, service.port());
         assert_eq!(lock.pid, std::process::id());
@@ -383,7 +442,7 @@ mod tests {
     #[serial_test::parallel(host_addressing)]
     fn ensure_starts_the_detector_only_for_a_demand_and_only_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let host = DetectorHost::default();
+        let host = test_host();
 
         host.ensure_in(tmp.path(), || Demand::None, fake_loader)
             .unwrap();
@@ -404,7 +463,7 @@ mod tests {
     #[serial_test::parallel(host_addressing)]
     fn the_demand_is_not_evaluated_while_this_process_holds_the_detector() {
         let tmp = tempfile::tempdir().unwrap();
-        let host = DetectorHost::default();
+        let host = test_host();
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
 
@@ -420,7 +479,8 @@ mod tests {
     #[serial_test::parallel(host_addressing)]
     fn a_process_takes_over_the_port_and_token_of_a_dead_holder() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut first = PiiNerService::start(tmp.path(), BindPlan::AnyPort, fake_loader()).unwrap();
+        let mut first =
+            PiiNerService::start(tmp.path(), BindPlan::AnyPort, || (), fake_loader()).unwrap();
         let (port, token) = {
             let lock = read_lock(tmp.path());
             (lock.port, lock.auth_token)
@@ -428,7 +488,7 @@ mod tests {
         first.stop(LockDisposition::Keep).unwrap();
         write_lock(tmp.path(), DEAD_PID, port, &token);
 
-        let host = DetectorHost::default();
+        let host = test_host();
         host.ensure_in(tmp.path(), || Demand::Pinned, fake_loader)
             .unwrap();
 
@@ -442,14 +502,51 @@ mod tests {
     #[serial_test::parallel(host_addressing)]
     fn a_live_holder_in_another_process_blocks_the_takeover() {
         let tmp = tempfile::tempdir().unwrap();
-        write_lock(tmp.path(), std::process::id(), 50777, "tok");
-        let host = DetectorHost::default();
+        let serving = bind_with_retry("test", None).unwrap();
+        let port = serving.local_addr().unwrap().port();
+        write_lock(tmp.path(), std::process::id(), port, "tok");
+        let host = test_host();
 
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
 
         assert_eq!(host.port(), None);
-        assert_eq!(read_lock(tmp.path()).port, 50777);
+        assert_eq!(read_lock(tmp.path()).port, port);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_lock_whose_pid_lives_on_but_whose_port_is_silent_is_taken_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let silent = bind_with_retry("test", None).unwrap();
+        let port = silent.local_addr().unwrap().port();
+        drop(silent);
+        write_lock(tmp.path(), std::process::id(), port, "tok");
+        let host = test_host();
+
+        host.ensure_in(tmp.path(), || Demand::Pinned, fake_loader)
+            .unwrap();
+
+        assert_eq!(host.port(), Some(port));
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_firewall_hook_runs_once_per_start_and_not_for_a_process_that_does_not_start() {
+        static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let tmp = tempfile::tempdir().unwrap();
+        let host = DetectorHost::new(|| {
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        host.ensure_in(tmp.path(), || Demand::None, fake_loader)
+            .unwrap();
+        assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 0);
+        host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
+            .unwrap();
+        host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
+            .unwrap();
+        assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -459,7 +556,7 @@ mod tests {
         let occupied = bind_with_retry("test", None).unwrap();
         let busy_port = occupied.local_addr().unwrap().port();
         write_lock(tmp.path(), DEAD_PID, busy_port, "tok");
-        let host = DetectorHost::default();
+        let host = test_host();
 
         let result = host.ensure_in(tmp.path(), || Demand::Pinned, fake_loader);
 
@@ -476,7 +573,7 @@ mod tests {
         let occupied = bind_with_retry("test", None).unwrap();
         let busy_port = occupied.local_addr().unwrap().port();
         write_lock(tmp.path(), DEAD_PID, busy_port, "tok");
-        let host = DetectorHost::default();
+        let host = test_host();
 
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
@@ -491,8 +588,7 @@ mod tests {
     fn of_several_processes_starting_at_once_exactly_one_serves() {
         let tmp = tempfile::tempdir().unwrap();
         let barrier = Arc::new(std::sync::Barrier::new(4));
-        let hosts: Vec<Arc<DetectorHost>> =
-            (0..4).map(|_| Arc::new(DetectorHost::default())).collect();
+        let hosts: Vec<Arc<DetectorHost>> = (0..4).map(|_| Arc::new(test_host())).collect();
         let handles: Vec<_> = hosts
             .iter()
             .map(|host| {
@@ -517,7 +613,7 @@ mod tests {
     #[serial_test::parallel(host_addressing)]
     fn stop_removes_the_lock_and_release_at_exit_keeps_it_for_the_next_holder() {
         let tmp = tempfile::tempdir().unwrap();
-        let host = DetectorHost::default();
+        let host = test_host();
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
         let port = host.port().unwrap();
@@ -530,13 +626,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             host.port(),
-            None,
-            "the lock of this live process still stands"
+            Some(port),
+            "a lock of this process that nobody answers on is taken over"
         );
-        write_lock(tmp.path(), DEAD_PID, port, "tok");
-        host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
-            .unwrap();
-        assert_eq!(host.port(), Some(port));
 
         host.stop();
         assert_eq!(host.port(), None);
@@ -547,7 +639,7 @@ mod tests {
     #[serial_test::parallel(host_addressing)]
     fn restart_reuses_the_persistent_token_and_the_port_of_the_lock() {
         let tmp = tempfile::tempdir().unwrap();
-        let first = DetectorHost::default();
+        let first = test_host();
         first
             .ensure_in(tmp.path(), || Demand::Free, failing_loader)
             .unwrap();
@@ -558,7 +650,7 @@ mod tests {
         first.stop();
         write_lock(tmp.path(), DEAD_PID, port, &token);
 
-        let second = DetectorHost::default();
+        let second = test_host();
         second
             .ensure_in(tmp.path(), || Demand::Pinned, failing_loader)
             .unwrap();

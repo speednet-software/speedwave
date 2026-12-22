@@ -20,8 +20,7 @@ pub(crate) fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
 #[cfg(target_os = "windows")]
 pub use windows_impl::ensure_firewall_rule;
 
-/// Ensures the Windows firewall rules the host listeners need; a no-op elsewhere.
-/// Ensures the Windows firewall rules the host listeners need; a no-op elsewhere.
+/// Ensures the Windows firewall rules.
 #[cfg(not(target_os = "windows"))]
 pub fn ensure_firewall_rule() {}
 
@@ -34,7 +33,7 @@ mod windows_impl {
 
     static FIREWALL_RULE_ONCE: Once = Once::new();
 
-    /// Ensures the Windows firewall rules the host listeners need.
+    /// Ensures the Windows firewall rules.
     pub fn ensure_firewall_rule() {
         FIREWALL_RULE_ONCE.call_once(ensure_firewall_rule_inner);
     }

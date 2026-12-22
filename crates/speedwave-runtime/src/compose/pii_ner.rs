@@ -46,9 +46,7 @@ impl std::fmt::Debug for LiveNerService {
     }
 }
 
-/// Reads `<data_dir>/pii-ner.lock.json`; `None` unless the recorded PID is alive and a
-/// token is present.
-pub fn live_service_in(data_dir: &Path) -> Option<LiveNerService> {
+pub(crate) fn live_service_in(data_dir: &Path) -> Option<LiveNerService> {
     let lock = lock::read(
         &data_dir.join(consts::PII_NER_LOCK_FILE),
         LockService::PiiNer,
@@ -60,8 +58,7 @@ pub fn live_service_in(data_dir: &Path) -> Option<LiveNerService> {
     })
 }
 
-/// The detector address and token recorded in `<data_dir>/pii-ner.lock.json`, whether or not its
-/// process is alive: the port a new holder takes over.
+/// The detector recorded in the lock, alive or not.
 pub fn recorded_service_in(data_dir: &Path) -> Option<LiveNerService> {
     let lock = lock::read(
         &data_dir.join(consts::PII_NER_LOCK_FILE),
@@ -118,7 +115,6 @@ pub(super) fn ner_config_in(
     Ok(config)
 }
 
-/// Whether the project's last rendered compose gives its proxy a detector address.
 pub(crate) fn rendered_ner_address_in(data_dir: &Path, project: &str) -> bool {
     super::rendered_service_env_in(
         data_dir,

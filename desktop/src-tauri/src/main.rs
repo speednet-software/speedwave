@@ -510,7 +510,8 @@ fn main() {
     let plugin_bridges: SharedPluginBridges =
         Arc::new(Mutex::new(std::collections::HashMap::new()));
     let mcp_os: SharedMcpOs = Arc::new(Mutex::new(None));
-    let pii_ner = Arc::new(speedwave_runtime::api::pii_ner_service::DetectorHost::default());
+    let pii_ner =
+        Arc::new(speedwave_runtime::api::pii_ner_service::DetectorHost::with_firewall_rule());
     let auto_check_handle: SharedAutoCheckHandle = Arc::new(Mutex::new(None));
 
     reconcile::set_global_plugin_bridges(plugin_bridges.clone());

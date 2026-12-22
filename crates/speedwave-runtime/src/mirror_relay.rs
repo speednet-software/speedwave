@@ -1,10 +1,9 @@
-/// Brings the mirrored-mode relay for `bind_port` up.
+/// Brings the relay for `bind_port` up.
 pub fn ensure_relay_for_port(bind_port: u16) {
     #[cfg(all(target_os = "windows", not(any(test, feature = "test-support"))))]
     imp::ensure_relay_for_port(bind_port);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     recorder::record(recorder::RelayOp::Ensure, bind_port);
-    #[cfg(all(not(target_os = "windows"), not(any(test, feature = "test-support"))))]
     let _ = bind_port;
 }
 
@@ -12,35 +11,33 @@ pub fn ensure_relay_for_port(bind_port: u16) {
 pub fn remove_relay_for_port(bind_port: u16) {
     #[cfg(all(target_os = "windows", not(any(test, feature = "test-support"))))]
     imp::remove_relay_for_port(bind_port);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     recorder::record(recorder::RelayOp::Remove, bind_port);
-    #[cfg(all(not(target_os = "windows"), not(any(test, feature = "test-support"))))]
     let _ = bind_port;
 }
 
-/// Tears the relay for `bind_port` down on a background thread.
+/// Tears the relay down in the background.
 pub fn remove_relay_for_port_async(bind_port: u16) {
     #[cfg(all(target_os = "windows", not(any(test, feature = "test-support"))))]
     imp::remove_relay_for_port_async(bind_port);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     recorder::record(recorder::RelayOp::RemoveAsync, bind_port);
-    #[cfg(all(not(target_os = "windows"), not(any(test, feature = "test-support"))))]
     let _ = bind_port;
 }
 
-/// Keeps the mirrored-mode relay for one host port up while it lives.
+/// Holds the relay of one host port.
 pub struct RelayedPort {
     port: u16,
 }
 
 impl RelayedPort {
-    /// Ensures the relay for `port` and returns the guard that removes it on drop.
+    /// Ensures the relay of `port`.
     pub fn new(port: u16) -> Self {
         ensure_relay_for_port(port);
         Self { port }
     }
 
-    /// Re-ensures the relay.
+    /// Ensures the relay again.
     pub fn ensure_relay(&self) {
         ensure_relay_for_port(self.port);
     }
@@ -52,18 +49,14 @@ impl Drop for RelayedPort {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) mod recorder {
     use std::sync::Mutex;
 
-    /// One relay operation seen by the recorder.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum RelayOp {
-        /// Relay ensured.
+    pub(crate) enum RelayOp {
         Ensure,
-        /// Relay removed.
         Remove,
-        /// Relay removed in the background.
         RemoveAsync,
     }
 
@@ -76,8 +69,7 @@ pub(crate) mod recorder {
             .push((op, port));
     }
 
-    /// Operations recorded for `port`, in order.
-    pub fn calls_for_port(port: u16) -> Vec<RelayOp> {
+    pub(crate) fn calls_for_port(port: u16) -> Vec<RelayOp> {
         CALLS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

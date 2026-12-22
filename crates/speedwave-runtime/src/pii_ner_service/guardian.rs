@@ -9,15 +9,14 @@ use super::stacks::demand_for_running_stacks;
 
 const GUARDIAN_INTERVAL: Duration = Duration::from_secs(5);
 
-/// A thread that starts the detector in this process whenever nobody serves it, until dropped.
+/// Keeps the detector served while it lives.
 pub struct Guardian {
     stop: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Guardian {
-    /// Checks every few seconds that a process serves the detector while `demand` asks for it.
-    pub fn spawn(
+    fn spawn(
         host: Arc<DetectorHost>,
         demand: impl Fn() -> Demand + Send + 'static,
     ) -> anyhow::Result<Self> {
@@ -34,7 +33,7 @@ impl Guardian {
         })
     }
 
-    /// Watches the running stacks of every project with a PII NER policy.
+    /// Watches the running stacks.
     pub fn watch_running_stacks(host: Arc<DetectorHost>) -> anyhow::Result<Self> {
         Self::spawn(host, || {
             demand_for_running_stacks(&crate::runtime::detect_runtime())

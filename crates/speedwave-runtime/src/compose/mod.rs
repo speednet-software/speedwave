@@ -23,10 +23,9 @@ mod workers;
 pub(crate) use proxy::enabled_git_forge_kinds_in;
 pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
 
-pub(crate) use pii_ner::rendered_ner_address_in;
+pub(crate) use pii_ner::{live_service_in as live_pii_ner_service_in, rendered_ner_address_in};
 pub use pii_ner::{
-    live_service_in as live_pii_ner_service_in, ner_url_state,
-    recorded_service_in as recorded_pii_ner_service_in, DEFAULT_NER_LABELS,
+    ner_url_state, recorded_service_in as recorded_pii_ner_service_in, DEFAULT_NER_LABELS,
 };
 
 pub(crate) use addressing::host_gateway_ip;

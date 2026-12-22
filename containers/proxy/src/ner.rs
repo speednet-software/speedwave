@@ -321,16 +321,16 @@ impl NerClient {
             .await
             .map_err(PostError::Transport)?;
         let status = response.status();
-        if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            return Err(PostError::Loading(format!("detector answered {status}")));
+        match status {
+            reqwest::StatusCode::OK => response
+                .json()
+                .await
+                .map_err(|e| PostError::Rejected(format!("malformed detector response: {e}"))),
+            reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                Err(PostError::Loading(format!("detector answered {status}")))
+            }
+            _ => Err(PostError::Rejected(format!("detector answered {status}"))),
         }
-        if status != reqwest::StatusCode::OK {
-            return Err(PostError::Rejected(format!("detector answered {status}")));
-        }
-        response
-            .json()
-            .await
-            .map_err(|e| PostError::Rejected(format!("malformed detector response: {e}")))
     }
 
     fn filter_spans(&self, spans: Vec<WireSpan>) -> Vec<ExternalSpan> {

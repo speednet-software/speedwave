@@ -4,8 +4,7 @@ use super::demand::{Demand, StackNer};
 use crate::config::SpeedwaveUserConfig;
 use crate::runtime::LockedRuntime;
 
-/// What the running stacks ask of the detector.
-pub fn demand_for_running_stacks(runtime: &LockedRuntime) -> Demand {
+pub(super) fn demand_for_running_stacks(runtime: &LockedRuntime) -> Demand {
     match crate::config::load_user_config() {
         Ok(config) => {
             let running = running_ner_projects(runtime, &config);
@@ -18,8 +17,7 @@ pub fn demand_for_running_stacks(runtime: &LockedRuntime) -> Demand {
     }
 }
 
-/// What the running stacks and the project about to start ask of the detector: the stack that
-/// starts has no address yet.
+/// What the running stacks and the starting project ask of the detector.
 pub fn demand_for_start(runtime: &LockedRuntime, project: &str) -> Demand {
     match crate::config::load_user_config() {
         Ok(config) => {
@@ -33,8 +31,7 @@ pub fn demand_for_start(runtime: &LockedRuntime, project: &str) -> Demand {
     }
 }
 
-/// Whether the project has a PII NER policy and an LLM provider, so that its stack runs a proxy
-/// that asks the detector.
+/// Whether the project has a PII NER policy and an LLM provider.
 pub fn project_wants_ner(config: &SpeedwaveUserConfig, project: &str) -> bool {
     config.find_project(project).is_some_and(|entry| {
         let (resolved, _) =
@@ -64,12 +61,6 @@ fn stack_is_running(runtime: &LockedRuntime, project: &str) -> bool {
             .is_ok_and(|containers| !containers.is_empty())
 }
 
-fn stack_of(data_dir: &Path, project: &str) -> StackNer {
-    StackNer {
-        address_rendered: crate::compose::rendered_ner_address_in(data_dir, project),
-    }
-}
-
 fn demand_in(data_dir: &Path, running: &[String], wants_ner: impl Fn(&str) -> bool) -> Demand {
     let stacks: Vec<StackNer> = running
         .iter()
@@ -89,6 +80,12 @@ fn demand_for_start_in(data_dir: &Path, project: &str, running: &[String]) -> De
         address_rendered: false,
     });
     Demand::from_stacks(&stacks)
+}
+
+fn stack_of(data_dir: &Path, project: &str) -> StackNer {
+    StackNer {
+        address_rendered: crate::compose::rendered_ner_address_in(data_dir, project),
+    }
 }
 
 #[cfg(test)]

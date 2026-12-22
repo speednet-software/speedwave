@@ -1,7 +1,25 @@
 use speedwave_runtime::api::host_mcp_process::{HostMcpProcess, WorkerSpec};
-use speedwave_runtime::api::mirror_relay::{
-    ensure_relay_for_port, remove_relay_for_port, remove_relay_for_port_async,
-};
+
+pub fn ensure_relay_for_port(bind_port: u16) {
+    #[cfg(test)]
+    recorder::record(recorder::RelayOp::Ensure, bind_port);
+    #[cfg(not(test))]
+    speedwave_runtime::api::mirror_relay::ensure_relay_for_port(bind_port);
+}
+
+pub fn remove_relay_for_port(bind_port: u16) {
+    #[cfg(test)]
+    recorder::record(recorder::RelayOp::Remove, bind_port);
+    #[cfg(not(test))]
+    speedwave_runtime::api::mirror_relay::remove_relay_for_port(bind_port);
+}
+
+pub fn remove_relay_for_port_async(bind_port: u16) {
+    #[cfg(test)]
+    recorder::record(recorder::RelayOp::RemoveAsync, bind_port);
+    #[cfg(not(test))]
+    speedwave_runtime::api::mirror_relay::remove_relay_for_port_async(bind_port);
+}
 
 pub(crate) trait RelayWorkerInner {
     fn port(&self) -> u16;
@@ -77,10 +95,41 @@ impl<I: RelayWorkerInner> RelayedWorker<I> {
 }
 
 #[cfg(test)]
+pub(crate) mod recorder {
+    use std::sync::Mutex;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum RelayOp {
+        Ensure,
+        Remove,
+        RemoveAsync,
+    }
+
+    static CALLS: Mutex<Vec<(RelayOp, u16)>> = Mutex::new(Vec::new());
+
+    pub(super) fn record(op: RelayOp, port: u16) {
+        CALLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((op, port));
+    }
+
+    pub(crate) fn calls_for_port(port: u16) -> Vec<RelayOp> {
+        CALLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, p)| *p == port)
+            .map(|(op, _)| *op)
+            .collect()
+    }
+}
+
+#[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
+    use super::recorder::{calls_for_port, RelayOp};
     use super::{RelayWorkerInner, RelayedWorker};
-    use speedwave_runtime::api::mirror_relay::{calls_for_port, RelayOp};
     use std::cell::Cell;
     use std::rc::Rc;
 

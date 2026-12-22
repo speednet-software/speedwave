@@ -472,7 +472,7 @@ impl HostBridge {
                 self.config.stale_probe_timeout,
                 self.config.container_facing_lock,
             );
-            speedwave_runtime::api::mirror_relay::ensure_relay_for_port(self.tcp_port);
+            crate::mirror_relay::ensure_relay_for_port(self.tcp_port);
         }
 
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -593,7 +593,7 @@ impl HostBridge {
                                 }
                                 if !host_only && last_relay_ensure.elapsed() >= relay_reensure_every {
                                     last_relay_ensure = std::time::Instant::now();
-                                    speedwave_runtime::api::mirror_relay::ensure_relay_for_port(watchdog_port);
+                                    crate::mirror_relay::ensure_relay_for_port(watchdog_port);
                                     if container_facing_lock {
                                         relocate_lock_on_addressing_change(
                                             &watchdog_path,
@@ -626,7 +626,7 @@ impl HostBridge {
             let _ = h.join();
         }
         if !self.config.host_only {
-            speedwave_runtime::api::mirror_relay::remove_relay_for_port(self.tcp_port);
+            crate::mirror_relay::remove_relay_for_port(self.tcp_port);
         }
         match std::fs::remove_file(self.lock_file_path()) {
             Ok(()) => {}
@@ -3256,7 +3256,7 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn relay_lifecycle_rides_bridge_start_watchdog_and_stop() {
-        use speedwave_runtime::api::mirror_relay::{calls_for_port, RelayOp};
+        use crate::mirror_relay::recorder::{calls_for_port, RelayOp};
 
         let mut cfg = endpoint_config("relay-lifecycle");
         cfg.watchdog_interval = Duration::from_millis(50);
@@ -3769,7 +3769,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         bridge.stop().unwrap();
         assert!(
-            speedwave_runtime::api::mirror_relay::calls_for_port(port).is_empty(),
+            crate::mirror_relay::recorder::calls_for_port(port).is_empty(),
             "a host-only bridge never touches the mirror relay"
         );
     }

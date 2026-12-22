@@ -2780,7 +2780,9 @@ mod tests {
             plugin_bridges: SharedPluginBridges::default(),
             mcp_os: SharedMcpOs::default(),
             auto_check_handle: SharedAutoCheckHandle::default(),
-            pii_ner: Arc::new(speedwave_runtime::api::pii_ner_service::DetectorHost::default()),
+            pii_ner: Arc::new(
+                speedwave_runtime::api::pii_ner_service::DetectorHost::without_firewall_rule(),
+            ),
         };
 
         let first = run_exit_cleanup(&ctx);

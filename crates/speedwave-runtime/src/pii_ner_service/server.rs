@@ -131,50 +131,64 @@ async fn detect(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let presented = headers
-        .get(consts::PII_NER_AUTH_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented, &state.token) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    match detect_spans(&state, &headers, &body).await {
+        Ok(spans) => Json(DetectResponse { spans }).into_response(),
+        Err(rejection) => rejection,
     }
-    let request: DetectRequest = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "body must be {\"texts\": [..]}" })),
-            )
-                .into_response();
-        }
-    };
-    let detector = match state.ready() {
-        Ok(d) => d,
-        Err(reason) => return unavailable(reason),
-    };
-    let Ok(_queued) = Arc::clone(&state.queue).try_acquire_owned() else {
-        return unavailable("PII detector queue is full");
-    };
-    let _turn = match state.inference.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable("PII detector is shutting down"),
-    };
+}
+
+async fn detect_spans(
+    state: &Arc<ServiceState>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Vec<Vec<Span>>, Response> {
+    authorize(headers, &state.token)?;
+    let request: DetectRequest = serde_json::from_slice(body).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "body must be {\"texts\": [..]}" })),
+        )
+            .into_response()
+    })?;
+    let detector = state.ready().map_err(unavailable)?;
+    let _queued = Arc::clone(&state.queue)
+        .try_acquire_owned()
+        .map_err(|_| unavailable("PII detector queue is full"))?;
+    let _turn = state
+        .inference
+        .acquire()
+        .await
+        .map_err(|_| unavailable("PII detector is shutting down"))?;
     let result = tokio::task::spawn_blocking(move || {
         let refs: Vec<&str> = request.texts.iter().map(String::as_str).collect();
         detector.detect_batch(&refs)
     })
     .await;
-    let failure = match result {
-        Ok(Ok(spans)) => return Json(DetectResponse { spans }).into_response(),
-        Ok(Err(e)) => format!("inference failed: {e}"),
-        Err(e) => format!("task panicked: {e}"),
+    let outcome = match result {
+        Ok(Ok(spans)) => Ok(spans),
+        Ok(Err(e)) => Err(format!("inference failed: {e}")),
+        Err(e) => Err(format!("task panicked: {e}")),
     };
-    log::error!("PII detector {failure}");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(serde_json::json!({ "error": "detection failed" })),
-    )
-        .into_response()
+    outcome.map_err(|failure| {
+        log::error!("PII detector {failure}");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "detection failed" })),
+        )
+            .into_response()
+    })
+}
+
+fn authorize(headers: &HeaderMap, token: &str) -> Result<(), Response> {
+    let presented = headers
+        .get(consts::PII_NER_AUTH_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if constant_time_eq(presented, token) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED.into_response())
+    }
 }
 
 fn unavailable(reason: &str) -> Response {

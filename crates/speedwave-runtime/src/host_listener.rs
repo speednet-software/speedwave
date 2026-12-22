@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Context;
 use speedwave_fs::{ensure_owner_only_dir, write_restricted_file};
 
-/// Compares two tokens without leaking the position of the first difference.
+/// Compares two tokens in constant time.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
     let a = a.as_bytes();
     let b = b.as_bytes();
@@ -17,7 +17,7 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Binds a host listener on the host bind address, on `preferred_port` or any free port.
+/// Binds a host listener on `preferred_port` or any free port.
 pub fn bind_with_retry(
     name: &str,
     preferred_port: Option<u16>,
@@ -52,24 +52,41 @@ pub fn bind_with_retry(
     }
 }
 
-/// Reads the token at `path`, or creates it there; a fresh token without a path.
+/// Reads or creates the token at `path`.
 pub fn load_or_create_persistent_token(path: Option<&Path>) -> anyhow::Result<String> {
-    let Some(p) = path else {
-        return Ok(uuid::Uuid::new_v4().to_string());
-    };
+    match path {
+        Some(p) => read_or_create_token(p),
+        None => Ok(uuid::Uuid::new_v4().to_string()),
+    }
+}
+
+fn read_or_create_token(p: &Path) -> anyhow::Result<String> {
+    match read_token(p)? {
+        Some(token) => Ok(token),
+        None => create_token(p),
+    }
+}
+
+fn read_token(p: &Path) -> anyhow::Result<Option<String>> {
+    let mut token = None;
     if p.exists() {
         let raw = std::fs::read_to_string(p)
             .with_context(|| format!("read persistent token at {}", p.display()))?;
-        let token = raw.trim().to_string();
-        if uuid::Uuid::parse_str(&token).is_ok() {
-            return Ok(token);
+        let candidate = raw.trim().to_string();
+        if uuid::Uuid::parse_str(&candidate).is_ok() {
+            token = Some(candidate);
+        } else {
+            log::warn!(
+                target: "host_bridge",
+                "persistent token at {} is not a UUID; regenerating",
+                p.display()
+            );
         }
-        log::warn!(
-            target: "host_bridge",
-            "persistent token at {} is not a UUID; regenerating",
-            p.display()
-        );
     }
+    Ok(token)
+}
+
+fn create_token(p: &Path) -> anyhow::Result<String> {
     let token = uuid::Uuid::new_v4().to_string();
     if let Some(parent) = p.parent() {
         ensure_owner_only_dir(parent)
