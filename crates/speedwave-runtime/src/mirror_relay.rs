@@ -175,9 +175,12 @@ mod imp {
 
     pub(super) fn remove_relay_for_port(bind_port: u16) {
         PORT_GENERATIONS.retire(bind_port);
-        if !distro_is_running() {
-            return;
+        if distro_is_running() {
+            teardown_relay(bind_port);
         }
+    }
+
+    fn teardown_relay(bind_port: u16) {
         let _ops = relay_ops_lock();
         if let Err(e) = run_in_distro_root(&logic::relay_teardown_script(bind_port)) {
             log::warn!("relay teardown for bind {bind_port} failed: {e}");

@@ -17,6 +17,50 @@ fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+struct ListenerPrograms {
+    listed: Vec<String>,
+    missing: Vec<std::path::PathBuf>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn collect_listener_programs(
+    exe: Option<&std::path::Path>,
+    installed_cli: Option<&std::path::Path>,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> ListenerPrograms {
+    let mut programs = ListenerPrograms {
+        listed: Vec::new(),
+        missing: Vec::new(),
+    };
+    if let Some(exe) = exe {
+        programs.listed.push(exe.to_string_lossy().into_owned());
+        if let Some(dir) = exe.parent() {
+            let node = dir.join(crate::consts::NODEJS_SUBDIR).join("node.exe");
+            if is_file(&node) {
+                programs.listed.push(node.to_string_lossy().into_owned());
+            } else {
+                programs.missing.push(node);
+            }
+        }
+    }
+    let unlisted_cli = installed_cli.filter(|cli| {
+        let cli_text = cli.to_string_lossy();
+        !programs
+            .listed
+            .iter()
+            .any(|listed| listed.eq_ignore_ascii_case(&cli_text))
+    });
+    if let Some(cli) = unlisted_cli {
+        if is_file(cli) {
+            programs.listed.push(cli.to_string_lossy().into_owned());
+        } else {
+            programs.missing.push(cli.to_path_buf());
+        }
+    }
+    programs
+}
+
 #[cfg(target_os = "windows")]
 pub use windows_impl::ensure_firewall_rule;
 
@@ -53,35 +97,27 @@ mod windows_impl {
             EnsureOutcome::Skipped => {
                 log::warn!("firewall ensure could not run (non-fatal) — will retry next launch")
             }
-            EnsureOutcome::NeedsElevation => {
-                if !is_interactive_session() {
-                    log::warn!(
-                        "firewall rules missing and session non-interactive — skipping elevation"
-                    );
-                    return;
-                }
-                attempt_elevated_install(&script, &programs);
-            }
+            EnsureOutcome::NeedsElevation => elevate_when_interactive(&script, &programs),
+        }
+    }
+
+    fn elevate_when_interactive(script: &std::path::Path, programs: &[String]) {
+        if is_interactive_session() {
+            attempt_elevated_install(script, programs);
+        } else {
+            log::warn!("firewall rules missing and session non-interactive — skipping elevation");
         }
     }
 
     fn host_listener_programs() -> Vec<String> {
-        let mut progs = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            progs.push(exe.to_string_lossy().into_owned());
-            if let Some(dir) = exe.parent() {
-                let node = dir.join(crate::consts::NODEJS_SUBDIR).join("node.exe");
-                if node.is_file() {
-                    progs.push(node.to_string_lossy().into_owned());
-                } else {
-                    log::warn!(
-                        "bundled node.exe not found at {} — skipping its allow rule",
-                        node.display()
-                    );
-                }
-            }
+        let exe = std::env::current_exe().ok();
+        let installed_cli = crate::consts::cli_install_path().map(std::path::PathBuf::from);
+        let programs =
+            collect_listener_programs(exe.as_deref(), installed_cli.as_deref(), |p| p.is_file());
+        for missing in &programs.missing {
+            log::warn!("{} not found — skipping its allow rule", missing.display());
         }
-        progs
+        programs.listed
     }
 
     fn attempt_elevated_install(script: &std::path::Path, programs: &[String]) {
@@ -172,6 +208,64 @@ mod windows_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paths(list: &[String]) -> Vec<&str> {
+        list.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn programs_list_the_exe_node_and_the_installed_cli_when_they_exist() {
+        let exe = std::path::Path::new("/app/speedwave-desktop.exe");
+        let cli = std::path::Path::new("/data/bin/speedwave.exe");
+
+        let programs = collect_listener_programs(Some(exe), Some(cli), |_| true);
+
+        assert_eq!(
+            paths(&programs.listed),
+            [
+                "/app/speedwave-desktop.exe",
+                "/app/nodejs/node.exe",
+                "/data/bin/speedwave.exe"
+            ]
+        );
+        assert!(programs.missing.is_empty());
+    }
+
+    #[test]
+    fn a_missing_installed_cli_is_reported_not_listed() {
+        let exe = std::path::Path::new("/app/speedwave-desktop.exe");
+        let cli = std::path::Path::new("/data/bin/speedwave.exe");
+
+        let programs = collect_listener_programs(Some(exe), Some(cli), |p| p != cli);
+
+        assert_eq!(
+            paths(&programs.listed),
+            ["/app/speedwave-desktop.exe", "/app/nodejs/node.exe"]
+        );
+        assert_eq!(programs.missing, [cli.to_path_buf()]);
+    }
+
+    #[test]
+    fn the_installed_cli_is_not_listed_twice_when_it_is_the_current_exe() {
+        let exe = std::path::Path::new("/data/bin/speedwave.exe");
+        let same_in_other_case = std::path::Path::new("/DATA/bin/Speedwave.exe");
+
+        let programs = collect_listener_programs(Some(exe), Some(same_in_other_case), |_| true);
+
+        assert_eq!(
+            paths(&programs.listed),
+            ["/data/bin/speedwave.exe", "/data/bin/nodejs/node.exe"]
+        );
+    }
+
+    #[test]
+    fn without_a_current_exe_only_the_installed_cli_is_listed() {
+        let cli = std::path::Path::new("/data/bin/speedwave.exe");
+
+        let programs = collect_listener_programs(None, Some(cli), |_| true);
+
+        assert_eq!(paths(&programs.listed), ["/data/bin/speedwave.exe"]);
+    }
 
     #[test]
     fn classify_exit_zero_is_ready() {
