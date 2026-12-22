@@ -11,6 +11,7 @@ type MockClient = {
   updateCategory: Mock;
   deleteCategory: Mock;
   getProjectScope: Mock;
+  getProjectScopeId: Mock;
 };
 
 const createMockClient = (): MockClient => ({
@@ -20,6 +21,7 @@ const createMockClient = (): MockClient => ({
   updateCategory: vi.fn(),
   deleteCategory: vi.fn(),
   getProjectScope: vi.fn().mockReturnValue(null),
+  getProjectScopeId: vi.fn().mockResolvedValue(null),
 });
 
 const category = {
@@ -88,16 +90,27 @@ describe('Category tools', () => {
       expect(mockClient.listCategories).toHaveBeenCalledWith(3);
     });
 
+    it('returns the scope error when the configured project cannot be resolved', async () => {
+      mockClient.getProjectScope.mockReturnValue('my-project');
+      mockClient.getProjectScopeId.mockRejectedValue(new Error('Network error'));
+
+      const result = await tool('listCategories').handler({});
+
+      expect(result.isError).toBe(true);
+      expect(mockClient.listCategories).not.toHaveBeenCalled();
+    });
+
     it('defaults to the configured project when project_id is omitted or empty', async () => {
       mockClient.getProjectScope.mockReturnValue('my-project');
+      mockClient.getProjectScopeId.mockResolvedValue(42);
       mockClient.listCategories.mockResolvedValue({ categories: [], total_count: 0 });
 
       await tool('listCategories').handler({});
       await tool('listCategories').handler({ project_id: '' });
 
       expect(mockClient.listCategories).toHaveBeenCalledTimes(2);
-      expect(mockClient.listCategories).toHaveBeenNthCalledWith(1, 'my-project');
-      expect(mockClient.listCategories).toHaveBeenNthCalledWith(2, 'my-project');
+      expect(mockClient.listCategories).toHaveBeenNthCalledWith(1, 42);
+      expect(mockClient.listCategories).toHaveBeenNthCalledWith(2, 42);
     });
 
     it('returns a teaching error when no project_id is given and none is configured', async () => {
@@ -176,11 +189,12 @@ describe('Category tools', () => {
 
     it('defaults to the configured project and omits the assignee', async () => {
       mockClient.getProjectScope.mockReturnValue('my-project');
+      mockClient.getProjectScopeId.mockResolvedValue(42);
       mockClient.createCategory.mockResolvedValue(category);
 
       await tool('createCategory').handler({ name: 'Backend' });
 
-      expect(mockClient.createCategory).toHaveBeenCalledWith('my-project', {
+      expect(mockClient.createCategory).toHaveBeenCalledWith(42, {
         name: 'Backend',
         assigned_to_id: undefined,
       });

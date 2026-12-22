@@ -14,6 +14,7 @@ type MockClient = {
   searchProjects: Mock;
   listVersions: Mock;
   getProjectScope: Mock;
+  getProjectScopeId: Mock;
 };
 
 const createMockClient = (): MockClient => ({
@@ -22,6 +23,7 @@ const createMockClient = (): MockClient => ({
   searchProjects: vi.fn(),
   listVersions: vi.fn(),
   getProjectScope: vi.fn().mockReturnValue(null),
+  getProjectScopeId: vi.fn().mockResolvedValue(null),
 });
 
 describe('Project Tools', () => {
@@ -561,20 +563,22 @@ describe('Project Tools', () => {
 
     it('defaults to the configured project when project_id is omitted', async () => {
       mockClient.getProjectScope.mockReturnValue('auditor-rpe');
+      mockClient.getProjectScopeId.mockResolvedValue(42);
       mockClient.listVersions.mockResolvedValue({ versions: [], total_count: 0 });
 
       await listVersions().handler({});
 
-      expect(mockClient.listVersions).toHaveBeenCalledWith('auditor-rpe');
+      expect(mockClient.listVersions).toHaveBeenCalledWith(42);
     });
 
     it('treats an empty project_id like an omitted one', async () => {
       mockClient.getProjectScope.mockReturnValue('auditor-rpe');
+      mockClient.getProjectScopeId.mockResolvedValue(42);
       mockClient.listVersions.mockResolvedValue({ versions: [], total_count: 0 });
 
       await listVersions().handler({ project_id: '' });
 
-      expect(mockClient.listVersions).toHaveBeenCalledWith('auditor-rpe');
+      expect(mockClient.listVersions).toHaveBeenCalledWith(42);
     });
 
     it('returns a teaching error when no project_id is given and none is configured', async () => {

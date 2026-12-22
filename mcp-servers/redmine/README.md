@@ -72,7 +72,7 @@ List issue IDs with optional filters.
 
 **Parameters**:
 
-- `project_id` (string, optional): Filter by project ID/identifier
+- `project_id` (string, optional): Filter by project ID/identifier. The configured project can be given as its number or its identifier.
 - `status` (string, optional): `open` (default), `closed`, `*`, or a status name from the mappings
 - `status_id` (number or string, optional): Status ID, or `open` / `closed` / `*`
 - `assigned_to` (string, optional): `me`, a user ID, or a username
@@ -121,7 +121,7 @@ Search issues by text query. Returns matching IDs only.
 **Parameters**:
 
 - `query` (string, required): Search query
-- `project_id` (string, optional): Limit to specific project
+- `project_id` (string, optional): Limit to specific project. The configured project can be given as its number or its identifier.
 - `limit` (number, optional): Max results (default 25)
 
 #### 4. createIssue
@@ -130,7 +130,7 @@ Create a new issue.
 
 **Parameters**:
 
-- `project_id` (string, required): Project ID/identifier
+- `project_id` (string, required): Project ID/identifier. The configured project can be given as its number or its identifier.
 - `subject` (string, required): Issue title
 - `description` (string, optional): Textile markup description
 - `tracker_id` (number, optional): Tracker ID (Bug, Feature, etc.)
@@ -162,7 +162,7 @@ with no field fails instead of sending an empty update. Empty values follow the 
 **Parameters**:
 
 - `issue_id` (number, required): Issue ID to update
-- `project_id` (string, optional): Move the issue to another project
+- `project_id` (string, optional): Move the issue to another project. The configured project can be given as its number or its identifier.
 - `subject` (string, optional): New subject
 - `description` (string or null, optional): New description (Textile markup); `null` clears it
 - `tracker_id` / `tracker` (number / string, optional): New tracker, by ID or mapped name
@@ -233,7 +233,7 @@ List time entries with optional filters.
 **Parameters**:
 
 - `issue_id` (number, optional): Filter by issue
-- `project_id` (string, optional): Filter by project
+- `project_id` (string, optional): Filter by project. The configured project can be given as its number or its identifier.
 - `user_id` (number, optional): Filter by user
 - `from` (string, optional): From date (YYYY-MM-DD)
 - `to` (string, optional): To date (YYYY-MM-DD)
@@ -247,7 +247,7 @@ Log time on an issue or project.
 
 - `hours` (number, required): Hours spent
 - `issue_id` (number, optional): Issue ID (if not project-level)
-- `project_id` (string, optional): Project ID (if not issue-level)
+- `project_id` (string, optional): Project ID (if not issue-level). The configured project can be given as its number or its identifier.
 - `activity_id` (number, optional): Activity ID
 - `comments` (string, optional): Time entry comments
 - `spent_on` (string, optional): Date (YYYY-MM-DD, default today)
@@ -300,7 +300,7 @@ List users (optionally filtered by project membership).
 
 **Parameters**:
 
-- `project_id` (string, optional): Filter by project membership
+- `project_id` (string, optional): Filter by project membership. The configured project can be given as its number or its identifier.
 
 #### 14. resolveUser
 
@@ -355,7 +355,7 @@ fails with a scope error.
 
 **Parameters**:
 
-- `project_id` (string or number, required): Project ID or identifier, obtained from `listProjectIds` or `searchProjectIds`
+- `project_id` (string or number, required): Project ID or identifier, obtained from `listProjectIds` or `searchProjectIds`. The configured project can be given as its number or its identifier.
 - `include` (array, optional): `trackers`, `issue_categories`, `enabled_modules`, `time_entry_activities`, `issue_custom_fields`
 
 #### searchProjectIds
@@ -374,12 +374,11 @@ List a project's versions (target versions, e.g. a milestone or a planning
 week) in every status, including versions shared from other projects. A version's
 `id` is the `fixed_version_id` that `createIssue`, `updateIssue`, and
 `listIssueIds` take; Redmine assigns only versions whose `status` is `open`.
-If scoped to a single project, another project fails with a scope error; the
-configured project may be named by its numeric ID or its identifier.
+If scoped to a single project, another project fails with a scope error.
 
 **Parameters**:
 
-- `project_id` (string or number, optional): Project ID or identifier; defaults to the configured project
+- `project_id` (string or number, optional): Project ID or identifier; defaults to the configured project. The configured project can be given as its number or its identifier.
 
 **Returns**: `{ versions: [{ id, project, name, description, status, due_date, sharing, wiki_page_title, custom_fields, created_on, updated_on }], total_count }`
 
@@ -389,7 +388,7 @@ Issue categories belong to one project and are addressed by ID. `listCategories`
 
 #### listCategories
 
-**Parameters**: `project_id` (string or number, optional)
+**Parameters**: `project_id` (string or number, optional). The configured project can be given as its number or its identifier.
 
 **Returns**: `{ categories: [{ id, project, name, assigned_to }], total_count }`; `assigned_to` is the default assignee and absent when none is set.
 
@@ -403,7 +402,7 @@ Issue categories belong to one project and are addressed by ID. `listCategories`
 
 **Parameters**:
 
-- `project_id` (string or number, optional): defaults to the configured project
+- `project_id` (string or number, optional): defaults to the configured project. The configured project can be given as its number or its identifier.
 - `name` (string, required): unique within the project
 - `assigned_to_id` (number, optional): default assignee for issues in the category
 

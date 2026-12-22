@@ -10046,6 +10046,50 @@ describe('ChatSessionStore', () => {
       });
     });
   });
+  describe('isWorking', () => {
+    it('is false while a session start is in progress and nothing streams', () => {
+      (store as unknown as { startingSession: boolean }).startingSession = true;
+
+      expect(store.sessionStartInFlightFromState()).toBe(true);
+      expect(store.isStreaming).toBe(false);
+      expect(store.isWorking()).toBe(false);
+    });
+
+    it('is true while a response streams', () => {
+      store.isStreaming = true;
+
+      expect(store.isWorking()).toBe(true);
+    });
+
+    it('is true while a streaming response waits for an answer to a question', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [
+          {
+            type: 'ask_user',
+            question: {
+              tool_id: 't1',
+              questions: [{ question: 'q?', header: '', options: [], multi_select: false }],
+              current_index: 0,
+              answers: [null],
+            },
+          },
+        ],
+      });
+
+      expect(store.isWorking()).toBe(true);
+    });
+
+    it('is true while a streaming response waits for a permission', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [{ type: 'permission_prompt', command: 'rm -rf /tmp' }],
+      });
+
+      expect(store.isWorking()).toBe(true);
+    });
+  });
+
   describe('subagents', () => {
     function agentTool(
       tool_id: string,
@@ -10146,6 +10190,23 @@ describe('ChatSessionStore', () => {
         status: 'completed',
         result: 'all quiet',
       });
+    });
+
+    it('is working while a background agent of an earlier turn runs and idle once it finishes', () => {
+      store._setState({
+        messages: committed([
+          agentTool(
+            'a1',
+            { description: 'Watch', run_in_background: true },
+            'Async agent launched'
+          ),
+        ]),
+      });
+      status('a1', 'running');
+      expect(store.isWorking()).toBe(true);
+
+      status('a1', 'completed');
+      expect(store.isWorking()).toBe(false);
     });
 
     it('keeps a running background agent of an earlier turn in the panel and nothing else', () => {

@@ -162,6 +162,23 @@ const BROWSER_ENTRY_ID = 'browser';
           (closed)="dismissRestart()"
         />
       }
+      @if (chat.closeRequest() !== null) {
+        <app-modal-overlay
+          [open]="true"
+          kicker="⚠ close tab"
+          kickerColor="amber"
+          modalTitle="Close tab?"
+          body="The agent is still working. Closing the tab stops it."
+          primaryLabel="Close tab"
+          secondaryLabel="Cancel"
+          testId="close-tab-confirm-overlay"
+          primaryTestId="close-tab-confirm-close"
+          secondaryTestId="close-tab-confirm-cancel"
+          (primary)="chat.confirmCloseTab()"
+          (secondary)="chat.cancelCloseTab()"
+          (closed)="chat.cancelCloseTab()"
+        />
+      }
       <app-update-notification />
       <app-secret-store-notice />
 
@@ -197,7 +214,7 @@ const BROWSER_ENTRY_ID = 'browser';
 export class ShellComponent implements OnInit, OnDestroy {
   readonly projectState = inject(ProjectStateService);
   readonly ui = inject(UiStateService);
-  private readonly chat = inject(ChatStateService);
+  protected readonly chat = inject(ChatStateService);
   private readonly transcription = inject(TranscriptionService);
   private readonly flags = inject(FeatureFlagsService);
   private readonly tabSwitcher = inject(TabSwitcherService);
@@ -413,9 +430,11 @@ export class ShellComponent implements OnInit, OnDestroy {
         }
         return;
       case 'w':
-        if (this.chat.tabs().size > 1) {
+        if (this.chat.tabs().size > 1 || this.chat.closeRequest() !== null) {
           event.preventDefault();
-          void this.chat.closeTab(this.chat.activeTabId());
+          if (this.chat.closeRequest() === null) {
+            void this.chat.requestCloseTab(this.chat.activeTabId());
+          }
         }
         return;
       default:

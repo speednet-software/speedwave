@@ -19,6 +19,7 @@ type MockClient = {
   resolveUser: Mock;
   getMappings: Mock;
   getProjectScope: Mock;
+  getProjectScopeId: Mock;
 };
 
 const createMockClient = (): MockClient => ({
@@ -31,6 +32,7 @@ const createMockClient = (): MockClient => ({
   resolveUser: vi.fn(),
   getMappings: vi.fn(),
   getProjectScope: vi.fn().mockReturnValue(null),
+  getProjectScopeId: vi.fn().mockResolvedValue(null),
 });
 
 describe('issue-tools', () => {
@@ -405,6 +407,7 @@ describe('issue-tools', () => {
 
       it('uses the configured project when project_id is omitted', async () => {
         mockClient.getProjectScope.mockReturnValue('my-project');
+        mockClient.getProjectScopeId.mockResolvedValue(42);
 
         const result = await listIssueIds()({ category_id: 5 });
 
