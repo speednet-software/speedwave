@@ -18,9 +18,11 @@ mod diagnostic_sources;
 mod engine_path;
 mod export_window;
 mod feature_flags;
+mod firewall;
 mod fs_security;
 mod git_allowlist;
 mod gitlab_connection_test;
+mod host_listener;
 mod host_mcp_process;
 mod http_client;
 mod http_debug_collator;
@@ -32,6 +34,7 @@ mod log_ts;
 mod managed_config;
 mod mcp_os_process;
 mod message_footer;
+mod mirror_relay;
 mod model_id;
 mod native_slash;
 mod oauth_persist;
@@ -39,6 +42,7 @@ mod oauth_refresh;
 mod os_prereqs;
 mod pastes;
 mod pii_key;
+mod pii_ner_service;
 mod pii_policy;
 mod pinned_dir;
 mod pkce;
@@ -94,6 +98,8 @@ pub mod api {
     }
     /// Items of `bundle` that other crates use.
     pub mod bundle {
+        #[cfg(target_os = "windows")]
+        pub use crate::bundle::resolve_bundled_windows_script;
         pub use crate::bundle::{
             browser_host_asset, generate_bundle_manifest, hash_inputs_resolvable,
             load_bundle_state, load_current_bundle_manifest, manifest_app_version_in,
@@ -131,12 +137,13 @@ pub mod api {
             container_facing_port_for, default_base_url, host_addressing, host_bind_address,
             host_bind_port_for_container_facing, host_bridges_from_disk,
             invalidate_host_addressing_cache, live_pii_ner_service_in, mirror_relay_port,
-            ner_url_state, read_local_llm_token_opt_in, remove_llm_provider_key_in, render_compose,
-            rendered_service_env_in, save_compose, save_compose_in, strip_trailing_v1,
-            validate_base_url, worker_os_url_state, write_llm_provider_key_in, HostAddressing,
-            HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
-            SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation,
-            DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
+            ner_url_state, read_local_llm_token_opt_in, recorded_pii_ner_service_in,
+            remove_llm_provider_key_in, render_compose, rendered_service_env_in, save_compose,
+            save_compose_in, strip_trailing_v1, validate_base_url, worker_os_url_state,
+            write_llm_provider_key_in, HostAddressing, HostAddressingComputer,
+            HostBridgeRegistration, HostBridgesInfo, RenderedUrlState, SecurityCheck,
+            SecurityExpectedPaths, SecurityRule, SecurityViolation, DEFAULT_NER_LABELS,
+            HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::compose::{
@@ -212,6 +219,10 @@ pub mod api {
     pub mod feature_flags {
         pub use crate::feature_flags::Feature;
     }
+    /// Items of `firewall` that other crates use.
+    pub mod firewall {
+        pub use crate::firewall::ensure_firewall_rule;
+    }
     /// Items of `fs_security` that other crates use.
     pub mod fs_security {
         pub use crate::fs_security::ensure_data_dir_permissions;
@@ -226,6 +237,12 @@ pub mod api {
     /// Items of `gitlab_connection_test` that other crates use.
     pub mod gitlab_connection_test {
         pub use crate::gitlab_connection_test::{test_gitlab_connection, GitLabTestResult};
+    }
+    /// Items of `host_listener` that other crates use.
+    pub mod host_listener {
+        pub use crate::host_listener::{
+            bind_with_retry, constant_time_eq, load_or_create_persistent_token,
+        };
     }
     /// Items of `host_mcp_process` that other crates use.
     pub mod host_mcp_process {
@@ -274,6 +291,14 @@ pub mod api {
     pub mod mcp_os_process {
         pub use crate::mcp_os_process::{is_mcp_os_alive, is_mcp_os_alive_in, McpOsProcess};
     }
+    /// Items of `mirror_relay` that other crates use.
+    pub mod mirror_relay {
+        #[cfg(any(test, feature = "test-support"))]
+        pub use crate::mirror_relay::recorder::{calls_for_port, RelayOp};
+        pub use crate::mirror_relay::{
+            ensure_relay_for_port, remove_relay_for_port, remove_relay_for_port_async, RelayedPort,
+        };
+    }
     /// Items of `model_id` that other crates use.
     pub mod model_id {
         pub use crate::model_id::{normalize_observed, wire_model_id};
@@ -303,6 +328,13 @@ pub mod api {
     /// Items of `pii_key` that other crates use.
     pub mod pii_key {
         pub use crate::pii_key::{ensure_project_key_in, read_project_key_in};
+    }
+    /// Items of `pii_ner_service` that other crates use.
+    pub mod pii_ner_service {
+        pub use crate::pii_ner_service::{
+            demand_for_running_stacks, demand_for_start, project_wants_ner, Demand, DetectorHost,
+            Guardian,
+        };
     }
     /// Items of `pii_policy` that other crates use.
     pub mod pii_policy {

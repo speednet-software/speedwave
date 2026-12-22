@@ -23,7 +23,11 @@ mod workers;
 pub(crate) use proxy::enabled_git_forge_kinds_in;
 pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
 
-pub use pii_ner::{live_service_in as live_pii_ner_service_in, ner_url_state, DEFAULT_NER_LABELS};
+pub(crate) use pii_ner::rendered_ner_address_in;
+pub use pii_ner::{
+    live_service_in as live_pii_ner_service_in, ner_url_state,
+    recorded_service_in as recorded_pii_ner_service_in, DEFAULT_NER_LABELS,
+};
 
 pub(crate) use addressing::host_gateway_ip;
 pub use addressing::{
@@ -4317,6 +4321,13 @@ services:
         }
     }
 
+    fn api_key_config_without_ner() -> ResolvedClaudeConfig {
+        ResolvedClaudeConfig {
+            pii_ner_enabled: false,
+            ..api_key_config()
+        }
+    }
+
     fn render_secrets_project(
         data_dir: &Path,
         config: &ResolvedClaudeConfig,
@@ -5047,7 +5058,7 @@ services:
         let payload = collect_payload(
             data_dir.path(),
             SECRETS_PROJECT,
-            &api_key_config(),
+            &api_key_config_without_ner(),
             &ResolvedIntegrationsConfig::default(),
         );
 
@@ -5143,7 +5154,7 @@ services:
         let payload = collect_payload(
             data_dir.path(),
             SECRETS_PROJECT,
-            &api_key_config(),
+            &api_key_config_without_ner(),
             &ResolvedIntegrationsConfig::default(),
         );
 
@@ -5204,7 +5215,7 @@ services:
         let payload = secret_payload::collect_project_payload_in(
             data_dir.path(),
             SECRETS_PROJECT,
-            &api_key_config(),
+            &api_key_config_without_ner(),
             &integrations,
             &[test_example_plugin_manifest(plugin::TokenMount::ReadOnly)],
             TEST_CALLER_TOKEN,
@@ -5269,7 +5280,7 @@ services:
         let payload = secret_payload::collect_project_payload_in(
             data_dir.path(),
             SECRETS_PROJECT,
-            &api_key_config(),
+            &api_key_config_without_ner(),
             &integrations,
             &[manifest],
             TEST_CALLER_TOKEN,

@@ -826,36 +826,8 @@ pub fn link_cli() -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn resolve_bundled_windows_script(name: &str) -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let exe_dir = exe.parent()?;
-    if let Ok(resources_dir) = std::env::var(consts::BUNDLE_RESOURCES_ENV) {
-        let bundled = std::path::PathBuf::from(&resources_dir)
-            .join("windows")
-            .join(name);
-        if bundled.exists() {
-            return Some(bundled);
-        }
-    }
-    let resources = exe_dir.join("resources").join("windows").join(name);
-    if resources.exists() {
-        return Some(resources);
-    }
-    let dev = exe_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.join("windows").join(name));
-    if let Some(ref path) = dev {
-        if path.exists() {
-            return Some(path.clone());
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
 fn resolve_sweep_script() -> Option<std::path::PathBuf> {
-    resolve_bundled_windows_script("sweep.ps1")
+    speedwave_runtime::api::bundle::resolve_bundled_windows_script("sweep.ps1")
 }
 
 #[cfg(target_os = "windows")]

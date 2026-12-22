@@ -18,20 +18,24 @@ pub(crate) fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use windows_impl::ensure_firewall_rule;
+pub use windows_impl::ensure_firewall_rule;
 
+/// Ensures the Windows firewall rules the host listeners need; a no-op elsewhere.
+/// Ensures the Windows firewall rules the host listeners need; a no-op elsewhere.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn ensure_firewall_rule() {}
+pub fn ensure_firewall_rule() {}
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use super::{classify_ensure_exit, EnsureOutcome};
-    use crate::setup_wizard::{resolve_bundled_windows_script, system_powershell_path};
+    use crate::binary::system_powershell_path;
+    use crate::bundle::resolve_bundled_windows_script;
     use std::sync::Once;
 
     static FIREWALL_RULE_ONCE: Once = Once::new();
 
-    pub(crate) fn ensure_firewall_rule() {
+    /// Ensures the Windows firewall rules the host listeners need.
+    pub fn ensure_firewall_rule() {
         FIREWALL_RULE_ONCE.call_once(ensure_firewall_rule_inner);
     }
 
@@ -67,9 +71,7 @@ mod windows_impl {
         if let Ok(exe) = std::env::current_exe() {
             progs.push(exe.to_string_lossy().into_owned());
             if let Some(dir) = exe.parent() {
-                let node = dir
-                    .join(speedwave_runtime::api::consts::NODEJS_SUBDIR)
-                    .join("node.exe");
+                let node = dir.join(crate::consts::NODEJS_SUBDIR).join("node.exe");
                 if node.is_file() {
                     progs.push(node.to_string_lossy().into_owned());
                 } else {
@@ -104,7 +106,7 @@ mod windows_impl {
             ps = ps_quote(&powershell.to_string_lossy()),
             argv = args.join(","),
         );
-        let result = speedwave_runtime::api::binary::system_command(&powershell.to_string_lossy())
+        let result = crate::binary::system_command(&powershell.to_string_lossy())
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
             .arg(&inner)
             .status();
@@ -137,7 +139,7 @@ mod windows_impl {
         programs: &[String],
     ) -> EnsureOutcome {
         let powershell = system_powershell_path();
-        let mut cmd = speedwave_runtime::api::binary::system_command(&powershell.to_string_lossy());
+        let mut cmd = crate::binary::system_command(&powershell.to_string_lossy());
         cmd.args([
             "-NoProfile",
             "-NonInteractive",

@@ -309,7 +309,7 @@ pub(crate) fn project_llm_is_unconfigured_in(
 
 pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
     crate::secret_store_cmd::ensure_ready_for_start()?;
-    crate::pii_ner_service::start_if_active_wants();
+    crate::pii_ner_service::ensure_for_start(project);
     crate::browser::sync_with_active_project();
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
     let project_dir = user_config
@@ -540,7 +540,7 @@ pub async fn add_project(
                 log::info!("'{proj}' has no LLM provider — skipping container start");
                 return Ok(());
             }
-            crate::pii_ner_service::start_if_active_wants();
+            crate::pii_ner_service::ensure_for_start(proj);
             crate::browser::sync_with_active_project();
             log::info!("starting containers for project={proj}");
             setup_wizard::start_containers(proj).map_err(|e| {
@@ -573,7 +573,6 @@ pub async fn add_project(
     if let Some(prev) = pending_teardown {
         spawn_background_teardown(prev);
     }
-    crate::pii_ner_service::stop_unless_active_wants();
     crate::browser::sync_with_active_project();
 
     let _ = app.emit(
@@ -671,7 +670,7 @@ pub async fn start_containers(
         crate::secret_store_cmd::ensure_ready_for_start()?;
         ensure_images_ready()?;
         check_project(&project)?;
-        crate::pii_ner_service::sync_with_active_project();
+        crate::pii_ner_service::ensure_for_start(&project);
         crate::browser::sync_with_active_project();
         if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
             if let Some(p) = cfg.find_project(&project) {
@@ -1407,15 +1406,11 @@ pub fn update_security_policy(
     update: SecurityPolicyUpdate,
     project: Option<String>,
 ) -> Result<(), String> {
-    let saved = update_security_policy_in(
+    update_security_policy_in(
         speedwave_runtime::api::consts::data_dir(),
         &update,
         project.as_deref(),
-    );
-    if saved.is_ok() {
-        crate::pii_ner_service::stop_unless_active_wants();
-    }
-    saved
+    )
 }
 
 fn update_security_policy_in(

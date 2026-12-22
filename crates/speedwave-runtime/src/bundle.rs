@@ -841,6 +841,35 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Path of a script shipped under the bundle's `windows` directory, if present.
+#[cfg(target_os = "windows")]
+pub fn resolve_bundled_windows_script(name: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    if let Ok(resources_dir) = std::env::var(crate::consts::BUNDLE_RESOURCES_ENV) {
+        let bundled = std::path::PathBuf::from(&resources_dir)
+            .join("windows")
+            .join(name);
+        if bundled.exists() {
+            return Some(bundled);
+        }
+    }
+    let resources = exe_dir.join("resources").join("windows").join(name);
+    if resources.exists() {
+        return Some(resources);
+    }
+    let dev = exe_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("windows").join(name));
+    if let Some(ref path) = dev {
+        if path.exists() {
+            return Some(path.clone());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;

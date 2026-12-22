@@ -2,7 +2,7 @@ use crate::bridges::ide_bridge;
 use crate::bridges::plugin_host_bridge::PluginHostBridge;
 use crate::types::BundleReconcileStatus;
 use speedwave_runtime::api::compose::{
-    browser_url_state, live_pii_ner_service_in, ner_url_state, worker_os_url_state,
+    browser_url_state, ner_url_state, recorded_pii_ner_service_in, worker_os_url_state,
     HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
 };
 use speedwave_runtime::api::mcp_os_process;
@@ -61,7 +61,7 @@ pub(crate) struct ExitCleanupContext {
     pub(crate) ide_bridge: SharedIdeBridge,
     pub(crate) plugin_bridges: SharedPluginBridges,
     pub(crate) mcp_os: SharedMcpOs,
-    pub(crate) pii_ner: crate::pii_ner_service::SharedPiiNer,
+    pub(crate) pii_ner: Arc<speedwave_runtime::api::pii_ner_service::DetectorHost>,
     pub(crate) auto_check_handle: SharedAutoCheckHandle,
 }
 
@@ -843,7 +843,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             return;
         }
 
-        crate::pii_ner_service::start_if_active_wants();
+        crate::pii_ner_service::ensure_for_start(&project);
         crate::browser::sync_with_active_project();
 
         let data_dir = speedwave_runtime::api::consts::data_dir();
@@ -854,7 +854,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
         )
         .map(|lock| lock.port);
         let ner_port = speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project(&project)
-            .then(|| live_pii_ner_service_in(data_dir).map(|live| live.port))
+            .then(|| recorded_pii_ner_service_in(data_dir).map(|recorded| recorded.port))
             .flatten();
 
         let compose_dir = data_dir.join("compose").join(&project);
@@ -1024,16 +1024,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
             }
             Err(e) => log::warn!("plugin bridges cleanup skipped, mutex poisoned: {e}"),
         }
-        match pii_ner.lock() {
-            Ok(mut guard) => {
-                if let Some(mut service) = guard.take() {
-                    if let Err(e) = service.stop() {
-                        log::warn!("pii-ner service stop error: {e}");
-                    }
-                }
-            }
-            Err(e) => log::warn!("pii-ner cleanup skipped, mutex poisoned: {e}"),
-        }
+        pii_ner.release_at_exit();
         crate::browser::stop_service();
         match mcp_os.lock() {
             Ok(mut guard) => {
@@ -2789,7 +2780,7 @@ mod tests {
             plugin_bridges: SharedPluginBridges::default(),
             mcp_os: SharedMcpOs::default(),
             auto_check_handle: SharedAutoCheckHandle::default(),
-            pii_ner: crate::pii_ner_service::SharedPiiNer::default(),
+            pii_ner: Arc::new(speedwave_runtime::api::pii_ner_service::DetectorHost::default()),
         };
 
         let first = run_exit_cleanup(&ctx);
