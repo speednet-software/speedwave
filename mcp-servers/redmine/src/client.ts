@@ -933,26 +933,35 @@ export class RedmineClient {
   }
 
   /**
-   * Enforce that a project reference names the configured project; returns the scope reference if scoped, callerProjectId if unscoped.
-   * @param callerProjectId - The caller-provided project_id (may be undefined).
-   * @throws {ProjectScopeError} When callerProjectId doesn't name the configured project.
+   * Resolve the configured project to its numeric ID.
+   * @returns The project ID, or null when no project is configured.
+   * @throws {ProjectScopeError} When the configured project cannot be resolved.
    */
-  private async _enforceProjectId(callerProjectId?: string): Promise<string | undefined> {
+  async getProjectScopeId(): Promise<number | null> {
+    const configured = this.getProjectScope();
+    if (!configured) {
+      return null;
+    }
+    const scope = await this._resolveScope(configured);
+
+    return scope.id;
+  }
+
+  private async _enforceProjectId(
+    callerProjectId?: string | number | null
+  ): Promise<string | undefined> {
     const scope = this.getProjectScope();
     if (!scope) {
-      return callerProjectId;
+      return callerProjectId === undefined || callerProjectId === null
+        ? undefined
+        : String(callerProjectId);
     }
-    if (callerProjectId) {
+    if (callerProjectId !== undefined && callerProjectId !== null && callerProjectId !== '') {
       await this._ensureInScope(callerProjectId);
     }
     return scope;
   }
 
-  /**
-   * Check that a project reference (ID or identifier) names the configured project; a no-op when unscoped.
-   * @param reference - The project ID or identifier to check.
-   * @throws {ProjectScopeError} When the reference names another project or the scope cannot be resolved.
-   */
   private async _ensureInScope(reference: string | number): Promise<void> {
     const configured = this.getProjectScope();
     if (!configured) {
@@ -973,8 +982,14 @@ export class RedmineClient {
     const fetchPromise = this.client
       .get(`/projects/${pathSegment(configured)}.json`)
       .then((response) => {
-        const { id, identifier, name } = response.data.project;
-        return { id, identifier, name } as ProjectScope;
+        const { id, identifier, name } = response.data?.project ?? {};
+        if (typeof id !== 'number' || typeof identifier !== 'string' || typeof name !== 'string') {
+          throw new ProjectScopeError(
+            configured,
+            'project not verifiable — Redmine returned no usable id, identifier and name'
+          );
+        }
+        return { id, identifier, name };
       })
       .catch((err) => {
         this._scopePromise = null;
@@ -1038,9 +1053,7 @@ export class RedmineClient {
     const response = await this.client.get(`/issues/${pathSegment(issueId)}.json`, { params });
     const issue = response.data.issue;
 
-    if (this.getProjectScope()) {
-      await this._ensureInScope(issue.project.id);
-    }
+    await this._ensureInScope(issue.project?.id);
 
     return issue;
   }
@@ -1081,7 +1094,7 @@ export class RedmineClient {
    * @param files - Workspace files to attach.
    */
   async createIssue(payload: IssueWrite, files?: WorkspaceFile[]): Promise<RedmineIssue> {
-    await this._enforceProjectId(payload.project_id as string);
+    await this._enforceProjectId(payload.project_id as string | number | null | undefined);
     if (typeof payload.parent_issue_id === 'number') {
       await this._ensureIssueInScope(payload.parent_issue_id);
     }
@@ -1106,9 +1119,7 @@ export class RedmineClient {
     }
 
     await this._ensureIssueInScope(issueId);
-    if (typeof payload.project_id === 'string') {
-      await this._enforceProjectId(payload.project_id);
-    }
+    await this._enforceProjectId(payload.project_id as string | number | null | undefined);
     if (typeof payload.parent_issue_id === 'number') {
       await this._ensureIssueInScope(payload.parent_issue_id);
     }
@@ -1467,7 +1478,7 @@ export class RedmineClient {
   async listVersions(
     projectId: string | number
   ): Promise<{ versions: RedmineVersion[]; total_count: number }> {
-    const target = String(projectId);
+    const target = String(projectId).trim();
     await this._ensureInScope(target);
     const response = await this.client.get(`/projects/${pathSegment(target)}/versions.json`);
     const versions = (response.data.versions ?? []) as RedmineVersion[];
@@ -1481,7 +1492,7 @@ export class RedmineClient {
   async listCategories(
     projectId: string | number
   ): Promise<{ categories: RedmineCategory[]; total_count: number }> {
-    const target = String(projectId);
+    const target = String(projectId).trim();
     await this._ensureInScope(target);
     const response = await this.client.get(
       `/projects/${pathSegment(target)}/issue_categories.json`
@@ -1510,7 +1521,7 @@ export class RedmineClient {
     projectId: string | number,
     options: { name: string; assigned_to_id?: number }
   ): Promise<RedmineCategory> {
-    const target = String(projectId);
+    const target = String(projectId).trim();
     await this._ensureInScope(target);
     const issue_category: { name: string; assigned_to_id?: number } = { name: options.name };
     if (options.assigned_to_id) issue_category.assigned_to_id = options.assigned_to_id;
@@ -1616,7 +1627,7 @@ export class RedmineClient {
     const scope = this.getProjectScope();
 
     if (scope) {
-      const project = await this.showProject(scope);
+      const project = await this._fetchConfiguredProject(scope);
       if (options.status && options.status !== 'all') {
         const statusValue = REDMINE_STATUS_MAP[options.status];
         if (statusValue !== undefined && project.status !== statusValue) {
@@ -1662,10 +1673,25 @@ export class RedmineClient {
       params.include = options.include.join(',');
     }
 
-    await this._ensureInScope(projectId);
-    const response = await this.client.get(`/projects/${pathSegment(projectId)}.json`, { params });
+    const target = String(projectId).trim();
+    await this._ensureInScope(target);
+
+    return this._fetchProject(target, params);
+  }
+
+  private async _fetchProject(
+    reference: string | number,
+    params: Record<string, string>
+  ): Promise<RedmineProject> {
+    const response = await this.client.get(`/projects/${pathSegment(reference)}.json`, { params });
 
     return response.data.project;
+  }
+
+  private async _fetchConfiguredProject(configured: string): Promise<RedmineProject> {
+    const scope = await this._resolveScope(configured);
+
+    return this._fetchProject(scope.id, {});
   }
 
   /**
@@ -1687,7 +1713,7 @@ export class RedmineClient {
     const scope = this.getProjectScope();
 
     if (scope) {
-      const project = await this.showProject(scope);
+      const project = await this._fetchConfiguredProject(scope);
       const matches =
         project.name.toLowerCase().includes(queryLower) ||
         project.identifier.toLowerCase().includes(queryLower) ||

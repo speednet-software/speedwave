@@ -2680,7 +2680,9 @@ describe('RedmineClient', () => {
 
         mockAxiosInstance.get.mockImplementation((url: string) => {
           if (url === '/projects/flaky.json') {
-            return Promise.resolve({ data: { project: { id: 42, identifier: 'flaky' } } });
+            return Promise.resolve({
+              data: { project: { id: 42, identifier: 'flaky', name: 'Flaky' } },
+            });
           }
           return Promise.resolve({
             data: { issue: { ...inScopeIssue, project: { id: 42, name: 'Flaky' } } },
@@ -4129,6 +4131,81 @@ describe('RedmineClient', () => {
         expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1);
 
         await expect(scopedClient.listIssues({ project_id: 'speedwave' })).resolves.not.toThrow();
+      });
+
+      describe('scope configured with a value Redmine resolves but is not canonical', () => {
+        it('lists and searches the configured project without rejecting its own value', async () => {
+          const scopedClient = scopedTo('02057');
+
+          const listed = await scopedClient.listProjects();
+          const found = await scopedClient.searchProjects('speed');
+
+          expect(listed.projects).toEqual([speedwave]);
+          expect(found.projects).toEqual([speedwave]);
+        });
+
+        it('lists versions and categories of the resolved default project', async () => {
+          const scopedClient = scopedTo('02057');
+
+          const defaultProject = await scopedClient.getProjectScopeId();
+          await scopedClient.listVersions(defaultProject as number);
+          await scopedClient.listCategories(defaultProject as number);
+
+          expect(defaultProject).toBe(2057);
+          const urls = mockAxiosInstance.get.mock.calls.map((c: any[]) => c[0]);
+          expect(urls).toContain('/projects/2057/versions.json');
+          expect(urls).toContain('/projects/2057/issue_categories.json');
+        });
+
+        it('reports no default project when unscoped', async () => {
+          await expect(client.getProjectScopeId()).resolves.toBeNull();
+        });
+      });
+
+      it.each([
+        ['listVersions', (c: RedmineClient) => c.listVersions(' speedwave '), 'get'],
+        ['listCategories', (c: RedmineClient) => c.listCategories(' speedwave '), 'get'],
+        ['showProject', (c: RedmineClient) => c.showProject(' speedwave '), 'get'],
+        [
+          'createCategory',
+          (c: RedmineClient) => c.createCategory(' speedwave ', { name: 'x' }),
+          'post',
+        ],
+      ])('%s asks Redmine for the trimmed reference', async (_name, run, method) => {
+        const scopedClient = scopedTo('speedwave');
+
+        await run(scopedClient);
+
+        const urls = (mockAxiosInstance[method as 'get' | 'post'].mock.calls as any[][])
+          .map((c) => c[0] as string)
+          .filter((url) => url !== '/projects/speedwave.json' || method === 'get');
+        expect(urls.length).toBeGreaterThan(0);
+        expect(urls.every((url) => !url.includes('%20'))).toBe(true);
+        expect(urls.some((url) => url.startsWith('/projects/speedwave'))).toBe(true);
+      });
+
+      it('denies a numeric project_id of another project on updateIssue', async () => {
+        const scopedClient = scopedTo('speedwave');
+
+        await expect(scopedClient.updateIssue(1, { project_id: 2054 })).rejects.toThrow(
+          ProjectScopeError
+        );
+
+        expect(mockAxiosInstance.put).not.toHaveBeenCalled();
+      });
+
+      it('denies when Redmine answers the scope request without a project id', async () => {
+        const scopedClient = scopedTo('speedwave');
+        mockAxiosInstance.get.mockResolvedValueOnce({
+          data: { project: { identifier: 'speedwave', name: 'Speedwave' } },
+        });
+
+        await expect(scopedClient.listIssues({ project_id: 'speedwave' })).rejects.toThrow(
+          ProjectScopeError
+        );
+
+        await expect(scopedClient.listIssues({ project_id: 'speedwave' })).resolves.not.toThrow();
+        expect(mockAxiosInstance.get).toHaveBeenCalledTimes(3);
       });
 
       it('states the configured value when the scope project does not exist', async () => {

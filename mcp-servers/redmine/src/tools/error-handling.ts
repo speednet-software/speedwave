@@ -17,7 +17,16 @@ export async function withTargetProject(
   fn: (target: string | number) => Promise<ToolsCallResult>,
   missingProjectStep = 'No default project is configured, so pass project_id explicitly.'
 ): Promise<ToolsCallResult> {
-  const target = projectId || client.getProjectScope();
+  let target: string | number | null = projectId ?? null;
+  if (!target) {
+    try {
+      target = await client.getProjectScopeId();
+    } catch (error) {
+      return errorResult(
+        RedmineClient.formatError(error, { project_id: client.getProjectScope() ?? '' })
+      );
+    }
+  }
   if (!target) {
     return teachingErrorResult({
       paramName: 'project_id',

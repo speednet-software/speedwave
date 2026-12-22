@@ -374,8 +374,7 @@ List a project's versions (target versions, e.g. a milestone or a planning
 week) in every status, including versions shared from other projects. A version's
 `id` is the `fixed_version_id` that `createIssue`, `updateIssue`, and
 `listIssueIds` take; Redmine assigns only versions whose `status` is `open`.
-If scoped to a single project, another project fails with a scope error; the
-configured project may be named by its numeric ID or its identifier.
+If scoped to a single project, another project fails with a scope error.
 
 **Parameters**:
 
