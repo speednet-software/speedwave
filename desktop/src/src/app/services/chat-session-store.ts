@@ -1214,7 +1214,6 @@ export class ChatSessionStore {
 
   /**
    * Whether the tab has a response in progress or a running agent.
-   * @returns True while the tab is working.
    */
   isWorking(): boolean {
     return isTabWorking(this.isStreaming, this.agentViews());

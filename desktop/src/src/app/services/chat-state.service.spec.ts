@@ -738,7 +738,7 @@ describe('ChatStateService', () => {
       });
     });
 
-    describe('closeTab', () => {
+    describe('closing a tab', () => {
       it('interrupts a streaming tab, invokes close_chat_tab, disposes it, and activates a neighbor', async () => {
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
         const tab1 = service.activeTabId();
@@ -748,7 +748,8 @@ describe('ChatStateService', () => {
         store1.isStreaming = true;
         store1.setResumeDecider(() => Promise.resolve('resume'));
 
-        await service.closeTab(tab1);
+        await service.requestCloseTab(tab1);
+        await service.confirmCloseTab();
 
         expect(invokeSpy).toHaveBeenCalledWith('stop_chat', { tabId: tab1 });
         expect(invokeSpy).toHaveBeenCalledWith('close_chat_tab', { tabId: tab1 });
@@ -762,7 +763,7 @@ describe('ChatStateService', () => {
         const tab2 = await service.openTab();
         service.activateTab(tab1);
 
-        await service.closeTab(tab2);
+        await service.requestCloseTab(tab2);
 
         expect(service.activeTabId()).toBe(tab1);
         expect(service.tabs().has(tab2)).toBe(false);
@@ -772,7 +773,7 @@ describe('ChatStateService', () => {
       it('closing the last remaining tab replaces it with a fresh store instead of leaving zero tabs', async () => {
         const tab1 = service.activeTabId();
 
-        await service.closeTab(tab1);
+        await service.requestCloseTab(tab1);
 
         expect(service.tabs().size).toBe(1);
         expect(service.tabs().has(tab1)).toBe(false);
@@ -784,7 +785,7 @@ describe('ChatStateService', () => {
         service.setResumeDecider(decider);
         const tab1 = service.activeTabId();
 
-        await service.closeTab(tab1);
+        await service.requestCloseTab(tab1);
 
         const freshTabId = service.activeTabId();
         const freshStore = service.tabs().get(freshTabId)!;
@@ -796,7 +797,7 @@ describe('ChatStateService', () => {
         const tab2 = await service.openTab();
         const tab3 = await service.openTab();
 
-        await service.closeTab(tab3);
+        await service.requestCloseTab(tab3);
 
         expect(service.activeTabId()).toBe(tab2);
         expect(Array.from(service.tabs().keys())).toEqual([tab1, tab2]);
@@ -808,7 +809,7 @@ describe('ChatStateService', () => {
         const tab3 = await service.openTab();
         service.activateTab(tab2);
 
-        await service.closeTab(tab2);
+        await service.requestCloseTab(tab2);
 
         expect(service.activeTabId()).toBe(tab3);
         expect(Array.from(service.tabs().keys())).toEqual([tab1, tab3]);
@@ -821,7 +822,7 @@ describe('ChatStateService', () => {
         service.moveTab(tab3, 0);
         service.activateTab(tab3);
 
-        await service.closeTab(tab3);
+        await service.requestCloseTab(tab3);
 
         expect(service.activeTabId()).toBe(tab1);
         expect(Array.from(service.tabs().keys())).toEqual([tab1, tab2]);
@@ -842,7 +843,7 @@ describe('ChatStateService', () => {
         };
 
         let closed = false;
-        const closing = service.closeTab(tab2).then(() => (closed = true));
+        const closing = service.requestCloseTab(tab2).then(() => (closed = true));
 
         expect(service.tabs().has(tab2)).toBe(false);
         expect(service.activeTabId()).toBe(tab1);
@@ -864,7 +865,7 @@ describe('ChatStateService', () => {
           return handler(cmd, args);
         };
 
-        void service.closeTab(tab2);
+        void service.requestCloseTab(tab2);
 
         expect((store2 as unknown as { _disposed: boolean })._disposed).toBe(true);
       });
@@ -883,7 +884,7 @@ describe('ChatStateService', () => {
           return handler(cmd, args);
         };
 
-        const closing = service.closeTab(tab3);
+        const closing = service.requestCloseTab(tab3);
         const opening = service.openTab();
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(service.tabs().size).toBe(2);
@@ -910,7 +911,7 @@ describe('ChatStateService', () => {
         };
         const resumeSpy = vi.spyOn(service.activeStore(), 'resumeConversation');
 
-        const closing = service.closeTab(tab2);
+        const closing = service.requestCloseTab(tab2);
         const resuming = service.openConversation('sid-closed');
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(resumeSpy).not.toHaveBeenCalled();
@@ -924,7 +925,7 @@ describe('ChatStateService', () => {
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
         const tab1 = service.activeTabId();
 
-        await service.closeTab('does-not-exist');
+        await service.requestCloseTab('does-not-exist');
 
         expect(service.tabs().size).toBe(1);
         expect(service.activeTabId()).toBe(tab1);
@@ -2078,7 +2079,7 @@ describe('ChatStateService', () => {
       service.activateTab(first);
       expect(service.tabsByRecentUse()).toEqual([first, third, second]);
 
-      await service.closeTab(third);
+      await service.requestCloseTab(third);
       expect(service.tabsByRecentUse()).toEqual([first, second]);
     });
 

@@ -254,12 +254,7 @@ export class ChatStateService {
     this._closeRequest.set(null);
   }
 
-  /**
-   * Removes the tab at once and activates its right neighbor, else its left one; the last tab is
-   * replaced by a fresh one. The returned promise settles once the backend teardown is done.
-   * @param tabId - Id of the tab to close.
-   */
-  async closeTab(tabId: string): Promise<void> {
+  private async closeTab(tabId: string): Promise<void> {
     const store = this._tabs().get(tabId);
     if (!store) return;
     const ids = Array.from(this._tabs().keys());

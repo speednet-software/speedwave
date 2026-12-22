@@ -2227,7 +2227,7 @@ describe('ChatComponent', () => {
       await fixture.whenStable();
 
       const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
-      await chatState.closeTab(tab1);
+      await chatState.requestCloseTab(tab1);
 
       expect(revokeSpy).toHaveBeenCalledWith('blob:to-revoke');
       revokeSpy.mockRestore();
