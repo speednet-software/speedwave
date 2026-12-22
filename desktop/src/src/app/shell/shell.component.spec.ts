@@ -1023,6 +1023,15 @@ describe('ShellComponent', () => {
       expect(event.defaultPrevented).toBe(true);
     });
 
+    it('ignores the shortcut while the close confirmation is open', () => {
+      chatState.setTabCount(2);
+      chatState.setActiveTabId('t1');
+      chatState.setCloseRequest('t1');
+      const event = pressCmdW();
+      expect(chatState.requestCloseTab).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+    });
+
     it('never closes the last remaining tab, and never prevents the default browser/native close', () => {
       const event = pressCmdW();
       expect(chatState.requestCloseTab).not.toHaveBeenCalled();

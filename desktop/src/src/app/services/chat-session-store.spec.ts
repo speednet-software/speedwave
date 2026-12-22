@@ -10046,6 +10046,50 @@ describe('ChatSessionStore', () => {
       });
     });
   });
+  describe('isWorking', () => {
+    it('is false while a session start is in progress and nothing streams', () => {
+      (store as unknown as { startingSession: boolean }).startingSession = true;
+
+      expect(store.sessionStartInFlightFromState()).toBe(true);
+      expect(store.isStreaming).toBe(false);
+      expect(store.isWorking()).toBe(false);
+    });
+
+    it('is true while a response streams', () => {
+      store.isStreaming = true;
+
+      expect(store.isWorking()).toBe(true);
+    });
+
+    it('is true while a streaming response waits for an answer to a question', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [
+          {
+            type: 'ask_user',
+            question: {
+              tool_id: 't1',
+              questions: [{ question: 'q?', header: '', options: [], multi_select: false }],
+              current_index: 0,
+              answers: [null],
+            },
+          },
+        ],
+      });
+
+      expect(store.isWorking()).toBe(true);
+    });
+
+    it('is true while a streaming response waits for a permission', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [{ type: 'permission_prompt', command: 'rm -rf /tmp' }],
+      });
+
+      expect(store.isWorking()).toBe(true);
+    });
+  });
+
   describe('subagents', () => {
     function agentTool(
       tool_id: string,

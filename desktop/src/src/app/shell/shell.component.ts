@@ -413,7 +413,7 @@ export class ShellComponent implements OnInit, OnDestroy {
         }
         return;
       case 'w':
-        if (this.chat.tabs().size > 1) {
+        if (this.chat.tabs().size > 1 && this.chat.closeRequest() === null) {
           event.preventDefault();
           void this.chat.requestCloseTab(this.chat.activeTabId());
         }

@@ -1646,6 +1646,20 @@ describe('ChatComponent', () => {
       expect(spy).toHaveBeenCalledTimes(1);
     });
 
+    it('pressing ESC already handled by an open dialog does not stop the conversation', () => {
+      const spy = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
+      chatState.isStreaming = true;
+      fixture.detectChanges();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      expect(spy).toHaveBeenCalledTimes(1);
+      spy.mockClear();
+
+      const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      handled.preventDefault();
+      document.dispatchEvent(handled);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it('pressing ESC while idle does nothing', () => {
       const spy = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
       chatState.isStreaming = false;

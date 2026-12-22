@@ -1008,6 +1008,21 @@ describe('ChatStateService', () => {
         expect(service.tabs().has(tab1)).toBe(false);
       });
 
+      it('yields no request once its tab is gone', async () => {
+        await TestBed.inject(ProjectStateService).init();
+        await service.init();
+        const tab1 = service.activeTabId();
+        service.tabs().get(tab1)!.isStreaming = true;
+        await service.requestCloseTab(tab1);
+        expect(service.closeRequest()).toBe(tab1);
+
+        mockTauri.dispatchEvent('project_switch_started', { project: 'other-project' });
+        await new Promise((r) => setTimeout(r, 10));
+
+        expect(service.tabs().has(tab1)).toBe(false);
+        expect(service.closeRequest()).toBeNull();
+      });
+
       it('does nothing on confirmation without a pending request', async () => {
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 

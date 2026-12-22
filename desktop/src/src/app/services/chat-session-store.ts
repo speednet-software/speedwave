@@ -1213,7 +1213,7 @@ export class ChatSessionStore {
   );
 
   /**
-   * Whether closing the tab would interrupt a response in progress or a running agent.
+   * Whether the tab has a response in progress or a running agent.
    * @returns True while the tab is working.
    */
   isWorking(): boolean {

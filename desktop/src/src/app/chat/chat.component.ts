@@ -311,6 +311,7 @@ export class ChatComponent implements OnInit, OnDestroy {
    * @param event - keyboard event; consumed (preventDefault) when we handle it.
    */
   onEscape(event: Event): void {
+    if (event.defaultPrevented) return;
     if (!this.chat.isStreaming) return;
     if (this.hasUnansweredQuestion()) return;
     event.preventDefault();

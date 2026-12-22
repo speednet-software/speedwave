@@ -20,7 +20,7 @@ describe('isTabWorking', () => {
     expect(isTabWorking(false, [])).toBe(false);
   });
 
-  it('is true while a response is in progress, including one waiting for an answer', () => {
+  it('is true while a response is in progress', () => {
     expect(isTabWorking(true, [])).toBe(true);
   });
 

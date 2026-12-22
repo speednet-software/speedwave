@@ -118,8 +118,10 @@ export class ChatStateService {
 
   /** Every open chat tab keyed by its tab id. */
   readonly tabs: Signal<ReadonlyMap<string, ChatSessionStore>> = this._tabs.asReadonly();
-  /** Id of the working tab whose close awaits the user's confirmation, else null. */
-  readonly closeRequest: Signal<string | null> = this._closeRequest.asReadonly();
+  readonly closeRequest: Signal<string | null> = computed(() => {
+    const id = this._closeRequest();
+    return id !== null && this._tabs().has(id) ? id : null;
+  });
   /** Tab id currently shown in the UI. */
   readonly activeTabId: Signal<string> = this._activeTabId.asReadonly();
   /** Store backing the active tab; every facade delegation flows through this. */
@@ -232,6 +234,27 @@ export class ChatStateService {
   }
 
   /**
+   * Closes an idle tab, or asks to confirm for a working one.
+   * @param tabId - Id of the tab to close.
+   */
+  async requestCloseTab(tabId: string): Promise<void> {
+    if (this._tabs().get(tabId)?.isWorking()) this._closeRequest.set(tabId);
+    else await this.closeTab(tabId);
+  }
+
+  /** Closes the tab awaiting confirmation. */
+  async confirmCloseTab(): Promise<void> {
+    const tabId = this.closeRequest();
+    this._closeRequest.set(null);
+    if (tabId !== null) await this.closeTab(tabId);
+  }
+
+  /** Keeps the tab awaiting confirmation open. */
+  cancelCloseTab(): void {
+    this._closeRequest.set(null);
+  }
+
+  /**
    * Removes the tab at once and activates its right neighbor, else its left one; the last tab is
    * replaced by a fresh one. The returned promise settles once the backend teardown is done.
    * @param tabId - Id of the tab to close.
@@ -265,27 +288,6 @@ export class ChatStateService {
     }
     this._tabs.set(remaining);
     await teardown;
-  }
-
-  /**
-   * Closes an idle tab at once; a tab that is working waits for confirmCloseTab or cancelCloseTab.
-   * @param tabId - Id of the tab to close.
-   */
-  async requestCloseTab(tabId: string): Promise<void> {
-    if (this._tabs().get(tabId)?.isWorking()) this._closeRequest.set(tabId);
-    else await this.closeTab(tabId);
-  }
-
-  /** Closes the tab awaiting confirmation and clears the request. */
-  async confirmCloseTab(): Promise<void> {
-    const tabId = this._closeRequest();
-    this._closeRequest.set(null);
-    if (tabId !== null) await this.closeTab(tabId);
-  }
-
-  /** Keeps the tab awaiting confirmation open and clears the request. */
-  cancelCloseTab(): void {
-    this._closeRequest.set(null);
   }
 
   private async teardownTab(store: ChatSessionStore): Promise<void> {
