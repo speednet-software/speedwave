@@ -61,7 +61,7 @@ The plugin contract (per CLAUDE.md plugin-contract table) gains an additive guar
 
 - Three base images grow by the size of `tzdata` (~3.5 MB installed on Debian, ~3.5 MB on Alpine).[^5][^6]
 - Windows zone-ID mapping table must be refreshed when CLDR ships changes. CLDR's release schedule is two major releases per year (Spring and Fall), so the table must be revisited on roughly that cadence — though most releases ship no Windows-zone changes.[^7]
-- A user changing their host timezone after starting containers will not see the change reflected until the next compose render (`speedwave start` / project restart). Acceptable — Claude Code reset windows are session-scoped, and the alternative (live-reloading `TZ` into running containers) violates KISS.
+- A user changing their host timezone after starting containers will not see the change reflected until the project restarts (a start of a stopped stack or a project restart renders the compose file; a start on a running stack does not). Acceptable — Claude Code reset windows are session-scoped, and the alternative (live-reloading `TZ` into running containers) violates KISS.
 
 [^1]: IANA tz database - authoritative source of zone names: <https://www.iana.org/time-zones>
 
