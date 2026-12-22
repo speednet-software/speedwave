@@ -396,3 +396,32 @@ test("at the browse level unnamed links stay out of the text as before", () => {
   const extract = extractPage([tab(UNNAMED_LINKS)], new Set());
   assert.doesNotMatch(extract.text, /\[a\]|Hidden help|Only hidden text|Home|Shown image|Settings/);
 });
+
+const CONTENTS_LINKS = domSnapshot({
+  url: "https://example.com/",
+  body: [
+    ["A", { href: "/card", $id: 1, $contents: true }, ["DIV", {}, "Card title"]],
+    ["A", { href: "/none", $id: 2, $hidden: true }, "Hidden card"],
+    ["A", { href: "/icons", $id: 3 }, ["IMG", { alt: "", $id: 4 }], ["IMG", { alt: "Profile", $id: 5 }]],
+    ["svg", {}, ["A", { href: "/inner", $id: 6 }, ["title", { $hidden: true }, "Outer drawing"], ["circle", {}]]],
+  ],
+});
+
+test("a link with display: contents keeps its reference and name at the browse and the act level, a link with display: none stays out", () => {
+  const browse = extractPage([tab(CONTENTS_LINKS)], new Set());
+  assert.match(browse.text, /\[Card title\]\(#/);
+  assert.doesNotMatch(browse.text, /Hidden card/);
+  const book = new ElementBook([], 1);
+  const act = extractPage([tab(CONTENTS_LINKS)], new Set(), () => false, book);
+  assert.match(act.text, /\[Card title\]\(#e1\)/);
+  assert.doesNotMatch(act.text, /Hidden card/);
+  assert.ok(!book.entries.some((e) => e.node === 2));
+});
+
+test("a link takes the first rendered image with a non-empty alt, and an svg title only from inside the link", () => {
+  const book = new ElementBook([], 1);
+  const extract = extractPage([tab(CONTENTS_LINKS)], new Set(), () => false, book);
+  assert.match(extract.text, /\[Profile\]\(#e\d+\)/);
+  assert.doesNotMatch(extract.text, /Outer drawing/);
+  assert.ok(!book.entries.some((e) => e.node === 6));
+});

@@ -82,7 +82,7 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
         }
       }
       const isHidden = hidden || attrs["$hidden"] === true;
-      if (!isHidden) {
+      if (!isHidden && attrs["$contents"] !== true) {
         layout.nodeIndex.push(index);
         const box = typeof attrs["$box"] === "string" ? attrs["$box"].split(",").map(Number) : [0, 0, 10, 10];
         layout.bounds.push(box);

@@ -92,6 +92,10 @@ export class DocView {
     );
   }
 
+  showsAnything(index: number): boolean {
+    return this.rendered.has(index) || this.descendants(index).some((i) => this.rendered.has(i));
+  }
+
   fieldLabel(index: number, name: string): string {
     const id = this.attribute(index, "id");
     const forId = id === null ? undefined : this.inTree(this.labelIndex(), index, id);
@@ -177,16 +181,25 @@ export class DocView {
   }
 
   private imageAlt(index: number): string | null {
-    const image = this.descendants(index).find((i) => this.nameOf(i) === "IMG" && this.rendered.has(i));
-    return image === undefined ? null : this.firstOf(image, ["alt"]);
+    for (const image of this.descendants(index)) {
+      const alt = this.nameOf(image) === "IMG" && this.rendered.has(image) ? this.firstOf(image, ["alt"]) : null;
+      if (alt !== null) {
+        return alt;
+      }
+    }
+    return null;
   }
 
   private svgTitle(index: number): string | null {
-    const title = this.descendants(index).find((i) => {
-      const svg = this.nameOf(i) === "TITLE" ? this.ancestor(i, (at) => this.nameOf(at) === "SVG") : null;
-      return svg !== null && this.rendered.has(svg);
-    });
-    return title === undefined ? null : this.short(this.allText(title)) || null;
+    for (const svg of this.descendants(index)) {
+      const title =
+        this.nameOf(svg) === "SVG" && this.rendered.has(svg) ? this.descendants(svg).find((i) => this.nameOf(i) === "TITLE") : undefined;
+      const text = title === undefined ? "" : this.short(this.allText(title));
+      if (text !== "") {
+        return text;
+      }
+    }
+    return null;
   }
 
   private firstOf(index: number, names: readonly string[]): string | null {
