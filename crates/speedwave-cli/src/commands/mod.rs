@@ -3,6 +3,7 @@ mod compose_inputs;
 mod init;
 mod login;
 mod logout;
+mod pii_ner;
 mod plugin;
 mod session;
 mod update;

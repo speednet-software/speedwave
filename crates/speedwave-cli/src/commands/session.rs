@@ -9,6 +9,7 @@ use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::{ensure_exec_healthy, LockedRuntime};
 
 use super::compose_inputs;
+use super::pii_ner::SessionDetector;
 use crate::paste_watcher::PasteWatcher;
 use crate::project_command::ProjectContext;
 use crate::{cli_logger, redact_err, terminal_restore};
@@ -19,6 +20,13 @@ pub(super) struct Started {
     pub(super) container_name: String,
     flags: Vec<String>,
     _paste_watcher: PasteWatcher,
+    detector: SessionDetector,
+}
+
+impl Started {
+    pub(super) fn release_detector_at_exit(&self) {
+        self.detector.release_at_exit();
+    }
 }
 
 #[derive(Clone, Default)]
@@ -111,6 +119,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
         err!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
     }
     let code = status.code().unwrap_or(if is_oom { 137 } else { 1 });
+    started.release_detector_at_exit();
     std::process::exit(code)
 }
 
@@ -118,6 +127,7 @@ pub(super) fn bring_up(
     project: &ProjectContext,
     runtime: &LockedRuntime,
 ) -> anyhow::Result<Started> {
+    let detector = SessionDetector::ensure(project, runtime);
     let inputs = compose_inputs::gather(project, runtime)?;
 
     if !inputs.prereq_violations.is_empty() {
@@ -196,6 +206,7 @@ pub(super) fn bring_up(
         container_name,
         flags: inputs.resolved.flags,
         _paste_watcher: paste_watcher,
+        detector,
     })
 }
 
