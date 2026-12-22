@@ -7,7 +7,9 @@ use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
 use speedwave_runtime::api::plugin;
-use speedwave_runtime::api::runtime::{ensure_exec_healthy, project_stack_runs, LockedRuntime};
+use speedwave_runtime::api::runtime::{
+    ensure_exec_healthy, project_claude_container_name, project_stack_runs, LockedRuntime,
+};
 
 use super::compose_inputs;
 use crate::paste_watcher::PasteWatcher;
@@ -124,16 +126,12 @@ fn attach_to_running_stack(project: &ProjectContext, runtime: &LockedRuntime) ->
         let (resolved, _integrations) =
             config::resolve_project_config(&project.dir, &project.user_config, &project.name);
         attached = Some(Started {
-            container_name: claude_container_name(&project.name),
+            container_name: project_claude_container_name(&project.name),
             flags: resolved.flags,
             _paste_watcher: PasteWatcher::spawn(project.dir.clone()),
         });
     }
     attached
-}
-
-fn claude_container_name(project: &str) -> String {
-    format!("{}_{project}_claude", consts::compose_prefix())
 }
 
 pub(super) fn bring_up(
@@ -209,7 +207,7 @@ pub(super) fn bring_up(
         Ok(())
     })?;
 
-    let container_name = claude_container_name(&project.name);
+    let container_name = project_claude_container_name(&project.name);
     ensure_exec_healthy(runtime, &project.name, &container_name)?;
 
     let paste_watcher = PasteWatcher::spawn(project.dir.clone());
@@ -316,10 +314,10 @@ mod tests {
             .contains("Settings, Integrations, no-such-service."));
     }
 
-    fn project_context(name: &str) -> ProjectContext {
+    fn project_context(name: &str, dir: &std::path::Path) -> ProjectContext {
         ProjectContext {
             name: name.to_string(),
-            dir: std::env::temp_dir(),
+            dir: dir.to_path_buf(),
             user_config: config::SpeedwaveUserConfig::default(),
         }
     }
@@ -327,9 +325,14 @@ mod tests {
     #[test]
     fn a_session_on_a_running_stack_attaches_without_touching_the_stack() {
         use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
+        let dir = tempfile::tempdir().unwrap();
         let (runtime, handles) = MockRuntimeBuilder::new().build();
-        let started = attach_to_running_stack(&project_context("proj"), &runtime).unwrap();
-        assert_eq!(started.container_name, claude_container_name("proj"));
+        let started =
+            attach_to_running_stack(&project_context("proj", dir.path()), &runtime).unwrap();
+        assert_eq!(
+            started.container_name,
+            project_claude_container_name("proj")
+        );
         assert!(handles.up_projects().is_empty());
         assert!(handles.down_projects().is_empty());
         assert!(!handles.was_recreated());
@@ -339,10 +342,11 @@ mod tests {
     #[test]
     fn a_session_on_a_stack_that_does_not_run_does_not_attach() {
         use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
+        let dir = tempfile::tempdir().unwrap();
         let (runtime, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("Error: No such container")
             .build();
-        assert!(attach_to_running_stack(&project_context("proj"), &runtime).is_none());
+        assert!(attach_to_running_stack(&project_context("proj", dir.path()), &runtime).is_none());
         assert!(handles.up_projects().is_empty());
     }
 

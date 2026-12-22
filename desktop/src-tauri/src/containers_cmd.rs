@@ -147,11 +147,6 @@ pub(crate) fn teardown_only(
     })
 }
 
-pub(crate) fn sync_host_services() {
-    crate::pii_ner_service::start_if_active_wants();
-    crate::browser::sync_with_active_project();
-}
-
 pub(crate) fn switch_project_core(
     new_project: &str,
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
@@ -474,6 +469,11 @@ pub async fn add_project(
         serde_json::json!({ "project": name }),
     );
     Ok(())
+}
+
+pub(crate) fn sync_host_services() {
+    crate::pii_ner_service::start_if_active_wants();
+    crate::browser::sync_with_active_project();
 }
 
 pub(crate) fn remove_project_core(
@@ -4940,7 +4940,6 @@ mod tests {
         let (rt, handles) = stopped_stack()
             .with_ensure_ready_error(LEAKY_ENGINE_ERROR)
             .build();
-        let prev = Some("prev".to_string());
         let result = run_switch(&rt, "new", &ok_recreate);
         match result {
             SwitchResult::Failed {
@@ -5000,9 +4999,8 @@ mod tests {
     }
 
     #[test]
-    fn switch_core_happy_path_with_previous() {
+    fn switch_core_happy_path() {
         let (rt, handles) = stopped_stack().build();
-        let prev = Some("prev".to_string());
         let result = run_switch(&rt, "new", &ok_recreate);
         match result {
             SwitchResult::Succeeded => {}
@@ -5014,7 +5012,6 @@ mod tests {
     #[test]
     fn switch_core_brings_destination_up_without_recreate() {
         let (rt, handles) = stopped_stack().build();
-        let prev = Some("prev".to_string());
         let up_closure =
             |proj: &str,
              rt: &speedwave_runtime::api::runtime::LockedRuntime|
@@ -5028,7 +5025,7 @@ mod tests {
         }
         assert!(
             handles.down_projects().is_empty(),
-            "previous is torn down in the background, not in core"
+            "a switch that succeeds tears nothing down"
         );
         assert_eq!(
             handles.up_projects(),
@@ -5042,34 +5039,10 @@ mod tests {
     }
 
     #[test]
-    fn switch_core_happy_path_no_previous() {
-        let (rt, handles) = stopped_stack().build();
-        let result = run_switch(&rt, "new", &ok_recreate);
-        match result {
-            SwitchResult::Succeeded => {}
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(handles.down_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_core_happy_path_same_project() {
-        let (rt, handles) = stopped_stack().build();
-        let prev = Some("same".to_string());
-        let result = run_switch(&rt, "same", &ok_recreate);
-        match result {
-            SwitchResult::Succeeded => {}
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(handles.down_projects().is_empty());
-    }
-
-    #[test]
     fn switch_core_ensure_ready_fails() {
         let (rt, handles) = stopped_stack()
             .with_ensure_ready_error("VM not ready")
             .build();
-        let prev = Some("prev".to_string());
         let result = run_switch(&rt, "new", &ok_recreate);
         match result {
             SwitchResult::Failed {
@@ -5086,28 +5059,8 @@ mod tests {
     }
 
     #[test]
-    fn switch_core_recreate_fails_with_previous() {
-        let (rt, handles) = stopped_stack().build();
-        let prev = Some("prev".to_string());
-        let result = run_switch(&rt, "new", &fail_recreate);
-        match result {
-            SwitchResult::Failed {
-                ref error,
-                ref cleanup_error,
-            } => {
-                assert!(error.contains("recreate failed"), "got: {error}");
-                assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert_eq!(handles.down_projects(), vec!["new"]);
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
     fn switch_core_recreate_fails_teardown_fails() {
         let (rt, handles) = stopped_stack().with_fail_on_down(&["new"]).build();
-        let prev = Some("prev".to_string());
         let result = run_switch(&rt, "new", &fail_recreate);
         match result {
             SwitchResult::Failed {
@@ -5124,7 +5077,7 @@ mod tests {
     }
 
     #[test]
-    fn switch_core_recreate_fails_no_previous() {
+    fn switch_core_recreate_fails() {
         let (rt, handles) = stopped_stack().build();
         let result = run_switch(&rt, "new", &fail_recreate);
         match result {
@@ -5142,22 +5095,7 @@ mod tests {
     }
 
     #[test]
-    fn switch_core_recreate_fails_via_closure_with_previous() {
-        let (rt, handles) = stopped_stack().build();
-        let prev = Some("prev".to_string());
-        let result = run_switch(&rt, "new", &|_proj, _rt| Err("render error".to_string()));
-        match result {
-            SwitchResult::Failed { ref error, .. } => {
-                assert!(error.contains("render error"), "got: {error}");
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert_eq!(handles.down_projects(), vec!["new"]);
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_core_recreate_fails_via_closure_no_previous() {
+    fn switch_core_recreate_fails_via_closure() {
         let (rt, handles) = stopped_stack().build();
         let result = run_switch(&rt, "new", &|_proj, _rt| Err("render error".to_string()));
         match result {
@@ -5260,7 +5198,6 @@ mod tests {
         let (rt, handles) = stopped_stack()
             .with_ensure_ready_error("VM not ready")
             .build();
-        let prev = Some("prev".to_string());
         let result = run_switch(&rt, "new", &add_project_recreate);
         match result {
             SwitchResult::Failed {
@@ -5280,9 +5217,8 @@ mod tests {
     }
 
     #[test]
-    fn add_project_happy_path_with_previous() {
+    fn add_project_happy_path() {
         let (rt, handles) = stopped_stack().build();
-        let prev = Some("prev".to_string());
         let result = run_switch(&rt, "new", &add_project_recreate);
         match result {
             SwitchResult::Succeeded => {}
@@ -5295,7 +5231,6 @@ mod tests {
     #[test]
     fn add_project_start_containers_fails_previous_untouched() {
         let (rt, handles) = stopped_stack().build();
-        let prev = Some("prev".to_string());
         let result = run_switch(&rt, "new", &add_project_recreate_fail);
         match result {
             SwitchResult::Failed {
@@ -5312,22 +5247,9 @@ mod tests {
     }
 
     #[test]
-    fn add_project_happy_path_no_previous() {
-        let (rt, handles) = stopped_stack().build();
-        let result = run_switch(&rt, "new", &add_project_recreate);
-        match result {
-            SwitchResult::Succeeded => {}
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(handles.down_projects().is_empty());
-        assert_eq!(handles.up_projects(), vec!["new"]);
-    }
-
-    #[test]
     fn add_project_skips_start_when_no_provider_configured() {
         let (rt, handles) = stopped_stack().build();
         let cfg = make_config_with_active_project();
-        let prev = Some("prev".to_string());
         let recreate = |proj: &str, _rt: &speedwave_runtime::api::runtime::LockedRuntime| {
             if project_llm_is_unconfigured_in(&cfg, proj).unwrap_or(false) {
                 return Ok(());

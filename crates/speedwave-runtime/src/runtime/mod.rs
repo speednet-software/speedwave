@@ -832,8 +832,17 @@ pub fn ensure_exec_healthy(
 
 /// Tells whether the project's claude container accepts an exec.
 pub fn project_stack_runs(runtime: &LockedRuntime, project: &str) -> bool {
-    let container = format!("{}_{project}_claude", consts::compose_prefix());
-    probe_container_exec(runtime, &container).is_ok()
+    let container = project_claude_container_name(project);
+    runtime
+        .transaction(project, |runtime| {
+            Ok(probe_container_exec(runtime, &container).is_ok())
+        })
+        .unwrap_or(false)
+}
+
+/// Name of the project's claude container.
+pub fn project_claude_container_name(project: &str) -> String {
+    format!("{}_{project}_claude", consts::compose_prefix())
 }
 
 const COMPOSE_UP_TIMEOUT_SECS: u64 = 180;
@@ -2911,6 +2920,15 @@ services:
         assert!(project_stack_runs(&rt, "proj"));
         assert!(handles.up_projects().is_empty());
         assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn project_stack_runs_inside_a_transaction_of_the_same_project() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+        let runs = rt
+            .transaction("proj", |rt| Ok(project_stack_runs(rt, "proj")))
+            .unwrap();
+        assert!(runs);
     }
 
     #[test]
