@@ -296,7 +296,7 @@ export function stopText(cause: StopCause | null, level: Level): string {
   const reach = level === "act" ? "read or act in the tabs" : "read the tabs";
   switch (cause ?? "person") {
     case "chrome_bar":
-      return `Paused because Cancel was pressed on Chrome's debugging bar. The agent cannot ${reach} until you resume.`;
+      return `Paused because Cancel was pressed on the browser's debugging bar. The agent cannot ${reach} until you resume.`;
     case "desktop":
       return `Paused in Speedwave Desktop. The agent cannot ${reach} until you resume here.`;
     case "person":

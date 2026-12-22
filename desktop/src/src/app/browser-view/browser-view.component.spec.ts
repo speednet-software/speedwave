@@ -104,7 +104,7 @@ describe('BrowserViewComponent', () => {
       'Browser'
     );
     expect(header?.querySelector('[data-testid="browser-view-lede"]')?.textContent?.trim()).toBe(
-      'The agent works in your Chrome, in the tabs you share with it.'
+      'The agent works in your browser (Chrome, Edge or Brave), in the tabs you share with it.'
     );
     expect(header?.querySelector('app-project-pill')).not.toBeNull();
     expect(header?.querySelector('[data-testid="browser-toggle"]')).toBeNull();

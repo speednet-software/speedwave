@@ -210,7 +210,7 @@ test("the panel shows the session controls and never claims the agent is safe", 
     '"Deny for this session"',
     "on the site list of ${projectLabel}",
     "The agent built the address below; it can carry data from the conversation. Read it before you approve.",
-    "Cancel was pressed on Chrome's debugging bar",
+    "Cancel was pressed on the browser's debugging bar",
     "A download started while the agent was working was cancelled. If you started it, start it again.",
   ]) {
     assert.ok(panel.includes(text), text);

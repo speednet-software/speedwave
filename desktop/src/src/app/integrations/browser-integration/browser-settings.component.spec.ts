@@ -18,7 +18,7 @@ const NOT_COVERED = [
   'A page can contain text written to mislead the agent.',
   'What the agent reads becomes part of the conversation with the model. Other tools (web fetch, commands, other integrations) can send it elsewhere. No browser level blocks that.',
   'Password fields and saved passwords are hidden from the agent, and text that looks like a token or key is masked. Other text on the page is not.',
-  "Speedwave's extension, not Chrome, keeps the agent inside the Speedwave tab group.",
+  "Speedwave's extension, not the browser, keeps the agent inside the Speedwave tab group.",
   'A page can open new tabs or move to another site on its own. The agent stops reading a tab when it leaves the sites you allowed.',
   'Another extension, such as a password manager, can pause the agent on a page.',
   'With Browse and act, a page can lead the agent to click or type something you did not ask for. Your approval is the check; on Relaxed and on sites where the agent acts without asking, some actions run without it.',
@@ -445,7 +445,7 @@ describe('BrowserSettingsComponent', () => {
     await check('browser-sites-ask');
     expect(saved()).toEqual([settings({ level: 'browse', sites: 'ask' })]);
     expect(el('browser-sites-ask-help')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'When the agent needs a site not on the list, it asks you in the Chrome panel. Approving adds the site here.'
+      'When the agent needs a site not on the list, it asks you in the Speedwave panel in your browser. Approving adds the site here.'
     );
   });
 
@@ -968,7 +968,7 @@ describe('BrowserSettingsComponent', () => {
   it('starts the summary with pairing or connecting and shows the saved level', async () => {
     const cases = [
       { link: 'unpaired', lead: 'After pairing, the agent can' },
-      { link: 'offline', lead: 'When Chrome connects, the agent can' },
+      { link: 'offline', lead: 'When your browser connects, the agent can' },
       { link: 'connected', lead: 'In this project the agent can' },
     ] as const;
     for (const { link, lead } of cases) {
@@ -1091,7 +1091,7 @@ describe('BrowserSettingsComponent', () => {
     for (const part of [
       'Confirm to let the agent act as you',
       'It clicks, types, submits forms and uploads project files on the allowed sites, signed in as you.',
-      'Before it acts, it asks you in the Speedwave panel in Chrome.',
+      'Before it acts, it asks you in the Speedwave panel in your browser.',
       'Signing in, one-time codes, payments, CAPTCHAs and granting access always stay with you.',
       'Ask before acting',
       'Careful · recommended',

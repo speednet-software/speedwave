@@ -37,7 +37,7 @@ export type BrowserLink = 'unpaired' | 'offline' | 'connected';
 
 const SUMMARY_LEADS: Readonly<Record<BrowserLink, string>> = {
   unpaired: 'After pairing, the agent can',
-  offline: 'When Chrome connects, the agent can',
+  offline: 'When your browser connects, the agent can',
   connected: 'In this project the agent can',
 };
 
@@ -125,7 +125,7 @@ const NOT_COVERED: readonly string[] = [
   'A page can contain text written to mislead the agent.',
   'What the agent reads becomes part of the conversation with the model. Other tools (web fetch, commands, other integrations) can send it elsewhere. No browser level blocks that.',
   'Password fields and saved passwords are hidden from the agent, and text that looks like a token or key is masked. Other text on the page is not.',
-  "Speedwave's extension, not Chrome, keeps the agent inside the Speedwave tab group.",
+  "Speedwave's extension, not the browser, keeps the agent inside the Speedwave tab group.",
   'A page can open new tabs or move to another site on its own. The agent stops reading a tab when it leaves the sites you allowed.',
   'Another extension, such as a password manager, can pause the agent on a page.',
   'With Browse and act, a page can lead the agent to click or type something you did not ask for. Your approval is the check; on Relaxed and on sites where the agent acts without asking, some actions run without it.',
@@ -300,7 +300,7 @@ const NOT_COVERED: readonly string[] = [
                           It clicks, types, submits forms and uploads project files on the allowed
                           sites, signed in as you.
                         </li>
-                        <li>Before it acts, it asks you in the Speedwave panel in Chrome.</li>
+                        <li>Before it acts, it asks you in the Speedwave panel in your browser.</li>
                         <li>
                           Signing in, one-time codes, payments, CAPTCHAs and granting access always
                           stay with you.
@@ -437,8 +437,8 @@ const NOT_COVERED: readonly string[] = [
                     class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]"
                     data-testid="browser-sites-ask-help"
                   >
-                    When the agent needs a site not on the list, it asks you in the Chrome panel.
-                    Approving adds the site here.
+                    When the agent needs a site not on the list, it asks you in the Speedwave panel
+                    in your browser. Approving adds the site here.
                   </p>
                 } @else {
                   <p

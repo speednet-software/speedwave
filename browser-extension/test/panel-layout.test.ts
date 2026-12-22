@@ -147,7 +147,7 @@ test("the status strip names the state and is not a live region", () => {
 test("an unpaired panel lists the three pairing steps and pairs on click", () => {
   let paired = 0;
   const node = fake(pairingSteps(null, () => paired++));
-  assert.equal(node.tags("h3")[0]?.textContent, "Connect Chrome to Speedwave");
+  assert.equal(node.tags("h3")[0]?.textContent, "Connect this browser to Speedwave");
   assert.deepEqual(
     node.tags("li").map((li) => li.textContent),
     [

@@ -21,7 +21,7 @@ import { RecreateOnDirective } from '../shared/recreate-on.directive';
         <div class="min-w-0">
           <h1 class="text-lg font-semibold" data-testid="browser-view-title">Browser</h1>
           <p class="mt-0.5 text-[13px] text-[var(--ink-mute)]" data-testid="browser-view-lede">
-            The agent works in your Chrome, in the tabs you share with it.
+            The agent works in your browser (Chrome, Edge or Brave), in the tabs you share with it.
           </p>
         </div>
         <div class="flex flex-shrink-0 items-center gap-3 pt-1">

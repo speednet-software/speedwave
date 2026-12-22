@@ -171,7 +171,7 @@ describe('BrowserIntegrationComponent', () => {
     const row = byTestId(root, 'browser-enable-row') as HTMLElement;
     expect(row.textContent).toContain('Use the browser in this project');
     expect(byTestId(root, 'browser-enable-help')?.textContent?.trim()).toBe(
-      'The agent can use Chrome with the settings below.'
+      'The agent can use your browser with the settings below.'
     );
     const toggle = byTestId(root, 'browser-toggle') as HTMLInputElement;
     expect(toggle.checked).toBe(true);
@@ -230,7 +230,7 @@ describe('BrowserIntegrationComponent', () => {
     current = status({ running: false, enabled: false, bridge_mode: null });
     const root = await render();
     expect(byTestId(root, 'browser-enable-help')?.textContent?.trim()).toBe(
-      'Off. The agent has no access to Chrome. Your settings stay.'
+      'Off. The agent has no access to your browser. Your settings stay.'
     );
     expect((byTestId(root, 'browser-toggle') as HTMLInputElement).checked).toBe(false);
     expect(byTestId(root, 'browser-pair')).toBeNull();
@@ -378,7 +378,7 @@ describe('BrowserIntegrationComponent', () => {
   it('says where to load the extension from while no browser is paired', async () => {
     const root = await render();
     expect(byTestId(root, 'browser-pair-hint')?.textContent?.trim()).toBe(
-      'Open the Speedwave panel in Chrome, then enter its code here. Load the extension from a folder outside your Speedwave projects: the agent can change files inside a project.'
+      'Open the Speedwave panel in your browser, then enter its code here. Load the extension from a folder outside your Speedwave projects: the agent can change files inside a project.'
     );
   });
 
@@ -409,7 +409,7 @@ describe('BrowserIntegrationComponent', () => {
     ).toBe('not connected');
     expect(
       rows[1].querySelector('[data-testid="browser-pairing-offline-help"]')?.textContent?.trim()
-    ).toBe('Open Chrome to connect.');
+    ).toBe('Open your browser to connect.');
   });
 
   it('names the browser once when its label already is the browser name', async () => {
@@ -548,12 +548,12 @@ describe('BrowserIntegrationComponent', () => {
     });
     const root = await render();
     expect(byTestId(root, 'browser-session-hint')?.textContent?.trim()).toBe(
-      'Add tabs in the Speedwave panel in Chrome.'
+      'Add tabs in the Speedwave panel in your browser.'
     );
     expect(byTestId(root, 'browser-session-end')?.textContent?.trim()).toBe('End session');
   });
 
-  it('stops an acting session from Desktop and leaves the resume to Chrome', async () => {
+  it('stops an acting session from Desktop and leaves the resume to the browser', async () => {
     current = status({
       connected: true,
       pairings: [pairing()],
@@ -564,7 +564,7 @@ describe('BrowserIntegrationComponent', () => {
     const stop = byTestId(root, 'browser-session-stop') as HTMLButtonElement;
     expect(stop.textContent?.trim()).toBe('Pause');
     expect(stop.getAttribute('title')).toBe(
-      'Pauses the agent in this browser. Resume it in the Speedwave panel in Chrome.'
+      'Pauses the agent in this browser. Resume it in the Speedwave panel in your browser.'
     );
     stop.click();
     await settle();
@@ -572,7 +572,7 @@ describe('BrowserIntegrationComponent', () => {
     expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Paused');
     expect(byTestId(root, 'browser-session-stop')).toBeNull();
     expect(byTestId(root, 'browser-session-resume-hint')?.textContent?.trim()).toBe(
-      'Resume in the Speedwave panel in Chrome.'
+      'Resume in the Speedwave panel in your browser.'
     );
   });
 

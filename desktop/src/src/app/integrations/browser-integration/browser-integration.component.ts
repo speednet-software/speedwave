@@ -31,10 +31,10 @@ import { IconComponent } from '../../shared/icon.component';
 
 const BROWSER_STATUS_POLL_MS = 2000;
 const FALLBACK_MARKER = 'Browser channel in fallback mode (IPv6 unavailable).';
-const ENABLED_HELP = 'The agent can use Chrome with the settings below.';
-const DISABLED_HELP = 'Off. The agent has no access to Chrome. Your settings stay.';
+const ENABLED_HELP = 'The agent can use your browser with the settings below.';
+const DISABLED_HELP = 'Off. The agent has no access to your browser. Your settings stay.';
 const PAIR_HINT =
-  'Open the Speedwave panel in Chrome, then enter its code here. Load the extension from a folder outside your Speedwave projects: the agent can change files inside a project.';
+  'Open the Speedwave panel in your browser, then enter its code here. Load the extension from a folder outside your Speedwave projects: the agent can change files inside a project.';
 const UNPACKED_WARNING =
   'The extension was loaded manually (Load unpacked). It does not update by itself: replace its folder with a new build and reload it in the browser.';
 
@@ -155,7 +155,7 @@ const UNPACKED_WARNING =
                   </div>
                   @if (!pairing.connected) {
                     <p class="browser-pair-help" data-testid="browser-pairing-offline-help">
-                      Open Chrome to connect.
+                      Open your browser to connect.
                     </p>
                   }
                   @if (session) {
@@ -178,14 +178,14 @@ const UNPACKED_WARNING =
                         <span
                           class="text-[11px] text-[var(--ink-mute)]"
                           data-testid="browser-session-hint"
-                          >Add tabs in the Speedwave panel in Chrome.</span
+                          >Add tabs in the Speedwave panel in your browser.</span
                         >
                       }
                       @if (session.acts && session.stopped) {
                         <span
                           class="text-[11px] text-[var(--ink-mute)]"
                           data-testid="browser-session-resume-hint"
-                          >Resume in the Speedwave panel in Chrome.</span
+                          >Resume in the Speedwave panel in your browser.</span
                         >
                       }
                       <span class="flex-1"></span>
@@ -194,7 +194,7 @@ const UNPACKED_WARNING =
                           type="button"
                           class="browser-btn"
                           [disabled]="busy()"
-                          title="Pauses the agent in this browser. Resume it in the Speedwave panel in Chrome."
+                          title="Pauses the agent in this browser. Resume it in the Speedwave panel in your browser."
                           data-testid="browser-session-stop"
                           (click)="onStopSession(session)"
                         >
@@ -256,7 +256,7 @@ const UNPACKED_WARNING =
                 Connect
               </button>
               <span class="text-[11px] text-[var(--ink-mute)]">
-                Enter the code the Speedwave panel in Chrome shows ({{
+                Enter the code the Speedwave panel in your browser shows ({{
                   current?.pairing?.expires_in_s
                 }}
                 s left).

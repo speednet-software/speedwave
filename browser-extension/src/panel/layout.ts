@@ -117,7 +117,7 @@ export function pairingSteps(error: string | null, onPair: () => unknown): HTMLE
     el("li", "Type the code this panel shows into Speedwave Desktop."),
   );
   node.append(
-    el("h3", "Connect Chrome to Speedwave"),
+    el("h3", "Connect this browser to Speedwave"),
     el("p", "The agent in Speedwave Desktop can then read, and if you allow it, work in the tabs you add."),
     steps,
   );

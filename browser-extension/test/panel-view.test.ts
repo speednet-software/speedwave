@@ -87,7 +87,7 @@ test("known error codes read as sentences with the code, unknown ones still show
 });
 
 test("the stop text names Chrome's Cancel bar or Speedwave Desktop by the cause, and acting at the act level", () => {
-  assert.match(stopText("chrome_bar", "browse"), /Cancel was pressed on Chrome's debugging bar/);
+  assert.match(stopText("chrome_bar", "browse"), /Cancel was pressed on the browser's debugging bar/);
   assert.doesNotMatch(stopText("person", "browse"), /Cancel/);
   assert.equal(stopText(null, "view"), stopText("person", "view"));
   assert.equal(stopText("person", "browse"), "Paused. The agent cannot read the tabs until you resume.");
