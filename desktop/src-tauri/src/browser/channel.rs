@@ -3188,6 +3188,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn act_saved_without_a_connection_stays_below_act_for_an_extension_that_cannot_act() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(
+            tmp.path(),
+            act_policy(ConsentMode::Relaxed, true, &[]),
+            false,
+        );
+        assert!(!b.channel.act_available());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(pairing(1), 1, tx, Level::Browse, &[]);
+        assert!(!b.channel.act_available());
+        let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
+        assert_eq!(grant.level, Level::Browse);
+        assert_eq!(
+            b.channel.act_link("demo").err(),
+            Some(ErrorCode::UpdateExtension)
+        );
+    }
+
+    #[test]
     fn the_session_carries_the_consent_mode_and_a_changed_one_reaches_the_extension() {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(
