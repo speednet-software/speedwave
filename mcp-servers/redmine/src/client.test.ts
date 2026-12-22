@@ -2602,9 +2602,7 @@ describe('RedmineClient', () => {
 
       it('should succeed when scoped and project_id matches', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({
-          data: { issues: [], total_count: 0 },
-        });
+        setupScopedGetMock({ '/issues.json': { data: { issues: [], total_count: 0 } } });
 
         await scopedClient.listIssues({ project_id: 'my-project' });
 
@@ -2614,7 +2612,7 @@ describe('RedmineClient', () => {
       });
     });
 
-    describe('_resolveProjectNumericId() cache via showIssue()', () => {
+    describe('scope resolution cache via showIssue()', () => {
       it('should cache the numeric ID after the first call', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
         setupScopedGetMock();
@@ -2715,40 +2713,29 @@ describe('RedmineClient', () => {
         expect(result.id).toBe(42);
       });
 
-      it('should throw when scoped and numeric ID resolves to different identifier', async () => {
+      it('should throw when scoped and numeric ID is another project', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({
-          data: {
-            project: { ...scopedProject, id: 42, identifier: 'other-project' },
-          },
-        });
+        setupScopedGetMock();
 
-        await expect(scopedClient.showProject(42)).rejects.toThrow(ProjectScopeError);
+        await expect(scopedClient.showProject(43)).rejects.toThrow(ProjectScopeError);
       });
 
       it('should throw when scoped and identifier is different', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({
-          data: {
-            project: {
-              ...scopedProject,
-              identifier: 'other-project',
-              name: 'Other Project',
-            },
-          },
-        });
+        setupScopedGetMock();
 
         await expect(scopedClient.showProject('other-project')).rejects.toThrow(ProjectScopeError);
+        expect(mockAxiosInstance.get).not.toHaveBeenCalledWith(
+          '/projects/other-project.json',
+          expect.anything()
+        );
       });
 
-      it('should succeed when Redmine returns lowercase identifier matching scope', async () => {
+      it('should not match an identifier that differs only by case', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({
-          data: { project: scopedProject },
-        });
+        setupScopedGetMock();
 
-        const result = await scopedClient.showProject('My-Project');
-        expect(result.identifier).toBe('my-project');
+        await expect(scopedClient.showProject('My-Project')).rejects.toThrow(ProjectScopeError);
       });
 
       it('should return any project when unscoped', async () => {
@@ -3136,9 +3123,7 @@ describe('RedmineClient', () => {
 
       it('should succeed when scoped and project_id matches', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({
-          data: { issues: [], total_count: 0 },
-        });
+        setupScopedGetMock({ '/issues.json': { data: { issues: [], total_count: 0 } } });
 
         await scopedClient.listIssues({ project_id: 'my-project' });
 
@@ -3149,6 +3134,7 @@ describe('RedmineClient', () => {
 
       it('should throw when scoped and project_id differs', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock();
 
         await expect(scopedClient.listIssues({ project_id: 'other-project' })).rejects.toThrow(
           ProjectScopeError
@@ -3170,6 +3156,7 @@ describe('RedmineClient', () => {
 
       it('should throw in searchIssues when scoped and project_id differs', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock();
 
         await expect(
           scopedClient.searchIssues('test', { project_id: 'other-project' })
@@ -3309,6 +3296,7 @@ describe('RedmineClient', () => {
 
       it('should throw when scoped and project_id mismatches', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock();
 
         await expect(scopedClient.listTimeEntries({ project_id: 'other-project' })).rejects.toThrow(
           ProjectScopeError
@@ -3467,6 +3455,7 @@ describe('RedmineClient', () => {
 
       it('should throw when scoped and projectId mismatches', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock();
 
         await expect(scopedClient.listUsers('other-project')).rejects.toThrow(ProjectScopeError);
       });
@@ -3485,7 +3474,9 @@ describe('RedmineClient', () => {
     describe('listVersions() scoping', () => {
       it('reads the configured project when called with it', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({ data: { versions: [], total_count: 0 } });
+        setupScopedGetMock({
+          '/projects/my-project/versions.json': { data: { versions: [], total_count: 0 } },
+        });
 
         await scopedClient.listVersions('my-project');
 
@@ -3541,7 +3532,9 @@ describe('RedmineClient', () => {
     describe('listCategories() and createCategory() scoping', () => {
       it('reads the categories of the configured project', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({ data: { issue_categories: [] } });
+        setupScopedGetMock({
+          '/projects/my-project/issue_categories.json': { data: { issue_categories: [] } },
+        });
 
         await scopedClient.listCategories('my-project');
 
@@ -3589,6 +3582,7 @@ describe('RedmineClient', () => {
 
       it('creates a category in the configured project', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock();
         mockAxiosInstance.post.mockResolvedValue({ data: { issue_category: { id: 5 } } });
 
         await scopedClient.createCategory('my-project', { name: 'x' });
@@ -3671,6 +3665,7 @@ describe('RedmineClient', () => {
 
       it('should throw when scoped and project_id differs', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock();
 
         await expect(
           scopedClient.createIssue({ project_id: 'other-project', subject: 'Test' })
@@ -3866,8 +3861,8 @@ describe('RedmineClient', () => {
     describe('listTimeEntries() additional scoping', () => {
       it('should succeed when scoped + matching project_id, no issue_id', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({
-          data: { time_entries: [], total_count: 0 },
+        setupScopedGetMock({
+          '/time_entries.json': { data: { time_entries: [], total_count: 0 } },
         });
 
         await scopedClient.listTimeEntries({ project_id: 'my-project' });
@@ -3900,6 +3895,7 @@ describe('RedmineClient', () => {
     describe('createTimeEntry() additional scoping', () => {
       it('should throw when scoped + mismatching project_id, no issue_id', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
+        setupScopedGetMock();
 
         await expect(
           scopedClient.createTimeEntry({ project_id: 'other-project', hours: 2 })
@@ -3926,6 +3922,7 @@ describe('RedmineClient', () => {
       it('should inject scope as project_id when scoped + matching project_id, no issue_id', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
         const mockEntry = { id: 1, hours: 2, project: { id: 42, name: 'My Project' } };
+        setupScopedGetMock();
         mockAxiosInstance.post.mockResolvedValue({ data: { time_entry: mockEntry } });
 
         await scopedClient.createTimeEntry({ project_id: 'my-project', hours: 2 });
@@ -3950,8 +3947,10 @@ describe('RedmineClient', () => {
     describe('listUsers() additional scoping', () => {
       it('should succeed when scoped + explicit matching projectId', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
-        mockAxiosInstance.get.mockResolvedValue({
-          data: { memberships: [{ user: { id: 1, login: 'user1' } }] },
+        setupScopedGetMock({
+          '/projects/my-project/memberships.json': {
+            data: { memberships: [{ user: { id: 1, login: 'user1' } }] },
+          },
         });
 
         await scopedClient.listUsers('my-project');
@@ -3969,7 +3968,7 @@ describe('RedmineClient', () => {
       });
     });
 
-    describe('_resolveProjectNumericId() concurrent deduplication', () => {
+    describe('scope resolution concurrent deduplication', () => {
       it('should share the same promise for concurrent calls', async () => {
         const scopedClient = new RedmineClient(config, scopedProjectConfig);
         let resolveProject: ((value: unknown) => void) | undefined;
@@ -3994,6 +3993,168 @@ describe('RedmineClient', () => {
           (call: string[]) => call[0] === '/projects/my-project.json'
         );
         expect(projectCalls).toHaveLength(1);
+      });
+    });
+
+    describe('project reference against the configured project', () => {
+      const speedwave = { id: 2057, identifier: 'speedwave', name: 'Speedwave' };
+      const operations: Array<
+        [string, (c: RedmineClient, ref: string | number) => Promise<unknown>]
+      > = [
+        ['listIssues', (c, ref) => c.listIssues({ project_id: ref as string })],
+        ['searchIssues', (c, ref) => c.searchIssues('q', { project_id: ref as string })],
+        ['createIssue', (c, ref) => c.createIssue({ project_id: ref as string, subject: 's' })],
+        ['listTimeEntries', (c, ref) => c.listTimeEntries({ project_id: ref as string })],
+        ['createTimeEntry', (c, ref) => c.createTimeEntry({ project_id: ref as string, hours: 1 })],
+        ['listUsers', (c, ref) => c.listUsers(ref as string)],
+        ['listVersions', (c, ref) => c.listVersions(ref)],
+        ['listCategories', (c, ref) => c.listCategories(ref)],
+        ['createCategory', (c, ref) => c.createCategory(ref, { name: 'x' })],
+        ['showProject', (c, ref) => c.showProject(ref)],
+      ];
+
+      function scopedTo(configured: string): RedmineClient {
+        mockAxiosInstance.get.mockImplementation((url: string) => {
+          if (url === `/projects/${configured}.json`) {
+            return Promise.resolve({ data: { project: speedwave } });
+          }
+          return Promise.resolve({
+            data: {
+              project: speedwave,
+              issue: { ...inScopeIssue, id: 1, project: { id: 2057, name: 'Speedwave' } },
+              issues: [],
+              results: [],
+              time_entries: [],
+              memberships: [],
+              versions: [],
+              issue_categories: [],
+              total_count: 0,
+            },
+          });
+        });
+        mockAxiosInstance.post.mockResolvedValue({
+          data: { issue: { id: 1 }, time_entry: { id: 1 }, issue_category: { id: 1 } },
+        });
+        return new RedmineClient(config, {
+          host_url: 'https://redmine.example.com',
+          project_id: configured,
+        });
+      }
+
+      describe.each(['2057', 'speedwave'])('scope configured as %s', (configured) => {
+        describe.each<[string | number, string]>([
+          ['speedwave', 'identifier'],
+          ['2057', 'id as string'],
+          [2057, 'id as number'],
+          [' speedwave ', 'identifier with spaces'],
+        ])('reference %j (%s)', (reference) => {
+          it.each(operations)('%s accepts it', async (_name, run) => {
+            const scopedClient = scopedTo(configured);
+
+            await expect(run(scopedClient, reference)).resolves.not.toThrow();
+          });
+        });
+
+        describe.each<[string | number, string]>([
+          ['tylia-ai-tool-for-vets', 'identifier'],
+          ['2054', 'id as string'],
+          [2054, 'id as number'],
+          ['Speedwave', 'display name'],
+        ])('reference %j of another project (%s)', (reference) => {
+          it.each(operations)('%s rejects it without reading that project', async (_name, run) => {
+            const scopedClient = scopedTo(configured);
+
+            await expect(run(scopedClient, reference)).rejects.toThrow(ProjectScopeError);
+
+            const urls = mockAxiosInstance.get.mock.calls.map((c: any[]) => c[0]);
+            expect(urls).toEqual([`/projects/${configured}.json`]);
+            expect(mockAxiosInstance.post).not.toHaveBeenCalled();
+          });
+        });
+
+        it('names both forms, the display name and the request in the error', async () => {
+          const scopedClient = scopedTo(configured);
+
+          await expect(
+            scopedClient.listIssues({ project_id: 'tylia-ai-tool-for-vets' })
+          ).rejects.toThrow(
+            "Project scope violation: this Redmine integration is limited to project 'Speedwave' (id 2057, identifier 'speedwave'); the request names 'tylia-ai-tool-for-vets'. Either form of the configured project works as project_id."
+          );
+        });
+
+        it('queries Redmine with the configured reference', async () => {
+          const scopedClient = scopedTo(configured);
+
+          await scopedClient.listIssues({ project_id: 'speedwave' });
+
+          expect(mockAxiosInstance.get).toHaveBeenCalledWith('/issues.json', {
+            params: expect.objectContaining({ project_id: configured }),
+          });
+        });
+
+        it('resolves the scope with one request for all checks', async () => {
+          const scopedClient = scopedTo(configured);
+
+          await scopedClient.listIssues({ project_id: 'speedwave' });
+          await scopedClient.listUsers('2057');
+          await scopedClient.showIssue(1);
+
+          const scopeCalls = mockAxiosInstance.get.mock.calls.filter(
+            (c: any[]) => c[0] === `/projects/${configured}.json`
+          );
+          expect(scopeCalls).toHaveLength(1);
+        });
+
+        it('denies an issue of another project by its project id', async () => {
+          const scopedClient = scopedTo(configured);
+          mockAxiosInstance.get.mockImplementation((url: string) =>
+            Promise.resolve(
+              url === `/projects/${configured}.json`
+                ? { data: { project: speedwave } }
+                : { data: { issue: { ...outOfScopeIssue, project: { id: 2054, name: 'T' } } } }
+            )
+          );
+
+          await expect(scopedClient.showIssue(2)).rejects.toThrow("the request names '2054'");
+        });
+      });
+
+      it('denies when the scope cannot be resolved and allows again after it can', async () => {
+        const scopedClient = scopedTo('speedwave');
+        mockAxiosInstance.get.mockRejectedValueOnce(new Error('Network error'));
+
+        await expect(scopedClient.listIssues({ project_id: 'speedwave' })).rejects.toThrow(
+          'Network error'
+        );
+        expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1);
+
+        await expect(scopedClient.listIssues({ project_id: 'speedwave' })).resolves.not.toThrow();
+      });
+
+      it('states the configured value when the scope project does not exist', async () => {
+        const scopedClient = new RedmineClient(config, {
+          host_url: 'https://redmine.example.com',
+          project_id: 'gone',
+        });
+        vi.spyOn(axios, 'isAxiosError').mockReturnValue(true);
+        mockAxiosInstance.get.mockRejectedValue(
+          Object.assign(new Error('Not Found'), { response: { status: 404 } })
+        );
+
+        await expect(scopedClient.listIssues({ project_id: 'gone' })).rejects.toThrow(
+          "Project scope violation: configured project is 'gone', but requested resource belongs to 'project not found"
+        );
+      });
+
+      it('passes any reference through without a scope request when unscoped', async () => {
+        mockAxiosInstance.get.mockResolvedValue({ data: { issues: [], total_count: 0 } });
+
+        await client.listIssues({ project_id: 'tylia-ai-tool-for-vets' });
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1);
+        expect(mockAxiosInstance.get).toHaveBeenCalledWith('/issues.json', {
+          params: expect.objectContaining({ project_id: 'tylia-ai-tool-for-vets' }),
+        });
       });
     });
 
@@ -4287,9 +4448,7 @@ describe('initializeRedmineClient', () => {
       expect(client).not.toBeNull();
       const cfg = await client!.getConfig();
       expect(cfg.project_name).toBe('My Project');
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/projects/my-project.json', {
-        params: {},
-      });
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/projects/my-project.json');
     });
 
     it('should use existing project_name when both project_id and project_name are present', async () => {
@@ -4507,7 +4666,7 @@ describe('initializeRedmineClient', () => {
       expect(client).not.toBeNull();
       const cfg = await client!.getConfig();
       expect(cfg.project_name).toBe('Zero Project');
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/projects/0.json', { params: {} });
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/projects/0.json');
     });
 
     it('should encode a project_id with special characters as one path segment', async () => {
@@ -4540,8 +4699,7 @@ describe('initializeRedmineClient', () => {
       const cfg = await client!.getConfig();
       expect(cfg.project_name).toBe('Special Project');
       expect(mockAxiosInstance.get).toHaveBeenCalledWith(
-        '/projects/proj%2Fwith%26special%20chars.json',
-        { params: {} }
+        '/projects/proj%2Fwith%26special%20chars.json'
       );
     });
 
@@ -4571,8 +4729,7 @@ describe('initializeRedmineClient', () => {
       const cfg = await client!.getConfig();
       expect(cfg.project_name).toBe('Unicode Project');
       expect(mockAxiosInstance.get).toHaveBeenCalledWith(
-        `/projects/${encodeURIComponent('проект-юникод')}.json`,
-        { params: {} }
+        `/projects/${encodeURIComponent('проект-юникод')}.json`
       );
     });
 
