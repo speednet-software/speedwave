@@ -31,14 +31,59 @@ impl SessionDetector {
         Self { host, guardian }
     }
 
-    pub(super) fn release_at_exit(&self) {
-        self.host.release_at_exit();
+    pub(super) fn release_at_exit(&mut self) {
+        let host = &self.host;
+        stop_guardian_then(&mut self.guardian, || host.release_at_exit());
     }
 }
 
 impl Drop for SessionDetector {
     fn drop(&mut self) {
-        drop(self.guardian.take());
         self.release_at_exit();
+    }
+}
+
+fn stop_guardian_then<G>(guardian: &mut Option<G>, release: impl FnOnce()) {
+    drop(guardian.take());
+    release();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Recorder(Rc<RefCell<Vec<&'static str>>>);
+
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push("guardian stopped");
+        }
+    }
+
+    #[test]
+    fn the_guardian_is_stopped_before_the_host_is_released() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut guardian = Some(Recorder(Rc::clone(&events)));
+        let released = Rc::clone(&events);
+
+        stop_guardian_then(&mut guardian, || {
+            released.borrow_mut().push("host released")
+        });
+
+        assert_eq!(*events.borrow(), ["guardian stopped", "host released"]);
+        assert!(guardian.is_none());
+    }
+
+    #[test]
+    fn a_second_release_has_no_guardian_left_to_stop() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut guardian = Some(Recorder(Rc::clone(&events)));
+
+        stop_guardian_then(&mut guardian, || {});
+        stop_guardian_then(&mut guardian, || {});
+
+        assert_eq!(*events.borrow(), ["guardian stopped"]);
     }
 }

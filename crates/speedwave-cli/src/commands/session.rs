@@ -24,7 +24,7 @@ pub(super) struct Started {
 }
 
 impl Started {
-    pub(super) fn release_detector_at_exit(&self) {
+    pub(super) fn release_detector_at_exit(&mut self) {
         self.detector.release_at_exit();
     }
 }
@@ -77,7 +77,7 @@ impl ReconnectWarnings {
 }
 
 pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
-    let started = bring_up(&project, &runtime)?;
+    let mut started = bring_up(&project, &runtime)?;
 
     let reconnect_warnings = ReconnectWarnings::default();
     let refreshed_at_start =

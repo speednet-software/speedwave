@@ -34,7 +34,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
         ..project
     };
 
-    let started = session::bring_up(&project, &runtime)?;
+    let mut started = session::bring_up(&project, &runtime)?;
 
     err!("{}", login_instructions());
     let instance_id = speedwave_runtime::api::session::new_instance_id();
