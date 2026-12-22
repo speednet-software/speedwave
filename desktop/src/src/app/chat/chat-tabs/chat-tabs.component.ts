@@ -126,13 +126,13 @@ export class ChatTabsComponent {
   });
 
   /**
-   * Closes the tab without letting the click bubble into the row's click-to-activate handler.
+   * Asks to close the tab without letting the click bubble into the row's click-to-activate handler.
    * @param event - The close button's click event.
    * @param id - Id of the tab to close.
    */
   protected close(event: Event, id: string): void {
     event.stopPropagation();
-    void this.chat.closeTab(id);
+    void this.chat.requestCloseTab(id);
   }
 
   /**

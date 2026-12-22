@@ -160,6 +160,23 @@ const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
           (closed)="dismissRestart()"
         />
       }
+      @if (chat.closeRequest() !== null) {
+        <app-modal-overlay
+          [open]="true"
+          kicker="⚠ close tab"
+          kickerColor="amber"
+          modalTitle="Close tab?"
+          body="The agent is still working. Closing the tab stops it."
+          primaryLabel="Close tab"
+          secondaryLabel="Cancel"
+          testId="close-tab-confirm-overlay"
+          primaryTestId="close-tab-confirm-close"
+          secondaryTestId="close-tab-confirm-cancel"
+          (primary)="chat.confirmCloseTab()"
+          (secondary)="chat.cancelCloseTab()"
+          (closed)="chat.cancelCloseTab()"
+        />
+      }
       <app-update-notification />
       <app-secret-store-notice />
 
@@ -195,7 +212,7 @@ const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
 export class ShellComponent implements OnInit, OnDestroy {
   readonly projectState = inject(ProjectStateService);
   readonly ui = inject(UiStateService);
-  private readonly chat = inject(ChatStateService);
+  protected readonly chat = inject(ChatStateService);
   private readonly transcription = inject(TranscriptionService);
   private readonly tabSwitcher = inject(TabSwitcherService);
   private readonly document = inject(DOCUMENT);
@@ -398,7 +415,7 @@ export class ShellComponent implements OnInit, OnDestroy {
       case 'w':
         if (this.chat.tabs().size > 1) {
           event.preventDefault();
-          void this.chat.closeTab(this.chat.activeTabId());
+          void this.chat.requestCloseTab(this.chat.activeTabId());
         }
         return;
       default:

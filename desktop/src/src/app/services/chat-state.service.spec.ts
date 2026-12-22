@@ -932,6 +932,92 @@ describe('ChatStateService', () => {
       });
     });
 
+    describe('requestCloseTab', () => {
+      it('closes an idle tab at once without asking', async () => {
+        const tab1 = service.activeTabId();
+        const tab2 = await service.openTab();
+
+        await service.requestCloseTab(tab2);
+
+        expect(service.closeRequest()).toBeNull();
+        expect(service.tabs().has(tab2)).toBe(false);
+        expect(service.activeTabId()).toBe(tab1);
+      });
+
+      it('waits for confirmation while a response is in progress and keeps the tab open', async () => {
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+        const tab1 = service.activeTabId();
+        await service.openTab();
+        service.tabs().get(tab1)!.isStreaming = true;
+
+        await service.requestCloseTab(tab1);
+
+        expect(service.closeRequest()).toBe(tab1);
+        expect(service.tabs().has(tab1)).toBe(true);
+        expect(invokeSpy).not.toHaveBeenCalledWith('close_chat_tab', expect.anything());
+        expect(invokeSpy).not.toHaveBeenCalledWith('stop_chat', expect.anything());
+      });
+
+      it('asks for an inactive working tab and closes that tab on confirmation, not the active one', async () => {
+        const tab1 = service.activeTabId();
+        const tab2 = await service.openTab();
+        service.tabs().get(tab1)!.isStreaming = true;
+
+        await service.requestCloseTab(tab1);
+        await service.confirmCloseTab();
+
+        expect(service.tabs().has(tab1)).toBe(false);
+        expect(service.tabs().has(tab2)).toBe(true);
+        expect(service.activeTabId()).toBe(tab2);
+      });
+
+      it('stops the work and clears the request when the close is confirmed', async () => {
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+        const tab1 = service.activeTabId();
+        await service.openTab();
+        service.tabs().get(tab1)!.isStreaming = true;
+        await service.requestCloseTab(tab1);
+
+        await service.confirmCloseTab();
+
+        expect(service.closeRequest()).toBeNull();
+        expect(invokeSpy).toHaveBeenCalledWith('stop_chat', { tabId: tab1 });
+        expect(invokeSpy).toHaveBeenCalledWith('close_chat_tab', { tabId: tab1 });
+      });
+
+      it('keeps the tab and clears the request when the close is cancelled', async () => {
+        const tab1 = service.activeTabId();
+        service.tabs().get(tab1)!.isStreaming = true;
+        await service.requestCloseTab(tab1);
+
+        service.cancelCloseTab();
+
+        expect(service.closeRequest()).toBeNull();
+        expect(service.tabs().has(tab1)).toBe(true);
+        expect(service.tabs().get(tab1)!.isStreaming).toBe(true);
+      });
+
+      it('replaces the last working tab with a fresh one on confirmation', async () => {
+        const tab1 = service.activeTabId();
+        service.tabs().get(tab1)!.isStreaming = true;
+        await service.requestCloseTab(tab1);
+
+        await service.confirmCloseTab();
+
+        expect(service.tabs().size).toBe(1);
+        expect(service.tabs().has(tab1)).toBe(false);
+      });
+
+      it('does nothing on confirmation without a pending request', async () => {
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+        await service.confirmCloseTab();
+
+        expect(service.tabs().size).toBe(1);
+        expect(invokeSpy).not.toHaveBeenCalledWith('close_chat_tab', expect.anything());
+      });
+    });
+
     describe('a pick persists the project default for new tabs', () => {
       it('propagates a concrete pick and the Default row to later tabs, never re-reading the pin for a tab that already resolved one', async () => {
         let pin: string | null = 'claude-sonnet-5';

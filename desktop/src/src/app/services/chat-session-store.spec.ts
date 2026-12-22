@@ -10148,6 +10148,23 @@ describe('ChatSessionStore', () => {
       });
     });
 
+    it('is working while a background agent of an earlier turn runs and idle once it finishes', () => {
+      store._setState({
+        messages: committed([
+          agentTool(
+            'a1',
+            { description: 'Watch', run_in_background: true },
+            'Async agent launched'
+          ),
+        ]),
+      });
+      status('a1', 'running');
+      expect(store.isWorking()).toBe(true);
+
+      status('a1', 'completed');
+      expect(store.isWorking()).toBe(false);
+    });
+
     it('keeps a running background agent of an earlier turn in the panel and nothing else', () => {
       store._setState({
         messages: committed([
