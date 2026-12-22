@@ -118,6 +118,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       projectLabel: body.project_label,
       level: body.level,
       sites: body.sites,
+      consent: body.consent,
       sensitivePages: null,
       showActions: true,
       groupId: null,
@@ -172,6 +173,7 @@ export function updatePolicy(id: string, body: Bodies["session.policy"], env: Se
     const before = session.sites;
     session.level = body.level;
     session.sites = body.sites;
+    session.consent = body.consent;
     settleSites(session);
     await setSession(session);
     const dropped = (origin: string | null): boolean => origin !== null && allows(before, origin) && !allows(session.sites, origin);

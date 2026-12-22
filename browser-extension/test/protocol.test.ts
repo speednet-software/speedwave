@@ -72,8 +72,8 @@ const BODIES: Record<string, unknown> = {
   "auth.ok": {},
   "project.active": { project_label: "speedwave" },
   "session.request": { project_label: "speedwave" },
-  "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] } },
-  "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] } },
+  "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] }, consent: "ask" },
+  "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] }, consent: "relaxed" },
   "session.pages": { sensitive_pages: ["gitlab.example.com/-/user_settings/*", "*.bank.example"], show_actions: true },
   "session.stop": {},
   "site.request": { origin: "http://homeassistant.local:8123" },
@@ -160,7 +160,9 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
     ["op.call", { op: "read_page", tab: "t1", cursor: null }],
     ["session.open", { project_label: "x", level: "admin", sites: { mode: "list", rules: [] } }],
     ["session.open", { project_label: "x", level: "view" }],
-    ["session.policy", { level: "browse", sites: { mode: "always", rules: [] } }],
+    ["session.policy", { level: "browse", sites: { mode: "always", rules: [] }, consent: "ask" }],
+    ["session.policy", { level: "browse", sites: { mode: "list", rules: [] }, consent: "careful" }],
+    ["session.policy", { level: "browse", sites: { mode: "list", rules: [] } }],
     ["event", { kind: "site.approved", tab: "t1", origin: "https://example.com", title: null, blocker: null }],
     ["event", { kind: "site.approved", tab: null, origin: null, title: null, blocker: null }],
     ["event", { kind: "nav.navigated", tab: null, origin: "https://example.com", title: null, blocker: null }],
@@ -482,7 +484,7 @@ test("a tab result carries a tab and an origin, a closed tab result only the tab
 
 test("a sites policy has at most 100 rules", async () => {
   const rules = (n: number) => Array.from({ length: n }, (_, i) => `https://s${i}.example`);
-  const policy = (n: number) => envelope("session.policy", { level: "browse", sites: { mode: "list", rules: rules(n) } });
+  const policy = (n: number) => envelope("session.policy", { level: "browse", sites: { mode: "list", rules: rules(n) }, consent: "ask" });
   assert.equal((await decodeValue(policy(MAX_SITE_RULES))).type, "session.policy");
   assert.equal(await code(() => decodeValue(policy(MAX_SITE_RULES + 1))), "BAD_FRAME");
 });

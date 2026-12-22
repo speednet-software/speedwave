@@ -1710,6 +1710,13 @@ test("Allow in the panel adds the site, sends site.approved and clears the ? bad
   await waitFor(() => session()?.sites.rules.length === 0);
 });
 
+test("the session keeps the consent mode Desktop sends and a session.policy changes it", async () => {
+  const desktop = await browseSession({ level: "act", sites: { mode: "list", rules: [] }, consent: "relaxed" });
+  assert.equal(session()?.consent, "relaxed");
+  desktop.policy("s1", { level: "act", sites: { mode: "list", rules: [] }, consent: "ask" });
+  await waitFor(() => session()?.consent === "ask");
+});
+
 test("ask mode: a session.policy without an approved site takes the site back and the panel says so", async () => {
   const desktop = await browseSession({ level: "browse", sites: { mode: "ask", rules: [] } });
   for (const origin of ["https://new.example", "https://kept.example"]) {

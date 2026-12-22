@@ -1,5 +1,5 @@
 import { hostOf } from "../sw/origin.ts";
-import type { ConsentAnswer, Level, SitesMode, UserStep } from "../sw/protocol.ts";
+import type { ConsentAnswer, ConsentMode, Level, SitesMode, UserStep } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
 import { byAction, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
 import type { ActionView, HistoryOutcome, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
@@ -211,6 +211,11 @@ const LEVEL_TEXT: Record<Level, string> = {
   act: "Browse and act",
 };
 
+const CONSENT_TEXT: Record<ConsentMode, string> = {
+  ask: "Careful",
+  relaxed: "Relaxed",
+};
+
 const SITES_TEXT: Record<SitesMode, string> = {
   list: "only sites on the list",
   ask: "asks about new sites",
@@ -250,8 +255,9 @@ export function connectionLabel(state: LinkState): string {
   return CONNECTION_LABEL[state];
 }
 
-export function sessionPills(session: Pick<SessionState, "level" | "sites">): string[] {
-  return [LEVEL_TEXT[session.level], SITES_TEXT[session.sites.mode]];
+export function sessionPills(session: Pick<SessionState, "level" | "consent" | "sites">): string[] {
+  const consent = session.level === "act" ? [CONSENT_TEXT[session.consent]] : [];
+  return [LEVEL_TEXT[session.level], ...consent, SITES_TEXT[session.sites.mode]];
 }
 
 export function agentState(now: AgentActivity): AgentState {

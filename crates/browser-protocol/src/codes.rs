@@ -274,6 +274,14 @@ wire_enum!(
 );
 
 wire_enum!(
+    /// Which actions ask the person, shown in the panel.
+    ConsentMode {
+        Ask => "ask",
+        Relaxed => "relaxed",
+    }
+);
+
+wire_enum!(
     /// How a sites policy treats a site outside its rules.
     SitesMode {
         List => "list",
@@ -551,6 +559,12 @@ mod tests {
         assert_eq!(SitesMode::from_wire("list"), Some(SitesMode::List));
         assert_eq!(SitesMode::from_wire("ask"), Some(SitesMode::Ask));
         assert_eq!(SitesMode::from_wire("always"), None);
+        assert_eq!(ConsentMode::from_wire("ask"), Some(ConsentMode::Ask));
+        assert_eq!(
+            ConsentMode::from_wire("relaxed"),
+            Some(ConsentMode::Relaxed)
+        );
+        assert_eq!(ConsentMode::from_wire("careful"), None);
         assert_eq!(ScrollDirection::from_wire("up"), Some(ScrollDirection::Up));
         assert_eq!(
             ScrollDirection::from_wire("down"),

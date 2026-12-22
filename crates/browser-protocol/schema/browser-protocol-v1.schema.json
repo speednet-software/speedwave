@@ -406,6 +406,13 @@
       "pattern": "^[A-Za-z0-9_-]{1,64}$",
       "type": "string"
     },
+    "ConsentMode": {
+      "enum": [
+        "ask",
+        "relaxed"
+      ],
+      "type": "string"
+    },
     "ConsentRequestBody": {
       "additionalProperties": false,
       "description": "Body of `consent.request`.",
@@ -1665,6 +1672,10 @@
       "additionalProperties": false,
       "description": "Body of `session.open`.",
       "properties": {
+        "consent": {
+          "$ref": "#/$defs/ConsentMode",
+          "description": "Consent mode, for display only."
+        },
         "level": {
           "$ref": "#/$defs/Level",
           "description": "Access level."
@@ -1679,6 +1690,7 @@
         }
       },
       "required": [
+        "consent",
         "level",
         "project_label",
         "sites"
@@ -1712,6 +1724,10 @@
       "additionalProperties": false,
       "description": "Body of `session.policy`.",
       "properties": {
+        "consent": {
+          "$ref": "#/$defs/ConsentMode",
+          "description": "Consent mode, for display only."
+        },
         "level": {
           "$ref": "#/$defs/Level",
           "description": "Access level."
@@ -1722,6 +1738,7 @@
         }
       },
       "required": [
+        "consent",
         "level",
         "sites"
       ],

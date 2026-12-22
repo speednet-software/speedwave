@@ -164,6 +164,8 @@ export const LEVELS = ["view", "browse", "act"] as const;
 export type Level = (typeof LEVELS)[number];
 export const SITES_MODES = ["list", "ask"] as const;
 export type SitesMode = (typeof SITES_MODES)[number];
+export const CONSENT_MODES = ["ask", "relaxed"] as const;
+export type ConsentMode = (typeof CONSENT_MODES)[number];
 export const SCROLL_DIRECTIONS = ["up", "down"] as const;
 export type ScrollDirection = (typeof SCROLL_DIRECTIONS)[number];
 export const SESSION_CLOSE_REASONS = [
@@ -405,8 +407,8 @@ export interface Bodies {
   "auth.ok": Record<string, never>;
   "project.active": { project_label: string | null };
   "session.request": { project_label: string };
-  "session.open": { project_label: string; level: Level; sites: SitesPolicy };
-  "session.policy": { level: Level; sites: SitesPolicy };
+  "session.open": { project_label: string; level: Level; sites: SitesPolicy; consent: ConsentMode };
+  "session.policy": { level: Level; sites: SitesPolicy; consent: ConsentMode };
   "session.pages": { sensitive_pages: string[]; show_actions: boolean };
   "session.stop": Record<string, never>;
   "site.request": { origin: string };
@@ -925,8 +927,8 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "auth.ok": obj({}),
   "project.active": obj({ project_label: nullable(str) }),
   "session.request": obj({ project_label: str }),
-  "session.open": obj({ project_label: str, level: oneOf(LEVELS), sites: sitesPolicy }),
-  "session.policy": obj({ level: oneOf(LEVELS), sites: sitesPolicy }),
+  "session.open": obj({ project_label: str, level: oneOf(LEVELS), sites: sitesPolicy, consent: oneOf(CONSENT_MODES) }),
+  "session.policy": obj({ level: oneOf(LEVELS), sites: sitesPolicy, consent: oneOf(CONSENT_MODES) }),
   "session.pages": obj({ sensitive_pages: arrayOf(pagePattern, MAX_SESSION_SENSITIVE_PAGES), show_actions: bool }),
   "session.stop": obj({}),
   "site.request": obj({ origin }),

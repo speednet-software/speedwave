@@ -101,7 +101,7 @@ async function render(): Promise<void> {
   const asking = requests.length > 0 || session.consents.length > 0;
   const running = act.now?.session === session.id ? act.now.view : null;
   const state = agentState({ halted: session.halted, asking, step: ownSteps.length > 0, running: running !== null });
-  fill(strip, [state, session.level, session.sites.mode], () => [statusStrip(state, sessionPills(session))]);
+  fill(strip, [state, session.level, session.consent, session.sites.mode], () => [statusStrip(state, sessionPills(session))]);
   fill(alerts, [session, requests, ownSteps, ready, link.error], () => alertSections(session, act, ready, link.error));
   steps.show({ entries: act.history.filter((h) => h.session === session.id), now: nowRow(running, requests[0]?.view ?? null) });
   fill(tabs, [session.tabs, session.offered, session.halted, session.projectLabel, ready], () => tabSections(session, ready));

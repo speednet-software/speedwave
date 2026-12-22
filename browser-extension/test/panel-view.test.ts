@@ -12,9 +12,14 @@ test("every link state has a sentence and a missing host is not called an uninst
 });
 
 test("the status strip names the level and the site mode", () => {
-  assert.deepEqual(sessionPills({ level: "browse", sites: { mode: "ask", rules: [] } }), ["Browse", "asks about new sites"]);
-  assert.deepEqual(sessionPills({ level: "act", sites: { mode: "list", rules: ["https://example.com"] } }), ["Browse and act", "only sites on the list"]);
-  assert.deepEqual(sessionPills({ level: "view", sites: { mode: "list", rules: [] } }), ["View only", "only sites on the list"]);
+  assert.deepEqual(sessionPills({ level: "browse", consent: "relaxed", sites: { mode: "ask", rules: [] } }), ["Browse", "asks about new sites"]);
+  assert.deepEqual(sessionPills({ level: "act", consent: "ask", sites: { mode: "list", rules: ["https://example.com"] } }), [
+    "Browse and act",
+    "Careful",
+    "only sites on the list",
+  ]);
+  assert.deepEqual(sessionPills({ level: "act", consent: "relaxed", sites: { mode: "ask", rules: [] } }), ["Browse and act", "Relaxed", "asks about new sites"]);
+  assert.deepEqual(sessionPills({ level: "view", consent: "ask", sites: { mode: "list", rules: [] } }), ["View only", "only sites on the list"]);
 });
 
 test("the agent's state is paused before waiting, waiting before your turn, and your turn before working", () => {

@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::ActionArgs;
 use crate::codes::{
-    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, DialogKind, ErrorCode, EventKind,
-    FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason, UserStep,
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, DialogKind,
+    ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason,
+    UserStep,
 };
 use crate::consts::{
     MAX_FRAME_ORIGINS, MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
@@ -211,6 +212,8 @@ pub struct SessionOpenBody {
     pub level: Level,
     /// Sites policy.
     pub sites: SitesPolicy,
+    /// Consent mode, for display only.
+    pub consent: ConsentMode,
 }
 
 /// Body of `session.policy`.
@@ -221,6 +224,8 @@ pub struct SessionPolicyBody {
     pub level: Level,
     /// Sites policy.
     pub sites: SitesPolicy,
+    /// Consent mode, for display only.
+    pub consent: ConsentMode,
 }
 
 /// Body of `session.pages`.

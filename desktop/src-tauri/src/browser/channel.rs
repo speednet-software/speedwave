@@ -19,12 +19,12 @@ use speedwave_browser_policy::{
     SiteWait, Tool, UploadRefusal,
 };
 use speedwave_browser_protocol::{
-    instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentRequestBody, EcdhKeyPair,
-    EmptyBody, ErrorCode, EventBody, EventKind, InstanceId, Level, Op, OpCallBody, OpCancelBody,
-    OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, Origin, PairRevokeBody,
-    PairingId, PrepareId, PreparedReport, ProjectActiveBody, SessionCloseBody, SessionCloseReason,
-    SessionId, SessionOpenBody, SessionPagesBody, SessionPolicyBody, SiteRequestBody, SitesPolicy,
-    TabRef, INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
+    instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentMode as WireConsent,
+    ConsentRequestBody, EcdhKeyPair, EmptyBody, ErrorCode, EventBody, EventKind, InstanceId, Level,
+    Op, OpCallBody, OpCancelBody, OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody,
+    OpResultBody, Origin, PairRevokeBody, PairingId, PrepareId, PreparedReport, ProjectActiveBody,
+    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, SessionPagesBody,
+    SessionPolicyBody, SiteRequestBody, SitesPolicy, TabRef, INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
 };
 use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -147,6 +147,7 @@ pub(super) struct SessionGrant {
     pub(super) project: String,
     pub(super) level: Level,
     pub(super) sites: SitesPolicy,
+    pub(super) consent: WireConsent,
     pub(super) pages: Option<SessionPagesBody>,
     pub(super) replaced: Option<SessionId>,
 }
@@ -309,7 +310,10 @@ impl Channel {
                 let link = links.get(pairing);
                 let announced = link.map_or(Level::View, |l| l.level);
                 let (level, sites) = policy.wire(announced);
-                let changed = level != open.level || sites != open.policy.wire(Level::View).1;
+                let consent = policy.wire_consent();
+                let changed = level != open.level
+                    || sites != open.policy.wire(Level::View).1
+                    || consent != open.policy.wire_consent();
                 open.policy = policy.clone();
                 open.level = level;
                 let dropped = if level == Level::Act {
@@ -324,7 +328,11 @@ impl Channel {
                 let session = open.session.id().clone();
                 if changed || always {
                     let _ = link.tx.send(LinkCommand::Send {
-                        body: Body::SessionPolicy(SessionPolicyBody { level, sites }),
+                        body: Body::SessionPolicy(SessionPolicyBody {
+                            level,
+                            sites,
+                            consent,
+                        }),
                         session: Some(session.clone()),
                     });
                 }
@@ -518,6 +526,7 @@ impl Channel {
             let (id, open) = new_session(&project, (self.policy_of)(&project), announced)?;
             let level = open.level;
             let sites = open.policy.wire(announced).1;
+            let consent = open.policy.wire_consent();
             let pages = open.pages.clone();
             let replaced = state.sessions.insert(*pairing, open).map(|old| {
                 (
@@ -531,6 +540,7 @@ impl Channel {
                 project,
                 level,
                 sites,
+                consent,
                 pages,
                 replaced: replaced.as_ref().map(|(_, id, _)| id.clone()),
             };
@@ -563,6 +573,7 @@ impl Channel {
                 project_label: project.clone(),
                 level: open.level,
                 sites: open.policy.wire(announced).1,
+                consent: open.policy.wire_consent(),
             });
             let pages = open.pages.clone();
             state.sessions.insert(*pairing, open);
@@ -3174,6 +3185,29 @@ pub(super) mod tests {
         let sent = policies(&mut rx);
         assert_eq!(sent.len(), 1, "set_projects refreshes too");
         assert_eq!(sent[0].level, Level::View);
+    }
+
+    #[test]
+    fn the_session_carries_the_consent_mode_and_a_changed_one_reaches_the_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(
+            tmp.path(),
+            act_policy(ConsentMode::Careful, false, &[]),
+            false,
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(pairing(1), 1, tx, Level::Act, &[]);
+        let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
+        assert_eq!(grant.consent, WireConsent::Ask);
+        let _ = policies(&mut rx);
+        b.channel.refresh_policies();
+        assert!(policies(&mut rx).is_empty(), "nothing changed");
+        *b.policy.lock().unwrap() = act_policy(ConsentMode::Relaxed, false, &[]);
+        b.channel.refresh_policies();
+        let sent = policies(&mut rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].consent, WireConsent::Relaxed);
+        assert_eq!(sent[0].level, Level::Act);
     }
 
     #[tokio::test]

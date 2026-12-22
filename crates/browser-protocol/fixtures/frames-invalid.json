@@ -1114,7 +1114,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com:443\\\",\\\"*.example.org\\\"]}}\",\"id\":\"f1\",\"mac\":\"CS4aGtvqFPBk5q8rAxrz2-a8fCvrwTCkRohRreKctZE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
+      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com:443\\\",\\\"*.example.org\\\"]},\\\"consent\\\":\\\"ask\\\"}\",\"id\":\"f1\",\"mac\":\"r_a7LRvn4xBbsscmx0beaMktq4YTJpcT9sUNMppw8s8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "site with the default port",
@@ -1124,10 +1124,30 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"always\\\",\\\"rules\\\":[]}}\",\"id\":\"f1\",\"mac\":\"-LzL77GvDWrZmZoIXAuSOM0W2H5ayjhRT2DaVl7rUE0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
+      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"always\\\",\\\"rules\\\":[]},\\\"consent\\\":\\\"relaxed\\\"}\",\"id\":\"f1\",\"mac\":\"9bNxGJIoVrfc_vc4mw01Nj54BUL7XQwhSwfSBcIMGd8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "unknown sites mode",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"ask\\\",\\\"rules\\\":[]},\\\"consent\\\":\\\"careful\\\"}\",\"id\":\"f1\",\"mac\":\"TGdfwQ-HcgWcnTLU3c7fH6vx-7-a3KKws4rhpAccNHs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown consent mode",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com\\\",\\\"*.example.org\\\"]}}\",\"id\":\"f1\",\"mac\":\"xNED32Toly8FDfAQAD0X7p5aghRzu9caVJpRIC4pefw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "session open without a consent mode",
     "pad_to_bytes": null
   },
   {

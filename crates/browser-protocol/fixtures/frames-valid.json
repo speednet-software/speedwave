@@ -97,13 +97,13 @@
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"session.open\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com\\\",\\\"*.example.org\\\"]}}\",\"mac\":\"mNhzH3890jzPc_KfRLEEfZfAOfYIt_AirwGTLyx3a4k\"}",
+    "frame": "{\"v\":1,\"type\":\"session.open\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com\\\",\\\"*.example.org\\\"]},\\\"consent\\\":\\\"ask\\\"}\",\"mac\":\"eC_bnbKbuQ0HqeogOLBKwwGDemLEhJ6sltK1kavdCKM\"}",
     "key": "k_d2e",
     "name": "session.open"
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"session.policy\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"ask\\\",\\\"rules\\\":[]}}\",\"mac\":\"g82gqZvk4O8U83Q7yafYXPtv_50JysmeyDSG2cB4gdw\"}",
+    "frame": "{\"v\":1,\"type\":\"session.policy\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"ask\\\",\\\"rules\\\":[]},\\\"consent\\\":\\\"relaxed\\\"}\",\"mac\":\"e5qqyWtnIMPr7fxi8YnFMHoa4i6vovW7oBxpNAFwYMQ\"}",
     "key": "k_d2e",
     "name": "session.policy"
   },

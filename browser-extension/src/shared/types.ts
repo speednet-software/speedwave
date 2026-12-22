@@ -1,4 +1,4 @@
-import type { ActionArgs, ActionKind, ConsentAnswer, ErrorCode, Level, SitesPolicy, UserStep } from "../sw/protocol.ts";
+import type { ActionArgs, ActionKind, ConsentAnswer, ConsentMode, ErrorCode, Level, SitesPolicy, UserStep } from "../sw/protocol.ts";
 
 export const LINK_STATES = [
   "disconnected",
@@ -64,6 +64,7 @@ export interface SessionState {
   projectLabel: string;
   level: Level;
   sites: SitesPolicy;
+  consent: ConsentMode;
   sensitivePages: string[] | null;
   showActions: boolean;
   groupId: number | null;

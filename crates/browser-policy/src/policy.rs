@@ -1,7 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use speedwave_browser_protocol::{
-    denied, ErrorCode, Level, Origin, PageUrl, SessionPagesBody, Site, SitesMode, SitesPolicy,
-    CAPABILITY_LEVEL_ACT, CAPABILITY_LEVEL_BROWSE, MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES,
+    denied, ConsentMode as WireConsent, ErrorCode, Level, Origin, PageUrl, SessionPagesBody, Site,
+    SitesMode, SitesPolicy, CAPABILITY_LEVEL_ACT, CAPABILITY_LEVEL_BROWSE,
+    MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES,
 };
 use url::Url;
 
@@ -246,6 +247,14 @@ impl ProjectPolicy {
         };
         (project.min(extension), self.sites.clone())
     }
+
+    /// The consent mode the extension shows.
+    pub fn wire_consent(&self) -> WireConsent {
+        match self.consent {
+            ConsentMode::Careful => WireConsent::Ask,
+            ConsentMode::Relaxed => WireConsent::Relaxed,
+        }
+    }
 }
 
 impl OrganizationLimits {
@@ -440,6 +449,19 @@ mod tests {
         assert_eq!(policy.consent(), ConsentMode::Careful);
         assert!(policy.sensitive_pages().is_empty());
         assert!(policy.show_actions());
+    }
+
+    #[test]
+    fn the_wire_consent_follows_the_effective_consent_mode() {
+        let careful = ProjectPolicy::new(&act(ConsentMode::Careful, &[], &[]), false);
+        assert_eq!(careful.wire_consent(), WireConsent::Ask);
+        let relaxed = ProjectPolicy::new(&act(ConsentMode::Relaxed, &[], &[]), false);
+        assert_eq!(relaxed.wire_consent(), WireConsent::Relaxed);
+        let capped = relaxed.limited(&OrganizationLimits {
+            relaxed: false,
+            ..OrganizationLimits::default()
+        });
+        assert_eq!(capped.wire_consent(), WireConsent::Ask);
     }
 
     #[test]

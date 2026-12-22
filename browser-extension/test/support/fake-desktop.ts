@@ -89,6 +89,7 @@ export class ManualClock implements StepClock {
 export interface SessionPolicy {
   level: "view" | "browse" | "act";
   sites: { mode: "list" | "ask"; rules: string[] };
+  consent?: "ask" | "relaxed";
 }
 
 export const VIEW_POLICY: SessionPolicy = { level: "view", sites: { mode: "list", rules: [] } };
@@ -260,11 +261,11 @@ export class FakeDesktop {
   }
 
   openSession(session: string, projectLabel: string, re: string | null = null, policy: SessionPolicy = VIEW_POLICY): void {
-    this.send("session.open", { project_label: projectLabel, ...policy }, { session, re });
+    this.send("session.open", { project_label: projectLabel, consent: "ask", ...policy }, { session, re });
   }
 
   policy(session: string, policy: SessionPolicy): void {
-    this.send("session.policy", policy, { session });
+    this.send("session.policy", { consent: "ask", ...policy }, { session });
   }
 
   call(session: string | null, op: string, tab: string | null, cursor: number | null = null, args: OpArguments = {}): string {

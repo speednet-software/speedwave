@@ -386,6 +386,7 @@ where
                             project_label: grant.project,
                             level: grant.level,
                             sites: grant.sites,
+                            consent: grant.consent,
                         }),
                         Some(frame.id),
                         Some(grant.id.clone()),

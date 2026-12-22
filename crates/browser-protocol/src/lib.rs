@@ -27,9 +27,9 @@ pub use body::{
     TabInfo, TabOutput, WaitOutput,
 };
 pub use codes::{
-    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, DialogKind, Direction, ErrorCode,
-    EventKind, FrameType, HistoryStep, Key, Level, MouseButton, Op, ScrollDirection,
-    SessionCloseReason, SitesMode, SkipReason, UserStep,
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, DialogKind,
+    Direction, ErrorCode, EventKind, FrameType, HistoryStep, Key, Level, MouseButton, Op,
+    ScrollDirection, SessionCloseReason, SitesMode, SkipReason, UserStep,
 };
 pub use consts::{
     ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, BRIDGE_LOCK_SUBDIR, BRIDGE_NAME, BROWSER_SUBDIR,
