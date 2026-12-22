@@ -198,10 +198,9 @@ export class Link {
   }
 
   async cancelPairing(): Promise<boolean> {
-    if (this.phase !== "pair_requested" && this.phase !== "pair_revealed" && !(this.pairingRequested && this.phase === "await_desktop_hello")) {
+    if (this.phase !== "pair_revealed") {
       return false;
     }
-    this.pairingRequested = false;
     this.finalState = "unpaired";
     this.keptError = null;
     await this.close();

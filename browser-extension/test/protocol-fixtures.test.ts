@@ -71,6 +71,7 @@ import {
   SCROLL_DIRECTIONS,
   SESSION_CLOSE_REASONS,
   SITES_MODES,
+  CONSENT_MODES,
   SKIP_REASONS,
   TITLE_MAX_LENGTH,
   type AnyFrame,
@@ -198,6 +199,7 @@ test("closed lists and patterns match the protocol schema", () => {
   assert.deepEqual([...SESSION_CLOSE_REASONS], defs["SessionCloseReason"]?.enum);
   assert.deepEqual([...SKIP_REASONS], defs["SkipReason"]?.enum);
   assert.deepEqual([...SITES_MODES], defs["SitesMode"]?.enum);
+  assert.deepEqual([...CONSENT_MODES], defs["ConsentMode"]?.enum);
   assert.deepEqual([...SCROLL_DIRECTIONS], defs["ScrollDirection"]?.enum);
   assert.deepEqual([...ACTIONS], defs["ActionArgs"]?.oneOf?.map((variant) => variant.required[0]));
   assert.deepEqual([...ACTION_KINDS], defs["ActionKind"]?.enum);
