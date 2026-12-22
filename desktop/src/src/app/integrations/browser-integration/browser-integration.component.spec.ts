@@ -498,6 +498,38 @@ describe('BrowserIntegrationComponent', () => {
     expect(byTestId(root, 'browser-session-hint')).toBeNull();
   });
 
+  it('shows one sentence and Turn on instead of the pairing and settings while off', async () => {
+    current = status({ running: false, enabled: false, bridge_mode: null });
+    const root = await render();
+    const off = byTestId(root, 'browser-off');
+    expect(off?.textContent).toContain('Browser is off in this project');
+    expect(byTestId(root, 'browser-turn-on')?.textContent?.trim()).toBe('Turn on');
+    expect(byTestId(root, 'browser-pair')).toBeNull();
+    expect(root.querySelector('app-browser-settings')).toBeNull();
+  });
+
+  it('turns the integration on from Turn on and asks for a restart', async () => {
+    current = status({ running: false, enabled: false, bridge_mode: null });
+    const root = await render();
+    byTestId(root, 'browser-turn-on')?.click();
+    await settle();
+    expect(calls).toContainEqual({
+      cmd: 'set_integration_enabled',
+      args: { project: 'demo', service: 'browser', enabled: true },
+    });
+    expect(requestRestartFor).toHaveBeenCalledWith('demo');
+  });
+
+  it('puts Pair a browser before the settings while nothing is paired', async () => {
+    const root = await render();
+    expect(byTestId(root, 'browser-off')).toBeNull();
+    const pair = byTestId(root, 'browser-pair') as HTMLElement;
+    const settings = root.querySelector('app-browser-settings') as Element;
+    expect(pair).not.toBeNull();
+    expect(settings).not.toBeNull();
+    expect(pair.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('shows the project settings while the integration is on', async () => {
     const root = await render();
     await settle();

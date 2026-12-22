@@ -5,6 +5,9 @@ import { BrowserSettingsComponent } from './browser-settings.component';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { findSrcRoot } from '../../testing/src-root';
 import type {
   BrowserSettings,
   BrowserSettingsView,
@@ -486,6 +489,42 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-sites-legend')?.textContent).not.toContain('Acts without asking');
     expect(el('browser-sites-table')?.querySelectorAll('th').length).toBe(3);
     expect(el('browser-site-trusted-https://a.example.com')).toBeNull();
+  });
+
+  it('carries a label next to every site switch for the narrow layout', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        allowlist: [{ site: 'https://gitlab.example.com', build_urls: true, trusted: false }],
+      }),
+    });
+    await render();
+    const labelOf = (id: string): string | null | undefined =>
+      el(id)?.closest('td.browser-toggle-cell')?.getAttribute('data-label');
+    expect(labelOf('browser-site-build-urls-https://gitlab.example.com')).toBe('Types addresses');
+    expect(labelOf('browser-site-trusted-https://gitlab.example.com')).toBe('Acts without asking');
+    expect(el('browser-sites-mode')?.classList).toContain('browser-sites-mode');
+  });
+
+  it('stacks the site rows and the New sites buttons up to 640 px without sideways scrolling', () => {
+    const css = readFileSync(join(findSrcRoot(), 'styles.css'), 'utf-8');
+    const start = css.indexOf('@media (max-width: 640px)');
+    expect(start).toBeGreaterThan(-1);
+    const narrow = css.slice(start, css.indexOf('\n  }\n}', start));
+    const rule = (selector: string): string => {
+      const at = narrow.indexOf(`${selector} {`);
+      expect(at, selector).toBeGreaterThan(-1);
+      return narrow.slice(at, narrow.indexOf('}', at));
+    };
+    expect(rule('.browser-sites-mode')).toContain('flex-direction: column');
+    expect(rule('.browser-table-wrap')).toContain('overflow-x: hidden');
+    expect(rule('.browser-sites-table tbody tr')).toContain('display: grid');
+    expect(rule('.browser-sites-table td.browser-toggle-cell')).toContain('grid-column: 1 / -1');
+    expect(rule('.browser-sites-table td.browser-toggle-cell::before')).toContain(
+      'content: attr(data-label)'
+    );
+    expect(css.slice(0, start)).not.toContain('attr(data-label)');
+    expect(css).toMatch(/\.browser-segmented span \{[^}]*white-space: nowrap;/);
   });
 
   it('names the site in the label of every switch and of the remove button', async () => {

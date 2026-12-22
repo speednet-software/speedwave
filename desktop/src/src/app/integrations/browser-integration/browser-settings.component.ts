@@ -412,7 +412,7 @@ const NOT_COVERED: readonly string[] = [
               Sites
             </h3>
             <fieldset
-              class="flex items-center justify-between gap-4"
+              class="browser-sites-mode flex items-center justify-between gap-4"
               data-testid="browser-sites-mode"
             >
               <div>
@@ -576,7 +576,7 @@ const NOT_COVERED: readonly string[] = [
                                 }
                               </div>
                             </td>
-                            <td class="c">
+                            <td class="c browser-toggle-cell" data-label="Types addresses">
                               <span class="inline-flex items-center gap-2">
                                 <app-toggle
                                   [testId]="'browser-site-build-urls-' + rule.site"
@@ -593,7 +593,7 @@ const NOT_COVERED: readonly string[] = [
                               </span>
                             </td>
                             @if (trustedColumn()) {
-                              <td class="c">
+                              <td class="c browser-toggle-cell" data-label="Acts without asking">
                                 <span class="inline-flex items-center gap-2">
                                   <app-toggle
                                     [testId]="'browser-site-trusted-' + rule.site"

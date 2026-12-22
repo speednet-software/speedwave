@@ -33,7 +33,8 @@ export type IconName =
   | 'play'
   | 'replay'
   | 'stop'
-  | 'lock';
+  | 'lock'
+  | 'globe';
 
 /**
  * Inline SVG icon, glyphs from the terminal-minimal mockup: nav/action icons use `stroke-width="1.75"`
@@ -181,6 +182,11 @@ export type IconName =
         @case ('lock') {
           <path d="M7 11h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z" />
           <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+        }
+        @case ('globe') {
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3 12h18" />
+          <path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z" />
         }
         @case ('pencil') {
           <path

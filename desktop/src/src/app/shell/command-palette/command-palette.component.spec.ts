@@ -6,6 +6,8 @@ import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { UiStateService } from '../../services/ui-state.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
+import { FeatureFlagsService } from '../../services/feature-flags.service';
+import { FakeFeatureFlagsService } from '../../testing/fake-feature-flags.service';
 
 /**
  * Query the document-level CDK overlay container.
@@ -29,8 +31,10 @@ describe('CommandPaletteComponent', () => {
   let ui: UiStateService;
   let projectState: ProjectStateService;
   let router: Router;
+  let flags: FakeFeatureFlagsService;
 
   beforeEach(async () => {
+    flags = new FakeFeatureFlagsService();
     mockTauri = new MockTauriService();
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'list_projects')
@@ -52,11 +56,15 @@ describe('CommandPaletteComponent', () => {
           { path: 'chat', component: CommandPaletteComponent },
           { path: 'integrations', component: CommandPaletteComponent },
           { path: 'plugins', component: CommandPaletteComponent },
+          { path: 'browser', component: CommandPaletteComponent },
           { path: 'settings', component: CommandPaletteComponent },
           { path: 'logs', component: CommandPaletteComponent },
         ]),
       ],
-      providers: [{ provide: TauriService, useValue: mockTauri }],
+      providers: [
+        { provide: TauriService, useValue: mockTauri },
+        { provide: FeatureFlagsService, useValue: flags },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(CommandPaletteComponent);
@@ -119,6 +127,44 @@ describe('CommandPaletteComponent', () => {
       expect(q('[data-testid="palette-item-nav-plugins"]')).not.toBeNull();
       expect(q('[data-testid="palette-item-nav-settings"]')).not.toBeNull();
       expect(q('[data-testid="palette-item-nav-logs"]')).not.toBeNull();
+    });
+
+    it('lists go to browser only while the browser flag is on, after plugins', () => {
+      expect(q('[data-testid="palette-item-nav-browser"]')).toBeNull();
+      flags.setFlag('browser', true);
+      fixture.detectChanges();
+      const ids = Array.from(document.querySelectorAll('[data-testid^="palette-item-nav-"]')).map(
+        (el) => el.getAttribute('data-testid')
+      );
+      expect(ids).toEqual([
+        'palette-item-nav-chat',
+        'palette-item-nav-integrations',
+        'palette-item-nav-plugins',
+        'palette-item-nav-browser',
+        'palette-item-nav-settings',
+        'palette-item-nav-logs',
+      ]);
+      const item = q('[data-testid="palette-item-nav-browser"]');
+      expect(item?.textContent).toContain('go to browser');
+      expect(item?.textContent).toContain('⌘6');
+      flags.setFlag('browser', false);
+      fixture.detectChanges();
+      expect(q('[data-testid="palette-item-nav-browser"]')).toBeNull();
+    });
+
+    it('go to browser navigates to /browser and closes the palette', async () => {
+      flags.setFlag('browser', true);
+      fixture.detectChanges();
+      const input = q('[data-testid="palette-input"]') as HTMLInputElement;
+      input.value = 'go to browser';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      const navSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await fixture.whenStable();
+      expect(navSpy).toHaveBeenCalledWith('/browser');
+      expect(ui.paletteOpen()).toBe(false);
+      navSpy.mockRestore();
     });
 
     it('renders the actions section with 5 actions', () => {

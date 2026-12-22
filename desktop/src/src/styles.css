@@ -788,6 +788,7 @@
     color: var(--ink-dim);
     font-size: 12px;
     font-weight: 500;
+    white-space: nowrap;
     cursor: pointer;
   }
   .browser-segmented span:hover {
@@ -883,6 +884,9 @@
   .browser-legend dd {
     max-width: 66ch;
     margin: 0;
+  }
+  .browser-sites-mode {
+    flex-wrap: wrap;
   }
   .browser-table-wrap {
     overflow: auto;
@@ -1010,6 +1014,75 @@
   }
   .browser-limits[open] .browser-limits-chevron {
     transform: rotate(90deg);
+  }
+  @media (max-width: 640px) {
+    .browser-sites-mode {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .browser-legend {
+      grid-template-columns: 1fr;
+      gap: 0;
+    }
+    .browser-legend dd {
+      margin-bottom: 8px;
+    }
+    .browser-table-wrap {
+      overflow-x: hidden;
+    }
+    .browser-sites-table,
+    .browser-sites-table tbody {
+      display: block;
+    }
+    .browser-sites-table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .browser-sites-table tbody tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    .browser-sites-table tbody tr:last-child {
+      border-bottom: 0;
+    }
+    .browser-sites-table tbody td {
+      height: auto;
+      padding: 3px 0;
+      border: 0;
+    }
+    .browser-sites-table td[colspan] {
+      grid-column: 1 / -1;
+    }
+    .browser-sites-table td.browser-toggle-cell {
+      display: flex;
+      grid-column: 1 / -1;
+      order: 1;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 22px;
+      padding-left: 26px;
+      text-align: left;
+    }
+    .browser-sites-table td.browser-toggle-cell::before {
+      content: attr(data-label);
+      color: var(--ink-dim);
+    }
+    .browser-site {
+      flex-wrap: wrap;
+    }
+    .browser-site-addr {
+      flex: 1;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
   }
 }
 
