@@ -8,7 +8,7 @@
 
 - Every built-in integration so far is a thin TypeScript worker in its own container, reached by the hub at `WORKER_<SVC>_URL` (`.claude/rules/mcp-servers.md`, "New integration = own thin TypeScript worker by default").
 - The browser integration has no remote API to wrap. Its counterpart is an extension in the person's browser, reached through a native messaging host[^1] that Chrome starts on the host machine, not in the VM. Whatever answers the hub has to talk to a process on the host, and the decisions (which tab may be read, whether a session exists, what the journal records) belong next to that link.
-- Desktop already runs host-side listeners that containers reach: mcp-os (a supervised process, ADR-010) and the PII NER detector, an in-process HTTP service with a host worker lock (ADR-096, `desktop/src-tauri/src/pii_ner_service.rs`).
+- Desktop already runs host-side listeners that containers reach: mcp-os (a supervised process, ADR-010) and the PII NER detector, an in-process HTTP service of `speedwave-runtime` with a host worker lock (ADR-096, `crates/speedwave-runtime/src/pii_ner_service/`).
 - Speedwave has no background daemon (ADR-008). The decision for this integration (RM-86955 ticket 00) was to accept a dependency on a running Desktop and record it as debt, not to design for a daemon or a Desktop-less CLI.
 
 ## Decision
