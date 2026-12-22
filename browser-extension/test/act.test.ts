@@ -1128,6 +1128,48 @@ test("type with replace and an empty text on an editing host that Delete empties
   assert.deepEqual([result["length_before"], result["length_after"]], [2, 0]);
 });
 
+test("an editing host that Delete leaves with only the line break of its filler br reports length 0 after clearing", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12");
+  worldNode(editingNode({ isContentEditable: false }));
+  fake.cdp.set("Input.dispatchKeyEvent", () => {
+    stage.ax[50] = { role: "gridcell", name: "C10", value: "\n" };
+    return {};
+  });
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "", replace: true } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [2, 0]);
+});
+
+test("clearing an editing host that holds only the line break of its filler br is a success with length 0", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "\n");
+  worldNode(editingNode({ isContentEditable: false }));
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "", replace: true } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [0, 0]);
+});
+
+test("an editing host with text keeps its line breaks in the length", async () => {
+  const desktop = await actSession();
+  await gridcell(desktop, "12\n");
+  worldNode(editingNode({ isContentEditable: false }));
+  fake.cdp.set("Input.insertText", () => {
+    stage.ax[50] = { role: "gridcell", name: "C10", value: "7\n" };
+    return {};
+  });
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "7", replace: true } })));
+  assert.deepEqual([result["length_before"], result["length_after"]], [3, 2]);
+});
+
+test("a textarea that holds only a line break keeps length 1", async () => {
+  const desktop = await actSession();
+  isolatedWorld();
+  page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40 }]);
+  stage.ax = { 40: { role: "textbox", name: "Comment", value: "\n" } };
+  await readPage(desktop);
+  const result = resultOf(await commit(desktop, await prepare(desktop, { type: { element: "e1", text: "x", replace: false } })));
+  assert.equal(result["length_before"], 1);
+});
+
 test("type with replace on an input selects its value and leaves exactly the new text", async () => {
   const desktop = await actSession();
   isolatedWorld();

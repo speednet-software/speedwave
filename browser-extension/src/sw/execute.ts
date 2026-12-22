@@ -96,6 +96,7 @@ class Input {
 const SHOW_PAUSE_MS = 300;
 const SETTLE_MS = 300;
 const INSERT_SETTLE_MS = 50;
+const ONLY_LINE_BREAKS = /^\n+$/;
 const WAIT_LIMIT_MS = 10_000;
 const WAIT_POLL_MS = 250;
 const HIGHLIGHT = { r: 10, g: 102, b: 194, a: 0.25 };
@@ -366,7 +367,12 @@ async function typeText(run: Execution, input: Input, target: ActionTarget, args
 async function fieldValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
   const node = await axNode(target, deadline);
   const value = field(node, "value");
-  return node !== undefined && value === undefined && holdsText(target.tag, target.inputType) ? "" : stringField(value, "value");
+  const native = holdsText(target.tag, target.inputType);
+  if (node !== undefined && value === undefined && native) {
+    return "";
+  }
+  const text = stringField(value, "value");
+  return text !== null && !native && ONLY_LINE_BREAKS.test(text) ? "" : text;
 }
 
 function lengthOf(value: string | null): number | null {
@@ -400,7 +406,7 @@ async function insertionCheck(
 ): Promise<() => Promise<boolean>> {
   if (before !== null) {
     return async () => {
-      const after = await axValue(target, deadline);
+      const after = await fieldValue(target, deadline);
       if (after === null) {
         throw new Stop("NOT_ACTIONABLE");
       }
@@ -413,10 +419,6 @@ async function insertionCheck(
     const now = await textFingerprint(target, deadline);
     return now !== shown || now === wanted;
   };
-}
-
-async function axValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
-  return stringField(field(await axNode(target, deadline), "value"), "value");
 }
 
 async function axNode(target: ActionTarget, deadline: Deadline): Promise<unknown> {
