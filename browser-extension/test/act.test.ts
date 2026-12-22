@@ -77,7 +77,7 @@ afterEach(async () => {
 });
 
 function status(): LinkStatus {
-  return (fake.session.data.get("link") as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
+  return (fake.session.data.get("link") as LinkStatus | undefined) ?? { state: "disconnected", code: null, expiresAt: null, error: null };
 }
 
 function session(): SessionState | null {

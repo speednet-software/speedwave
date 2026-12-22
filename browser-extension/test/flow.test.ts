@@ -8,6 +8,7 @@ import {
   type ControllerDeps,
 } from "../src/sw/controller.ts";
 import { DESKTOP_HELLO_TIMEOUT_MS } from "../src/sw/link.ts";
+import { PAIRING_WINDOW_SECS } from "../src/sw/protocol.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
 import { CDP_COMMAND_TIMEOUT_MS, CDP_METHODS } from "../src/sw/debugger.ts";
 import { checkTarget } from "../src/sw/consent.ts";
@@ -74,7 +75,7 @@ afterEach(async () => {
 });
 
 function status(): LinkStatus {
-  return (fake.session.data.get("link") as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
+  return (fake.session.data.get("link") as LinkStatus | undefined) ?? { state: "disconnected", code: null, expiresAt: null, error: null };
 }
 
 function session(): SessionState | null {
@@ -116,6 +117,38 @@ function body(desktop: FakeDesktop, type: string): Record<string, unknown> {
   return JSON.parse(frame.body) as Record<string, unknown>;
 }
 
+test("the pairing code carries the end of the pairing window, counted from when the code is shown", async () => {
+  let now = 5_000_000;
+  controller = testController({ now: () => now });
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
+  latestDesktop({ pairingWindowOpen: true });
+  await waitFor(() => status().state === "code");
+  assert.equal(status().expiresAt, 5_000_000 + PAIRING_WINDOW_SECS * 1000);
+  now += 1000;
+  assert.equal(status().expiresAt, 5_000_000 + PAIRING_WINDOW_SECS * 1000);
+});
+
+test("cancelling a pairing closes the connection at once and leaves the extension unpaired without a code", async () => {
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
+  const desktop = latestDesktop({ pairingWindowOpen: true });
+  await waitFor(() => status().state === "code");
+  const link = controller.link;
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "cancel_pairing" }), { ok: true, detail: "cancelled" });
+  await waitFor(() => link?.isClosed === true && !desktop.port.connected);
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: null });
+  assert.ok(!desktop.received.some((f) => f.type === "auth.hello"));
+  assert.equal(keyStore.key, null);
+});
+
+test("cancelling when no pairing runs changes nothing", async () => {
+  const desktop = await pairedAndReady();
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "cancel_pairing" }), { ok: true, detail: "nothing to cancel" });
+  assert.ok(desktop.port.connected);
+  assert.equal(status().state, "ready");
+});
+
 test("handshake fills ext.hello and an unpaired extension closes the connection instead of waiting for the gesture", async () => {
   await controller.start();
   const clock = new ManualClock();
@@ -132,7 +165,7 @@ test("handshake fills ext.hello and an unpaired extension closes the connection 
   assert.equal(desktop.received.length, 1, "nothing is sent before the person asks for pairing");
   clock.advance(HANDSHAKE_STEP_TIMEOUT_MS);
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: null });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: null });
   assert.ok(!desktop.sent.some((f) => f.type === "error"));
 });
 
@@ -158,7 +191,7 @@ test("a link without desktop.hello for 35 s closes as disconnected and Connect o
   assert.equal(status().state, "connecting");
   clock.advance(1);
   await waitFor(() => link.isClosed && !silent.hostEnd.connected);
-  assert.deepEqual(status(), { state: "disconnected", code: null, error: null });
+  assert.deepEqual(status(), { state: "disconnected", code: null, expiresAt: null, error: null });
 
   assert.deepEqual(await controller.handlePanelRequest({ cmd: "connect" }), { ok: true, detail: "connecting" });
   assert.notEqual(controller.link, link);
@@ -202,7 +235,7 @@ test("a TIMEOUT from Desktop before authentication shows disconnected, not faile
   await waitFor(() => second.received.some((f) => f.type === "auth.hello"));
   clock.advance(HANDSHAKE_STEP_TIMEOUT_MS);
   await waitFor(() => link.isClosed);
-  assert.deepEqual(status(), { state: "disconnected", code: null, error: null });
+  assert.deepEqual(status(), { state: "disconnected", code: null, expiresAt: null, error: null });
   assert.ok(keyStore.key !== null);
 });
 
@@ -230,12 +263,12 @@ test("a pairing error survives the alarm's reconnect and the panel opening until
   const states: LinkStatus[] = [];
   fake.session.onChanged.addListener(() => states.push(status()));
   await connectionClosedAfter(() => controller.connect("alarm"));
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: "PAIRING_NOT_STARTED" });
   assert.ok(states.some((s) => s.state === "connecting" && s.error === "PAIRING_NOT_STARTED"));
   await connectionClosedAfter(() => controller.handlePanelRequest({ cmd: "open" }));
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: "PAIRING_NOT_STARTED" });
   await connectionClosedAfter(() => controller.handlePanelRequest({ cmd: "connect" }));
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: null });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: null });
 });
 
 test("a kept error clears once an alarm's connection reaches ready", async () => {
@@ -250,7 +283,7 @@ test("a kept error clears once an alarm's connection reaches ready", async () =>
   await controller.connect("alarm");
   const next = latestDesktop({}, first.pairings);
   await waitFor(() => next.authenticated && status().state === "ready");
-  assert.deepEqual(status(), { state: "ready", code: null, error: null });
+  assert.deepEqual(status(), { state: "ready", code: null, expiresAt: null, error: null });
 });
 
 test("the reconnect alarm runs every minute, every 5 minutes after 10 failed attempts, and again every minute after ready", async () => {
@@ -370,7 +403,7 @@ async function pairingEndsWith(code: string, end: (desktop: FakeDesktop) => void
   await waitFor(() => status().state === "code");
   end(desktop);
   await waitFor(() => link?.isClosed === true && !desktop.port.connected);
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: code });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: code });
   assert.equal(keyStore.key, null);
 }
 
@@ -380,7 +413,7 @@ test("pairing without an open Desktop window shows PAIRING_NOT_STARTED after Des
   const link = controller.link;
   const desktop = latestDesktop({ pairingWindowOpen: false });
   await waitFor(() => link?.isClosed === true && !desktop.port.connected);
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: "PAIRING_NOT_STARTED" });
   assert.equal(keyStore.key, null);
 });
 
@@ -465,7 +498,7 @@ test("a bad proof in auth.challenge fails with AUTH_FAILED, sends no auth.respon
   const link = await controller.connect();
   const second = latestDesktop({ badProof: "auth.challenge" }, first.pairings);
   await waitFor(() => link.isClosed && !second.port.connected);
-  assert.deepEqual(status(), { state: "failed", code: null, error: "AUTH_FAILED" });
+  assert.deepEqual(status(), { state: "failed", code: null, expiresAt: null, error: "AUTH_FAILED" });
   assert.deepEqual(
     second.received.map((f) => f.type),
     ["ext.hello", "auth.hello", "bye"],
@@ -484,7 +517,7 @@ test("a bad proof in pair.done fails with AUTH_FAILED and stores neither the key
   await waitFor(() => status().state === "code");
   assert.ok(desktop.confirm(status().code ?? ""));
   await waitFor(() => link?.isClosed === true && !desktop.port.connected);
-  assert.deepEqual(status(), { state: "failed", code: null, error: "AUTH_FAILED" });
+  assert.deepEqual(status(), { state: "failed", code: null, expiresAt: null, error: "AUTH_FAILED" });
   assert.deepEqual(
     desktop.received.map((f) => f.type),
     ["ext.hello", "pair.request", "pair.reveal", "bye"],
@@ -507,7 +540,7 @@ async function refusedBeforeAuthOk(
   frame(desktop);
   await waitFor(() => link.isClosed && desktop.errors.length > 0);
   assert.deepEqual(desktop.errors, ["BAD_FRAME"]);
-  assert.deepEqual(status(), { state: "failed", code: null, error: "BAD_FRAME" });
+  assert.deepEqual(status(), { state: "failed", code: null, expiresAt: null, error: "BAD_FRAME" });
   assert.equal(link.isReady, false);
   assert.equal(session(), null);
   assert.equal(desktop.results.size, 0);

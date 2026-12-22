@@ -112,7 +112,7 @@ export function pairingSteps(error: string | null, onPair: () => unknown): HTMLE
   const node = el("div", undefined, "empty");
   const steps = el("ol", undefined, "steps");
   steps.append(
-    el("li", "In Speedwave Desktop open Integrations, Browser, and choose Pair a browser."),
+    el("li", "In Speedwave Desktop open Browser, and choose Pair a browser."),
     el("li", "Click Pair with Speedwave Desktop below."),
     el("li", "Type the code this panel shows into Speedwave Desktop."),
   );
@@ -128,16 +128,27 @@ export function pairingSteps(error: string | null, onPair: () => unknown): HTMLE
   return node;
 }
 
-export function pairingCode(code: string): HTMLElement {
+export function pairingCode(view: { code: string; remainingMs: number | null }, onCancel: () => unknown): HTMLElement {
   const node = el("div", undefined, "empty");
-  const digits = el("div", `${code.slice(0, 3)} ${code.slice(3)}`, "code");
-  digits.setAttribute("aria-label", `Pairing code ${[...code].join(" ")}`);
+  const digits = el("div", `${view.code.slice(0, 3)} ${view.code.slice(3)}`, "code");
+  digits.setAttribute("aria-label", `Pairing code ${[...view.code].join(" ")}`);
+  node.append(el("h3", "Type this code in Speedwave Desktop"), digits);
+  if (view.remainingMs !== null) {
+    node.append(el("div", expiryText(view.remainingMs), "expiry"));
+  }
   node.append(
-    el("h3", "Type this code in Speedwave Desktop"),
-    digits,
     el("p", "Check that Speedwave Desktop shows the pairing request for this browser before you type the code."),
+    actionRow(button("Cancel pairing", true, "secondary", onCancel)),
   );
   return node;
+}
+
+export function expiryText(remainingMs: number): string {
+  if (remainingMs <= 0) {
+    return "expired";
+  }
+  const seconds = Math.ceil(remainingMs / 1000);
+  return `expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 export function connectionProblem(title: string, text: string, error: string | null, retry: HTMLElement | null): HTMLElement {

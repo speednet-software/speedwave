@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { dock, noSession, pairingCode, pairingSteps, statusStrip, tabsSection, topBar } from "../src/panel/layout.ts";
+import { dock, expiryText, noSession, pairingCode, pairingSteps, statusStrip, tabsSection, topBar } from "../src/panel/layout.ts";
 import type { SessionTab } from "../src/shared/types.ts";
 import { FakeElement, installFakeDocument } from "./support/fake-dom.ts";
 
@@ -151,7 +151,7 @@ test("an unpaired panel lists the three pairing steps and pairs on click", () =>
   assert.deepEqual(
     node.tags("li").map((li) => li.textContent),
     [
-      "In Speedwave Desktop open Integrations, Browser, and choose Pair a browser.",
+      "In Speedwave Desktop open Browser, and choose Pair a browser.",
       "Click Pair with Speedwave Desktop below.",
       "Type the code this panel shows into Speedwave Desktop.",
     ],
@@ -162,10 +162,25 @@ test("an unpaired panel lists the three pairing steps and pairs on click", () =>
 });
 
 test("the pairing code is split in two groups and read out digit by digit", () => {
-  const node = fake(pairingCode("482913"));
+  const node = fake(pairingCode({ code: "482913", remainingMs: 102_000 }, () => undefined));
   assert.equal(node.one("code").textContent, "482 913");
   assert.equal(node.one("code").getAttribute("aria-label"), "Pairing code 4 8 2 9 1 3");
-  assert.equal(node.tags("button").length, 0);
+});
+
+test("the pairing code shows how long it stays valid and a Cancel button that cancels the pairing", () => {
+  let cancelled = 0;
+  const node = fake(pairingCode({ code: "482913", remainingMs: 102_400 }, () => cancelled++));
+  assert.equal(node.one("expiry").textContent, "expires in 1:43");
+  byText(node, "Cancel pairing").click();
+  assert.equal(cancelled, 1);
+});
+
+test("the validity of a pairing code reads as minutes and seconds and as expired at the end", () => {
+  assert.equal(expiryText(120_000), "expires in 2:00");
+  assert.equal(expiryText(9_001), "expires in 0:10");
+  assert.equal(expiryText(500), "expires in 0:01");
+  assert.equal(expiryText(0), "expired");
+  assert.equal(expiryText(-5_000), "expired");
 });
 
 test("with no session the panel offers to add this tab to the active project, or says why it cannot", () => {

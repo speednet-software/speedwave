@@ -1,6 +1,6 @@
 import { activity, type NowRow } from "./activity.ts";
 import { actionCard, button, el, siteCard, stepCard, waitingSection } from "./components.ts";
-import { connectionProblem, dock, noSession, pairingCode, pairingSteps, statusStrip, tabsSection, topBar, type Message } from "./layout.ts";
+import { connectionProblem, dock, expiryText, noSession, pairingCode, pairingSteps, statusStrip, tabsSection, topBar, type Message } from "./layout.ts";
 import { agentState, answerFlash, connectionLabel, errorText, FLASH_MS, linkText, sessionPills, siteFlash, stopText } from "./view.ts";
 import { icon } from "./icons.ts";
 import { actionDescription } from "../shared/descriptions.ts";
@@ -14,12 +14,14 @@ const body = el("div", undefined, "body");
 const empty = el("div");
 const alerts = el("div", undefined, "stack");
 const tabs = el("div");
-const foot = el("p", "Level, consent and the site list are set in Speedwave Desktop, Integrations, Browser.", "foot-note");
+const foot = el("p", "Level, consent and the site list are set in Speedwave Desktop, Browser.", "foot-note");
 const footer = el("div");
 const steps = activity((run, ms) => setTimeout(run, ms));
 let message: Message | null = null;
 let flashTimer: ReturnType<typeof setTimeout> | null = null;
 let confirmingEnd = false;
+let codeExpiresAt: number | null = null;
+const EXPIRY_TICK_MS = 1000;
 
 body.append(empty, alerts, steps.node, tabs, foot);
 const panel = el("div", undefined, "panel");
@@ -74,12 +76,13 @@ async function render(): Promise<void> {
     SESSION_KEYS.activeProject,
     SESSION_KEYS.act,
   ]);
-  const link = (items[SESSION_KEYS.link] as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
+  const link = (items[SESSION_KEYS.link] as LinkStatus | undefined) ?? { state: "disconnected", code: null, expiresAt: null, error: null };
   const session = (items[SESSION_KEYS.session] as SessionState | undefined) ?? null;
   const waiting = session === null && items[SESSION_KEYS.pendingTabs] !== undefined;
   const active = items[SESSION_KEYS.activeProject] as string | null | undefined;
   const act = (items[SESSION_KEYS.act] as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [] };
   const ready = link.state === "ready";
+  codeExpiresAt = link.state === "code" ? link.expiresAt : null;
   const project = session?.projectLabel ?? (typeof active === "string" ? active : null);
 
   fill(top, [link.state, project], () => [topBar(connectionLabel(link.state), ready, project)]);
@@ -134,7 +137,8 @@ function noSessionBody(link: LinkStatus, active: string | null | undefined, wait
   if (link.state === "unpaired") {
     holder.append(pairingSteps(link.error, () => run({ cmd: "pair" }, "Pairing started.")));
   } else if (link.state === "code" && link.code !== null) {
-    holder.append(pairingCode(link.code));
+    const remainingMs = link.expiresAt === null ? null : link.expiresAt - Date.now();
+    holder.append(pairingCode({ code: link.code, remainingMs }, () => run({ cmd: "cancel_pairing" }, "Pairing cancelled.")));
   } else if (link.state !== "ready") {
     holder.append(connectionProblem(connectionLabel(link.state), linkText(link.state), link.error, retryButton(link)));
   } else {
@@ -265,6 +269,13 @@ async function endSession(): Promise<void> {
   confirmingEnd = false;
   await run({ cmd: "end" }, "Session ended.");
 }
+
+setInterval(() => {
+  const expiry = empty.querySelector<HTMLElement>(".expiry");
+  if (expiry !== null && codeExpiresAt !== null) {
+    expiry.textContent = expiryText(codeExpiresAt - Date.now());
+  }
+}, EXPIRY_TICK_MS);
 
 chrome.storage.session.onChanged.addListener(() => {
   void render();

@@ -20,6 +20,7 @@ export type LinkState = (typeof LINK_STATES)[number];
 export interface LinkStatus {
   state: LinkState;
   code: string | null;
+  expiresAt: number | null;
   error: string | null;
 }
 
@@ -136,6 +137,7 @@ export type PanelRequest =
   | { cmd: "open" }
   | { cmd: "connect" }
   | { cmd: "pair" }
+  | { cmd: "cancel_pairing" }
   | { cmd: "add_tab"; tabId: number; projectLabel?: string }
   | { cmd: "remove_tab"; tabId: number }
   | { cmd: "stop" }

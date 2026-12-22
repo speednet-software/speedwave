@@ -891,6 +891,12 @@ p {
   text-align: center;
 }
 
+.expiry {
+  color: var(--ink-mute);
+  font: 11px var(--font-mono);
+  text-align: center;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

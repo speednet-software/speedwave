@@ -1047,6 +1047,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_extension_that_closes_while_the_code_is_shown_ends_the_window_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = channel(tmp.path());
+        channel.start_pairing().unwrap();
+        let mut ext = Ext::hello(&channel, None, 1).await;
+        let key_pair = EcdhKeyPair::from_scalar(&[0x11; 32]).unwrap();
+        let ext_pub = key_pair.public_key();
+        let ext_nonce = Nonce::new([0x22; 32]);
+        ext.send(Body::PairRequest(PairRequestBody {
+            commitment: commitment(&ext_pub, &ext_nonce),
+        }))
+        .await;
+        assert_eq!(ext.recv().await.frame_type().as_str(), "pair.offer");
+        ext.send(Body::PairReveal(PairRevealBody {
+            ext_pub,
+            ext_nonce,
+            label: "Work".into(),
+        }))
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !channel.status().pairing.unpacked && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            channel.status().pairing.unpacked,
+            "Desktop waits for the code"
+        );
+        ext.ws.close(None).await.unwrap();
+        let released = tokio::time::Instant::now() + Duration::from_secs(5);
+        while channel.status().pairing.pending && tokio::time::Instant::now() < released {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !channel.status().pairing.pending,
+            "the window ends when the extension cancels, not after {WINDOW:?}"
+        );
+        assert!(channel.confirm_pairing("000000").is_err());
+    }
+
+    #[tokio::test]
     async fn a_reveal_that_breaks_the_commitment_is_a_bad_frame() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = channel(tmp.path());

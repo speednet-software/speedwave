@@ -7,6 +7,7 @@ export const PROTOCOL_PREVIOUS: number | null = null;
 export const NATIVE_HOST_NAME = "dev.speedwave.browser";
 export const MAX_FRAME_TO_EXTENSION = 512 * 1024;
 export const MAX_FRAME_TO_DESKTOP = 8 * 1024 * 1024;
+export const PAIRING_WINDOW_SECS = 120;
 export const FRAME_MAC_LABEL = "speedwave-browser-frame-v1";
 
 export const FRAME_TYPES = [
