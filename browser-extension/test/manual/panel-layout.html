@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Speedwave panel layout check</title>
+    <link rel="stylesheet" href="../../dist/dev/panel.css" />
+    <script>
+      const TEXT_500 =
+        "Reviewed the migration plan with the ledger team. The cut-over runs on Saturday at 06:00 CET, the rollback window is two hours and the reconciliation report goes to the client's operations desk by 10:00. Open points: the batch job for interest accrual still reads the old schema, the sandbox credentials for the payment gateway expire on Friday and need a new request, and the load test on the reporting replica showed p95 above the agreed 800 ms. Owners are assigned in the sprint board; next check.";
+      const WORD_200 =
+        "https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a";
+      const ORIGIN_LONG = "https://ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk";
+      const PROJECT_60 = "Core Ledger Migration and Reconciliation Pilot for Retail Q1";
+
+      const view = (action, extra) => ({
+        action,
+        kind: "input",
+        name: WORD_200,
+        topOrigin: ORIGIN_LONG,
+        frameOrigin: ORIGIN_LONG,
+        destinationOrigin: null,
+        address: null,
+        pageTitle: WORD_200,
+        row: "",
+        fields: [],
+        ...extra,
+      });
+      const request = (id, v, taskAllowed = true) => ({ consentId: id, session: "s1", prepareId: id, tab: "t1", digest: id, taskAllowed, view: v });
+      const typing = view({ type: { element: "e1", text: TEXT_500, replace: false } });
+      const click = { click: { element: "e1", button: "left", click_count: 1 } };
+      const fields = Array.from({ length: 8 }, (_, i) => ({ name: i % 2 === 0 ? WORD_200 : "Summary", length: i * 70 }));
+      const step = { session: "s1", tab: "t1", step: "show_password", origin: ORIGIN_LONG };
+      const start = Date.now() - 50 * 60_000;
+      const history = [
+        ...Array.from({ length: 10 }, (_, i) => ({ session: "s1", text: `Clicking "Row ${i + 1}"`, outcome: "done", count: 1, at: start + i * 60_000, origin: "https://jira.example.com" })),
+        { session: "s1", text: "Listing tabs", outcome: "done", count: 1, at: start + 11 * 60_000, origin: "" },
+        { session: "s1", text: `Clicking "${WORD_200}"`, outcome: "TARGET_OBSCURED", count: 1, at: start + 12 * 60_000, origin: ORIGIN_LONG },
+        { session: "s1", text: `Opening ${new URL(ORIGIN_LONG).host}`, outcome: "denied", count: 12, at: start + 13 * 60_000, origin: ORIGIN_LONG },
+      ];
+      const STATES = {
+        "type-500": { requests: [request("k1", typing), request("k2", typing), request("k3", typing)], steps: [step], now: { session: "s1", view: typing } },
+        "word-200": { requests: [request("k1", view({ type: { element: "e1", text: WORD_200, replace: false } }))], steps: [step], now: { session: "s1", view: typing } },
+        submit: { requests: [request("k1", view(click, { kind: "submit", fields }))], steps: [step], now: { session: "s1", view: typing } },
+        delete: { requests: [request("k1", view(click, { kind: "delete", row: TEXT_500 }), false)], steps: [step], now: { session: "s1", view: typing } },
+        step: { requests: [], steps: [step], now: { session: "s1", view: typing } },
+        stopped: { requests: [], steps: [], now: null, halted: true },
+        history: { requests: [], steps: [step], now: { session: "s1", view: typing }, noSite: true },
+        working: { requests: [], steps: [], now: { session: "s1", view: typing }, noSite: true },
+        idle: { link: "ready", noSession: true },
+        unpaired: { link: "unpaired", noSession: true },
+        code: { link: "code", noSession: true },
+      };
+      const name = location.hash.slice(1) in STATES ? location.hash.slice(1) : "type-500";
+      const act = STATES[name];
+      const session = {
+        id: "s1",
+        projectLabel: PROJECT_60,
+        level: "act",
+        sites: { mode: "ask", rules: [] },
+        sensitivePages: [],
+        showActions: true,
+        groupId: 1,
+        nextRef: 2,
+        tabs: [
+          { ref: "t1", tabId: 7, origin: ORIGIN_LONG, title: WORD_200, paused: false, blocker: null, originUnconfirmed: false, heldOrigin: null, openedByAgent: false, links: [], elements: [], nextElement: 1, passwordFields: [] },
+          { ref: "t2", tabId: 8, origin: "https://jira.example.com", title: "Short title", paused: false, blocker: null, originUnconfirmed: false, heldOrigin: null, openedByAgent: false, links: [], elements: [], nextElement: 1, passwordFields: [] },
+        ],
+        offered: [],
+        halted: act.halted === true,
+        stoppedBy: act.halted === true ? "person" : null,
+        denied: [],
+        consents: act.noSite === true ? [] : [{ origin: ORIGIN_LONG, address: null }],
+        allowedAddresses: [],
+        downloadBlocked: false,
+        unsettledSites: [],
+        sitesNotAdded: [],
+      };
+      const items = {
+        link: { state: act.link ?? "ready", code: act.link === "code" ? "482913" : null, error: null },
+        active_project: PROJECT_60,
+        act: { requests: act.requests ?? [], steps: act.steps ?? [], now: act.now ?? null, history },
+      };
+      if (act.noSession !== true) {
+        items.session = session;
+      }
+      window.chrome = {
+        storage: { session: { get: async () => structuredClone(items), onChanged: { addListener: () => undefined } } },
+        runtime: { sendMessage: async () => ({ ok: true, detail: "" }) },
+        tabs: { query: async () => [] },
+      };
+      window.layoutReport = () => {
+        const visible = (node) => {
+          if (node === null || node === undefined) {
+            return "absent";
+          }
+          const r = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return r.top >= 0 && r.bottom <= innerHeight && (hit === node || node.contains(hit)) ? "visible" : `hidden (${Math.round(r.top)} to ${Math.round(r.bottom)} of ${innerHeight})`;
+        };
+        const button = (label) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+        const titles = [...document.querySelectorAll(".tabs .title")];
+        const removes = [...document.querySelectorAll(".tabs .btn.icon")];
+        const body = document.querySelector(".body");
+        return {
+          state: name,
+          viewport: `${innerWidth}x${innerHeight}`,
+          deny: visible(button("Deny")),
+          allowOnce: visible(button("Allow once")),
+          pause: visible(button("Pause") ?? button("Resume")),
+          endSession: visible(button("End session")),
+          historyInDock: document.querySelectorAll(".dock .act-list, .dock .now-row").length,
+          historyRows: [...document.querySelectorAll(".act-list li")].filter((li) => !li.hidden).length,
+          titlesCut: titles.every((t) => getComputedStyle(t).textOverflow === "ellipsis" && t.scrollWidth >= t.clientWidth),
+          removeButtonsInside: removes.every((b) => b.getBoundingClientRect().right <= innerWidth),
+          fonts: [...document.fonts].filter((f) => f.status === "loaded").map((f) => `${f.family} ${f.weight}`),
+          horizontalScroll: document.documentElement.scrollWidth > innerWidth || (body !== null && body.scrollWidth > body.clientWidth),
+        };
+      };
+    </script>
+    <script type="module" src="../../dist/dev/panel.js"></script>
+  </head>
+  <body>
+    <main id="app"></main>
+  </body>
+</html>

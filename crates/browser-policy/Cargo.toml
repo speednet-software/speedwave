@@ -14,7 +14,10 @@ base64 = "0.23"
 psl = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
+speedwave-browser-journal = { path = "../browser-journal" }
 speedwave-browser-protocol = { path = "../browser-protocol" }
+unicode-general-category = "1.1"
+unicode-normalization = "0.1.25"
 url = "2"
 
 [lints]

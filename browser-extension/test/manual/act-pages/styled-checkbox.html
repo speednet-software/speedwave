@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Styled checkbox</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+    <style>
+      .sizes { display: flex; gap: 8px; }
+      .size { position: relative; }
+      .size input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
+      .size span { position: relative; display: inline-block; padding: 8px 14px; border: 1px solid #888; background: #fff; }
+      .size input:checked + span { background: #0a66c2; color: #fff; }
+      .wrapped input { position: absolute; opacity: 0; }
+      .wrapped span { display: inline-block; padding: 8px 14px; border: 1px solid #888; }
+      .wrapped input:checked + span { background: #0a66c2; color: #fff; }
+    </style>
+  </head>
+  <body>
+    <h1>Styled checkbox</h1>
+    <p>Shop filters: each size is a hidden checkbox under a styled label, as in many shops.</p>
+    <fieldset>
+      <legend>Size</legend>
+      <div class="sizes">
+        <div class="size">
+          <input id="size-42" data-name="size-42" type="checkbox" />
+          <label for="size-42"><span data-name="size-42-label">EU 42</span></label>
+        </div>
+        <div class="size">
+          <input id="size-43" data-name="size-43" type="checkbox" />
+          <label for="size-43"><span data-name="size-43-label">EU 43</span></label>
+        </div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Colour</legend>
+      <label class="wrapped"><input id="red" data-name="red" type="checkbox" /><span data-name="red-label">Red</span></label>
+    </fieldset>
+    <p id="result" class="note">Selected: none.</p>
+    <script>
+      const boxes = Array.from(document.querySelectorAll('input[type="checkbox"]'));
+      for (const box of boxes) {
+        box.addEventListener("change", () => {
+          const on = boxes.filter((b) => b.checked).map((b) => b.id);
+          document.getElementById("result").textContent = `Selected: ${on.length === 0 ? "none" : on.join(", ")}.`;
+        });
+      }
+    </script>
+  </body>
+</html>

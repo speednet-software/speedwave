@@ -4,6 +4,15 @@ import { test } from "node:test";
 import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
 import {
   ERROR_CODES,
+  MAX_ACTION_TEXT_CHARS,
+  MAX_TARGET_NAME_CHARS,
+  MAX_HOST_PATH_CHARS,
+  MAX_PREPARE_TTL_MS,
+  MAX_OPTIONS,
+  MAX_UPLOAD_BYTES,
+  SESSION_FRAME_TYPES,
+  type FrameType,
+  MAX_WAIT_MS,
   FRAME_TYPES,
   isPageUrl,
   isSite,
@@ -11,8 +20,10 @@ import {
   macInput,
   MAX_PAGE_TEXT_CHARS,
   MAX_PAGE_URL_CHARS,
+  MAX_SESSION_SENSITIVE_PAGES,
   MAX_SITE_RULES,
   MAX_SKIPPED_FRAMES,
+  MAX_FRAME_ORIGINS,
   negotiate,
   ProtocolError,
   TITLE_MAX_LENGTH,
@@ -61,24 +72,46 @@ const BODIES: Record<string, unknown> = {
   "auth.ok": {},
   "project.active": { project_label: "speedwave" },
   "session.request": { project_label: "speedwave" },
-  "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] } },
-  "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] } },
+  "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] }, consent: "ask" },
+  "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] }, consent: "relaxed" },
+  "session.pages": { sensitive_pages: ["gitlab.example.com/-/user_settings/*", "*.bank.example"], show_actions: true },
+  "session.stop": {},
+  "site.request": { origin: "http://homeassistant.local:8123" },
   "session.close": { reason: "closed" },
   "op.call": { op: "read_page", tab: "t1", cursor: null, link: null, url: null, direction: null },
   "op.result": {
     result: { tab: "t1", origin: "https://example.com", text: "Hello", cursor: null, skipped_frames: [] },
     error: null,
   },
+  "op.prepare": { prepare_id: "p1", tab: "t1", action: { hover: { element: "e9" } }, ttl_ms: 1000 },
+  "op.prepared": { prepare_id: "p1", report: null, error: "STALE_REF" },
+  "op.commit": { prepare_id: "p1", action_digest: B32 },
+  "op.cancel": { prepare_id: "p1" },
+  "consent.request": { consent_id: "k1", prepare_id: "p1", action_digest: B32, task_allowed: false },
+  "consent.answer": { consent_id: "k1", action_digest: B32, answer: "deny" },
   event: { kind: "tab.added", tab: "t1", origin: "https://example.com", title: "Example", blocker: null },
   error: { code: "BAD_FRAME" },
   bye: { reason: "shutdown" },
 };
 
 function envelope(type: string, body: unknown, extra: Partial<Envelope> = {}): Record<string, unknown> {
-  return { v: 1, type, id: "a1", re: null, seq: null, session: null, body: typeof body === "string" ? body : JSON.stringify(body), mac: null, ...extra };
+  const session = SESSION_FRAME_TYPES.has(type as FrameType) ? "s1" : null;
+  return { v: 1, type, id: "a1", re: null, seq: null, session, body: typeof body === "string" ? body : JSON.stringify(body), mac: null, ...extra };
 }
 
-const FROM_EXTENSION = new Set(["host.hello", "ext.hello", "pair.request", "pair.reveal", "auth.hello", "auth.response", "session.request", "op.result", "event"]);
+const FROM_EXTENSION = new Set([
+  "host.hello",
+  "ext.hello",
+  "pair.request",
+  "pair.reveal",
+  "auth.hello",
+  "auth.response",
+  "session.request",
+  "op.result",
+  "op.prepared",
+  "consent.answer",
+  "event",
+]);
 
 function directionOf(type: unknown): Direction {
   return FROM_EXTENSION.has(String(type)) ? "extension_to_desktop" : "desktop_to_extension";
@@ -125,9 +158,11 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
     ["op.call", { op: "click", tab: "t1", cursor: null, link: null, url: null, direction: null }],
     ["op.call", { op: "read_page", cursor: null, link: null, url: null, direction: null }],
     ["op.call", { op: "read_page", tab: "t1", cursor: null }],
-    ["session.open", { project_label: "x", level: "act", sites: { mode: "list", rules: [] } }],
+    ["session.open", { project_label: "x", level: "admin", sites: { mode: "list", rules: [] } }],
     ["session.open", { project_label: "x", level: "view" }],
-    ["session.policy", { level: "browse", sites: { mode: "always", rules: [] } }],
+    ["session.policy", { level: "browse", sites: { mode: "always", rules: [] }, consent: "ask" }],
+    ["session.policy", { level: "browse", sites: { mode: "list", rules: [] }, consent: "careful" }],
+    ["session.policy", { level: "browse", sites: { mode: "list", rules: [] } }],
     ["event", { kind: "site.approved", tab: "t1", origin: "https://example.com", title: null, blocker: null }],
     ["event", { kind: "site.approved", tab: null, origin: null, title: null, blocker: null }],
     ["event", { kind: "nav.navigated", tab: null, origin: "https://example.com", title: null, blocker: null }],
@@ -449,9 +484,37 @@ test("a tab result carries a tab and an origin, a closed tab result only the tab
 
 test("a sites policy has at most 100 rules", async () => {
   const rules = (n: number) => Array.from({ length: n }, (_, i) => `https://s${i}.example`);
-  const policy = (n: number) => envelope("session.policy", { level: "browse", sites: { mode: "list", rules: rules(n) } });
+  const policy = (n: number) => envelope("session.policy", { level: "browse", sites: { mode: "list", rules: rules(n) }, consent: "ask" });
   assert.equal((await decodeValue(policy(MAX_SITE_RULES))).type, "session.policy");
   assert.equal(await code(() => decodeValue(policy(MAX_SITE_RULES + 1))), "BAD_FRAME");
+});
+
+test("session.pages takes at most 200 host and path patterns, as SensitivePage and PagePattern define them", async () => {
+  const pages = (patterns: string[]) => envelope("session.pages", { sensitive_pages: patterns, show_actions: true });
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `s${i}.example/admin/*`);
+  assert.equal((await decodeValue(pages(many(MAX_SESSION_SENSITIVE_PAGES)))).type, "session.pages");
+  assert.equal(await code(() => decodeValue(pages(many(MAX_SESSION_SENSITIVE_PAGES + 1)))), "BAD_FRAME");
+  for (const good of ["localhost/admin", "*.example", "a.example/%C5%82*", "a.example/*/settings/*.json", `a.example/${"x".repeat(502)}`]) {
+    assert.equal((await decodeValue(pages([good]))).type, "session.pages", good);
+  }
+  for (const bad of [
+    "",
+    "/admin",
+    "https://a.example/admin",
+    "a.example:8443/admin",
+    "A.example/admin",
+    "a.example/admin?tab=1",
+    "a.example/admin#x",
+    "a.example/ad min",
+    "a.example/\u017c",
+    "*.*.example",
+    "10.0.0.1/admin",
+    "a_b.example",
+    `a.example/${"x".repeat(503)}`,
+  ]) {
+    assert.equal(await code(() => decodeValue(pages([bad]))), "BAD_FRAME", bad);
+  }
+  assert.equal(await code(() => decodeValue(envelope("session.pages", { sensitive_pages: ["a.example"], show_actions: true }, { session: null }))), "BAD_FRAME");
 });
 
 test("a read_page result has at most 48 000 code points of text and 64 skipped frames", async () => {
@@ -467,6 +530,17 @@ test("a read_page result has at most 48 000 code points of text and 64 skipped f
   assert.equal(await opResultCode({ ...PAGE, skipped_frames: [{ reason: "ad" }] }), "BAD_FRAME");
   const { cursor: _cursor, ...noCursor } = PAGE;
   assert.equal(await opResultCode(noCursor), "BAD_FRAME");
+});
+
+test("a read_page result may carry up to 64 frame origins, and session.pages carries the show-actions switch", async () => {
+  const origins = (n: number) => Array.from({ length: n }, (_, i) => `https://f${i}.example`);
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: origins(MAX_FRAME_ORIGINS) }), null);
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: [] }), null);
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: origins(MAX_FRAME_ORIGINS + 1) }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: ["https://a.example/path"] }), "BAD_FRAME");
+  assert.equal(await opResultCode({ ...PAGE, frame_origins: null }), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("session.pages", { sensitive_pages: [] }))), "BAD_FRAME");
+  assert.equal(await code(() => decodeValue(envelope("session.pages", { sensitive_pages: [], show_actions: "yes" }))), "BAD_FRAME");
 });
 
 test("a screenshot result carries a base64url JPEG and unsigned sizes", async () => {
@@ -488,6 +562,8 @@ test("the new error codes follow NO_PROJECT in the schema's order", () => {
   const codes = schema.$defs.ErrorCode.enum;
   const tail = codes.slice(codes.indexOf("NO_PROJECT"));
   assert.deepEqual(tail.slice(1).sort(), [
+    "ACTION_FAILED",
+    "ACT_DISABLED",
     "AUDIT_UNAVAILABLE",
     "BLOCKED_BY_OTHER_EXTENSION",
     "BROWSE_DISABLED",
@@ -499,4 +575,129 @@ test("the new error codes follow NO_PROJECT in the schema's order", () => {
     "URL_NOT_FROM_PAGE",
   ]);
   assert.deepEqual(ERROR_CODES.slice(ERROR_CODES.indexOf("NO_PROJECT")), tail);
+});
+
+const PREPARE = { prepare_id: "p1", tab: "t1", ttl_ms: 1000 };
+
+async function prepareCode(action: unknown): Promise<string | null> {
+  try {
+    await decodeValue(envelope("op.prepare", { ...PREPARE, action }));
+    return null;
+  } catch (error) {
+    assert.ok(error instanceof ProtocolError, String(error));
+    return error.code;
+  }
+}
+
+test("op.prepare carries exactly one known action with its own arguments", async () => {
+  for (const action of [
+    { click: { element: "e1", button: "right", click_count: 2 } },
+    { type: { element: "e1", text: "ż".repeat(MAX_ACTION_TEXT_CHARS), replace: false } },
+    { type: { element: "e1", text: "", replace: true } },
+    { select: { element: "e1", values: [""] } },
+    { press_key: { key: "Escape", element: null } },
+    { press_key: { key: "Backspace", element: "e42" } },
+    { wait: { ms: null, text: null, navigation: true } },
+    { dialog_respond: { accept: true, prompt_text: "" } },
+    { upload: { element: "e1", files: [{ path: "C:\\a\\b.pdf", bytes: 0 }] } },
+    { upload: { element: "e1", files: [{ path: "d:/a/..b/c..", bytes: MAX_UPLOAD_BYTES }] } },
+    { upload: { element: "e1", files: [{ path: "C:\\a", bytes: 1 }, { path: "/b", bytes: MAX_UPLOAD_BYTES - 1 }] } },
+    { navigate: { url: null, link: null, history: "reload" } },
+    { close_tab: {} },
+  ]) {
+    assert.equal(await prepareCode(action), null, JSON.stringify(action));
+  }
+  for (const action of [
+    { type: { element: "e1", text: "ż".repeat(MAX_ACTION_TEXT_CHARS + 1), replace: true } },
+    { type: { element: "e1", text: "", replace: false } },
+    { type: { element: "e1", text: "x" } },
+    { type: { element: "e1", text: "x", replace: "yes" } },
+    { press_key: { key: "Tab", element: null } },
+    { press_key: { key: "a", element: null } },
+    { press_key: { key: "Control+a", element: null } },
+    { press_key: { key: "Meta+c", element: null } },
+    { press_key: { key: "Escape" } },
+    { press_key: { key: "Escape", element: "#e1" } },
+    { click: { element: "e1", button: "left", click_count: 0 } },
+    { hover: { element: "e1" }, close_tab: {} },
+    {},
+    "close_tab",
+    { evaluate: {} },
+    { wait: { ms: 1, text: "x", navigation: null } },
+    { wait: { ms: null, text: null, navigation: null } },
+    { wait: { ms: MAX_WAIT_MS + 1, text: null, navigation: null } },
+    { dialog_respond: { accept: false, prompt_text: "x" } },
+    { upload: { element: "e1", files: [] } },
+    { upload: { element: "e1", files: [{ path: "/a\u0085b", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "x".repeat(MAX_HOST_PATH_CHARS + 1), bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "docs/raport.pdf", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "../poza.txt", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "/Users/a/p/../../b/.ssh/id_rsa", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "C:\\a\\..\\b", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "C:raport.pdf", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "\\\\wsl.localhost\\Ubuntu\\a", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "\\\\?\\C:\\a", bytes: 1 }] } },
+    { upload: { element: "e1", files: [{ path: "/a", bytes: MAX_UPLOAD_BYTES + 1 }] } },
+    { upload: { element: "e1", files: [{ path: "/a", bytes: 1 }, { path: "/b", bytes: MAX_UPLOAD_BYTES }] } },
+    { upload: { element: "e1", files: [{ path: "/a", bytes: 2 ** 53 }] } },
+    { navigate: { url: "https://example.com/", link: "e1", history: null } },
+    { select: { element: "e1", values: Array<string>(MAX_OPTIONS + 1).fill("x") } },
+  ]) {
+    assert.equal(await prepareCode(action), "BAD_FRAME", JSON.stringify(action).slice(0, 80));
+  }
+  for (const ttl_ms of [0, MAX_PREPARE_TTL_MS + 1]) {
+    const frame = envelope("op.prepare", { ...PREPARE, ttl_ms, action: { close_tab: {} } });
+    assert.equal(await code(() => decodeValue(frame)), "BAD_FRAME", String(ttl_ms));
+  }
+});
+
+test("every act frame names its session and no stage one frame has to", async () => {
+  const cancel = envelope("op.cancel", { prepare_id: "p1" });
+  await decodeValue(cancel);
+  assert.equal(await code(() => decodeValue({ ...cancel, session: null })), "BAD_FRAME");
+  await decodeValue(envelope("session.close", { reason: "closed" }));
+});
+
+test("an action or wait result reads as its own shape and an event about a consent or an action names only its tab", async () => {
+  const action = {
+    tab: "t1",
+    origin: "https://example.com",
+    effect: "dialog",
+    selected: null,
+    dialog: "prompt",
+    target: null,
+    length_before: null,
+    length_after: null,
+  };
+  for (const result of [
+    action,
+    { ...action, selected: ["a"], dialog: null },
+    { ...action, target: { role: "textbox", name: "Notatki" } },
+    { ...action, length_before: 0, length_after: 4 },
+    { tab: "t1", met: false },
+  ]) {
+    await decodeValue(envelope("op.result", { result, error: null }));
+  }
+  for (const result of [
+    { ...action, effect: "downloaded" },
+    { ...action, met: true },
+    { tab: "t1", met: 1 },
+    { ...action, target: { role: "text box", name: "" } },
+    { ...action, target: { role: "textbox", name: "x".repeat(MAX_TARGET_NAME_CHARS + 1) } },
+    { ...action, length_before: -1 },
+  ]) {
+    assert.equal(await code(() => decodeValue(envelope("op.result", { result, error: null }))), "BAD_FRAME");
+  }
+  for (const kind of ["consent.pending", "action.started"]) {
+    const event = { kind, tab: "t1", origin: null, title: null, blocker: null };
+    await decodeValue(envelope("event", event));
+    for (const refused of [
+      { ...event, tab: null },
+      { ...event, title: "x" },
+      { ...event, origin: "https://example.com" },
+      { ...event, blocker: "nngceckbapebfimnlniiiahkandclblb" },
+    ]) {
+      assert.equal(await code(() => decodeValue(envelope("event", refused))), "BAD_FRAME", JSON.stringify(refused));
+    }
+  }
 });

@@ -1,4 +1,4 @@
-import type { Level, SitesPolicy } from "../sw/protocol.ts";
+import type { ActionArgs, ActionKind, ConsentAnswer, ConsentMode, ErrorCode, Level, SitesPolicy, UserStep } from "../sw/protocol.ts";
 
 export const LINK_STATES = [
   "disconnected",
@@ -20,6 +20,7 @@ export type LinkState = (typeof LINK_STATES)[number];
 export interface LinkStatus {
   state: LinkState;
   code: string | null;
+  expiresAt: number | null;
   error: string | null;
 }
 
@@ -34,13 +35,23 @@ export interface SessionTab {
   heldOrigin: string | null;
   openedByAgent: boolean;
   links: number[];
+  elements: ElementRef[];
+  nextElement: number;
+  passwordFields: string[];
 }
 
-export type StopCause = "person" | "chrome_bar";
+export interface ElementRef {
+  ref: number;
+  frame: string | null;
+  node: number;
+  link: boolean;
+}
+
+export type StopCause = "person" | "chrome_bar" | "desktop";
 
 export interface PendingConsent {
   origin: string;
-  mode: "first_use" | "ask";
+  address: string | null;
 }
 
 interface OfferedTab {
@@ -53,6 +64,9 @@ export interface SessionState {
   projectLabel: string;
   level: Level;
   sites: SitesPolicy;
+  consent: ConsentMode;
+  sensitivePages: string[] | null;
+  showActions: boolean;
   groupId: number | null;
   nextRef: number;
   tabs: SessionTab[];
@@ -61,21 +75,77 @@ export interface SessionState {
   stoppedBy: StopCause | null;
   denied: string[];
   consents: PendingConsent[];
+  allowedAddresses: string[];
   downloadBlocked: boolean;
   unsettledSites: string[];
   sitesNotAdded: string[];
+}
+
+export interface FieldLength {
+  name: string;
+  length: number;
+}
+
+export interface ActionView {
+  action: ActionArgs;
+  kind: ActionKind;
+  name: string;
+  topOrigin: string;
+  frameOrigin: string;
+  destinationOrigin: string | null;
+  address: string | null;
+  pageTitle: string;
+  row: string;
+  fields: FieldLength[];
+}
+
+export interface ActionRequest {
+  consentId: string;
+  session: string;
+  prepareId: string;
+  tab: string;
+  digest: string;
+  taskAllowed: boolean;
+  view: ActionView;
+}
+
+export interface UserStepNote {
+  session: string;
+  tab: string;
+  step: UserStep;
+  origin: string;
+}
+
+export type HistoryOutcome = "done" | "denied" | "user_step" | ErrorCode;
+
+export interface HistoryEntry {
+  session: string;
+  text: string;
+  outcome: HistoryOutcome;
+  count: number;
+  at: number;
+  origin: string;
+}
+
+export interface ActState {
+  requests: ActionRequest[];
+  steps: UserStepNote[];
+  now: { session: string; view: ActionView } | null;
+  history: HistoryEntry[];
 }
 
 export type PanelRequest =
   | { cmd: "open" }
   | { cmd: "connect" }
   | { cmd: "pair" }
+  | { cmd: "cancel_pairing" }
   | { cmd: "add_tab"; tabId: number; projectLabel?: string }
   | { cmd: "remove_tab"; tabId: number }
   | { cmd: "stop" }
   | { cmd: "resume" }
   | { cmd: "end" }
-  | { cmd: "consent"; origin: string; allow: boolean };
+  | { cmd: "consent"; origin: string; address: string | null; allow: boolean }
+  | { cmd: "answer"; consentId: string; digest: string; answer: ConsentAnswer };
 
 export type PanelResponse = { ok: true; detail: string } | { ok: false; error: string };
 
@@ -88,6 +158,7 @@ export const SESSION_KEYS = {
   activeProject: "active_project",
   agentNavigations: "agent_navigations",
   downloadWindow: "download_window",
+  act: "act",
 } as const;
 
 export const LOCAL_KEYS = {

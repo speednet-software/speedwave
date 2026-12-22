@@ -1,12 +1,14 @@
 //! File-system primitives shared by Speedwave crates: owner-only permissions and atomic writes,
 //! and the rules for names that become path segments.
 
+mod handle;
 mod names;
 mod perms;
 mod tree;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod xattr;
 
+pub use handle::{link_count, opened_path};
 pub use names::{is_valid_slug, validate_project_name, validate_slug};
 #[cfg(any(test, feature = "test-support"))]
 pub use perms::make_unreadable_for_test;

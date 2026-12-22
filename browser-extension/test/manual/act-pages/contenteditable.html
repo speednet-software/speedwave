@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Editor without a value</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Editor without a value</h1>
+    <p>A contenteditable element without a textbox role, so the accessibility tree reports no value for it.</p>
+    <div id="editor" data-name="editor" contenteditable="true" aria-label="Comment editor" style="border: 1px solid #888; min-height: 3em; padding: 4px"></div>
+    <p id="echo" class="note">Editor text: (empty)</p>
+    <script>
+      const editor = document.getElementById("editor");
+      editor.addEventListener("input", () => {
+        document.getElementById("echo").textContent = `Editor text: ${editor.textContent} (${editor.textContent.length} characters)`;
+      });
+    </script>
+  </body>
+</html>

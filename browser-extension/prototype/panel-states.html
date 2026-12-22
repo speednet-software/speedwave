@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Speedwave panel, sample data</title>
+    <link rel="stylesheet" href="../public/panel.css" />
+    <style>
+      body {
+        padding: 16px;
+        max-width: 900px;
+      }
+
+      .proto-samples dl {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: 4px 12px;
+        margin: 0 0 24px;
+      }
+
+      .proto-samples dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Speedwave panel, sample data</h1>
+    <p class="muted">
+      Extreme values the panel is checked with. The panel states themselves are rendered from the
+      built extension by <code>test/manual/panel-layout.html</code> (steps in
+      <code>test/manual/panel-layout.md</code>), so no static copy of the markup can drift from
+      the code. <code>test/panel-components.test.ts</code> reads the samples below.
+    </p>
+
+    <div class="proto-samples" id="samples">
+      <h2>Sample data</h2>
+      <dl>
+        <dt>text-1</dt>
+        <dd data-sample="text-1"><code>7</code></dd>
+        <dt>text-500</dt>
+        <dd data-sample="text-500">
+          <code
+            >Reviewed the migration plan with the ledger team. The cut-over runs on Saturday at
+            06:00 CET, the rollback window is two hours and the reconciliation report goes to the
+            client's operations desk by 10:00. Open points: the batch job for interest accrual still
+            reads the old schema, the sandbox credentials for the payment gateway expire on Friday
+            and need a new request, and the load test on the reporting replica showed p95 above the
+            agreed 800 ms. Owners are assigned in the sprint board; next check.</code
+          >
+        </dd>
+        <dt>word-200</dt>
+        <dd data-sample="word-200">
+          <code
+            >https://gitlab.example.com/payments/ledger-core/-/merge_requests/1842/diffs?commit_id=3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a18f6d4b2907e5c3a</code
+          >
+        </dd>
+        <dt>origin-short</dt>
+        <dd data-sample="origin-short"><code>https://jira.example.com</code></dd>
+        <dt>origin-long</dt>
+        <dd data-sample="origin-long">
+          <code
+            >https://ci-runner-eu-west-1-preview-environment-feature-branch-12345.internal.apps.jira.example.co.uk</code
+          >
+        </dd>
+        <dt>project-1</dt>
+        <dd data-sample="project-1"><code>X</code></dd>
+        <dt>project-60</dt>
+        <dd data-sample="project-60">
+          <code>Core Ledger Migration and Reconciliation Pilot for Retail Q1</code>
+        </dd>
+      </dl>
+    </div>
+  </body>
+</html>

@@ -2,7 +2,7 @@ import { checkTarget } from "./consent.ts";
 import type { Deadline } from "./deadline.ts";
 import { attachTab, CdpTimeout, detachTab, sendCommand } from "./debugger.ts";
 import { resolveLink } from "./links.ts";
-import { navigateTab, type NavigationEnv } from "./navigation.ts";
+import { navigateTab, stepHistory, type NavigationEnv } from "./navigation.ts";
 import { failure, type Bodies, type ErrorCode, type OpResult } from "./protocol.ts";
 import {
   adoptAgentTab,
@@ -22,6 +22,13 @@ export interface BrowseContext {
   deadline: Deadline;
 }
 
+interface Destination {
+  url: string;
+  entry?: number | null;
+  built?: boolean;
+  newSite?: boolean;
+}
+
 type Reached = { origin: string; title: string; error: null } | { origin: null; title: null; error: ErrorCode };
 
 const SCROLL_SHARE = 0.8;
@@ -32,7 +39,16 @@ export async function navigate(sessionId: string, tab: SessionTab, body: Bodies[
   if (target.error !== null) {
     return failure(target.error);
   }
-  const reached = await follow(tab.tabId, target.url, context);
+  return goTo(sessionId, tab, { url: target.url, built: body.link === null, newSite: body.new_site === true }, context);
+}
+
+export async function goTo(
+  sessionId: string,
+  tab: SessionTab,
+  to: Destination,
+  context: BrowseContext,
+): Promise<OpResult> {
+  const reached = await follow(tab.tabId, to, context);
   if (reached.error !== null) {
     return failure((await currentRefusal(sessionId, tab.ref)) ?? reached.error);
   }
@@ -45,7 +61,7 @@ export async function openTab(sessionId: string, tab: SessionTab, body: Bodies["
   if (target.error !== null) {
     return failure(target.error);
   }
-  const refused = await checkTarget(target.url);
+  const refused = await checkTarget(target.url, null);
   if (refused !== null) {
     return failure(refused);
   }
@@ -120,7 +136,7 @@ async function openIn(
   } catch {
     return { error: "TAB_UNAVAILABLE" };
   }
-  const reached = await follow(tabId, url, context);
+  const reached = await follow(tabId, { url }, context);
   if (reached.error !== null) {
     return { error: reached.error };
   }
@@ -128,13 +144,16 @@ async function openIn(
   return ref === null ? { error: "NO_SESSION" } : { ref, origin: reached.origin, error: null };
 }
 
-async function follow(tabId: number, url: string, context: BrowseContext): Promise<Reached> {
-  const refused = await checkTarget(url);
+async function follow(tabId: number, to: Destination, context: BrowseContext): Promise<Reached> {
+  const refused = await checkTarget(to.url, to.built === true ? to.url : null, to.newSite === true);
   if (refused !== null) {
     return unreached(refused);
   }
   try {
-    const failed = await navigateTab(tabId, url, context.deadline, context.navigation);
+    const failed =
+      to.entry === undefined
+        ? await navigateTab(tabId, to.url, context.deadline, context.navigation)
+        : await stepHistory(tabId, to.entry, context.deadline, context.navigation);
     if (failed !== null) {
       return unreached(failed);
     }
@@ -142,7 +161,7 @@ async function follow(tabId: number, url: string, context: BrowseContext): Promi
     if (live.origin === null) {
       return unreached("NAVIGATION_FAILED");
     }
-    const again = await checkTarget(live.origin);
+    const again = await checkTarget(live.origin, null);
     return again === null ? { origin: live.origin, title: live.title, error: null } : unreached(again);
   } catch (error) {
     return unreached(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");

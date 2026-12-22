@@ -20,12 +20,14 @@ import type { KeyStore } from "./keystore.ts";
 import { disconnectCause, type NativePort } from "./native.ts";
 import { FrameReader, FrameWriter } from "./frames.ts";
 import {
+  CAPABILITY_LEVEL_ACT,
   CAPABILITY_LEVEL_BROWSE,
   failure,
   LABEL_MAX_LENGTH,
   LOCAL_RANGE,
   MAX_FRAME_TO_DESKTOP,
   MAX_FRAME_TO_EXTENSION,
+  PAIRING_WINDOW_SECS,
   negotiate,
   ProtocolError,
   type AnyFrame,
@@ -61,8 +63,15 @@ export interface LinkHandlers {
   onProjectActive(label: string | null): Promise<void>;
   onSessionOpen(session: string, body: Bodies["session.open"]): Promise<void>;
   onSessionPolicy(session: string, body: Bodies["session.policy"]): Promise<void>;
+  onSessionPages(session: string, body: Bodies["session.pages"]): Promise<void>;
+  onSessionStop(session: string): Promise<void>;
+  onSiteRequest(session: string, body: Bodies["site.request"]): Promise<void>;
   onSessionClose(session: string | null, body: Bodies["session.close"]): Promise<void>;
   onOpCall(session: string | null, body: Bodies["op.call"]): Promise<OpResult>;
+  onOpPrepare(session: string, body: Bodies["op.prepare"]): Promise<Bodies["op.prepared"]>;
+  onOpCommit(session: string, body: Bodies["op.commit"]): Promise<OpResult>;
+  onOpCancel(session: string, body: Bodies["op.cancel"]): void;
+  onConsentRequest(session: string, body: Bodies["consent.request"]): Promise<void>;
   onDesktopError(code: ErrorCode): Promise<void>;
   onClosed(): Promise<void>;
 }
@@ -76,6 +85,7 @@ export interface LinkDeps {
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
   clock: Clock;
+  now(): number;
   keptError: string | null;
   handlers: LinkHandlers;
 }
@@ -187,6 +197,16 @@ export class Link {
     this.pairingRequested = true;
   }
 
+  async cancelPairing(): Promise<boolean> {
+    if (this.phase !== "pair_revealed") {
+      return false;
+    }
+    this.finalState = "unpaired";
+    this.keptError = null;
+    await this.close();
+    return true;
+  }
+
   private async startPairing(): Promise<void> {
     const keyPair = await this.deps.generateKeyPair();
     const extPub = await exportRawPublicKey(keyPair.publicKey);
@@ -205,6 +225,11 @@ export class Link {
   async sendEvent(session: string, body: Bodies["event"]): Promise<void> {
     this.requireReady();
     await this.send("event", body, { session });
+  }
+
+  async sendConsentAnswer(session: string, body: Bodies["consent.answer"]): Promise<void> {
+    this.requireReady();
+    await this.send("consent.answer", body, { session });
   }
 
   async sendSessionClose(session: string, reason: SessionCloseReason): Promise<void> {
@@ -312,12 +337,43 @@ export class Link {
           this.outsideInbound(this.deps.handlers.onSessionPolicy(frame.envelope.session, frame.body));
           return;
         }
+        if (frame.type === "session.pages" && frame.envelope.session !== null) {
+          this.outsideInbound(this.deps.handlers.onSessionPages(frame.envelope.session, frame.body));
+          return;
+        }
+        if (frame.type === "session.stop" && frame.envelope.session !== null) {
+          this.outsideInbound(this.deps.handlers.onSessionStop(frame.envelope.session));
+          return;
+        }
+        if (frame.type === "site.request" && frame.envelope.session !== null) {
+          this.outsideInbound(this.deps.handlers.onSiteRequest(frame.envelope.session, frame.body));
+          return;
+        }
         if (frame.type === "session.close") {
           this.outsideInbound(this.deps.handlers.onSessionClose(frame.envelope.session, frame.body));
           return;
         }
         if (frame.type === "op.call") {
           this.queueOpCall(frame.envelope, frame.body);
+          return;
+        }
+        if (frame.type === "op.prepare" && frame.envelope.session !== null) {
+          const [session, body] = [frame.envelope.session, frame.body];
+          const fallback = { prepare_id: body.prepare_id, report: null, error: "INTERNAL" as const };
+          this.queueAct(frame.envelope, "op.prepared", () => this.deps.handlers.onOpPrepare(session, body), fallback);
+          return;
+        }
+        if (frame.type === "op.commit" && frame.envelope.session !== null) {
+          const [session, body] = [frame.envelope.session, frame.body];
+          this.queueAct(frame.envelope, "op.result", () => this.deps.handlers.onOpCommit(session, body), failure("INTERNAL"));
+          return;
+        }
+        if (frame.type === "op.cancel" && frame.envelope.session !== null) {
+          this.deps.handlers.onOpCancel(frame.envelope.session, frame.body);
+          return;
+        }
+        if (frame.type === "consent.request" && frame.envelope.session !== null) {
+          this.outsideInbound(this.deps.handlers.onConsentRequest(frame.envelope.session, frame.body));
           return;
         }
         if (frame.type === "pair.revoke") {
@@ -349,7 +405,7 @@ export class Link {
       protocol_max: LOCAL_RANGE.max,
       ext_version: this.deps.extVersion,
       channel: this.deps.channel,
-      capabilities: [CAPABILITY_LEVEL_BROWSE],
+      capabilities: [CAPABILITY_LEVEL_BROWSE, CAPABILITY_LEVEL_ACT],
       ext_install_id: await getOrCreateInstallId(),
       pairing_id: pairingId,
       browser: this.deps.browser,
@@ -551,6 +607,31 @@ export class Link {
     this.ops = this.ops.then(() => this.answerOpCall(call, body)).catch((error: unknown) => this.failWith(error));
   }
 
+  private queueAct<T extends "op.prepared" | "op.result">(
+    call: Envelope,
+    type: T,
+    answer: () => Promise<Bodies[T]>,
+    fallback: Bodies[T],
+  ): void {
+    this.ops = this.ops
+      .then(async () => {
+        if (this.phase === "closed") {
+          return;
+        }
+        const address = { re: call.id, session: call.session };
+        const body = await answer();
+        try {
+          await this.send(type, body, address);
+        } catch (error) {
+          if (!(error instanceof ProtocolError)) {
+            throw error;
+          }
+          await this.send(type, fallback, address);
+        }
+      })
+      .catch((error: unknown) => this.failWith(error));
+  }
+
   private async answerOpCall(call: Envelope, body: Bodies["op.call"]): Promise<void> {
     if (this.phase === "closed") {
       return;
@@ -595,7 +676,8 @@ export class Link {
 
   private async status(state: LinkState, code: string | null = null, error: string | null = null): Promise<void> {
     if (this.phase !== "closed") {
-      await setLinkStatus({ state, code, error: error ?? this.keptError });
+      const expiresAt = code === null ? null : this.deps.now() + PAIRING_WINDOW_SECS * 1000;
+      await setLinkStatus({ state, code, expiresAt, error: error ?? this.keptError });
     }
   }
 
@@ -610,7 +692,7 @@ export class Link {
     this.attempt = null;
     this.directionKeys = null;
     this.pairingKey = null;
-    await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, error: this.finalError ?? this.keptError });
+    await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, expiresAt: null, error: this.finalError ?? this.keptError });
     await this.deps.handlers.onClosed();
   }
 }

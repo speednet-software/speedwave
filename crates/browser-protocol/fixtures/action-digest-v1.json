@@ -1,0 +1,116 @@
+{
+  "basis": "wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A",
+  "cases": [
+    {
+      "action_digest": "rOmfgvUR0PUSFswqKMdvhpbmJxFl23VetwuohHU8nrY",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"click\":{\"element\":\"e31\",\"button\":\"left\",\"click_count\":1}},\"ttl_ms\":600000}",
+      "name": "click"
+    },
+    {
+      "action_digest": "Gm3HPkk3JzlRIS0CJuZyo5kqKmMJXIsbNaWdVR9zb9A",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"click\":{\"element\":\"e31\",\"button\":\"right\",\"click_count\":2}},\"ttl_ms\":600000}",
+      "name": "right double click"
+    },
+    {
+      "action_digest": "0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"Gotowe, PR #12\",\"replace\":false}},\"ttl_ms\":600000}",
+      "name": "type"
+    },
+    {
+      "action_digest": "9B082aaSoUpLtiaKaUGXr_2Gn-dtka-HeNjVJ3h8msA",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"test\",\"replace\":true}},\"ttl_ms\":600000}",
+      "name": "type replacing the field"
+    },
+    {
+      "action_digest": "ceT0xbckGDU-bnoh0jdusCywCBVzUJrIFN1_JT5X85s",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"\",\"replace\":true}},\"ttl_ms\":600000}",
+      "name": "type clearing the field"
+    },
+    {
+      "action_digest": "nwMWuBFgRrDBOkgpZX74KSKUp6OWY7eOJSQJnQuLT_U",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type\":{\"element\":\"e40\",\"text\":\"Zażółć \\\"gęślą\\\" jaźń\\n\\t😀\",\"replace\":false}},\"ttl_ms\":600000}",
+      "name": "type unicode and control characters"
+    },
+    {
+      "action_digest": "POTd5m81y-A_9I45AAvB0cZlyHmuJ-0Hmnw7EZE59m0",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"select\":{\"element\":\"e22\",\"values\":[\"Code Review\",\"\"]}},\"ttl_ms\":600000}",
+      "name": "select"
+    },
+    {
+      "action_digest": "Y2LDqHsz5CY5Q1AY9tE5xyoZtFYoAYH3rFLtd2aeNII",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"press_key\":{\"key\":\"ArrowDown\",\"element\":null}},\"ttl_ms\":600000}",
+      "name": "press_key"
+    },
+    {
+      "action_digest": "uZH-z65EG2CuOjJzEBAK5FHvAHoH335zTkdCNvQqjik",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"press_key\":{\"key\":\"Backspace\",\"element\":\"e42\"}},\"ttl_ms\":600000}",
+      "name": "press_key on an element"
+    },
+    {
+      "action_digest": "UXFDx6i-Bg77v1ofYwQybOhVIW9yjvzyDwlOuuR9u78",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"hover\":{\"element\":\"e9\"}},\"ttl_ms\":600000}",
+      "name": "hover"
+    },
+    {
+      "action_digest": "R7xM4tfcbXpzQ6ErpncjhwAZylLbIQVQLH75X__grnA",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"wait\":{\"ms\":2000,\"text\":null,\"navigation\":null}},\"ttl_ms\":600000}",
+      "name": "wait for a time"
+    },
+    {
+      "action_digest": "tXExOcYJM3SPSugURhHc-B_2GXC4_jhe3zsrl_tngh4",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"wait\":{\"ms\":null,\"text\":\"Saved\",\"navigation\":null}},\"ttl_ms\":600000}",
+      "name": "wait for a text"
+    },
+    {
+      "action_digest": "A_PwipRlE6BJ-IHAKgY2SQdyMv0ZZ_Py-Ag5lPCVlmc",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"wait\":{\"ms\":null,\"text\":null,\"navigation\":true}},\"ttl_ms\":600000}",
+      "name": "wait for a navigation"
+    },
+    {
+      "action_digest": "YqgSMpzIORHEcKFrdGnGadxIv-HEjH8l5GcJIQLQ0AQ",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"dialog_respond\":{\"accept\":true,\"prompt_text\":\"tak\"}},\"ttl_ms\":600000}",
+      "name": "dialog_respond"
+    },
+    {
+      "action_digest": "BwRJPAK5SfT8j4kjX4a7X65O9UAMBuNaOJj2L0At3R8",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"dialog_respond\":{\"accept\":true,\"prompt_text\":\"\"}},\"ttl_ms\":600000}",
+      "name": "dialog_respond with an empty prompt"
+    },
+    {
+      "action_digest": "f8BjADppwQUS1a3iulsPX6pOCrZYAh3-YQZYzLKEmOw",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"dialog_respond\":{\"accept\":false,\"prompt_text\":null}},\"ttl_ms\":600000}",
+      "name": "dialog_respond without a prompt"
+    },
+    {
+      "action_digest": "plK7tIBwvspBC7M4wgsd-XFav5utMPBsCDW4xuRxY54",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"upload\":{\"element\":\"e50\",\"files\":[{\"path\":\"/Users/a/project/docs/raport.pdf\",\"bytes\":52311},{\"path\":\"C:\\\\Users\\\\a\\\\project\\\\docs\\\\zał.png\",\"bytes\":0}]}},\"ttl_ms\":600000}",
+      "name": "upload"
+    },
+    {
+      "action_digest": "56xTMwWOWix_TwPKwqK19SyevPkocK8mqu8XnzUj4Qg",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"upload\":{\"element\":\"e50\",\"files\":[{\"path\":\"C:\\\\Users\\\\a\\\\p\\\\x.txt\",\"bytes\":10485759},{\"path\":\"d:/p/y.txt\",\"bytes\":1}]}},\"ttl_ms\":600000}",
+      "name": "upload at the byte limit"
+    },
+    {
+      "action_digest": "TeoXmBRO0jdECq26PnV9cWkeWfMowWghgJ48tdjYKpU",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"navigate\":{\"url\":\"https://example.com/a?b=c\",\"link\":null,\"history\":null}},\"ttl_ms\":600000}",
+      "name": "navigate to a url"
+    },
+    {
+      "action_digest": "VYiuWtyTlUiOBk0YAHLWNQrROqCmtumgh9pRSQuMgUU",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"navigate\":{\"url\":null,\"link\":\"e12\",\"history\":null}},\"ttl_ms\":600000}",
+      "name": "navigate to a link"
+    },
+    {
+      "action_digest": "DRj_C8TBuPyC5jK-u-86FQcUBH-2Z2PFNREiUTYrd9M",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"navigate\":{\"url\":null,\"link\":null,\"history\":\"back\"}},\"ttl_ms\":600000}",
+      "name": "navigate back"
+    },
+    {
+      "action_digest": "kzQkYAC7hWqddiEFczNQsG5xLAdmp_wa-sD2dyzv5SQ",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"close_tab\":{}},\"ttl_ms\":600000}",
+      "name": "close_tab"
+    }
+  ],
+  "session": "s1"
+}

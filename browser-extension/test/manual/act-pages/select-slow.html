@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Slow select</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Slow select</h1>
+    <p>Every key press on the list keeps the page busy for 400 ms, so a type-ahead can stop on the first option that matches its first letter.</p>
+    <label
+      >Next step
+      <select id="step" data-name="step">
+        <option value="approve">Approve</option>
+        <option value="archive">Archive</option>
+        <option value="reject">Reject</option>
+      </select>
+    </label>
+    <p id="result" class="note">Selected: Approve</p>
+    <script>
+      const step = document.getElementById("step");
+      step.addEventListener("keydown", () => {
+        const until = performance.now() + 400;
+        while (performance.now() < until) {}
+      });
+      step.addEventListener("change", () => {
+        document.getElementById("result").textContent = `Selected: ${step.options[step.selectedIndex].text}`;
+      });
+    </script>
+  </body>
+</html>

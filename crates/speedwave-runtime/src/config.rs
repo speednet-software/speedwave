@@ -6153,6 +6153,8 @@ mod tests {
         let entry = cfg.find_project_mut("test-project").unwrap();
         let integrations = entry.integrations.as_mut().unwrap();
         assert_eq!(integrations.browser_settings(), BrowserSettings::default());
+        assert!(!integrations.browser_settings().screenshot);
+        assert!(!IntegrationsConfig::default().browser_settings().screenshot);
         integrations.set_browser_settings(browse_settings());
         save_user_config_to(&cfg, &path).unwrap();
 

@@ -4,8 +4,8 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use speedwave_browser_protocol::{
-    BrowserInfo, ErrorCode, ExtensionId, Op, Origin, PairingId, SessionCloseReason, SessionId,
-    TabRef,
+    ActionArgs, ActionKind, BrowserInfo, ConsentId, Digest, ErrorCode, ExtensionId, Op, Origin,
+    PairingId, SessionCloseReason, SessionId, TabRef,
 };
 
 /// An invalid journal value.
@@ -80,6 +80,81 @@ pub enum RevokedBy {
     Desktop,
     /// The extension.
     Extension,
+}
+
+/// The action of a decision record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionName {
+    /// `click`.
+    Click,
+    /// `type`.
+    Type,
+    /// `select`.
+    Select,
+    /// `press_key`.
+    PressKey,
+    /// `hover`.
+    Hover,
+    /// `wait`.
+    Wait,
+    /// `dialog_respond`.
+    DialogRespond,
+    /// `upload`.
+    Upload,
+    /// `navigate`.
+    Navigate,
+    /// `close_tab`.
+    CloseTab,
+}
+
+/// Where the decision on an action came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionSource {
+    /// A consent for this action.
+    Once,
+    /// A consent for the site until the task ends.
+    Task,
+    /// A trusted site.
+    Trusted,
+    /// Relaxed consent mode.
+    Relaxed,
+    /// A step the person takes.
+    UserStep,
+    /// The person refused.
+    Denied,
+}
+
+/// A decision record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionRecord {
+    /// The action.
+    pub action: ActionName,
+    /// The extension's classification.
+    pub action_kind: ActionKind,
+    /// Tab.
+    pub tab: TabRef,
+    /// The tab's page.
+    pub origin: Origin,
+    /// The consent request.
+    #[serde(deserialize_with = "nullable")]
+    pub consent: Option<ConsentId>,
+    /// Decision source.
+    #[serde(deserialize_with = "nullable")]
+    pub decision: Option<DecisionSource>,
+    /// The action digest.
+    pub digest: Digest,
+    /// Characters typed.
+    #[serde(deserialize_with = "nullable")]
+    pub text_length: Option<u32>,
+    /// Files uploaded.
+    #[serde(deserialize_with = "nullable")]
+    pub files: Option<u32>,
+    /// Bytes uploaded.
+    #[serde(deserialize_with = "nullable")]
+    pub bytes: Option<u64>,
 }
 
 /// Result of a tool call.
@@ -185,6 +260,17 @@ pub enum Event {
         /// Tab that started it.
         tab: Option<TabRef>,
     },
+    /// Desktop decided an action.
+    #[serde(rename = "action.decided")]
+    ActionDecided(ActionRecord),
+    /// Desktop asked the person for a consent.
+    #[serde(rename = "consent.pending")]
+    ConsentPending {
+        /// Tab.
+        tab: TabRef,
+        /// The request.
+        consent: ConsentId,
+    },
     /// The model called a tool.
     #[serde(rename = "tool.call")]
     ToolCall {
@@ -197,6 +283,40 @@ pub enum Event {
         /// Result.
         outcome: Outcome,
     },
+}
+
+impl ActionName {
+    /// The name of `action`.
+    pub fn of(action: &ActionArgs) -> Self {
+        match action {
+            ActionArgs::Click(_) => Self::Click,
+            ActionArgs::Type(_) => Self::Type,
+            ActionArgs::Select(_) => Self::Select,
+            ActionArgs::PressKey(_) => Self::PressKey,
+            ActionArgs::Hover(_) => Self::Hover,
+            ActionArgs::Wait(_) => Self::Wait,
+            ActionArgs::DialogRespond(_) => Self::DialogRespond,
+            ActionArgs::Upload(_) => Self::Upload,
+            ActionArgs::Navigate(_) => Self::Navigate,
+            ActionArgs::CloseTab(_) => Self::CloseTab,
+        }
+    }
+}
+
+impl ActionRecord {
+    /// Sizes of `action`.
+    pub fn sizes(action: &ActionArgs) -> (Option<u32>, Option<u32>, Option<u64>) {
+        let count = |n: usize| Some(u32::try_from(n).unwrap_or(u32::MAX));
+        match action {
+            ActionArgs::Type(args) => (count(args.text.chars().count()), None, None),
+            ActionArgs::Upload(args) => (
+                None,
+                count(args.files.len()),
+                Some(args.files.iter().map(|f| f.bytes).sum()),
+            ),
+            _ => (None, None, None),
+        }
+    }
 }
 
 /// One journal record.
@@ -441,12 +561,33 @@ mod tests {
                 },
             ),
             (
-                project,
+                project.clone(),
                 Event::ToolCall {
                     tool: None,
                     tab: None,
                     origin: None,
                     outcome: Outcome::Error(ErrorCode::UnknownOp),
+                },
+            ),
+            (project.clone(), Event::ActionDecided(typed_record())),
+            (
+                project.clone(),
+                Event::ActionDecided(ActionRecord {
+                    action: ActionName::Upload,
+                    action_kind: ActionKind::Upload,
+                    consent: None,
+                    decision: Some(DecisionSource::Trusted),
+                    text_length: None,
+                    files: Some(2),
+                    bytes: Some(52_311),
+                    ..typed_record()
+                }),
+            ),
+            (
+                project,
+                Event::ConsentPending {
+                    tab: ok(TabRef::new("t1")),
+                    consent: ok(ConsentId::new("k1")),
                 },
             ),
         ];
@@ -458,6 +599,63 @@ mod tests {
                 event,
             })
             .collect()
+    }
+
+    fn typed_record() -> ActionRecord {
+        ActionRecord {
+            action: ActionName::Type,
+            action_kind: ActionKind::Input,
+            tab: ok(TabRef::new("t1")),
+            origin: ok(Origin::new("https://jira.example.com")),
+            consent: Some(ok(ConsentId::new("k1"))),
+            decision: Some(DecisionSource::Once),
+            digest: Digest::new([7; 32]),
+            text_length: Some(14),
+            files: None,
+            bytes: None,
+        }
+    }
+
+    #[test]
+    fn a_decision_record_carries_sizes_and_the_digest_and_no_value() {
+        assert_eq!(
+            encode(&samples()[19]),
+            "{\"ts\":\"2026-12-10T08:15:30.123Z\",\"project\":\"demo\",\"event\":{\"kind\":\"action.decided\",\"action\":\"type\",\"action_kind\":\"input\",\"tab\":\"t1\",\"origin\":\"https://jira.example.com\",\"consent\":\"k1\",\"decision\":\"once\",\"digest\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"text_length\":14,\"files\":null,\"bytes\":null}}"
+        );
+        assert_eq!(
+            encode(&samples()[21]),
+            "{\"ts\":\"2026-12-10T08:15:30.123Z\",\"project\":\"demo\",\"event\":{\"kind\":\"consent.pending\",\"tab\":\"t1\",\"consent\":\"k1\"}}"
+        );
+        for source in ["once", "task", "trusted", "relaxed", "user_step", "denied"] {
+            assert!(serde_json::from_str::<DecisionSource>(&format!("\"{source}\"")).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_sizes_of_an_action_are_counts_only() {
+        use speedwave_browser_protocol::{LinkRef, TypeArgs, UploadArgs, UploadFile};
+        let element = ok(LinkRef::new("e40"));
+        let typed = ActionArgs::Type(TypeArgs {
+            element: element.clone(),
+            text: "Zażółć".into(),
+            replace: false,
+        });
+        assert_eq!(ActionName::of(&typed), ActionName::Type);
+        assert_eq!(ActionRecord::sizes(&typed), (Some(6), None, None));
+        let upload = ActionArgs::Upload(UploadArgs {
+            element,
+            files: vec![
+                UploadFile {
+                    path: "/p/a".into(),
+                    bytes: 10,
+                },
+                UploadFile {
+                    path: "/p/b".into(),
+                    bytes: 5,
+                },
+            ],
+        });
+        assert_eq!(ActionRecord::sizes(&upload), (None, Some(2), Some(15)));
     }
 
     #[test]

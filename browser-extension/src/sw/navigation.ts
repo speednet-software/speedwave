@@ -1,8 +1,9 @@
 import { checkTarget } from "./consent.ts";
 import type { Deadline } from "./deadline.ts";
-import { sendCommand, type PageEvent } from "./debugger.ts";
+import { sendCommand, SNAPSHOT_PARAMS, type PageEvent } from "./debugger.ts";
 import type { Clock } from "./link.ts";
 import type { ErrorCode } from "./protocol.ts";
+import { asSnapshot, numbers, stringAt } from "./snapshot.ts";
 import { getAgentNavigations, setAgentNavigation } from "./state.ts";
 import { field, stringField } from "./unknown.ts";
 
@@ -19,8 +20,19 @@ interface Navigation {
 
 type Paused = Extract<PageEvent, { kind: "paused" }>;
 
+interface Started {
+  error: ErrorCode | null;
+  loading: boolean;
+}
+
 const DECISION_LIMIT_MS = 2_000;
 const MARK_VALID_MS = 30_000;
+const LOAD_LIMIT_MS = 5_000;
+const QUIET_MS = 500;
+const SETTLE_LIMIT_MS = 3_000;
+const SETTLE_POLL_MS = 250;
+const SETTLE_RESERVE_MS = 1_000;
+const TEXT_NODE = 3;
 const DOCUMENT_STAGES = {
   patterns: [
     { resourceType: "Document", requestStage: "Request" },
@@ -28,8 +40,42 @@ const DOCUMENT_STAGES = {
   ],
 };
 const running = new Map<number, Navigation>();
+const loads = new Map<number, () => void>();
 
-export async function navigateTab(tabId: number, url: string, deadline: Deadline, env: NavigationEnv): Promise<ErrorCode | null> {
+export function navigateTab(tabId: number, url: string, deadline: Deadline, env: NavigationEnv): Promise<ErrorCode | null> {
+  return guardedNavigation(tabId, deadline, env, () => sendCommand({ tabId }, "Page.navigate", { url }, deadline.left()));
+}
+
+export function stepHistory(tabId: number, entry: number | null, deadline: Deadline, env: NavigationEnv): Promise<ErrorCode | null> {
+  return guardedNavigation(tabId, deadline, env, async () => {
+    if (entry === null) {
+      await sendCommand({ tabId }, "Page.reload", {}, deadline.left());
+    } else {
+      await sendCommand({ tabId }, "Page.navigateToHistoryEntry", { entryId: entry }, deadline.left());
+    }
+    return { loaderId: "history" };
+  });
+}
+
+async function guardedNavigation(
+  tabId: number,
+  deadline: Deadline,
+  env: NavigationEnv,
+  start: () => Promise<unknown>,
+): Promise<ErrorCode | null> {
+  const loaded = new Promise<void>((resolve) => loads.set(tabId, resolve));
+  try {
+    const started = await fetchGuarded(tabId, deadline, env, start);
+    if (started.error === null && started.loading) {
+      await settle(tabId, loaded, deadline).catch(() => undefined);
+    }
+    return started.error;
+  } finally {
+    loads.delete(tabId);
+  }
+}
+
+async function fetchGuarded(tabId: number, deadline: Deadline, env: NavigationEnv, start: () => Promise<unknown>): Promise<Started> {
   await sendCommand({ tabId }, "Page.enable", {}, deadline.left());
   const mainFrame = await mainFrameId(tabId, deadline.left());
   let committed = (): void => undefined;
@@ -41,14 +87,15 @@ export async function navigateTab(tabId: number, url: string, deadline: Deadline
   try {
     await setAgentNavigation(tabId, env.now() + MARK_VALID_MS);
     await sendCommand({ tabId }, "Fetch.enable", DOCUMENT_STAGES, deadline.left());
-    const answer = await sendCommand({ tabId }, "Page.navigate", { url }, deadline.left());
+    const answer = await start();
     if ((stringField(answer, "errorText") ?? "") !== "") {
-      return navigation.refusal ?? "NAVIGATION_FAILED";
+      return { error: navigation.refusal ?? "NAVIGATION_FAILED", loading: false };
     }
-    if (stringField(answer, "loaderId") !== null) {
+    const loading = stringField(answer, "loaderId") !== null;
+    if (loading) {
       await deadline.wait(commit);
     }
-    return null;
+    return { error: null, loading };
   } finally {
     running.delete(tabId);
     await sendCommand({ tabId }, "Fetch.disable", {}).catch(() => undefined);
@@ -56,8 +103,53 @@ export async function navigateTab(tabId: number, url: string, deadline: Deadline
   }
 }
 
+async function settle(tabId: number, loaded: Promise<void>, deadline: Deadline): Promise<void> {
+  await within(loaded, Math.min(LOAD_LIMIT_MS, deadline.left() - SETTLE_RESERVE_MS));
+  const end = Date.now() + Math.min(SETTLE_LIMIT_MS, deadline.left() - SETTLE_RESERVE_MS);
+  let text = await pageText(tabId, end);
+  let since = Date.now();
+  while (Date.now() - since < QUIET_MS && Date.now() + SETTLE_POLL_MS <= end) {
+    await sleep(SETTLE_POLL_MS);
+    const next = await pageText(tabId, end);
+    if (next !== text) {
+      text = next;
+      since = Date.now();
+    }
+  }
+}
+
+function within(work: Promise<unknown>, ms: number): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, Math.max(0, ms));
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function pageText(tabId: number, end: number): Promise<string> {
+  const snapshot = asSnapshot(await sendCommand({ tabId }, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, Math.max(1, end - Date.now())));
+  return snapshot.documents
+    .map((doc) => {
+      const nodes = field(doc, "nodes");
+      const types = numbers(field(nodes, "nodeType"));
+      return numbers(field(nodes, "nodeValue"))
+        .filter((_, i) => types[i] === TEXT_NODE)
+        .map((value) => stringAt(snapshot.strings, value))
+        .join("\n");
+    })
+    .join("\n");
+}
+
 export function mainFrameNavigated(tabId: number): void {
   running.get(tabId)?.committed();
+}
+
+export function mainFrameLoaded(tabId: number): void {
+  loads.get(tabId)?.();
 }
 
 export async function requestPaused(tabId: number, event: Paused, env: NavigationEnv): Promise<void> {
@@ -110,5 +202,5 @@ function decide(url: string, env: NavigationEnv): Promise<ErrorCode | null> {
   const late = new Promise<ErrorCode>((resolve) => {
     timer = env.clock.setTimeout(() => resolve("TIMEOUT"), DECISION_LIMIT_MS);
   });
-  return Promise.race([checkTarget(url), late]).finally(() => env.clock.clearTimeout(timer));
+  return Promise.race([checkTarget(url, null), late]).finally(() => env.clock.clearTimeout(timer));
 }
