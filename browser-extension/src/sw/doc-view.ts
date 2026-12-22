@@ -191,6 +191,11 @@ export class DocView {
   }
 
   private svgTitle(index: number): string | null {
+    const own = this.childLists()[index]?.find((i) => this.nameOf(i) === "TITLE");
+    const ownText = own === undefined ? "" : this.short(this.allText(own));
+    if (ownText !== "") {
+      return ownText;
+    }
     for (const svg of this.descendants(index)) {
       const title =
         this.nameOf(svg) === "SVG" && this.rendered.has(svg) ? this.descendants(svg).find((i) => this.nameOf(i) === "TITLE") : undefined;

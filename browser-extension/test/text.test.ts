@@ -403,7 +403,9 @@ const CONTENTS_LINKS = domSnapshot({
     ["A", { href: "/card", $id: 1, $contents: true }, ["DIV", {}, "Card title"]],
     ["A", { href: "/none", $id: 2, $hidden: true }, "Hidden card"],
     ["A", { href: "/icons", $id: 3 }, ["IMG", { alt: "", $id: 4 }], ["IMG", { alt: "Profile", $id: 5 }]],
-    ["svg", {}, ["A", { href: "/inner", $id: 6 }, ["title", { $hidden: true }, "Outer drawing"], ["circle", {}]]],
+    ["svg", {}, ["title", { $hidden: true }, "Outer drawing"], ["A", { href: "/inner", $id: 6 }, ["circle", {}]]],
+    ["svg", {}, ["A", { href: "/bar", $id: 7 }, ["title", { $hidden: true }, "Sales bar"], ["rect", {}]]],
+    ["A", { href: "/empty", "aria-label": "Empty card", $id: 8, $contents: true }, ["SPAN", { $hidden: true }, "Hidden"]],
   ],
 });
 
@@ -418,10 +420,18 @@ test("a link with display: contents keeps its reference and name at the browse a
   assert.ok(!book.entries.some((e) => e.node === 2));
 });
 
-test("a link takes the first rendered image with a non-empty alt, and an svg title only from inside the link", () => {
+test("a link takes the first rendered image with a non-empty alt, its own svg title, and no title of an svg around it", () => {
   const book = new ElementBook([], 1);
   const extract = extractPage([tab(CONTENTS_LINKS)], new Set(), () => false, book);
   assert.match(extract.text, /\[Profile\]\(#e\d+\)/);
+  assert.match(extract.text, /\[Sales bar\]\(#e\d+\)/);
   assert.doesNotMatch(extract.text, /Outer drawing/);
   assert.ok(!book.entries.some((e) => e.node === 6));
+});
+
+test("a link with no box of its own and no rendered descendant gets no reference even with a name", () => {
+  const book = new ElementBook([], 1);
+  const extract = extractPage([tab(CONTENTS_LINKS)], new Set(), () => false, book);
+  assert.doesNotMatch(extract.text, /Empty card/);
+  assert.ok(!book.entries.some((e) => e.node === 8));
 });
