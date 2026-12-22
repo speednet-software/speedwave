@@ -110,7 +110,7 @@ test("no input value, script, style, hidden node, attribute, href, foreign-exten
   assert.doesNotMatch(old, /SECRET|color: red|\?q=1/);
 });
 
-test("the RM-87100 sample keeps its text, now with the heading marked and the frame labelled", () => {
+test("the sample snapshot keeps its text, now with the heading marked and the frame labelled", () => {
   assert.deepEqual(extractPage([tab(sample)], new Set()), {
     origin: "https://example.com",
     text: "# Visible heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text",
