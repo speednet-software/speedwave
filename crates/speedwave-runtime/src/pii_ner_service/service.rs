@@ -94,11 +94,6 @@ impl DetectorHost {
         result
     }
 
-    #[cfg(test)]
-    fn port(&self) -> Option<u16> {
-        self.slot().as_ref().map(PiiNerService::port)
-    }
-
     fn stop_with(&self, disposition: LockDisposition) {
         let mut slot = self.slot();
         if let Some(mut service) = slot.take() {
@@ -361,6 +356,10 @@ mod tests {
         DetectorHost::new(|| ())
     }
 
+    fn host_port(host: &DetectorHost) -> Option<u16> {
+        host.slot().as_ref().map(PiiNerService::port)
+    }
+
     fn fake_loader() -> Loader {
         Box::new(|| Ok(Arc::new(FakeDetector) as Arc<dyn SpanDetector>))
     }
@@ -460,17 +459,17 @@ mod tests {
 
         host.ensure_in(tmp.path(), || Demand::None, fake_loader)
             .unwrap();
-        assert_eq!(host.port(), None);
+        assert_eq!(host_port(&host), None);
         assert!(!lock_path(tmp.path()).exists());
 
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
-        let port = host.port().unwrap();
+        let port = host_port(&host).unwrap();
         assert!(lock_path(tmp.path()).exists());
 
         host.ensure_in(tmp.path(), || Demand::Pinned, fake_loader)
             .unwrap();
-        assert_eq!(host.port(), Some(port));
+        assert_eq!(host_port(&host), Some(port));
     }
 
     #[test]
@@ -506,7 +505,7 @@ mod tests {
         host.ensure_in(tmp.path(), || Demand::Pinned, fake_loader)
             .unwrap();
 
-        assert_eq!(host.port(), Some(port));
+        assert_eq!(host_port(&host), Some(port));
         let lock = read_lock(tmp.path());
         assert_eq!(lock.pid, std::process::id());
         assert_eq!(lock.auth_token, token);
@@ -524,7 +523,7 @@ mod tests {
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
 
-        assert_eq!(host.port(), None);
+        assert_eq!(host_port(&host), None);
         assert_eq!(read_lock(tmp.path()).port, port);
     }
 
@@ -541,7 +540,7 @@ mod tests {
         host.ensure_in(tmp.path(), || Demand::Pinned, fake_loader)
             .unwrap();
 
-        assert_eq!(host.port(), Some(port));
+        assert_eq!(host_port(&host), Some(port));
     }
 
     struct FailingAddressing;
@@ -566,7 +565,7 @@ mod tests {
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
 
-        assert_eq!(host.port(), None);
+        assert_eq!(host_port(&host), None);
         assert_eq!(read_lock(tmp.path()).port, port);
     }
 
@@ -601,7 +600,7 @@ mod tests {
         let result = host.ensure_in(tmp.path(), || Demand::Pinned, fake_loader);
 
         assert!(result.is_err());
-        assert_eq!(host.port(), None);
+        assert_eq!(host_port(&host), None);
         assert_eq!(read_lock(tmp.path()).pid, DEAD_PID);
         assert_eq!(read_lock(tmp.path()).port, busy_port);
     }
@@ -618,7 +617,7 @@ mod tests {
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
 
-        let port = host.port().unwrap();
+        let port = host_port(&host).unwrap();
         assert_ne!(port, busy_port);
         assert_eq!(read_lock(tmp.path()).port, port);
     }
@@ -645,7 +644,10 @@ mod tests {
             handle.join().unwrap();
         }
 
-        let serving = hosts.iter().filter(|host| host.port().is_some()).count();
+        let serving = hosts
+            .iter()
+            .filter(|host| host_port(host).is_some())
+            .count();
         assert_eq!(serving, 1);
     }
 
@@ -656,22 +658,22 @@ mod tests {
         let host = test_host();
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
-        let port = host.port().unwrap();
+        let port = host_port(&host).unwrap();
 
         host.release_at_exit();
-        assert_eq!(host.port(), None);
+        assert_eq!(host_port(&host), None);
         assert_eq!(read_lock(tmp.path()).port, port);
 
         host.ensure_in(tmp.path(), || Demand::Free, fake_loader)
             .unwrap();
         assert_eq!(
-            host.port(),
+            host_port(&host),
             Some(port),
             "a lock of this process that nobody answers on is taken over"
         );
 
         host.stop();
-        assert_eq!(host.port(), None);
+        assert_eq!(host_port(&host), None);
         assert!(!lock_path(tmp.path()).exists());
     }
 
@@ -695,7 +697,7 @@ mod tests {
             .ensure_in(tmp.path(), || Demand::Pinned, failing_loader)
             .unwrap();
 
-        assert_eq!(second.port(), Some(port));
+        assert_eq!(host_port(&second), Some(port));
         assert_eq!(read_lock(tmp.path()).auth_token, token);
         let (status, raw) = answer_after_loading(tmp.path(), port);
         assert_eq!(status, 503);

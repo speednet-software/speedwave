@@ -1,66 +1,3 @@
-#[cfg(any(target_os = "windows", test))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnsureOutcome {
-    Ready,
-    NeedsElevation,
-    Failed,
-    Skipped,
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
-    match code {
-        Some(0) => EnsureOutcome::Ready,
-        Some(3) => EnsureOutcome::NeedsElevation,
-        Some(_) => EnsureOutcome::Failed,
-        None => EnsureOutcome::Skipped,
-    }
-}
-
-#[cfg(any(target_os = "windows", test))]
-struct ListenerPrograms {
-    listed: Vec<String>,
-    missing: Vec<std::path::PathBuf>,
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn collect_listener_programs(
-    exe: Option<&std::path::Path>,
-    installed_cli: Option<&std::path::Path>,
-    is_file: impl Fn(&std::path::Path) -> bool,
-) -> ListenerPrograms {
-    let mut programs = ListenerPrograms {
-        listed: Vec::new(),
-        missing: Vec::new(),
-    };
-    if let Some(exe) = exe {
-        programs.listed.push(exe.to_string_lossy().into_owned());
-        if let Some(dir) = exe.parent() {
-            let node = dir.join(crate::consts::NODEJS_SUBDIR).join("node.exe");
-            if is_file(&node) {
-                programs.listed.push(node.to_string_lossy().into_owned());
-            } else {
-                programs.missing.push(node);
-            }
-        }
-    }
-    let unlisted_cli = installed_cli.filter(|cli| {
-        let cli_text = cli.to_string_lossy();
-        !programs
-            .listed
-            .iter()
-            .any(|listed| listed.eq_ignore_ascii_case(&cli_text))
-    });
-    if let Some(cli) = unlisted_cli {
-        if is_file(cli) {
-            programs.listed.push(cli.to_string_lossy().into_owned());
-        } else {
-            programs.missing.push(cli.to_path_buf());
-        }
-    }
-    programs
-}
-
 #[cfg(target_os = "windows")]
 pub use windows_impl::ensure_firewall_rule;
 
@@ -70,7 +7,7 @@ pub fn ensure_firewall_rule() {}
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
-    use super::{classify_ensure_exit, EnsureOutcome};
+    use super::{classify_ensure_exit, collect_listener_programs, EnsureOutcome};
     use crate::binary::system_powershell_path;
     use crate::bundle::resolve_bundled_windows_script;
     use std::sync::Once;
@@ -101,14 +38,6 @@ mod windows_impl {
         }
     }
 
-    fn elevate_when_interactive(script: &std::path::Path, programs: &[String]) {
-        if is_interactive_session() {
-            attempt_elevated_install(script, programs);
-        } else {
-            log::warn!("firewall rules missing and session non-interactive — skipping elevation");
-        }
-    }
-
     fn host_listener_programs() -> Vec<String> {
         let exe = std::env::current_exe().ok();
         let installed_cli = crate::consts::cli_install_path().map(std::path::PathBuf::from);
@@ -118,6 +47,14 @@ mod windows_impl {
             log::warn!("{} not found — skipping its allow rule", missing.display());
         }
         programs.listed
+    }
+
+    fn elevate_when_interactive(script: &std::path::Path, programs: &[String]) {
+        if is_interactive_session() {
+            attempt_elevated_install(script, programs);
+        } else {
+            log::warn!("firewall rules missing and session non-interactive — skipping elevation");
+        }
     }
 
     fn attempt_elevated_install(script: &std::path::Path, programs: &[String]) {
@@ -202,6 +139,69 @@ mod windows_impl {
 
     fn is_interactive_session() -> bool {
         std::env::var_os("SESSIONNAME").is_some()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+struct ListenerPrograms {
+    listed: Vec<String>,
+    missing: Vec<std::path::PathBuf>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn collect_listener_programs(
+    exe: Option<&std::path::Path>,
+    installed_cli: Option<&std::path::Path>,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> ListenerPrograms {
+    let mut programs = ListenerPrograms {
+        listed: Vec::new(),
+        missing: Vec::new(),
+    };
+    if let Some(exe) = exe {
+        programs.listed.push(exe.to_string_lossy().into_owned());
+        if let Some(dir) = exe.parent() {
+            let node = dir.join(crate::consts::NODEJS_SUBDIR).join("node.exe");
+            if is_file(&node) {
+                programs.listed.push(node.to_string_lossy().into_owned());
+            } else {
+                programs.missing.push(node);
+            }
+        }
+    }
+    let unlisted_cli = installed_cli.filter(|cli| {
+        let cli_text = cli.to_string_lossy();
+        !programs
+            .listed
+            .iter()
+            .any(|listed| listed.eq_ignore_ascii_case(&cli_text))
+    });
+    if let Some(cli) = unlisted_cli {
+        if is_file(cli) {
+            programs.listed.push(cli.to_string_lossy().into_owned());
+        } else {
+            programs.missing.push(cli.to_path_buf());
+        }
+    }
+    programs
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnsureOutcome {
+    Ready,
+    NeedsElevation,
+    Failed,
+    Skipped,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn classify_ensure_exit(code: Option<i32>) -> EnsureOutcome {
+    match code {
+        Some(0) => EnsureOutcome::Ready,
+        Some(3) => EnsureOutcome::NeedsElevation,
+        Some(_) => EnsureOutcome::Failed,
+        None => EnsureOutcome::Skipped,
     }
 }
 
