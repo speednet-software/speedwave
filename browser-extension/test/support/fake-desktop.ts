@@ -87,8 +87,9 @@ export class ManualClock implements StepClock {
 }
 
 export interface SessionPolicy {
-  level: "view" | "browse";
+  level: "view" | "browse" | "act";
   sites: { mode: "list" | "ask"; rules: string[] };
+  consent?: "ask" | "relaxed";
 }
 
 export const VIEW_POLICY: SessionPolicy = { level: "view", sites: { mode: "list", rules: [] } };
@@ -97,6 +98,7 @@ export interface OpArguments {
   link?: string;
   url?: string;
   direction?: "up" | "down";
+  newSite?: boolean;
 }
 
 export interface FakeDesktopOptions {
@@ -127,6 +129,8 @@ export class FakeDesktop {
   readonly received: WireEnvelope[] = [];
   readonly events: Record<string, unknown>[] = [];
   readonly results = new Map<string, Record<string, unknown>>();
+  readonly prepared = new Map<string, Record<string, unknown>>();
+  readonly answers: Record<string, unknown>[] = [];
   readonly pairings = new Map<string, PairingRecord>();
   readonly errors: string[] = [];
   readonly closes: { session: string | null; reason: string }[] = [];
@@ -257,16 +261,32 @@ export class FakeDesktop {
   }
 
   openSession(session: string, projectLabel: string, re: string | null = null, policy: SessionPolicy = VIEW_POLICY): void {
-    this.send("session.open", { project_label: projectLabel, ...policy }, { session, re });
+    this.send("session.open", { project_label: projectLabel, consent: "ask", ...policy }, { session, re });
   }
 
   policy(session: string, policy: SessionPolicy): void {
-    this.send("session.policy", policy, { session });
+    this.send("session.policy", { consent: "ask", ...policy }, { session });
   }
 
   call(session: string | null, op: string, tab: string | null, cursor: number | null = null, args: OpArguments = {}): string {
-    const body = { op, tab, cursor, link: args.link ?? null, url: args.url ?? null, direction: args.direction ?? null };
+    const body = {
+      op,
+      tab,
+      cursor,
+      link: args.link ?? null,
+      url: args.url ?? null,
+      direction: args.direction ?? null,
+      ...(args.newSite === true ? { new_site: true } : {}),
+    };
     return this.send("op.call", body, { session }).id;
+  }
+
+  prepare(session: string, tab: string, action: Record<string, unknown>, prepareId = "p1", ttlMs = 60_000): string {
+    return this.send("op.prepare", { prepare_id: prepareId, tab, action, ttl_ms: ttlMs }, { session }).id;
+  }
+
+  commit(session: string, prepareId: string, actionDigest: string): string {
+    return this.send("op.commit", { prepare_id: prepareId, action_digest: actionDigest }, { session }).id;
   }
 
   private verifyInbound(env: WireEnvelope): void {
@@ -335,6 +355,12 @@ export class FakeDesktop {
         return;
       case "op.result":
         this.results.set(env.re ?? "", body);
+        return;
+      case "op.prepared":
+        this.prepared.set(env.re ?? "", body);
+        return;
+      case "consent.answer":
+        this.answers.push({ session: env.session, ...body });
         return;
       case "error":
         this.errors.push(String(body["code"]));

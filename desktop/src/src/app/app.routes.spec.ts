@@ -3,6 +3,8 @@ import { Route } from '@angular/router';
 
 import { routes } from './app.routes';
 import { settingsUnsavedChangesGuard } from './guards/settings-unsaved-changes.guard';
+import { browserFlagGuard } from './guards/browser-flag.guard';
+import { BrowserViewComponent } from './browser-view/browser-view.component';
 
 describe('app routes', () => {
   function shellChild(path: string): Route | undefined {
@@ -19,5 +21,11 @@ describe('app routes', () => {
 
   it('the settings route carries the unsaved-changes deactivation guard', () => {
     expect(shellChild('settings')?.canDeactivate).toEqual([settingsUnsavedChangesGuard]);
+  });
+
+  it('the browser route is guarded by the browser flag and loads the browser view', async () => {
+    const route = shellChild('browser');
+    expect(route?.canActivate).toEqual([browserFlagGuard]);
+    expect(await route?.loadComponent?.()).toBe(BrowserViewComponent);
   });
 });

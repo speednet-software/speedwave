@@ -13,6 +13,8 @@ import { TabSwitcherService } from '../services/tab-switcher.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
 import { TranscriptionService } from '../services/transcription.service';
 import { ModalOverlayComponent } from './modal-overlay/modal-overlay.component';
+import { FeatureFlagsService } from '../services/feature-flags.service';
+import { FakeFeatureFlagsService } from '../testing/fake-feature-flags.service';
 
 /**
  * Stand-in for every routed view in the test router config below — routing to `ShellComponent`
@@ -86,6 +88,7 @@ describe('ShellComponent', () => {
   let projectState: ProjectStateService;
   let chatState: FakeChatState;
   let tabSwitcher: FakeTabSwitcher;
+  let flags: FakeFeatureFlagsService;
   const recordingSessionId = signal<string | null>(null);
 
   beforeEach(async () => {
@@ -93,6 +96,7 @@ describe('ShellComponent', () => {
     mockTauri = new MockTauriService();
     chatState = new FakeChatState();
     tabSwitcher = new FakeTabSwitcher();
+    flags = new FakeFeatureFlagsService();
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'list_projects')
         return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -122,6 +126,7 @@ describe('ShellComponent', () => {
         { provide: TauriService, useValue: mockTauri },
         { provide: ChatStateService, useValue: chatState },
         { provide: TabSwitcherService, useValue: tabSwitcher },
+        { provide: FeatureFlagsService, useValue: flags },
         {
           provide: TranscriptionService,
           useValue: {
@@ -463,6 +468,39 @@ describe('ShellComponent', () => {
     ]);
   });
 
+  it('lists the Browser nav entry after LLM usage only while the browser flag is on', () => {
+    const navIds = (): (string | null)[] => {
+      const nav = fixture.nativeElement.querySelector('[data-testid="nav-rail"]');
+      return Array.from(nav.querySelectorAll('a[data-testid^="nav-"]')).map((a) =>
+        (a as HTMLAnchorElement).getAttribute('data-testid')
+      );
+    };
+    fixture.detectChanges();
+    expect(navIds()).not.toContain('nav-browser');
+
+    flags.setFlag('browser', true);
+    fixture.detectChanges();
+    expect(navIds()).toEqual([
+      'nav-chat',
+      'nav-integrations',
+      'nav-plugins',
+      'nav-meeting-transcription',
+      'nav-usage',
+      'nav-browser',
+      'nav-settings',
+      'nav-logs',
+    ]);
+    expect(component.visibleEntries().find((e) => e.id === 'browser')).toMatchObject({
+      label: 'Browser',
+      route: '/browser',
+      shortcut: '⌘6',
+    });
+
+    flags.setFlag('browser', false);
+    fixture.detectChanges();
+    expect(navIds()).not.toContain('nav-browser');
+  });
+
   describe('recording indicator', () => {
     const DOT = '[data-testid="nav-recording-dot-meeting-transcription"]';
     const SESSION = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
@@ -749,6 +787,37 @@ describe('ShellComponent', () => {
     });
   });
 
+  describe('Cmd+6 / Ctrl+6 browser shortcut', () => {
+    function press6(init: KeyboardEventInit): KeyboardEvent {
+      const event = new KeyboardEvent('keydown', { key: '6', cancelable: true, ...init });
+      document.dispatchEvent(event);
+      return event;
+    }
+
+    it('opens /browser on Cmd+6 and Ctrl+6 while the browser flag is on', () => {
+      flags.setFlag('browser', true);
+      const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+      expect(press6({ metaKey: true }).defaultPrevented).toBe(true);
+      expect(press6({ ctrlKey: true }).defaultPrevented).toBe(true);
+      expect(nav).toHaveBeenCalledTimes(2);
+      expect(nav).toHaveBeenNthCalledWith(1, '/browser');
+      expect(nav).toHaveBeenNthCalledWith(2, '/browser');
+    });
+
+    it('is inert while the browser flag is off and leaves the key to the webview', () => {
+      const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+      expect(press6({ metaKey: true }).defaultPrevented).toBe(false);
+      expect(nav).not.toHaveBeenCalled();
+    });
+
+    it('ignores a plain `6` keypress', () => {
+      flags.setFlag('browser', true);
+      const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+      press6({});
+      expect(nav).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Cmd+T / Ctrl+T open-tab shortcut', () => {
     function pressCmdT(): KeyboardEvent {
       const event = new KeyboardEvent('keydown', { key: 't', metaKey: true, cancelable: true });
@@ -963,7 +1032,7 @@ describe('ShellComponent', () => {
     });
   });
 
-  describe('Ctrl+Tab tab switcher (SPEED-914)', () => {
+  describe('Ctrl+Tab tab switcher', () => {
     afterEach(() => {
       document.querySelectorAll('[data-testid="spec-modal"]').forEach((el) => el.remove());
     });

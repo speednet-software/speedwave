@@ -20,6 +20,7 @@ import { TauriService } from '../../services/tauri.service';
 import { checkForUpdate, listProjects } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { UiStateService } from '../../services/ui-state.service';
+import { FeatureFlagsService } from '../../services/feature-flags.service';
 import type { ProjectEntry, ProjectList } from '../../models/update';
 
 /** Section heading rendered above a contiguous run of items. */
@@ -164,6 +165,7 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);
+  private readonly flags = inject(FeatureFlagsService);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly dialog = inject(Dialog);
   private readonly positionBuilder = inject(OverlayPositionBuilder);
@@ -180,6 +182,9 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
       this.navItem('chat', 'go to chat', '⌘1', 'accent', '/chat'),
       this.navItem('integrations', 'go to integrations', '⌘2', 'teal', '/integrations'),
       this.navItem('plugins', 'go to plugins', '⌘3', 'violet', '/plugins'),
+      ...(this.flags.enabled('browser')
+        ? [this.navItem('browser', 'go to browser', '⌘6', 'teal', '/browser')]
+        : []),
       this.navItem('settings', 'go to settings', '⌘,', 'amber', '/settings'),
       this.navItem('logs', 'go to logs & health', '⌘L', 'green', '/logs'),
     ];

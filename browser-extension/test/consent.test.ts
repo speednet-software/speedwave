@@ -17,6 +17,7 @@ const env: SessionEnv = {
     sendSessionClose: async () => undefined,
   },
   clock: { setTimeout: () => 0, clearTimeout: () => undefined },
+  halted: () => undefined,
 };
 
 function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionState> = {}): void {
@@ -25,6 +26,8 @@ function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionStat
     projectLabel: "speedwave",
     level: "browse",
     sites: { mode, rules },
+    sensitivePages: [],
+    showActions: true,
     groupId: 1,
     nextRef: 2,
     tabs: [],
@@ -33,6 +36,7 @@ function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionStat
     stoppedBy: null,
     denied: [],
     consents: [],
+    allowedAddresses: [],
     downloadBlocked: false,
     unsettledSites: [],
     sitesNotAdded: [],
@@ -64,56 +68,62 @@ test("a target that is not a web page or on the fixed denylist is ORIGIN_DENIED_
     "http://accounts.google.com:8080/",
     "https://my.1password.com/",
   ]) {
-    assert.equal(await checkTarget(url), "ORIGIN_DENIED_FIXED", url);
+    assert.equal(await checkTarget(url, null), "ORIGIN_DENIED_FIXED", url);
   }
   assert.deepEqual(stored().consents, []);
 });
 
-test("an allowed origin needs a first-use confirmation once per profile", async () => {
+test("an allowed origin opens without a confirmation in Chrome", async () => {
   store("list", ["https://example.com"]);
-  assert.equal(await checkTarget("https://example.com/a"), "CONSENT_PENDING");
-  assert.equal(await checkTarget("https://example.com/b"), "CONSENT_PENDING");
-  assert.deepEqual(stored().consents, [{ origin: "https://example.com", mode: "first_use" }]);
-  await decideConsent("https://example.com", true, env);
+  assert.equal(await checkTarget("https://example.com/a", null), null);
   assert.deepEqual(stored().consents, []);
-  assert.deepEqual(fake.local.data.get("confirmed_origins"), ["https://example.com"]);
-  assert.deepEqual(stored().sites.rules, ["https://example.com"]);
-  assert.deepEqual(sent, [{ kind: "site.approved", tab: null, origin: "https://example.com", title: null, blocker: null }]);
-  assert.equal(await checkTarget("https://example.com/c"), null);
-  store("list", ["https://example.com"]);
-  assert.equal(await checkTarget("https://example.com/c"), null, "the confirmation outlives the session");
+  assert.deepEqual(sent, []);
 });
 
 test("in list mode an origin outside the rules is ORIGIN_NOT_ALLOWED without a consent", async () => {
   store("list", ["https://example.com"]);
-  assert.equal(await checkTarget("https://other.example/"), "ORIGIN_NOT_ALLOWED");
-  assert.equal(await checkTarget("http://example.com/"), "ORIGIN_NOT_ALLOWED");
+  assert.equal(await checkTarget("https://other.example/", null), "ORIGIN_NOT_ALLOWED");
+  assert.equal(await checkTarget("http://example.com/", null), "ORIGIN_NOT_ALLOWED");
   assert.deepEqual(stored().consents, []);
 });
 
 test("in ask mode a new origin waits for approval, an approval adds it to the cached rules and a decline is final for the session", async () => {
   store("ask", []);
-  assert.equal(await checkTarget("https://new.example/x"), "CONSENT_PENDING");
-  assert.equal(await checkTarget("https://other.example/x"), "CONSENT_PENDING");
+  assert.equal(await checkTarget("https://new.example/x", null), "CONSENT_PENDING");
+  assert.equal(await checkTarget("https://other.example/x", null), "CONSENT_PENDING");
   assert.deepEqual(stored().consents, [
-    { origin: "https://new.example", mode: "ask" },
-    { origin: "https://other.example", mode: "ask" },
+    { origin: "https://new.example", address: null },
+    { origin: "https://other.example", address: null },
   ]);
-  await decideConsent("https://new.example", true, env);
+  await decideConsent("https://new.example", null, true, env, 1_000);
   assert.deepEqual(stored().sites, { mode: "ask", rules: ["https://new.example"] });
-  assert.equal(await checkTarget("https://new.example/y"), null);
-  await decideConsent("https://other.example", false, env);
+  assert.deepEqual(stored().unsettledSites, ["https://new.example"]);
+  assert.deepEqual(sent, [{ kind: "site.approved", tab: null, origin: "https://new.example", title: null, blocker: null }]);
+  assert.equal(await checkTarget("https://new.example/y", null), null);
+  await decideConsent("https://other.example", null, false, env, 1_000);
   assert.deepEqual(stored().denied, ["https://other.example"]);
-  assert.equal(await checkTarget("https://other.example/y"), "CONSENT_DENIED");
+  assert.equal(await checkTarget("https://other.example/y", null), "CONSENT_DENIED");
   assert.deepEqual(stored().consents, []);
-  assert.equal(sent.length, 1);
-  await assert.rejects(decideConsent("https://other.example", true, env), /waiting for approval/);
+  assert.deepEqual(sent.at(-1), { kind: "site.denied", tab: null, origin: "https://other.example", title: null, blocker: null });
+  await assert.rejects(decideConsent("https://other.example", null, true, env, 1_000), /waiting for approval/);
+});
+
+test("in ask mode the approval of an address the agent built names the address the panel showed", async () => {
+  store("ask", []);
+  assert.equal(await checkTarget("https://new.example/a?q=1", "https://new.example/a?q=1"), "CONSENT_PENDING");
+  assert.equal(await checkTarget("https://new.example/next", null), "CONSENT_PENDING");
+  assert.deepEqual(stored().consents, [{ origin: "https://new.example", address: "https://new.example/a?q=1" }]);
+  await assert.rejects(decideConsent("https://new.example", null, true, env, 1_000), /changed/);
+  await assert.rejects(decideConsent("https://new.example", "https://new.example/b", true, env, 1_000), /changed/);
+  assert.deepEqual(sent, []);
+  await decideConsent("https://new.example", "https://new.example/a?q=1", true, env, 1_000);
+  assert.deepEqual(sent, [{ kind: "site.approved", tab: null, origin: "https://new.example", title: null, blocker: null }]);
 });
 
 test("in ask mode an origin no site rule can name, such as an IP address, is ORIGIN_NOT_ALLOWED without a consent", async () => {
   store("ask", []);
   for (const url of ["http://127.0.0.1:8080/", "https://[::1]/", "http://192.168.1.10/"]) {
-    assert.equal(await checkTarget(url), "ORIGIN_NOT_ALLOWED", url);
+    assert.equal(await checkTarget(url, null), "ORIGIN_NOT_ALLOWED", url);
   }
   assert.deepEqual(stored().consents, []);
 });
@@ -121,7 +131,7 @@ test("in ask mode an origin no site rule can name, such as an IP address, is ORI
 test("at most 20 consents wait, the oldest goes first", async () => {
   store("ask", []);
   for (let i = 0; i < 25; i++) {
-    assert.equal(await checkTarget(`https://s${i}.example/`), "CONSENT_PENDING");
+    assert.equal(await checkTarget(`https://s${i}.example/`, null), "CONSENT_PENDING");
   }
   const origins = stored().consents.map((c) => c.origin);
   assert.equal(origins.length, 20);
@@ -130,5 +140,5 @@ test("at most 20 consents wait, the oldest goes first", async () => {
 });
 
 test("no session gives NO_SESSION", async () => {
-  assert.equal(await checkTarget("https://example.com/"), "NO_SESSION");
+  assert.equal(await checkTarget("https://example.com/", null), "NO_SESSION");
 });

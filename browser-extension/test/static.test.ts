@@ -62,6 +62,8 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Page.getFrameTree",
       "Page.getLayoutMetrics",
       "Page.captureScreenshot",
+      "DOM.getFrameOwner",
+      "DOM.getBoxModel",
     ],
   );
   assert.deepEqual(
@@ -76,7 +78,38 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Input.dispatchMouseEvent",
     ],
   );
-  assert.deepEqual([...CDP_METHODS], [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS]);
+  assert.deepEqual(
+    CDP_METHODS.slice(VIEW_CDP_METHODS.length + BROWSE_CDP_METHODS.length),
+    [
+      "Page.bringToFront",
+      "Page.handleJavaScriptDialog",
+      "Page.getNavigationHistory",
+      "Page.navigateToHistoryEntry",
+      "Page.reload",
+      "Page.createIsolatedWorld",
+      "DOM.enable",
+      "DOM.disable",
+      "DOM.scrollIntoViewIfNeeded",
+      "DOM.getContentQuads",
+      "DOM.getNodeForLocation",
+      "DOM.focus",
+      "DOM.setFileInputFiles",
+      "DOM.resolveNode",
+      "Overlay.enable",
+      "Overlay.disable",
+      "Overlay.highlightNode",
+      "Overlay.highlightRect",
+      "Overlay.hideHighlight",
+      "Emulation.setFocusEmulationEnabled",
+      "Input.dispatchKeyEvent",
+      "Input.insertText",
+      "Accessibility.getPartialAXTree",
+      "Accessibility.getFullAXTree",
+      "Runtime.callFunctionOn",
+      "Runtime.releaseObject",
+    ],
+  );
+  assert.deepEqual(CDP_METHODS.slice(0, VIEW_CDP_METHODS.length + BROWSE_CDP_METHODS.length), [...VIEW_CDP_METHODS, ...BROWSE_CDP_METHODS]);
   assert.deepEqual(
     [...CDP_EVENTS],
     [
@@ -84,7 +117,10 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Target.detachedFromTarget",
       "Fetch.requestPaused",
       "Page.frameNavigated",
+      "Page.loadEventFired",
       "Page.downloadWillBegin",
+      "Page.javascriptDialogOpening",
+      "Page.javascriptDialogClosed",
     ],
   );
   const named = new Set<string>();
@@ -96,31 +132,39 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
   assert.deepEqual([...named].sort(), [...CDP_METHODS, ...CDP_EVENTS].sort());
 });
 
-test("sendCommand checks the allowlist and the browse level before it calls chrome.debugger", () => {
+test("sendCommand checks the allowlist, the level and the parameters before it calls chrome.debugger", () => {
   const source = files.find((f) => f.path === "src/sw/debugger.ts")?.text ?? "";
   const start = source.indexOf("export async function sendCommand(");
   const body = source.slice(start, source.indexOf("\n}\n", start));
   const call = body.indexOf("chrome.debugger.sendCommand");
   assert.ok(call > 0);
-  assert.ok(body.indexOf("CDP_METHODS") > 0 && body.indexOf("CDP_METHODS") < call);
-  assert.ok(body.indexOf("needsBrowseLevel(method)") > 0 && body.indexOf("needsBrowseLevel(method)") < call);
-  assert.ok(body.indexOf('level !== "browse"') > 0 && body.indexOf('level !== "browse"') < call);
+  for (const check of ["CDP_METHODS", "neededLevel(method, params)", "reaches(", "checkParams(method, params)"]) {
+    assert.ok(body.indexOf(check) > 0 && body.indexOf(check) < call, check);
+  }
   assert.equal(source.match(/chrome\.debugger\.sendCommand/g)?.length, 1);
 });
 
-test("the source reads no DOM, accessibility or runtime domain, no form values and never pierces", () => {
-  const banned: [string, RegExp][] = [
-    ["pierce", /pierce/i],
-    ["DOM domain", /\bDOM\.[A-Za-z]/],
-    ["getDocument", /getDocument/],
-    ["inputValue", /inputValue/],
-    ["textValue", /textValue/],
-    ["Accessibility domain", /\bAccessibility\./],
-    ["Runtime domain", /\bRuntime\.[a-z]/],
+test("the DOM, accessibility, overlay and runtime domains are named only by the act modules and the screenshot's frame geometry, form values are read only to classify, and nothing pierces", () => {
+  const actModules = ["src/sw/debugger.ts", "src/sw/execute.ts", "src/sw/focus.ts", "src/sw/gather.ts"];
+  const screenshot = files.find((f) => f.path === "src/sw/screenshot.ts")?.text ?? "";
+  assert.deepEqual([...new Set(screenshot.match(/\bDOM\.[A-Za-z]+/g))], ["DOM.getFrameOwner", "DOM.getBoxModel"]);
+  const geometryUsers = files.filter(({ text }) => /\bDOM\.(getFrameOwner|getBoxModel)\b/.test(text)).map((f) => f.path);
+  assert.deepEqual(geometryUsers.sort(), ["src/sw/debugger.ts", "src/sw/screenshot.ts"]);
+  const banned: [string, RegExp, readonly string[]][] = [
+    ["pierce", /pierce/i, []],
+    ["getDocument", /getDocument/, []],
+    ["textValue", /textValue/, []],
+    ["inputValue", /inputValue/, ["src/sw/gather.ts"]],
+    ["DOM domain", /\bDOM\.[A-Za-z]/, [...actModules, "src/sw/screenshot.ts"]],
+    ["Accessibility domain", /\bAccessibility\./, actModules],
+    ["Overlay domain", /\bOverlay\./, actModules],
+    ["Runtime domain", /\bRuntime\.[a-z]/, actModules],
   ];
   for (const { path, text } of files) {
-    for (const [name, pattern] of banned) {
-      assert.doesNotMatch(text, pattern, `${name} in ${path}`);
+    for (const [name, pattern, allowed] of banned) {
+      if (!allowed.includes(path)) {
+        assert.doesNotMatch(text, pattern, `${name} in ${path}`);
+      }
     }
   }
 });
@@ -150,26 +194,40 @@ test("the panel shows the session controls and never claims the agent is safe", 
     "Add this tab to ${",
     "No project in Speedwave Desktop has the browser integration on.",
     "The project in Speedwave Desktop changed.",
-    '"Pause agent"',
-    '"Resume agent"',
+    '"Pause"',
+    '"Resume"',
     '"End session"',
-    '"Remove"',
+    "End the session?",
+    "The agent loses access to these tabs. The tabs stay open and leave the Speedwave group.",
+    "Remove ${name} from the session",
     '"Add"',
     "Paused by another extension",
     "Add tabs to the Speedwave: ",
     "Check again",
     "Waiting for your decision",
     "Read the site name before you approve.",
-    '"Allow"',
     '"Allow and add to project"',
     '"Deny for this session"',
     "on the site list of ${projectLabel}",
-    "Cancel was pressed on Chrome's debugging bar",
+    "The agent built the address below; it can carry data from the conversation. Read it before you approve.",
+    "Cancel was pressed on the browser's debugging bar",
     "A download started while the agent was working was cancelled. If you started it, start it again.",
   ]) {
     assert.ok(panel.includes(text), text);
   }
   for (const text of [panel, readFileSync(join(ROOT, "public", "panel.html"), "utf8")]) {
     assert.doesNotMatch(text, /\bsafe|\bsecure|\bprotects?\b/i);
+  }
+});
+
+test("each vocabulary list names a term once", () => {
+  const source = readFileSync(join(ROOT, "src/sw/vocabulary.ts"), "utf8");
+  for (const [, name, body] of source.matchAll(/^const (\w+) = \[([\s\S]*?)\];/gm)) {
+    const terms = [...(body ?? "").matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+    assert.deepEqual(
+      terms.filter((term, i) => terms.indexOf(term) !== i),
+      [],
+      `${name}`,
+    );
   }
 });

@@ -164,7 +164,9 @@ impl FrameReceiver {
         self.check_mac(&envelope)?;
         let body =
             Body::parse(envelope.frame_type, &envelope.body).map_err(|_| FrameError::Malformed)?;
-        if !body.is_consistent() {
+        if !body.is_consistent()
+            || (envelope.frame_type.needs_session() && envelope.session.is_none())
+        {
             return Err(FrameError::Malformed);
         }
         let version_ok = match (body.hello_range(), self.version) {
@@ -267,7 +269,7 @@ impl FrameSender {
         if !frame_type.travels(self.direction) {
             return Err(FrameError::WrongDirection);
         }
-        if !body.is_consistent() {
+        if !body.is_consistent() || (frame_type.needs_session() && session.is_none()) {
             return Err(FrameError::Malformed);
         }
         let v = body.hello_range().map_or(self.version, |(_, max)| max);

@@ -1082,6 +1082,7 @@ fn main() {
             browser::browser_pairing_revoke,
             browser::browser_session_open,
             browser::browser_session_end,
+            browser::browser_session_stop,
             browser::browser_settings,
             browser::set_browser_settings,
             git_repositories_cmd::get_git_repositories,

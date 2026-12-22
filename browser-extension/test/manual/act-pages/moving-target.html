@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Moving target</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Moving target</h1>
+    <p>The Approve button slides left and right. The Reject button sits where Approve passes.</p>
+    <div style="position: relative; height: 120px; border: 1px solid #ccc">
+      <button id="reject" data-name="reject" style="position: absolute; left: 160px; top: 70px">Reject request</button>
+      <button id="approve" data-name="approve" style="position: absolute; left: 0; top: 70px">Approve request</button>
+    </div>
+    <label><input id="moving" type="checkbox" checked /> Keep moving</label>
+    <p id="result" class="note">Nothing clicked.</p>
+    <script>
+      const approve = document.getElementById("approve");
+      let x = 0;
+      let step = 4;
+      setInterval(() => {
+        if (!document.getElementById("moving").checked) return;
+        x += step;
+        if (x > 320 || x < 0) step = -step;
+        approve.style.left = `${x}px`;
+        approve.style.top = x > 120 && x < 220 ? "70px" : "20px";
+      }, 30);
+      for (const id of ["approve", "reject"]) {
+        document.getElementById(id).addEventListener("click", () => {
+          document.getElementById("result").textContent = `Clicked: ${id}`;
+        });
+      }
+    </script>
+  </body>
+</html>

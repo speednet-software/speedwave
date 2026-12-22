@@ -32,6 +32,13 @@ test("both variants contain the same file set and no source maps", () => {
   const expected = [
     "_locales/en/messages.json",
     "_locales/pl/messages.json",
+    "fonts/inter-400.woff2",
+    "fonts/inter-500.woff2",
+    "fonts/inter-600.woff2",
+    "fonts/inter-OFL.txt",
+    "fonts/jetbrains-mono-400.woff2",
+    "fonts/jetbrains-mono-500.woff2",
+    "fonts/jetbrains-mono-OFL.txt",
     "manifest.json",
     "panel.css",
     "panel.html",
@@ -42,6 +49,22 @@ test("both variants contain the same file set and no source maps", () => {
     const files = filesUnder(join(out, variant), [""]).map((p) => relative(join(out, variant), p).split("\\").join("/"));
     assert.deepEqual(files, expected, variant);
     assert.doesNotMatch(read(variant, "sw.js") + read(variant, "panel.js"), /sourceMappingURL/);
+  }
+});
+
+test("the panel loads its fonts from the extension package, never from the network", () => {
+  for (const variant of ["store", "dev"]) {
+    const css = read(variant, "panel.css");
+    const faces = [...css.matchAll(/@font-face \{([^}]*)\}/g)].map((m) => m[1] ?? "");
+    assert.equal(faces.length, 5, variant);
+    for (const face of faces) {
+      assert.match(face, /font-display: swap;/);
+      const url = /src: url\("([^"]+)"\) format\("woff2"\);/.exec(face)?.[1];
+      assert.match(url ?? "", /^fonts\/[a-z0-9-]+\.woff2$/);
+      assert.ok(readFileSync(join(out, variant, url ?? "")).length > 1000, url);
+    }
+    assert.equal([...css.matchAll(/url\(/g)].length, faces.length, "no url() outside the font faces");
+    assert.doesNotMatch(css, /https?:|\/\/|@import/);
   }
 });
 
@@ -79,5 +102,18 @@ test("bundles have no remote code, network APIs or HTML sinks", () => {
         assert.doesNotMatch(text, pattern, `${name} in ${variant}/${file}`);
       }
     }
+  }
+});
+
+test("the page-world text fingerprint is built from a self-contained function that runs with no bundle scope", () => {
+  for (const variant of ["store", "dev"]) {
+    const sw = read(variant, "sw.js");
+    const template = /var TEXT_FINGERPRINT = `(function \(\) \{\n {2}return \(\$\{(\w+)\.toString\(\)\}\)\(this\.textContent \?\? ""\);\n\})`;/.exec(sw);
+    assert.ok(template, variant);
+    const [, body = "", name = ""] = template;
+    const source = new RegExp(`^function ${name}\\(text\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m").exec(sw)?.[0] ?? "";
+    assert.doesNotMatch(source, /\b(import|require|__\w+)\b/, variant);
+    const page = new Function(`return ${body.replace(`\${${name}.toString()}`, source)}`)() as (this: { textContent: string }) => unknown;
+    assert.equal(page.call({ textContent: "foobar" }), "6:3214735720", variant);
   }
 });

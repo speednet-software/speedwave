@@ -1,6 +1,6 @@
 # Managed (MDM/org) Policy Config
 
-Speedwave supports organization-forced policy that a user cannot bypass. Today this drives OTLP telemetry (`telemetry`), the PII policy (`pii_policy`: `forced_policies` for policy ids) and the global read-only mode (`access`: `{"read_only": true}`), the footer under agent messages in Slack (`slack`: `{"message_footer": true|false}`) and the gateway for the Anthropic route (`llm_egress`); the mechanism is general, reuse it for any future org policy rather than inventing a second channel.
+Speedwave supports organization-forced policy that a user cannot bypass. Today this drives OTLP telemetry (`telemetry`), the PII policy (`pii_policy`: `forced_policies` for policy ids) and the global read-only mode (`access`: `{"read_only": true}`), the footer under agent messages in Slack (`slack`: `{"message_footer": true|false}`), the gateway for the Anthropic route (`llm_egress`) and the limits of the browser integration (`browser`); the mechanism is general, reuse it for any future org policy rather than inventing a second channel.
 
 ## Where the policy lives
 
@@ -36,9 +36,17 @@ There is no separate `locked` flag. Any field the MDM file sets is authoritative
 - Desktop: every place that reads the stored `llm` for a decision (`get_llm_config`, the auth status, the restore at start, the model selector and picker) restricts it through `llm_policy` first, so no reader sees a provider the resolved config does not have. `get_llm_config` returns the restricted config plus `managed_by_policy` (present only under policy; the frontend shows a notice without the gateway address, which can carry the host token, and only the Anthropic card). `update_llm_config` (also the local `api_key` and `custom_headers` and a disabled proxy, refused before any write), `set_llm_provider_key` and `discover_llm_models` refuse a non-Anthropic provider with the constant message "LLM providers are managed by your organization." and no policy value. An `update_llm_config` that selects Anthropic keeps the stored entries of other providers. `save_api_key`, `delete_api_key`, login and logout work as without the policy.
 - The policy is read when the project config is resolved, so a changed file applies at the next project start.
 
+## The `browser` key (limits of the browser integration)
+
+`browser` limits the browser integration in every project (ADR-076, amendment of 2026-12-18): `max_level` (`view`, `browse`, `act`), `relaxed` (only `false`), `trusted_sites` (only `false`), `sensitive_pages` (patterns of the project setting's shape, at most 100, no duplicates, added to every project's list). It only tightens: `relaxed: true`, `trusted_sites: true`, an unknown field or a malformed pattern is a load error. The type and its rules are `speedwave_browser_policy::OrganizationLimits` (its `Deserialize` reads the file shape; `ManagedConfig::browser`), the composition is `ProjectPolicy::limited`, and the write check is `OrganizationLimits::check_change`.
+
+- Use time, not storage: Desktop's `browser::policy_of` builds the project policy with `.limited(&limits)`; the stored settings stay as the person chose them and apply again unchanged once the key is removed.
+- Unlike `access` and `slack`, where any change to a set field is refused, the write check refuses only moving past a limit: `browser::store_settings` refuses a write that moves a field past the limits (a level above `max_level`, `relaxed`, a newly trusted site) with an "organization" message; a write that keeps the stored value or tightens it passes. The settings view carries the limits (`organization`) and its `effective_level` is capped, also at `browse` while no connected extension announced `act` (`browser/mod.rs::capped_to_link_level`), so the UI shows that level as is; the UI disables the levels above `max_level` with "Your organization allows at most ...".
+- The policy is read on every settings read and every browser tool call (`Channel::refresh` through `policy_of`), so a changed file applies at the next call, without a project restart. The key adds no mount and no `SecurityCheck` rule.
+
 ## Unknown keys
 
-The top level of the file and the `llm_egress` block ignore an unknown key and log a warning that names it (never the value). The blocks `telemetry`, `pii_policy`, `access` and `slack` keep `deny_unknown_fields` (`ManagedTelemetryConfig`, `ManagedPiiPolicyConfig`, `ManagedAccessConfig`, `ManagedSlackConfig`), and `ManagedConfig` itself does not. A misspelled block name at the top level therefore leaves that block unenforced; check the log after deploying a file.
+The top level of the file and the `llm_egress` block ignore an unknown key and log a warning that names it (never the value). The blocks `telemetry`, `pii_policy`, `access`, `slack` and `browser` keep `deny_unknown_fields` (`ManagedTelemetryConfig`, `ManagedPiiPolicyConfig`, `ManagedAccessConfig`, `ManagedSlackConfig`, the file shape behind `OrganizationLimits`), and `ManagedConfig` itself does not. A misspelled block name at the top level therefore leaves that block unenforced; check the log after deploying a file.
 
 ## Enforcement is two layers (one load-bearing), gated by a boot check
 

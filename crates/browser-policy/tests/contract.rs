@@ -4,10 +4,11 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use speedwave_browser_policy::{
-    decide, error_result, failure, tools_list, Access, BrowserLevel, BrowserSettings, Decision,
-    ProjectPolicy, Reach, ScreenshotAccess, Session, SiteRule,
+    action_pending, action_unconfirmed, decide, error_result, failure, tools_list,
+    user_step_denial, Access, BrowserLevel, BrowserSettings, Decision, ProjectPolicy, Reach,
+    ScreenshotAccess, SensitivePage, Session, SiteRule, UploadRefusal,
 };
-use speedwave_browser_protocol::{ErrorCode, Origin, SessionId, TabRef};
+use speedwave_browser_protocol::{ErrorCode, Origin, SessionId, TabRef, UserStep};
 
 const REGENERATE_ENV: &str = "SPEEDWAVE_REGENERATE";
 const TOOLS_CONTRACT: &str = "../../mcp-servers/hub/src/contracts/browser-tools.json";
@@ -27,6 +28,7 @@ fn the_hub_error_samples_are_current() {
             allowlist: vec![SiteRule {
                 site: "https://example.com".into(),
                 build_urls: false,
+                trusted: false,
             }],
             ..BrowserSettings::default()
         },
@@ -43,7 +45,7 @@ fn the_hub_error_samples_are_current() {
         tool, &args, reach, access,
     ) {
         Decision::Deny(denial) => error_result(&denial),
-        Decision::Allow(_) => panic!("{tool} is denied"),
+        _ => panic!("{tool} is denied"),
     };
     let denied_with = |tool: &str, args: Value, reach: Reach<'_>, screenshot: ScreenshotAccess| {
         decided(
@@ -53,23 +55,49 @@ fn the_hub_error_samples_are_current() {
             Access {
                 screenshot,
                 policy: &view,
+                act_capable: false,
             },
         )
     };
     let denied = |tool: &str, args: Value, reach: Reach<'_>| {
         denied_with(tool, args, reach, ScreenshotAccess::Disabled)
     };
+    let acting_with =
+        |tool: &str, args: Value, reach: Reach<'_>, policy: &ProjectPolicy, act_capable: bool| {
+            decided(
+                tool,
+                args,
+                reach,
+                Access {
+                    screenshot: ScreenshotAccess::Disabled,
+                    policy,
+                    act_capable,
+                },
+            )
+        };
     let browsing = |tool: &str, args: Value, reach: Reach<'_>, policy: &ProjectPolicy| {
-        decided(
-            tool,
-            args,
-            reach,
-            Access {
-                screenshot: ScreenshotAccess::Disabled,
-                policy,
-            },
-        )
+        acting_with(tool, args, reach, policy, false)
     };
+    let act = ProjectPolicy::new(
+        &BrowserSettings {
+            level: BrowserLevel::Act,
+            allowlist: vec![SiteRule {
+                site: "https://example.com".into(),
+                build_urls: false,
+                trusted: false,
+            }],
+            ..BrowserSettings::default()
+        },
+        false,
+    );
+    let pages = ProjectPolicy::new(
+        &BrowserSettings {
+            sensitive_pages: vec![SensitivePage::new("gitlab.example.com/-/user_settings/*")
+                .unwrap_or_else(|e| panic!("{e}"))],
+            ..BrowserSettings::default()
+        },
+        false,
+    );
     let mut session = Session::new(
         SessionId::new("s1").unwrap_or_else(|e| panic!("{e}")),
         "demo",
@@ -79,7 +107,7 @@ fn the_hub_error_samples_are_current() {
         Origin::new("https://example.com").unwrap_or_else(|e| panic!("{e}")),
         "Example",
     );
-    let samples = json!({
+    let mut samples = json!({
         "noSession": denied("listTabs", json!({}), Reach::NoSession),
         "missingTabRef": denied("readPage", json!({}), Reach::NoSession),
         "tabOutsideSession": denied("readPage", json!({"tabRef": "t9"}), Reach::Session(&session)),
@@ -110,7 +138,28 @@ fn the_hub_error_samples_are_current() {
         "staleRef": error_result(&failure(ErrorCode::StaleRef)),
         "navBlocked": error_result(&failure(ErrorCode::NavBlocked)),
         "navigationFailed": error_result(&failure(ErrorCode::NavigationFailed)),
+        "actDisabled": browsing("click", json!({"tabRef": "t1", "ref": "e31"}), Reach::Session(&session), &browse),
+        "updateExtension": browsing("click", json!({"tabRef": "t1", "ref": "e31"}), Reach::Session(&session), &act),
+        "sensitivePagesUnchecked": browsing("readPage", json!({"tabRef": "t1"}), Reach::Session(&session), &pages),
+        "pressKeyTab": acting_with("pressKey", json!({"tabRef": "t1", "key": "Tab"}), Reach::Session(&session), &act, true),
+        "uploadOutsideProject": acting_with("upload", json!({"tabRef": "t1", "ref": "e50", "files": ["../poza.txt"]}), Reach::Session(&session), &act, true),
+        "uploadSecret": error_result(&UploadRefusal::Secret.denial(".ssh/id_rsa")),
+        "uploadTooLarge": error_result(&UploadRefusal::TooLarge.denial("big.bin")),
+        "actionPending": error_result(&action_pending()),
+        "actionUnconfirmed": error_result(&action_unconfirmed()),
+        "userStep": error_result(&user_step_denial(UserStep::Password)),
+        "userDenied": error_result(&failure(ErrorCode::UserDenied)),
+        "consentExpired": error_result(&failure(ErrorCode::ConsentExpired)),
+        "targetChanged": error_result(&failure(ErrorCode::TargetChanged)),
+        "cancelled": error_result(&failure(ErrorCode::Cancelled)),
     });
+    for (name, code) in [
+        ("notPrepared", ErrorCode::NotPrepared),
+        ("prepareExpired", ErrorCode::PrepareExpired),
+        ("targetObscured", ErrorCode::TargetObscured),
+    ] {
+        samples[name] = error_result(&failure(code));
+    }
     check_contract(ERRORS_CONTRACT, &samples);
 }
 

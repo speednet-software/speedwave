@@ -47,6 +47,14 @@ describe('browser tools contract', () => {
       'openTab',
       'closeTab',
       'scroll',
+      'click',
+      'type',
+      'select',
+      'pressKey',
+      'hover',
+      'wait',
+      'dialogRespond',
+      'upload',
     ]);
     for (const m of metadata) {
       expect(validateMergeResult(SERVICE, m.name, m)).toEqual([]);
@@ -55,7 +63,7 @@ describe('browser tools contract', () => {
     }
   });
 
-  it('lets read-only mode call the view tools and blocks the browse tools', () => {
+  it('lets read-only mode call the view tools and blocks the browse and act tools', () => {
     const allowed = merged()
       .filter((m) => decideAccess(ALL_READ_ONLY, m).allowed)
       .map((m) => m.name);
@@ -198,7 +206,7 @@ describe('browser browse-level error results', () => {
     ],
     [
       'originNotAllowed',
-      "This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.",
+      "This site is not on the project's site list, and the user cannot approve it in Chrome: Speedwave asks only about a site that can be added to the list (not an IP address, for example), and not when the step is the user's. Do not open the site or act on it; ask the user to do this step themselves.",
     ],
     [
       'originDeniedFixed',
@@ -206,7 +214,7 @@ describe('browser browse-level error results', () => {
     ],
     [
       'consentPending',
-      'The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.',
+      'The user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.',
     ],
     [
       'consentDenied',
@@ -226,5 +234,74 @@ describe('browser browse-level error results', () => {
     ],
   ])('teaches the next step of %s', (sample, nextStep) => {
     expect(teachingText(errors[sample])).toBe(buildTeachingMessage({ nextStep }));
+  });
+});
+
+describe('browser act-level error results', () => {
+  it.each([
+    [
+      'actDisabled',
+      "This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.",
+    ],
+    [
+      'updateExtension',
+      'The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.',
+    ],
+    [
+      'sensitivePagesUnchecked',
+      'This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.',
+    ],
+    [
+      'actionPending',
+      'The user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.',
+    ],
+    [
+      'userStep',
+      "This step is the user's: signing in. Ask the user to do it in the tab, then read the page again and continue.",
+    ],
+    [
+      'userDenied',
+      'The user refused this action in the Speedwave panel in Chrome. Do not repeat it; ask the user how to continue.',
+    ],
+    [
+      'notPrepared',
+      'The browser no longer holds this prepared action: another action on the tab, a Stop or a restart of the Speedwave extension dropped it, so nothing was done. Call readPage again and repeat the action with a ref from the new text.',
+    ],
+    [
+      'prepareExpired',
+      "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.",
+    ],
+    [
+      'targetChanged',
+      'The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.',
+    ],
+    [
+      'targetObscured',
+      'Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.',
+    ],
+  ])('teaches the next step of %s', (sample, nextStep) => {
+    expect(teachingText(errors[sample])).toBe(buildTeachingMessage({ nextStep }));
+  });
+
+  it('names a key pressKey refuses and the keys it takes', () => {
+    expect(teachingText(errors.pressKeyTab)).toBe(
+      buildTeachingMessage({
+        paramName: 'key',
+        received: 'Tab',
+        nextStep:
+          'Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.',
+      })
+    );
+  });
+
+  it('names an upload path outside the project', () => {
+    expect(teachingText(errors.uploadOutsideProject)).toBe(
+      buildTeachingMessage({
+        paramName: 'files',
+        received: '../poza.txt',
+        nextStep:
+          'The path leads outside the project directory, through .. or a link. Upload only files that are inside the project.',
+      })
+    );
   });
 });

@@ -6,45 +6,47 @@ import {
   SNAPSHOT_PARAMS,
   type CdpTarget,
 } from "./debugger.ts";
-import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
+import { ElementBook } from "./elements.ts";
+import { adFrames, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
+import { documentUrls } from "./snapshot.ts";
 import { failure, MAX_SKIPPED_FRAMES, type ErrorCode, type OpResult } from "./protocol.ts";
 import { extractPage, type FrameCapture, type PageExtract } from "./text.ts";
-import type { SessionTab } from "../shared/types.ts";
+import type { ElementRef, SessionTab } from "../shared/types.ts";
 
-async function childCaptures(
+export async function childCaptures(
   tabId: number,
   frames: FrameSessions,
   timeoutMs: number | undefined,
-): Promise<{ capture: FrameCapture; target: CdpTarget | null }[]> {
+): Promise<{ capture: FrameCapture; target: CdpTarget | null; parent: string | null }[]> {
   const read = await Promise.all(
     frames.list(tabId).map(async (child) => {
       const target: CdpTarget = { tabId, sessionId: child.sessionId };
       try {
         const snapshot = await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, timeoutMs);
-        return { capture: { snapshot, url: child.url }, target };
+        return { capture: { snapshot, url: child.url, frame: child.targetId }, target, parent: child.parent };
       } catch (error) {
         if (cdpErrorCode(error) === CDP_SESSION_NOT_FOUND) {
           frames.drop(tabId, child.sessionId);
           return null;
         }
-        return { capture: { snapshot: null, url: child.url }, target: null };
+        return { capture: { snapshot: null, url: child.url, frame: child.targetId }, target: null, parent: child.parent };
       }
     }),
   );
   return read.filter((entry) => entry !== null);
 }
 
-async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Promise<Set<string>> {
-  const trees = await Promise.all(
-    targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)),
-  );
-  return new Set(trees.flatMap(adFrameIds));
+interface PageRead {
+  read: OpResult;
+  page: ReadMarks | null;
 }
 
-export interface PageRead {
-  read: OpResult;
+export interface ReadMarks {
   links: number[];
+  elements: ElementRef[];
+  nextElement: number;
+  passwords: string[];
 }
 
 export async function readPage(
@@ -52,7 +54,9 @@ export async function readPage(
   cursor: number | null,
   frames: FrameSessions,
   allowsFrame: (origin: string) => boolean,
+  isProtected: (url: string) => boolean,
   timeoutMs: number | undefined,
+  act: boolean,
 ): Promise<PageRead> {
   const tabTarget: CdpTarget = { tabId: tab.tabId };
   let snapshot: unknown;
@@ -63,11 +67,20 @@ export async function readPage(
     return unread(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE");
   }
   const children = await childCaptures(tab.tabId, frames, timeoutMs);
+  const captured = [snapshot, ...children.flatMap((c) => (c.capture.snapshot === null ? [] : [c.capture.snapshot]))].map(documentUrls);
+  if (captured.some((urls) => urls === null)) {
+    return unread("INTERNAL");
+  }
+  const urls = [...captured.flatMap((u) => u ?? []), ...children.flatMap((c) => (c.capture.url === null ? [] : [c.capture.url]))];
+  if (urls.some(isProtected)) {
+    return unread("USER_STEP");
+  }
   const targets = [tabTarget, ...children.flatMap((c) => (c.target === null ? [] : [c.target]))];
   const ads = await adFrames(targets, timeoutMs);
+  const book = act ? new ElementBook(tab.elements, tab.nextElement) : null;
   let page: PageExtract;
   try {
-    page = extractPage([{ snapshot, url: null }, ...children.map((c) => c.capture)], ads, allowsFrame);
+    page = extractPage([{ snapshot, url: null }, ...children.map((c) => c.capture)], ads, allowsFrame, book);
   } catch {
     return unread("INTERNAL");
   }
@@ -81,10 +94,17 @@ export async function readPage(
     text: part.text,
     cursor: part.cursor,
     skipped_frames: page.skippedFrames.slice(0, MAX_SKIPPED_FRAMES),
+    ...(act && page.frameOrigins.length > 0 ? { frame_origins: page.frameOrigins } : {}),
   };
-  return { read: { result, error: null }, links: page.links };
+  const marks: ReadMarks = {
+    links: page.links,
+    elements: book?.entries ?? [],
+    nextElement: book?.next ?? tab.nextElement,
+    passwords: page.passwords,
+  };
+  return { read: { result, error: null }, page: marks };
 }
 
 function unread(code: ErrorCode): PageRead {
-  return { read: failure(code), links: [] };
+  return { read: failure(code), page: null };
 }

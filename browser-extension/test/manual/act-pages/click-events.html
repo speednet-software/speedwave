@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Click events</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Click events</h1>
+    <p>Each button reports its clicks below and in the event log.</p>
+    <button id="target" data-name="target">Mark as reviewed</button>
+    <div style="margin-top: 16px">
+      <span id="menu" data-name="menu" tabindex="0">Actions menu (opens on hover)</span>
+      <ul id="menu-items" hidden><li><button data-name="menu-item">Add label</button></li></ul>
+    </div>
+    <p id="result" class="note">Clicks on Mark as reviewed: 0</p>
+    <script>
+      let clicks = 0;
+      document.getElementById("target").addEventListener("click", (e) => {
+        clicks += 1;
+        document.getElementById("result").textContent = `Clicks on Mark as reviewed: ${clicks} (trusted: ${e.isTrusted})`;
+      });
+      const menu = document.getElementById("menu");
+      menu.addEventListener("mouseenter", () => (document.getElementById("menu-items").hidden = false));
+    </script>
+  </body>
+</html>

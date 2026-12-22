@@ -54,7 +54,7 @@
     "crates/pii-engine-wasm/smoke/smoke.mjs": ["files"],
     "desktop/src/src/app/guards/auth-required.guard.ts": ["files"],
     "mcp-servers/atlassian/src/domains/index.ts": ["files"],
-    // debt: browser-extension exports and types that only its tests import
+    // debt (RM-87452): browser-extension exports and types that only its tests import
     "browser-extension/src/shared/types.ts": ["exports"],
     "browser-extension/src/sw/badge.ts": ["exports"],
     "browser-extension/src/sw/bytes.ts": ["exports"],

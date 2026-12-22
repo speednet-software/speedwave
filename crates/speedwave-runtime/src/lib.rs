@@ -362,6 +362,7 @@ pub mod api {
     }
     /// Items of `runtime` that other crates use.
     pub mod runtime {
+        pub use crate::runtime::wsl::is_wsl_unc;
         pub use crate::runtime::{
             begin_engine_teardown, compose_validate_with_retry, decode_wsl_output, detect_runtime,
             engine_teardown_started, ensure_exec_healthy, project_claude_container_name,

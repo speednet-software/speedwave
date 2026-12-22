@@ -25,6 +25,23 @@ export function lp(value: string | Uint8Array): Uint8Array {
   return out;
 }
 
+export const ABSENT = Uint8Array.of(0);
+export const PRESENT = Uint8Array.of(1);
+
+export function lpField(value: string | null): Uint8Array {
+  return value === null ? ABSENT : concatBytes(PRESENT, lp(value));
+}
+
+export function listHeader(count: number): Uint8Array {
+  return concatBytes(PRESENT, u32(count));
+}
+
+export function u32(n: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, n, false);
+  return out;
+}
+
 export function base64urlEncode(bytes: Uint8Array): string {
   let out = "";
   for (let i = 0; i < bytes.length; i += 3) {

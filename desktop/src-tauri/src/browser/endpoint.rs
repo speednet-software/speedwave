@@ -477,7 +477,13 @@ mod tests {
 
     fn fake_link(channel: &Arc<Channel>) -> tokio::sync::mpsc::UnboundedReceiver<LinkCommand> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        channel.attach_link(PairingId::new([1; 16]), 1, tx, true, &[]);
+        channel.attach_link(
+            PairingId::new([1; 16]),
+            1,
+            tx,
+            speedwave_browser_protocol::Level::Browse,
+            &[],
+        );
         rx
     }
 
@@ -525,6 +531,7 @@ mod tests {
                                 text: "SENTINEL-997-page text".into(),
                                 cursor: Some(4_242),
                                 skipped_frames: vec![],
+                                frame_origins: vec![],
                             })),
                             error: None,
                         });
@@ -544,9 +551,11 @@ mod tests {
         answering.await.unwrap();
         let result = &body["result"];
         assert!(result.get("isError").is_none(), "{result}");
-        assert_eq!(
-            result["structuredContent"]["text"],
-            "SENTINEL-997-page text"
+        let text = result["structuredContent"]["text"].as_str().unwrap();
+        assert!(text.starts_with("<untrusted-page-text-"), "{text}");
+        assert!(
+            text.contains("\nSENTINEL-997-page text\n</untrusted-page-text-"),
+            "{text}"
         );
         assert_eq!(result["structuredContent"]["tabRef"], "t1");
         assert_eq!(result["structuredContent"]["cursor"], 4_242);
@@ -657,7 +666,7 @@ mod tests {
                 if let LinkCommand::OpCall { reply, .. } = command {
                     let _ = reply.send(OpResultBody {
                         result: None,
-                        error: Some(speedwave_browser_protocol::ErrorCode::DialogOpen),
+                        error: Some(speedwave_browser_protocol::ErrorCode::Internal),
                     });
                 }
             }

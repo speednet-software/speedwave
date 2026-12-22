@@ -1,15 +1,27 @@
+import {
+  answerConsent,
+  cancelAction,
+  commitAction,
+  forgetActions,
+  prepareAction,
+  requestConsent,
+  tabNavigated,
+  type ActContext,
+} from "./act.ts";
+import { resetActPanel } from "./act-panel.ts";
 import { showSession, trackOp } from "./badge.ts";
 import type { CanvasPort } from "./canvas.ts";
-import { decideConsent } from "./consent.ts";
+import { askAboutSite, decideConsent } from "./consent.ts";
 import { onCdpEvent } from "./debugger.ts";
 import { determineFilename, downloadAnnounced, type DownloadCandidate } from "./downloads.ts";
 import { FrameSessions } from "./frame-sessions.ts";
 import type { KeyStore } from "./keystore.ts";
 import { Link, type Clock } from "./link.ts";
 import { openNativePort } from "./native.ts";
-import { mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
+import { mainFrameLoaded, mainFrameNavigated, requestPaused, type NavigationEnv } from "./navigation.ts";
 import { runOp } from "./ops.ts";
-import { isOrigin, type Channel, type ErrorCode } from "./protocol.ts";
+import { PageWatch } from "./page-watch.ts";
+import { CONSENT_ANSWERS, isOrigin, type Channel, type ConsentAnswer, type ErrorCode } from "./protocol.ts";
 import {
   abandonSession,
   addTab,
@@ -21,15 +33,18 @@ import {
   openSession,
   releaseTab,
   resumeSession,
+  stopFromDesktop,
   stopSession,
   tabClosed,
   tabCreated,
   tabUpdated,
+  updatePages,
   updatePolicy,
   type SessionEnv,
 } from "./session.ts";
 import {
   forgetActiveProject,
+  forgetConfirmedOrigins,
   getLinkStatus,
   getReconnectFailures,
   setActiveProject,
@@ -79,11 +94,20 @@ export function createController(deps: ControllerDeps): Controller {
   const clock = deps.clock ?? timerClock;
   const frames = new FrameSessions(deps.cdpTimeoutMs);
   const navigation: NavigationEnv = { clock, now: deps.now ?? Date.now };
+  const watch = new PageWatch();
   onCdpEvent((tabId, event) => {
     if (event.kind === "paused") {
       void requestPaused(tabId, event, navigation);
     } else if (event.kind === "main_frame_navigated") {
       mainFrameNavigated(tabId);
+      watch.navigated(tabId);
+      void tabNavigated(tabId);
+    } else if (event.kind === "main_frame_loaded") {
+      mainFrameLoaded(tabId);
+    } else if (event.kind === "dialog_opened") {
+      watch.dialogOpened(tabId, { sessionId: event.sessionId, type: event.type, message: event.message });
+    } else if (event.kind === "dialog_closed") {
+      watch.dialogClosed(tabId);
     } else if (event.kind === "download") {
       downloadAnnounced(tabId, event.url, navigation.now());
     } else {
@@ -96,6 +120,19 @@ export function createController(deps: ControllerDeps): Controller {
       return link;
     },
     clock,
+    halted: (sessionId) => forgetActions((id) => id !== sessionId),
+  };
+  const act: ActContext = {
+    frames,
+    navigation,
+    watch,
+    env,
+    answer: async (session, body) => {
+      if (link === null || !link.isReady) {
+        throw new Error("Not connected to Speedwave Desktop.");
+      }
+      await link.sendConsentAnswer(session, body);
+    },
   };
 
   let opening: Promise<Link> | null = null;
@@ -136,6 +173,7 @@ export function createController(deps: ControllerDeps): Controller {
       randomBytes: deps.randomBytes,
       generateKeyPair: deps.generateKeyPair,
       clock,
+      now: navigation.now,
       keptError,
       handlers: {
         onProjectActive: (label) => setActiveProject(label),
@@ -143,17 +181,31 @@ export function createController(deps: ControllerDeps): Controller {
           const failure = await openSession(id, body, env).catch((): ErrorCode => "TAB_UNAVAILABLE");
           await setLinkStatus({ ...(await getLinkStatus()), error: failure });
         },
-        onSessionPolicy: (id, body) => updatePolicy(id, body, env),
+        onSessionPolicy: async (id, body) => {
+          await updatePolicy(id, body, env);
+          if (body.level !== "act") {
+            forgetActions();
+          }
+        },
+        onSessionPages: (id, body) => updatePages(id, body),
+        onSessionStop: (id) => stopFromDesktop(id, env),
+        onSiteRequest: (id, body) => askAboutSite(id, body.origin),
         onSessionClose: async (id) => {
           await closeSession(id);
           frames.clear();
+          forgetActions();
         },
         onOpCall: (session, body) => trackOp(() => runOp(session, body, env, context)),
+        onOpPrepare: (session, body) => trackOp(() => prepareAction(session, body, act)),
+        onOpCommit: (session, body) => commitAction(session, body, act),
+        onOpCancel: (session, body) => cancelAction(session, body),
+        onConsentRequest: (session, body) => requestConsent(session, body, act),
         onDesktopError: () => clearPendingTabs(),
         onClosed: async () => {
           await forgetActiveProject();
           await abandonSession();
           frames.clear();
+          forgetActions();
           await scheduleReconnect(current);
         },
       },
@@ -182,10 +234,12 @@ export function createController(deps: ControllerDeps): Controller {
       return link;
     },
     async start() {
+      await forgetConfirmedOrigins();
       await forgetActiveProject();
       await abandonSession();
+      await resetActPanel();
       await showSession(null);
-      await setLinkStatus({ state: "disconnected", code: null, error: (await getLinkStatus()).error });
+      await setLinkStatus({ state: "disconnected", code: null, expiresAt: null, error: (await getLinkStatus()).error });
       await connect("worker_start");
     },
     connect,
@@ -200,6 +254,8 @@ export function createController(deps: ControllerDeps): Controller {
         case "pair":
           (await connect("person")).requestPairing();
           return { ok: true, detail: "pairing" };
+        case "cancel_pairing":
+          return { ok: true, detail: (await link?.cancelPairing()) === true ? "cancelled" : "nothing to cancel" };
         case "add_tab":
           return { ok: true, detail: await addTab(request.tabId, request.projectLabel, env) };
         case "remove_tab":
@@ -215,17 +271,27 @@ export function createController(deps: ControllerDeps): Controller {
         case "end":
           await endSession(env);
           frames.clear();
+          forgetActions();
           return { ok: true, detail: "ended" };
         case "consent":
-          await decideConsent(request.origin, request.allow, env);
+          await decideConsent(request.origin, request.address, request.allow, env, navigation.now());
           return { ok: true, detail: request.allow ? "allowed" : "denied" };
+        case "answer":
+          await answerConsent(request.consentId, request.digest, request.answer, act);
+          return { ok: true, detail: request.answer };
       }
     },
     tabRemoved: async (tabId) => {
       frames.forget(tabId);
+      watch.forget(tabId);
       await tabClosed(tabId, env);
     },
-    tabCreated: (tabId, openerTabId) => tabCreated(tabId, openerTabId),
+    tabCreated: (tabId, openerTabId) => {
+      if (openerTabId !== undefined) {
+        watch.tabOpened(openerTabId);
+      }
+      return tabCreated(tabId, openerTabId);
+    },
     tabUpdated: (tabId, change) => tabUpdated(tabId, change, env),
     groupRemoved: (groupId) => groupRemoved(groupId, env),
     debuggerDetached: async (tabId, reason) => {
@@ -249,10 +315,14 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
     return Number.isSafeInteger(tabId) && (projectLabel === undefined || typeof projectLabel === "string");
   }
   if (cmd === "consent") {
-    const { origin, allow } = value as { origin?: unknown; allow?: unknown };
-    return typeof origin === "string" && isOrigin(origin) && typeof allow === "boolean";
+    const { origin, address, allow } = value as { origin?: unknown; address?: unknown; allow?: unknown };
+    return typeof origin === "string" && isOrigin(origin) && (address === null || typeof address === "string") && typeof allow === "boolean";
   }
-  return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
+  if (cmd === "answer") {
+    const { consentId, digest, answer } = value as { consentId?: unknown; digest?: unknown; answer?: unknown };
+    return typeof consentId === "string" && typeof digest === "string" && CONSENT_ANSWERS.includes(answer as ConsentAnswer);
+  }
+  return ["open", "connect", "pair", "cancel_pairing", "stop", "resume", "end"].includes(String(cmd));
 }
 
 export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {

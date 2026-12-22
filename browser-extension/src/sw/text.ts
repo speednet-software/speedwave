@@ -1,7 +1,10 @@
+import { fieldKey, type ElementBook } from "./elements.ts";
 import { webOrigin } from "./origin.ts";
+import { FrameScope } from "./frame-scope.ts";
 import type { SkippedFrame } from "./protocol.ts";
 import { ELEMENT_BOUNDARY, redactSecrets } from "./secrets.ts";
-import { asSnapshot, attributeValue, numbers, stringAt, type Snapshot } from "./snapshot.ts";
+import { DocView, SPACE, SPACES, TEXT_NODE } from "./doc-view.ts";
+import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
 import { field } from "./unknown.ts";
 
 const SKIPPED_ELEMENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "INPUT", "TEXTAREA", "SELECT"]);
@@ -44,12 +47,10 @@ const BLOCK_ELEMENTS = new Set([
   "DIALOG",
 ]);
 const CELL_ELEMENTS = new Set(["TD", "TH"]);
+const FIELD_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+const BUTTON_INPUTS = new Set(["submit", "button", "reset", "image"]);
 const HEADING = /^H([1-6])$/;
 const WEB_URL = /^https?:\/\//i;
-const INHERITING_URL = /^about:(blank|srcdoc)([?#]|$)/;
-const TEXT_NODE = 3;
-const SPACE = " \\t\\r\\n\\f";
-const SPACES = new RegExp(`[${SPACE}]+`, "g");
 const LINE_SPACES = /[ \t\r\f]+/g;
 const HAS_SPACE = new RegExp(`[${SPACE}]`);
 const EDGES = new RegExp(`^[${SPACE}${ELEMENT_BOUNDARY}]+|[${SPACE}${ELEMENT_BOUNDARY}]+$`, "g");
@@ -58,6 +59,7 @@ const BOUNDARY_RUN = new RegExp(`[${SPACE}${ELEMENT_BOUNDARY}]*${ELEMENT_BOUNDAR
 export interface FrameCapture {
   snapshot: unknown;
   url: string | null;
+  frame?: string;
 }
 
 export interface PageExtract {
@@ -65,13 +67,14 @@ export interface PageExtract {
   text: string;
   skippedFrames: SkippedFrame[];
   links: number[];
+  frameOrigins: string[];
+  passwords: string[];
 }
 
-function rare(doc: unknown, key: string): Map<number, number> {
-  const data = field(field(doc, "nodes"), key);
-  const index = numbers(field(data, "index"));
-  const value = numbers(field(data, "value"));
-  return new Map(index.map((node, i) => [node, value[i] ?? -1]));
+interface DocRefs {
+  link(node: number): string | null;
+  element: ((node: number) => string | null) | null;
+  password(node: number): void;
 }
 
 function dropBoundariesAtSpaces(text: string): string {
@@ -105,13 +108,15 @@ class TextWriter {
     this.buffers.push([]);
   }
 
-  closeLink(ref: string): boolean {
+  closeLink(ref: () => string | null, fallback: () => string): void {
     const inner = dropBoundariesAtSpaces((this.buffers.pop() ?? []).join("")).replace(SPACES, " ");
-    const label = trimLine(inner);
-    if (label !== "") {
-      this.top.push(inner.startsWith(" ") ? " " : "", `[${label}](${ref})`, inner.endsWith(" ") ? " " : "");
+    const label = trimLine(inner) || fallback();
+    if (label === "") {
+      return;
     }
-    return label !== "";
+    const target = ref();
+    const shown = target === null ? label : `[${label}](${target})`;
+    this.top.push(inner.startsWith(" ") ? " " : "", shown, inner.endsWith(" ") ? " " : "");
   }
 
   finish(): string {
@@ -128,16 +133,16 @@ class TextWriter {
   }
 }
 
-function documentText(doc: unknown, strings: string[], refPrefix: string, links: number[] | null): string {
+function documentText(doc: unknown, strings: string[], refs: DocRefs): string {
   const nodes = field(doc, "nodes");
   const parentIndex = numbers(field(nodes, "parentIndex"));
   const nodeType = numbers(field(nodes, "nodeType"));
   const nodeName = numbers(field(nodes, "nodeName"));
   const nodeValue = numbers(field(nodes, "nodeValue"));
   const backendNodeId = numbers(field(nodes, "backendNodeId"));
-  const attributes = field(nodes, "attributes");
   const originUrl = rare(doc, "originURL");
   const rendered = new Set(numbers(field(field(doc, "layout"), "nodeIndex")));
+  const view = new DocView(doc, strings, rendered);
   const writer = new TextWriter();
   const skipped: boolean[] = [];
   const inPre: boolean[] = [];
@@ -150,9 +155,19 @@ function documentText(doc: unknown, strings: string[], refPrefix: string, links:
     }
     const name = (strings[nodeName[i] ?? -1] ?? "").toUpperCase();
     const origin = originUrl.get(i);
+    const id = backendNodeId[i];
     const parentSkipped = parent >= 0 && parent < i && skipped[parent] === true;
-    skipped[i] =
-      parentSkipped || SKIPPED_ELEMENTS.has(name) || (origin !== undefined && !WEB_URL.test(strings[origin] ?? ""));
+    const foreign = origin !== undefined && !WEB_URL.test(strings[origin] ?? "");
+    if (!parentSkipped && !foreign && name === "INPUT" && id !== undefined && view.inputType(i) === "password") {
+      refs.password(id);
+    }
+    if (!parentSkipped && !foreign && refs.element !== null && id !== undefined && rendered.has(i) && FIELD_ELEMENTS.has(name)) {
+      writeField(writer, view, i, name, refs.element(id));
+      skipped[i] = true;
+      open.push({ index: i, close: () => undefined });
+      continue;
+    }
+    skipped[i] = parentSkipped || SKIPPED_ELEMENTS.has(name) || foreign;
     inPre[i] = name === "PRE" || (parent >= 0 && parent < i && inPre[parent] === true);
     if (skipped[i]) {
       open.push({ index: i, close: () => undefined });
@@ -181,14 +196,13 @@ function documentText(doc: unknown, strings: string[], refPrefix: string, links:
     } else if (name === "LI") {
       writer.text("- ");
     }
-    const id = backendNodeId[i];
-    if (name === "A" && id !== undefined && attributeValue(Array.isArray(attributes) ? attributes[i] : undefined, strings, "href") !== null) {
+    const element = refs.element;
+    if (name === "A" && id !== undefined && view.attribute(i, "href") !== null && view.showsAnything(i)) {
       writer.openLink();
-      closers.unshift(() => {
-        if (writer.closeLink(`#${refPrefix}e${id}`)) {
-          links?.push(id);
-        }
-      });
+      closers.unshift(() => writer.closeLink(() => refs.link(id), () => (element === null ? "" : view.linkName(i))));
+    } else if (element !== null && id !== undefined && rendered.has(i) && view.interactive(i, name)) {
+      writer.openLink();
+      closers.unshift(() => writer.closeLink(() => element(id), () => view.fallbackLabel(i, name)));
     }
     closers.push(() => writer.boundary());
     open.push({ index: i, close: () => closers.forEach((close) => close()) });
@@ -199,31 +213,14 @@ function documentText(doc: unknown, strings: string[], refPrefix: string, links:
   return writer.finish();
 }
 
-function documentOrigins(snapshot: Snapshot): (string | null)[] {
-  const holder = new Map<number, number>();
-  snapshot.documents.forEach((doc, index) => {
-    for (const content of rare(doc, "contentDocumentIndex").values()) {
-      holder.set(content, index);
-    }
-  });
-  const resolved = new Map<number, string | null>();
-  const originOf = (index: number, seen: Set<number>): string | null => {
-    const known = resolved.get(index);
-    if (known !== undefined) {
-      return known;
-    }
-    const url = stringAt(snapshot.strings, field(snapshot.documents[index], "documentURL"));
-    let origin: string | null;
-    if (INHERITING_URL.test(url)) {
-      const parent = holder.get(index);
-      origin = parent === undefined || seen.has(parent) ? null : originOf(parent, seen.add(index));
-    } else {
-      origin = webOrigin(url);
-    }
-    resolved.set(index, origin);
-    return origin;
-  };
-  return snapshot.documents.map((_, index) => originOf(index, new Set()));
+function writeField(writer: TextWriter, view: DocView, index: number, name: string, ref: string | null): void {
+  const type = view.inputType(index);
+  const button = name === "INPUT" && type !== null && BUTTON_INPUTS.has(type);
+  const label = button ? view.fallbackLabel(index, name) : view.fieldLabel(index, name);
+  const shown = ref === null ? label : `[${label}](${ref})`;
+  writer.boundary();
+  writer.text(button ? ` ${shown} ` : ` field ${shown}${name === "SELECT" ? view.optionList(index) : ""} `);
+  writer.boundary();
 }
 
 export function mainDocumentOrigin(snapshot: unknown): string | null {
@@ -240,21 +237,47 @@ export function extractPage(
   captures: readonly FrameCapture[],
   adFrames: ReadonlySet<string>,
   allowsFrame: (origin: string) => boolean = () => false,
+  book: ElementBook | null = null,
 ): PageExtract {
   const [main, ...children] = captures;
   const tabSnapshot = asSnapshot(main?.snapshot);
   const pageOrigin = mainDocumentOrigin(tabSnapshot);
   if (pageOrigin === null) {
-    return { origin: null, text: "", skippedFrames: [], links: [] };
+    return { origin: null, text: "", skippedFrames: [], links: [], frameOrigins: [], passwords: [] };
   }
-  const isAllowed = (origin: string | null): boolean => origin === pageOrigin || (origin !== null && allowsFrame(origin));
+  const scope = new FrameScope(pageOrigin, adFrames, allowsFrame);
   const links: number[] = [];
+  const passwords: string[] = [];
   const sections: string[] = [];
   const skippedFrames: SkippedFrame[] = [];
   const seenFrames = new Set<string>();
   let section = 0;
 
-  const readSnapshot = (snapshot: Snapshot, child: boolean): void => {
+  const refsFor = (frame: string | null, first: boolean): DocRefs => {
+    const password = (node: number): void => {
+      passwords.push(fieldKey(frame, node));
+    };
+    if (book === null) {
+      const prefix = first ? "" : `f${section + 1}`;
+      return {
+        link: (node) => {
+          if (first) {
+            links.push(node);
+          }
+          return `#${prefix}e${node}`;
+        },
+        element: null,
+        password,
+      };
+    }
+    const ref = (node: number, link: boolean): string | null => {
+      const given = book.refFor(frame, node, link);
+      return given === null ? null : `#e${given}`;
+    };
+    return { link: (node) => ref(node, first), element: (node) => ref(node, false), password };
+  };
+
+  const readSnapshot = (snapshot: Snapshot, frame: string | null): void => {
     const origins = documentOrigins(snapshot);
     snapshot.documents.forEach((doc, index) => {
       const frameId = stringAt(snapshot.strings, field(doc, "frameId"));
@@ -265,19 +288,17 @@ export function extractPage(
         seenFrames.add(frameId);
       }
       const origin = origins[index] ?? null;
-      if (adFrames.has(frameId)) {
-        skippedFrames.push({ origin, reason: "ad" });
+      const refusal = scope.refusal(frameId, origin);
+      if (refusal !== null) {
+        skippedFrames.push({ origin, reason: refusal });
         return;
       }
-      if (!isAllowed(origin)) {
-        skippedFrames.push({ origin, reason: "origin_not_allowed" });
-        return;
-      }
-      const first = !child && index === 0;
-      const text = documentText(doc, snapshot.strings, first ? "" : `f${section + 1}`, first ? links : null);
+      const first = frame === null && index === 0;
+      const text = documentText(doc, snapshot.strings, refsFor(frame, first));
       if (text === "") {
         return;
       }
+      scope.admit(origin);
       if (first) {
         sections.push(text);
       } else {
@@ -287,7 +308,7 @@ export function extractPage(
     });
   };
 
-  readSnapshot(tabSnapshot, false);
+  readSnapshot(tabSnapshot, null);
   for (const capture of children) {
     let snapshot: Snapshot | null = null;
     try {
@@ -298,8 +319,9 @@ export function extractPage(
     if (snapshot === null) {
       skippedFrames.push({ origin: capture.url === null ? null : webOrigin(capture.url), reason: "unavailable" });
     } else {
-      readSnapshot(snapshot, true);
+      readSnapshot(snapshot, capture.frame ?? `child:${children.indexOf(capture)}`);
     }
   }
-  return { origin: pageOrigin, text: redactSecrets(sections.join("\n").toWellFormed()), skippedFrames, links };
+  const text = redactSecrets(sections.join("\n").toWellFormed());
+  return { origin: pageOrigin, text, skippedFrames, links, frameOrigins: scope.origins, passwords };
 }

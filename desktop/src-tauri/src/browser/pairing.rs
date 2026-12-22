@@ -3,14 +3,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use speedwave_browser_protocol::{BrowserInfo, Digest, InstallId, PairingId, PublicKey};
+use speedwave_browser_protocol::{
+    BrowserInfo, Digest, InstallId, PairingId, PublicKey, PAIRING_WINDOW_SECS,
+};
 use tokio::sync::oneshot;
 
 use crate::bridges::host_bridge::constant_time_eq;
 
 const PAIRINGS_FILE: &str = "pairings.json";
 const PAIRINGS_LOCK_FILE: &str = "pairings.json.lock";
-pub(super) const WINDOW: Duration = Duration::from_secs(120);
+pub(super) const WINDOW: Duration = Duration::from_secs(PAIRING_WINDOW_SECS);
 const MAX_FAILED_WINDOWS: usize = 5;
 const FAILURE_PERIOD: Duration = Duration::from_secs(3600);
 

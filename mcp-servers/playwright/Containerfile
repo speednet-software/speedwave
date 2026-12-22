@@ -12,9 +12,9 @@ COPY playwright/package.json playwright/package-lock.json ./
 RUN npm ci --omit=dev \
     && npm cache clean --force
 
-RUN sed -i 's/connect(serverBackendFactory, sessionInfo\.transport, sessionInfo\.transportInitialized, true)/connect(serverBackendFactory, sessionInfo.transport, sessionInfo.transportInitialized, false)/' \
+RUN sed -i 's/connect(serverBackendFactory, sessionInfo\.transport, sessionInfo\.transportInitialized, true, createClientId())/connect(serverBackendFactory, sessionInfo.transport, sessionInfo.transportInitialized, false, createClientId())/' \
        node_modules/playwright-core/lib/coreBundle.js \
-    && grep -q 'connect(serverBackendFactory, sessionInfo.transport, sessionInfo.transportInitialized, false)' \
+    && grep -q 'connect(serverBackendFactory, sessionInfo.transport, sessionInfo.transportInitialized, false, createClientId())' \
        node_modules/playwright-core/lib/coreBundle.js \
     || (echo "FATAL: heartbeat patch did not apply, verify the playwright-core path for the @playwright/mcp version pinned in package-lock.json" && exit 1)
 

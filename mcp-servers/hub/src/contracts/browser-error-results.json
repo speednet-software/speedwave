@@ -1,4 +1,31 @@
 {
+  "actDisabled": {
+    "content": [
+      {
+        "text": "Error: This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "actionPending": {
+    "content": [
+      {
+        "text": "Error: The user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "actionUnconfirmed": {
+    "content": [
+      {
+        "text": "Error: The action was sent to the page, but its result could not be confirmed, so it may have run. Call readPage to see the page before you repeat it.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "auditUnavailable": {
     "content": [
       {
@@ -26,6 +53,15 @@
     ],
     "isError": true
   },
+  "cancelled": {
+    "content": [
+      {
+        "text": "Error: The action was dropped before it ran: another action on the tab, a change of the project's browser level or a Stop came first. Read the page again before you act.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "consentDenied": {
     "content": [
       {
@@ -35,10 +71,19 @@
     ],
     "isError": true
   },
+  "consentExpired": {
+    "content": [
+      {
+        "text": "Error: The user did not answer in time. Ask the user whether to try again, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "consentPending": {
     "content": [
       {
-        "text": "Error: The user has to approve this site in the Speedwave panel in Chrome first (the Speedwave icon shows ?). Ask the user to approve it, then call the tool again.",
+        "text": "Error: The user has to approve this in the Speedwave panel in Chrome. Call the same tool again with the same arguments right away, without ending your reply: the repeated call waits for the same request. When the request expires after 10 minutes, the call returns CONSENT_EXPIRED: tell the user the approval did not come.",
         "type": "text"
       }
     ],
@@ -107,6 +152,15 @@
     ],
     "isError": true
   },
+  "notPrepared": {
+    "content": [
+      {
+        "text": "Error: The browser no longer holds this prepared action: another action on the tab, a Stop or a restart of the Speedwave extension dropped it, so nothing was done. Call readPage again and repeat the action with a ref from the new text.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "originDeniedFixed": {
     "content": [
       {
@@ -119,7 +173,25 @@
   "originNotAllowed": {
     "content": [
       {
-        "text": "Error: This site is not allowed for this project. Ask the user to add it to the project's browser sites in Speedwave Desktop, then call the tool again.",
+        "text": "Error: This site is not on the project's site list, and the user cannot approve it in Chrome: Speedwave asks only about a site that can be added to the list (not an IP address, for example), and not when the step is the user's. Do not open the site or act on it; ask the user to do this step themselves.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "prepareExpired": {
+    "content": [
+      {
+        "text": "Error: The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "pressKeyTab": {
+    "content": [
+      {
+        "text": "Error: Invalid key (received: \"Tab\"). Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.",
         "type": "text"
       }
     ],
@@ -156,6 +228,15 @@
     "content": [
       {
         "text": "Error: Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "sensitivePagesUnchecked": {
+    "content": [
+      {
+        "text": "Error: This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.",
         "type": "text"
       }
     ],
@@ -215,10 +296,82 @@
     ],
     "isError": true
   },
+  "targetChanged": {
+    "content": [
+      {
+        "text": "Error: The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "targetObscured": {
+    "content": [
+      {
+        "text": "Error: Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "updateExtension": {
+    "content": [
+      {
+        "text": "Error: The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "uploadOutsideProject": {
+    "content": [
+      {
+        "text": "Error: Invalid files (received: \"../poza.txt\"). The path leads outside the project directory, through .. or a link. Upload only files that are inside the project.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "uploadSecret": {
+    "content": [
+      {
+        "text": "Error: Invalid files (received: \".ssh/id_rsa\"). Speedwave does not upload credential files: .env files, .pem, .key, .p12 and .pfx files, SSH keys (id_rsa, id_ed25519, id_ecdsa, id_dsa), .netrc, .npmrc, .pypirc, .git-credentials, .aws/credentials, .docker/config.json, .kube/config or anything under .ssh. Ask the user to attach such a file themselves.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "uploadTooLarge": {
+    "content": [
+      {
+        "text": "Error: Invalid files (received: \"big.bin\"). An upload takes at most 10 MiB in all. Upload fewer or smaller files.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
   "urlNotFromPage": {
     "content": [
       {
         "text": "Error: Open pages by following a link: pass the linkRef of a link from readPage. A url is accepted only as the start address of a site on this project's allowlist, or on a site where the user allowed the agent to build addresses in Speedwave Desktop.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "userDenied": {
+    "content": [
+      {
+        "text": "Error: The user refused this action in the Speedwave panel in Chrome. Do not repeat it; ask the user how to continue.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "userStep": {
+    "content": [
+      {
+        "text": "Error: This step is the user's: signing in. Ask the user to do it in the tab, then read the page again and continue.",
         "type": "text"
       }
     ],

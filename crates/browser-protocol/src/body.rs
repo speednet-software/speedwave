@@ -1,15 +1,20 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
+use crate::action::ActionArgs;
 use crate::codes::{
-    ByeReason, Channel, ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection,
-    SessionCloseReason, SkipReason,
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, DialogKind,
+    ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason,
+    UserStep,
 };
-use crate::consts::{MAX_PAGE_TEXT_CHARS, MAX_SKIPPED_FRAMES};
+use crate::consts::{
+    MAX_FRAME_ORIGINS, MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
+    MAX_SESSION_SENSITIVE_PAGES, MAX_SKIPPED_FRAMES,
+};
 use crate::sites::SitesPolicy;
 use crate::wire::{
-    nullable, BrowserBrand, Bytes, ExtensionId, InstallId, InstanceId, JpegImage, LinkRef, Origin,
-    PageUrl, SessionId, TabRef,
+    nullable, AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId,
+    JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
 };
 
 /// Pairing id.
@@ -24,6 +29,7 @@ pub type Digest = Bytes<32>;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
 const MAX_TITLE_CHARS: usize = 512;
+const MAX_TARGET_NAME_CHARS: usize = 512;
 
 /// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -206,6 +212,8 @@ pub struct SessionOpenBody {
     pub level: Level,
     /// Sites policy.
     pub sites: SitesPolicy,
+    /// Consent mode, for display only.
+    pub consent: ConsentMode,
 }
 
 /// Body of `session.policy`.
@@ -216,6 +224,27 @@ pub struct SessionPolicyBody {
     pub level: Level,
     /// Sites policy.
     pub sites: SitesPolicy,
+    /// Consent mode, for display only.
+    pub consent: ConsentMode,
+}
+
+/// Body of `session.pages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPagesBody {
+    /// Sensitive pages.
+    #[schemars(length(max = MAX_SESSION_SENSITIVE_PAGES))]
+    pub sensitive_pages: Vec<PagePattern>,
+    /// Show-actions switch.
+    pub show_actions: bool,
+}
+
+/// Body of `site.request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteRequestBody {
+    /// The site to ask the person about.
+    pub origin: Origin,
 }
 
 /// Body of `session.close`.
@@ -247,6 +276,10 @@ pub struct OpCallBody {
     /// Scroll direction.
     #[serde(deserialize_with = "nullable")]
     pub direction: Option<ScrollDirection>,
+    /// `url` is on a site the person approves first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(extend("x-optional" = true))]
+    pub new_site: bool,
 }
 
 /// A listed tab.
@@ -287,6 +320,10 @@ pub struct ReadPageOutput {
     /// Frames left out.
     #[schemars(length(max = MAX_SKIPPED_FRAMES))]
     pub skipped_frames: Vec<SkippedFrame>,
+    /// Frame origins read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = MAX_FRAME_ORIGINS), extend("x-optional" = true))]
+    pub frame_origins: Vec<Origin>,
 }
 
 /// A frame `read_page` left out.
@@ -336,6 +373,55 @@ pub struct ClosedTabOutput {
     pub tab: TabRef,
 }
 
+/// Action result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionOutput {
+    /// Tab.
+    pub tab: TabRef,
+    /// Page origin.
+    pub origin: Origin,
+    /// Effect.
+    pub effect: ActionEffect,
+    /// Selected options.
+    #[serde(deserialize_with = "nullable")]
+    #[schemars(length(max = MAX_OPTIONS), inner(length(max = MAX_OPTION_CHARS)))]
+    pub selected: Option<Vec<String>>,
+    /// Dialog kind.
+    #[serde(deserialize_with = "nullable")]
+    pub dialog: Option<DialogKind>,
+    /// Key target.
+    #[serde(deserialize_with = "nullable")]
+    pub target: Option<KeyTarget>,
+    /// Length before.
+    #[serde(deserialize_with = "nullable")]
+    pub length_before: Option<u32>,
+    /// Length after.
+    #[serde(deserialize_with = "nullable")]
+    pub length_after: Option<u32>,
+}
+
+/// Key target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyTarget {
+    /// Role.
+    pub role: AxRole,
+    /// Name.
+    #[schemars(length(max = MAX_TARGET_NAME_CHARS))]
+    pub name: String,
+}
+
+/// Wait result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitOutput {
+    /// Tab.
+    pub tab: TabRef,
+    /// Condition met.
+    pub met: bool,
+}
+
 /// Operation output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -350,6 +436,10 @@ pub enum OpOutput {
     Tab(TabOutput),
     /// Result of `close_tab`.
     ClosedTab(ClosedTabOutput),
+    /// Action result.
+    Action(ActionOutput),
+    /// Wait result.
+    Wait(WaitOutput),
 }
 
 /// Body of `op.result`.
@@ -362,6 +452,101 @@ pub struct OpResultBody {
     /// Error code.
     #[serde(deserialize_with = "nullable")]
     pub error: Option<ErrorCode>,
+}
+
+/// Body of `op.prepare`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpPrepareBody {
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+    /// Target tab.
+    pub tab: TabRef,
+    /// Action.
+    pub action: ActionArgs,
+    /// Validity in milliseconds.
+    #[schemars(range(min = 1, max = MAX_PREPARE_TTL_MS))]
+    pub ttl_ms: u32,
+}
+
+/// Body of `op.prepared`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpPreparedBody {
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+    /// Classification report.
+    #[serde(deserialize_with = "nullable")]
+    pub report: Option<PreparedReport>,
+    /// Error code.
+    #[serde(deserialize_with = "nullable")]
+    pub error: Option<ErrorCode>,
+}
+
+/// Classification report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedReport {
+    /// Action kind.
+    pub kind: ActionKind,
+    /// User step.
+    #[serde(deserialize_with = "nullable")]
+    pub user_step: Option<UserStep>,
+    /// Page origin.
+    pub top_origin: Origin,
+    /// Frame origin.
+    pub frame_origin: Origin,
+    /// Destination origin.
+    #[serde(deserialize_with = "nullable")]
+    pub destination_origin: Option<Origin>,
+    /// Basis digest.
+    pub basis_digest: Digest,
+    /// Action digest.
+    pub action_digest: Digest,
+}
+
+/// Body of `op.commit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpCommitBody {
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+    /// Action digest.
+    pub action_digest: Digest,
+}
+
+/// Body of `op.cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpCancelBody {
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+}
+
+/// Body of `consent.request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentRequestBody {
+    /// Consent id.
+    pub consent_id: ConsentId,
+    /// Prepared action id.
+    pub prepare_id: PrepareId,
+    /// Action digest.
+    pub action_digest: Digest,
+    /// Task answer offered.
+    pub task_allowed: bool,
+}
+
+/// Body of `consent.answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentAnswerBody {
+    /// Consent id.
+    pub consent_id: ConsentId,
+    /// Action digest.
+    pub action_digest: Digest,
+    /// Answer.
+    pub answer: ConsentAnswer,
 }
 
 /// Body of `event`.
@@ -453,9 +638,18 @@ bodies! {
     SessionRequest(SessionRequestBody),
     SessionOpen(SessionOpenBody),
     SessionPolicy(SessionPolicyBody),
+    SessionPages(SessionPagesBody),
+    SessionStop(EmptyBody),
     SessionClose(SessionCloseBody),
     OpCall(OpCallBody),
     OpResult(OpResultBody),
+    OpPrepare(OpPrepareBody),
+    OpPrepared(OpPreparedBody),
+    OpCommit(OpCommitBody),
+    OpCancel(OpCancelBody),
+    ConsentRequest(ConsentRequestBody),
+    ConsentAnswer(ConsentAnswerBody),
+    SiteRequest(SiteRequestBody),
     Event(EventBody),
     Error(ErrorBody),
     Bye(ByeBody),
@@ -478,6 +672,7 @@ impl Body {
             Self::PairReveal(b) => b.label.chars().count() <= MAX_LABEL_CHARS,
             Self::SessionOpen(b) => b.sites.is_consistent(),
             Self::SessionPolicy(b) => b.sites.is_consistent(),
+            Self::SessionPages(b) => b.sensitive_pages.len() <= MAX_SESSION_SENSITIVE_PAGES,
             Self::OpCall(b) => b.is_consistent(),
             Self::OpResult(b) => {
                 b.result.is_some() != b.error.is_some()
@@ -488,10 +683,19 @@ impl Body {
                         Some(OpOutput::ReadPage(page)) => {
                             page.text.chars().count() <= MAX_PAGE_TEXT_CHARS
                                 && page.skipped_frames.len() <= MAX_SKIPPED_FRAMES
+                                && page.frame_origins.len() <= MAX_FRAME_ORIGINS
+                        }
+                        Some(OpOutput::Action(action)) => {
+                            action.selected.as_ref().is_none_or(|s| {
+                                s.len() <= MAX_OPTIONS
+                                    && s.iter().all(|o| o.chars().count() <= MAX_OPTION_CHARS)
+                            })
                         }
                         _ => true,
                     }
             }
+            Self::OpPrepare(b) => b.is_consistent(),
+            Self::OpPrepared(b) => b.report.is_some() != b.error.is_some(),
             Self::Event(b) => b.is_consistent(),
             _ => true,
         }
@@ -507,6 +711,9 @@ impl OpCallBody {
             self.url.is_some(),
             self.direction.is_some(),
         );
+        if self.new_site && self.url.is_none() {
+            return false;
+        }
         match self.op {
             Op::ListTabs => given == (false, false, false, false, false),
             Op::ReadPage => matches!(given, (true, _, false, false, false)),
@@ -528,12 +735,21 @@ impl EventBody {
             Some(title) => self.kind == EventKind::TabAdded && title_fits(title),
         };
         let shape_ok = match self.kind {
-            EventKind::SiteApproved => self.tab.is_none() && self.origin.is_some(),
+            EventKind::SiteApproved | EventKind::SiteDenied => {
+                self.tab.is_none() && self.origin.is_some()
+            }
             EventKind::NavNavigated => self.tab.is_some() && self.origin.is_some(),
+            EventKind::ConsentPending | EventKind::ActionStarted => {
+                self.tab.is_some() && self.origin.is_none() && self.blocker.is_none()
+            }
             _ => true,
         };
         title_ok && shape_ok
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn title_fits(title: &str) -> bool {

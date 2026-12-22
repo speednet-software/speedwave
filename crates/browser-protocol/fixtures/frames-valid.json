@@ -97,15 +97,33 @@
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"session.open\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com\\\",\\\"*.example.org\\\"]}}\",\"mac\":\"mNhzH3890jzPc_KfRLEEfZfAOfYIt_AirwGTLyx3a4k\"}",
+    "frame": "{\"v\":1,\"type\":\"session.open\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com\\\",\\\"*.example.org\\\"]},\\\"consent\\\":\\\"ask\\\"}\",\"mac\":\"eC_bnbKbuQ0HqeogOLBKwwGDemLEhJ6sltK1kavdCKM\"}",
     "key": "k_d2e",
     "name": "session.open"
   },
   {
     "direction": "desktop_to_extension",
-    "frame": "{\"v\":1,\"type\":\"session.policy\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"ask\\\",\\\"rules\\\":[]}}\",\"mac\":\"g82gqZvk4O8U83Q7yafYXPtv_50JysmeyDSG2cB4gdw\"}",
+    "frame": "{\"v\":1,\"type\":\"session.policy\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"ask\\\",\\\"rules\\\":[]},\\\"consent\\\":\\\"relaxed\\\"}\",\"mac\":\"e5qqyWtnIMPr7fxi8YnFMHoa4i6vovW7oBxpNAFwYMQ\"}",
     "key": "k_d2e",
     "name": "session.policy"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"session.pages\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"],\\\"show_actions\\\":true}\",\"mac\":\"DvarwF_puk8loXQPN9n58bRnMlcguKeGUWd5G9mzXJ8\"}",
+    "key": "k_d2e",
+    "name": "session.pages"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"session.stop\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{}\",\"mac\":\"A9X9D-l8Qu4SiCb7VMf26f4kg5XkPSks-GxFxW_SdvU\"}",
+    "key": "k_d2e",
+    "name": "session.stop"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"site.request\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"origin\\\":\\\"http://homeassistant.local:8123\\\"}\",\"mac\":\"JqgL-aVEmXcmmEIcgFqPeI1Pmh2ywHt8cagBv-9vEso\"}",
+    "key": "k_d2e",
+    "name": "site.request"
   },
   {
     "direction": "desktop_to_extension",
@@ -151,6 +169,12 @@
   },
   {
     "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"navigate\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":\\\"https://new.example/search?q=1\\\",\\\"direction\\\":null,\\\"new_site\\\":true}\",\"mac\":\"Z_vbgNMHT97f41xqm_iHbt1ClyPk6yJGeErEsSI-ctg\"}",
+    "key": "k_d2e",
+    "name": "op.call navigate to an address on a new site"
+  },
+  {
+    "direction": "desktop_to_extension",
     "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"open_tab\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e12\\\",\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"69AeqOzwBIbQ8Tu9Cw10qaoExzKs2tZHjeyvyOpzxaU\"}",
     "key": "k_d2e",
     "name": "op.call open_tab"
@@ -184,6 +208,12 @@
     "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"# Example Domain\\\\n[More information](#e12)\\\",\\\"cursor\\\":42,\\\"skipped_frames\\\":[{\\\"origin\\\":\\\"https://ads.example\\\",\\\"reason\\\":\\\"ad\\\"},{\\\"origin\\\":\\\"https://other.example\\\",\\\"reason\\\":\\\"origin_not_allowed\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"}]},\\\"error\\\":null}\",\"mac\":\"TVuOkqsnKC6mBLiqwFHuq8Cf_9woP9mjjZjwuXFFuU4\"}",
     "key": "k_e2d",
     "name": "op.result read_page with a cursor and skipped frames"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Report\\\\n[Frame 1: https://euc-excel.officeapps.live.com]\\\\nfield [Name Box](#e3)\\\",\\\"cursor\\\":null,\\\"skipped_frames\\\":[],\\\"frame_origins\\\":[\\\"https://euc-excel.officeapps.live.com\\\"]},\\\"error\\\":null}\",\"mac\":\"n9LFgho-t1uXTVSOzURyLkg6f9_d17EG5V4Ec6Gt1ak\"}",
+    "key": "k_e2d",
+    "name": "op.result read_page in an act session with frame origins"
   },
   {
     "direction": "extension_to_desktop",
@@ -247,14 +277,260 @@
   },
   {
     "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"site.denied\\\",\\\"tab\\\":null,\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"eg1twqZmBuxJO4JMv-BJzti5BYYtXZ9mhwu1OfJ02Fg\"}",
+    "key": "k_e2d",
+    "name": "event site.denied"
+  },
+  {
+    "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"nav.navigated\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"l6_PDWHxaFz-esQkpPBe5jBO9Acytdu481IDzgZ04-4\"}",
     "key": "k_e2d",
     "name": "event nav.navigated"
   },
   {
     "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.prepared\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"mac\":\"jJNk0cP9EMdiQy4XIeI1g-8F6gU-dzP6lQw0Ue_ekhY\"}",
+    "key": "k_e2d",
+    "name": "op.prepared"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.prepared\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"password\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"mac\":\"LlfqtRImD7CjyBS1jGF_K_dnd5hPCXHLvQkTZmW4t5M\"}",
+    "key": "k_e2d",
+    "name": "op.prepared user step"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.prepared\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":null,\\\"error\\\":\\\"STALE_REF\\\"}\",\"mac\":\"udjn3XZxeYPHvgzkrSVs6Qlz19QEdTylPGjx-cF8rDo\"}",
+    "key": "k_e2d",
+    "name": "op.prepared error"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.commit\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"}\",\"mac\":\"7O7fiT6rBg2dnhVNIwi_poVGiULq5WHQXJfxitqD0Qg\"}",
+    "key": "k_d2e",
+    "name": "op.commit"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.cancel\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\"}\",\"mac\":\"Ff29owbRk1Pq911QMpM0NYBgt5jWAs8Tmk6W7kFb3u0\"}",
+    "key": "k_d2e",
+    "name": "op.cancel"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"consent.request\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"task_allowed\\\":true}\",\"mac\":\"48wZlWORqAFLbMvWgCWhQpwsEiIXzkkhx-q7Zh6DiyA\"}",
+    "key": "k_d2e",
+    "name": "consent.request"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"consent.answer\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"answer\\\":\\\"once\\\"}\",\"mac\":\"qrJH8H6sWz1uqFuiZbct7jbU8vh4gYE5mSOO9fV9-K4\"}",
+    "key": "k_e2d",
+    "name": "consent.answer"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"navigated\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"mac\":\"ngN0lRzUi6ZqXd5XofXQNx960TXVOjdY_IO9x0t9Fdw\"}",
+    "key": "k_e2d",
+    "name": "op.result action"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":{\\\"role\\\":\\\"textbox\\\",\\\"name\\\":\\\"Notatki\\\"},\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"mac\":\"ttFFVOdUdhv3ZeSr--XbOakBiicTcirQhT21kl0_juo\"}",
+    "key": "k_e2d",
+    "name": "op.result press_key"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":8,\\\"length_after\\\":4},\\\"error\\\":null}\",\"mac\":\"8RRCqcEoj3OVmncxa68SiPbN0uxKtFUgV79KEV1hI6Y\"}",
+    "key": "k_e2d",
+    "name": "op.result type"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":[\\\"Code Review\\\"],\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"mac\":\"s2Lx-L1DOsLqHNUjkSxDBShVh7jDj_7RNkiIdEBDsH8\"}",
+    "key": "k_e2d",
+    "name": "op.result select"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"dialog\\\",\\\"selected\\\":null,\\\"dialog\\\":\\\"confirm\\\",\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"mac\":\"ebM-YywiJNK1-NIMthDjo3Jj0gBM6XZxjjnGW6OMBgU\"}",
+    "key": "k_e2d",
+    "name": "op.result dialog"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"met\\\":true},\\\"error\\\":null}\",\"mac\":\"7WrJwMYhVo5e0CSltXkUN68lJ6arcOhTNCPzyVI1i58\"}",
+    "key": "k_e2d",
+    "name": "op.result wait"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":null,\\\"error\\\":\\\"TARGET_CHANGED\\\"}\",\"mac\":\"ZAAsZB-a57gqhRp5pl6zBBybwfXKBU_w5wngnghw1hk\"}",
+    "key": "k_e2d",
+    "name": "op.result commit error"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":null,\\\"error\\\":\\\"TARGET_OBSCURED\\\"}\",\"mac\":\"Uu9Wj8VDEVz3MfmoIn4T6nl2KLC7HMSWSmj07YdFogc\"}",
+    "key": "k_e2d",
+    "name": "op.result commit target obscured"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":null,\\\"error\\\":\\\"INPUT_UNCONFIRMED\\\"}\",\"mac\":\"f8TpUUZ0A_kw6fnvAbAhqK8LFUw_m3o6sNkIjkNVGJQ\"}",
+    "key": "k_e2d",
+    "name": "op.result commit input unconfirmed"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"consent.pending\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"xcBLBcg7ifl2Qm52q0ZWh8tiktOuTBcCK7Fs6qEEEe8\"}",
+    "key": "k_e2d",
+    "name": "event consent.pending"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"action.started\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"XZ2W1W6M9GPsPADLnYvQIT0z0eaAwQiGIJQv8FbFYQs\"}",
+    "key": "k_e2d",
+    "name": "event action.started"
+  },
+  {
+    "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"pair.revoke\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":null,\"body\":\"{\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\"}\",\"mac\":\"S1TL-e9Uo1kD6BPrjLvY7tsy_hG7AbOwI2DoKB1Uiw8\"}",
     "key": "k_e2d",
     "name": "pair.revoke"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"click\\\":{\\\"element\\\":\\\"e31\\\",\\\"button\\\":\\\"left\\\",\\\"click_count\\\":1}},\\\"ttl_ms\\\":600000}\",\"mac\":\"U6pEdmIS03RFi0cMAGT0M3WLMws5oNyMEBjfQPS-d7M\"}",
+    "key": "k_d2e",
+    "name": "op.prepare click"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"click\\\":{\\\"element\\\":\\\"e31\\\",\\\"button\\\":\\\"right\\\",\\\"click_count\\\":2}},\\\"ttl_ms\\\":600000}\",\"mac\":\"WaRB_1A0z0tF3ol8mcHYylP8wdHkjL4MViwFbs08fdQ\"}",
+    "key": "k_d2e",
+    "name": "op.prepare right double click"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"Gotowe, PR #12\\\",\\\"replace\\\":false}},\\\"ttl_ms\\\":600000}\",\"mac\":\"x6eJOrLwh1qRDaSdsxBpVPi6q9xQtOXLzqV_S4EjhvM\"}",
+    "key": "k_d2e",
+    "name": "op.prepare type"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"test\\\",\\\"replace\\\":true}},\\\"ttl_ms\\\":600000}\",\"mac\":\"TklVnApG5N86M_fR34Ui3OwQfc5hwiAbFBwTcNHmhC8\"}",
+    "key": "k_d2e",
+    "name": "op.prepare type replacing the field"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"\\\",\\\"replace\\\":true}},\\\"ttl_ms\\\":600000}\",\"mac\":\"CCS8QFfvb7a45Cxxd9LLjNJBFdMIjqdUiXtxuAxRF-0\"}",
+    "key": "k_d2e",
+    "name": "op.prepare type clearing the field"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"Zażółć \\\\\\\"gęślą\\\\\\\" jaźń\\\\n\\\\t😀\\\",\\\"replace\\\":false}},\\\"ttl_ms\\\":600000}\",\"mac\":\"1iE7wfintvRmj2KSJd3WuIjU94O_Dsnvcm6X8SFyKEE\"}",
+    "key": "k_d2e",
+    "name": "op.prepare type unicode and control characters"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"select\\\":{\\\"element\\\":\\\"e22\\\",\\\"values\\\":[\\\"Code Review\\\",\\\"\\\"]}},\\\"ttl_ms\\\":600000}\",\"mac\":\"wauBIf8AkMRFtII2FqOjuV7XVYWw_dhxd-uNtuB4150\"}",
+    "key": "k_d2e",
+    "name": "op.prepare select"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"ArrowDown\\\",\\\"element\\\":null}},\\\"ttl_ms\\\":600000}\",\"mac\":\"iJva_goLoC9OJdaPWsb68pjPvCGQbBfeOuWIahhGqos\"}",
+    "key": "k_d2e",
+    "name": "op.prepare press_key"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"Backspace\\\",\\\"element\\\":\\\"e42\\\"}},\\\"ttl_ms\\\":600000}\",\"mac\":\"MrR6qjP6YKH0gtKIcV8N_NXzinm7esesD_sGYTeYIE4\"}",
+    "key": "k_d2e",
+    "name": "op.prepare press_key on an element"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600000}\",\"mac\":\"T7J0SeAyi2W3CTc4xasmFSHMFeAPOE99u8Gm7U40Ss4\"}",
+    "key": "k_d2e",
+    "name": "op.prepare hover"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":2000,\\\"text\\\":null,\\\"navigation\\\":null}},\\\"ttl_ms\\\":600000}\",\"mac\":\"hB3ZySXZK38s9A5TvW0naZ543xi1qUa172r5OLzj86o\"}",
+    "key": "k_d2e",
+    "name": "op.prepare wait for a time"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":null,\\\"text\\\":\\\"Saved\\\",\\\"navigation\\\":null}},\\\"ttl_ms\\\":600000}\",\"mac\":\"KBMm7wreZkqGKJFMnAqfH1-W1rUkEoRSLDSrG_M76R8\"}",
+    "key": "k_d2e",
+    "name": "op.prepare wait for a text"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":null,\\\"text\\\":null,\\\"navigation\\\":true}},\\\"ttl_ms\\\":600000}\",\"mac\":\"SGkeEh6KGlQTPZxGNN7UOkFxbO4lw0sPKVlrLSj6F20\"}",
+    "key": "k_d2e",
+    "name": "op.prepare wait for a navigation"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"dialog_respond\\\":{\\\"accept\\\":true,\\\"prompt_text\\\":\\\"tak\\\"}},\\\"ttl_ms\\\":600000}\",\"mac\":\"p9wgZIvANvIV3dB-JOP_OS08WCz9IC_8HaolezqKeWw\"}",
+    "key": "k_d2e",
+    "name": "op.prepare dialog_respond"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"dialog_respond\\\":{\\\"accept\\\":true,\\\"prompt_text\\\":\\\"\\\"}},\\\"ttl_ms\\\":600000}\",\"mac\":\"47Uh4QIfS-DDdN4MPW5z9uJracIeWTMxBbQhmeR9ZII\"}",
+    "key": "k_d2e",
+    "name": "op.prepare dialog_respond with an empty prompt"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"dialog_respond\\\":{\\\"accept\\\":false,\\\"prompt_text\\\":null}},\\\"ttl_ms\\\":600000}\",\"mac\":\"TbbnJ1xsY1RZgeWOFFHGIYvbAATq7FdGzDiXytaV5ZQ\"}",
+    "key": "k_d2e",
+    "name": "op.prepare dialog_respond without a prompt"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"/Users/a/project/docs/raport.pdf\\\",\\\"bytes\\\":52311},{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\a\\\\\\\\project\\\\\\\\docs\\\\\\\\zał.png\\\",\\\"bytes\\\":0}]}},\\\"ttl_ms\\\":600000}\",\"mac\":\"FaY9HXPKhw5BYHHwi3ezwnc5ogD8lz5cGwogMwHGhpo\"}",
+    "key": "k_d2e",
+    "name": "op.prepare upload"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\a\\\\\\\\p\\\\\\\\x.txt\\\",\\\"bytes\\\":10485759},{\\\"path\\\":\\\"d:/p/y.txt\\\",\\\"bytes\\\":1}]}},\\\"ttl_ms\\\":600000}\",\"mac\":\"EAa5LedFRogSU0atbLq7btNdNEAmD8MfAG6HNQhIWPQ\"}",
+    "key": "k_d2e",
+    "name": "op.prepare upload at the byte limit"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"navigate\\\":{\\\"url\\\":\\\"https://example.com/a?b=c\\\",\\\"link\\\":null,\\\"history\\\":null}},\\\"ttl_ms\\\":600000}\",\"mac\":\"efiA9qRKke1D29wWYFhlrDh6yCGQ5hdOx03XhfkwwrQ\"}",
+    "key": "k_d2e",
+    "name": "op.prepare navigate to a url"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"navigate\\\":{\\\"url\\\":null,\\\"link\\\":\\\"e12\\\",\\\"history\\\":null}},\\\"ttl_ms\\\":600000}\",\"mac\":\"50kU880VFIjWKw2BymMK2iQYVbdglLR4TDNRN9mbAVE\"}",
+    "key": "k_d2e",
+    "name": "op.prepare navigate to a link"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"navigate\\\":{\\\"url\\\":null,\\\"link\\\":null,\\\"history\\\":\\\"back\\\"}},\\\"ttl_ms\\\":600000}\",\"mac\":\"Y6htUHhQrAgmowDZ19XBDapJSIdv18cP_t1mz-H42BU\"}",
+    "key": "k_d2e",
+    "name": "op.prepare navigate back"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"close_tab\\\":{}},\\\"ttl_ms\\\":600000}\",\"mac\":\"BsZiw4HVghU2AX0_8JuG03ekXGioRiArVTn_MZjeAgA\"}",
+    "key": "k_d2e",
+    "name": "op.prepare close_tab"
   }
 ]
