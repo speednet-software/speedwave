@@ -321,7 +321,11 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
             NerOutcome::Unavailable(reason) => {
                 ner.warn_unavailable(&reason);
                 audit::write_ner_unavailable(cfg.audit_dir.as_deref());
-                None
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "PII NER detector unavailable"})),
+                )
+                    .into_response();
             }
         },
     };

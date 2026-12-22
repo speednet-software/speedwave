@@ -1455,7 +1455,7 @@ mod tests {
     async fn post_with_ner(
         ner: crate::ner::NerClient,
         audit_dir: &std::path::Path,
-    ) -> (axum::http::StatusCode, Vec<u8>) {
+    ) -> (axum::http::StatusCode, Vec<u8>, Vec<u8>) {
         let usage_dir = tempfile::tempdir().unwrap();
         let (upstream, captured) = spawn_capturing_backend().await;
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1477,9 +1477,15 @@ mod tests {
             .await
             .unwrap();
         let status = resp.status();
-        let _ = resp.into_body().collect().await.unwrap();
+        let answer = resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec();
         let body_sent = captured.lock().await.clone();
-        (status, body_sent)
+        (status, body_sent, answer)
     }
 
     fn audit_rows(dir: &std::path::Path) -> Vec<serde_json::Value> {
@@ -1498,7 +1504,7 @@ mod tests {
         )
         .await;
         let audit_dir = tempfile::tempdir().unwrap();
-        let (status, forwarded) = post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
+        let (status, forwarded, _) = post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
         assert_eq!(status, 200);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let request: serde_json::Value = serde_json::from_slice(&seen.lock().await).unwrap();
@@ -1537,13 +1543,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unavailable_detector_degrades_to_rules_and_audits_the_gap() {
-        let (ner_addr, _, _) = spawn_mock_ner(503, r#"{"error":"loading"}"#).await;
+    async fn unavailable_detector_refuses_the_request_and_audits_the_gap() {
+        let (ner_addr, calls, _) = spawn_mock_ner(503, r#"{"error":"loading"}"#).await;
         let audit_dir = tempfile::tempdir().unwrap();
-        let (status, forwarded) = post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
-        assert_eq!(status, 200);
-        let body = String::from_utf8(forwarded).unwrap();
-        assert!(body.contains("Jan Kowalski"), "{body}");
+        let (status, forwarded, answer) =
+            post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&answer).unwrap(),
+            serde_json::json!({"error": "PII NER detector unavailable"})
+        );
+        assert!(forwarded.is_empty(), "the request must not reach the model");
+        assert!(
+            calls.load(std::sync::atomic::Ordering::SeqCst) > 1,
+            "a loading detector is asked again before the proxy refuses"
+        );
         let rows = audit_rows(audit_dir.path());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["category"], crate::audit::NER_UNAVAILABLE_CATEGORY);
@@ -1551,7 +1565,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_or_mismatched_detector_answers_count_as_unavailable() {
+    async fn malformed_or_mismatched_detector_answers_refuse_the_request() {
         for body in [
             r#"{"spans":[[]]}"#,
             r#"not json"#,
@@ -1559,18 +1573,16 @@ mod tests {
         ] {
             let (ner_addr, _, _) = spawn_mock_ner(200, body).await;
             let audit_dir = tempfile::tempdir().unwrap();
-            let (status, forwarded) = post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
-            assert_eq!(status, 200, "{body}");
-            assert!(
-                String::from_utf8(forwarded).unwrap().contains("Kowalski"),
-                "{body}"
-            );
+            let (status, forwarded, _) =
+                post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
+            assert_eq!(status, 503, "{body}");
+            assert!(forwarded.is_empty(), "{body}");
             assert_eq!(audit_rows(audit_dir.path()).len(), 1, "{body}");
         }
     }
 
     #[tokio::test]
-    async fn wrong_detector_token_is_unavailable_not_fatal() {
+    async fn wrong_detector_token_refuses_the_request() {
         let (ner_addr, _, _) = spawn_mock_ner(200, r#"{"spans":[[],[]]}"#).await;
         let mut client_cfg = crate::ner::NerConfig {
             url: format!("http://{ner_addr}"),
@@ -1581,12 +1593,13 @@ mod tests {
         };
         client_cfg.labels.push("SURNAME".to_string());
         let audit_dir = tempfile::tempdir().unwrap();
-        let (status, _) = post_with_ner(
+        let (status, forwarded, _) = post_with_ner(
             crate::ner::NerClient::for_test(client_cfg),
             audit_dir.path(),
         )
         .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 503);
+        assert!(forwarded.is_empty());
         assert_eq!(
             audit_rows(audit_dir.path())[0]["category"],
             "NER_UNAVAILABLE"

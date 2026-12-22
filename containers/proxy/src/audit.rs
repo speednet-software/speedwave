@@ -69,7 +69,7 @@ pub fn write_pii_audit_with_source(
     }
 }
 
-/// Records that a request went out with rules only because the detector did not answer.
+/// Records that a request was refused because the detector did not answer.
 pub fn write_ner_unavailable(audit_dir: Option<&Path>) {
     let row = Detection {
         category: NER_UNAVAILABLE_CATEGORY.to_string(),

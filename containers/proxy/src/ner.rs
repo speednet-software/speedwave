@@ -19,6 +19,8 @@ const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const WARN_INTERVAL: Duration = Duration::from_secs(60);
+const RETRY_WINDOW: Duration = Duration::from_secs(30);
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 const CACHE_GENERATION_ENTRIES: usize = 2048;
 
@@ -136,7 +138,21 @@ impl SpanCache {
 
 enum PostError {
     Transport(reqwest::Error),
+    Loading(String),
     Rejected(String),
+}
+
+impl PostError {
+    fn retryable(&self) -> bool {
+        !matches!(self, PostError::Rejected(_))
+    }
+
+    fn reason(&self) -> String {
+        match self {
+            PostError::Transport(e) => format!("request failed: {}", error_chain(e)),
+            PostError::Loading(reason) | PostError::Rejected(reason) => reason.clone(),
+        }
+    }
 }
 
 pub struct NerClient {
@@ -148,6 +164,8 @@ pub struct NerClient {
     last_warn: Mutex<Option<Instant>>,
     cache: SpanCache,
     gate: tokio::sync::Semaphore,
+    retry_window: Duration,
+    retry_interval: Duration,
 }
 
 impl std::fmt::Debug for NerClient {
@@ -178,6 +196,8 @@ impl NerClient {
             last_warn: Mutex::new(None),
             cache: SpanCache::new(),
             gate: tokio::sync::Semaphore::new(1),
+            retry_window: RETRY_WINDOW,
+            retry_interval: RETRY_INTERVAL,
         })
     }
 
@@ -185,6 +205,7 @@ impl NerClient {
         if texts.is_empty() {
             return NerOutcome::Spans(Vec::new());
         }
+        let deadline = Instant::now() + self.retry_window;
         let keys: Vec<Option<CacheKey>> = texts
             .iter()
             .map(|text| (!text.is_empty()).then(|| self.cache.key(text)))
@@ -232,7 +253,7 @@ impl NerClient {
             ));
         }
 
-        let parsed = match self.post_once_then_retry(&pending).await {
+        let parsed = match self.post_until(&pending, deadline).await {
             Ok(parsed) => parsed,
             Err(reason) => return NerOutcome::Unavailable(reason),
         };
@@ -260,28 +281,33 @@ impl NerClient {
         }
     }
 
-    async fn post_once_then_retry(&self, texts: &[String]) -> Result<DetectResponse, String> {
-        match self.post(texts).await {
-            Ok(parsed) => Ok(parsed),
-            Err(PostError::Rejected(reason)) => Err(reason),
-            Err(PostError::Transport(first)) if first.is_timeout() => {
-                Err(format!("request failed: {}", error_chain(&first)))
+    async fn post_until(
+        &self,
+        texts: &[String],
+        deadline: Instant,
+    ) -> Result<DetectResponse, String> {
+        let mut outcome = self.post_before(texts, deadline).await;
+        while let Err(failure) = &outcome {
+            if !failure.retryable() || Instant::now() + self.retry_interval >= deadline {
+                break;
             }
-            Err(PostError::Transport(first)) => {
-                log::debug!(
-                    "retrying the PII NER detector after a transport error: {}",
-                    error_chain(&first)
-                );
-                match self.post(texts).await {
-                    Ok(parsed) => Ok(parsed),
-                    Err(PostError::Rejected(reason)) => Err(reason),
-                    Err(PostError::Transport(second)) => Err(format!(
-                        "request failed twice: {}; first: {}",
-                        error_chain(&second),
-                        error_chain(&first)
-                    )),
-                }
-            }
+            log::debug!("retrying the PII NER detector after: {}", failure.reason());
+            tokio::time::sleep(self.retry_interval).await;
+            outcome = self.post_before(texts, deadline).await;
+        }
+        outcome.map_err(|failure| failure.reason())
+    }
+
+    async fn post_before(
+        &self,
+        texts: &[String],
+        deadline: Instant,
+    ) -> Result<DetectResponse, PostError> {
+        match tokio::time::timeout_at(deadline.into(), self.post(texts)).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(PostError::Loading(
+                "detector did not answer within the retry window".to_string(),
+            )),
         }
     }
 
@@ -295,6 +321,9 @@ impl NerClient {
             .await
             .map_err(PostError::Transport)?;
         let status = response.status();
+        if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            return Err(PostError::Loading(format!("detector answered {status}")));
+        }
         if status != reqwest::StatusCode::OK {
             return Err(PostError::Rejected(format!("detector answered {status}")));
         }
@@ -325,7 +354,7 @@ impl NerClient {
         let due = last.is_none_or(|t| t.elapsed() >= WARN_INTERVAL);
         if due {
             *last = Some(Instant::now());
-            log::warn!("PII NER detector unavailable, scanning with rules only: {reason}");
+            log::warn!("PII NER detector unavailable, refusing the request: {reason}");
         }
     }
 }
@@ -380,7 +409,18 @@ pub(crate) mod test_support {
 
     impl NerClient {
         pub(crate) fn for_test(cfg: NerConfig) -> Self {
-            Self::build(cfg).unwrap_or_else(|e| panic!("test client: {e}"))
+            Self::for_test_retrying(cfg, Duration::from_millis(300), Duration::from_millis(20))
+        }
+
+        pub(crate) fn for_test_retrying(
+            cfg: NerConfig,
+            retry_window: Duration,
+            retry_interval: Duration,
+        ) -> Self {
+            let mut client = Self::build(cfg).unwrap_or_else(|e| panic!("test client: {e}"));
+            client.retry_window = retry_window;
+            client.retry_interval = retry_interval;
+            client
         }
     }
 }
@@ -652,6 +692,84 @@ mod tests {
         };
         assert_eq!(spans[0].len(), 1);
         assert_eq!(detector.batches(), vec![1]);
+    }
+
+    async fn spawn_loading_detector(loading_answers: usize) -> (u16, std::sync::Arc<Mutex<usize>>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let calls = std::sync::Arc::new(Mutex::new(0usize));
+        let counted = std::sync::Arc::clone(&calls);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let Some(texts) = read_texts(&mut stream).await else {
+                    continue;
+                };
+                let call = {
+                    let mut calls = counted
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *calls += 1;
+                    *calls
+                };
+                let (status, body) = if call <= loading_answers {
+                    (
+                        "503 Service Unavailable",
+                        r#"{"error":"loading"}"#.to_string(),
+                    )
+                } else {
+                    let spans: Vec<serde_json::Value> =
+                        texts.iter().map(|_| serde_json::json!([])).collect();
+                    ("200 OK", serde_json::json!({ "spans": spans }).to_string())
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        });
+        (port, calls)
+    }
+
+    fn calls_made(calls: &std::sync::Arc<Mutex<usize>>) -> usize {
+        *calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[tokio::test]
+    async fn a_detector_that_is_still_loading_is_asked_again_until_it_answers() {
+        let (port, calls) = spawn_loading_detector(3).await;
+        let client = NerClient::for_test_retrying(
+            cfg(&format!("http://127.0.0.1:{port}")),
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        );
+
+        let outcome = client.detect_batch(&["Kowalski".to_string()]).await;
+
+        assert_eq!(outcome, NerOutcome::Spans(vec![vec![]]));
+        assert_eq!(calls_made(&calls), 4);
+    }
+
+    #[tokio::test]
+    async fn a_detector_that_stays_unavailable_is_asked_until_the_window_closes() {
+        let (port, calls) = spawn_loading_detector(usize::MAX).await;
+        let client = NerClient::for_test_retrying(
+            cfg(&format!("http://127.0.0.1:{port}")),
+            Duration::from_millis(300),
+            Duration::from_millis(20),
+        );
+        let started = Instant::now();
+
+        let outcome = client.detect_batch(&["Kowalski".to_string()]).await;
+
+        assert!(matches!(outcome, NerOutcome::Unavailable(_)), "{outcome:?}");
+        assert!(calls_made(&calls) > 2);
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[tokio::test]
