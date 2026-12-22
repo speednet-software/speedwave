@@ -50,7 +50,7 @@ test("form fields and embedded frames of the main document are painted with a 4 
 });
 
 test("every masked element name counts; other documents of the snapshot do not", () => {
-  const names = ["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED"];
+  const names = ["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED", "CANVAS"];
   const s = snapshot(names.map((name, i): [string, Box[]] => [name, [[i * 50, 0, 10, 10]]]), true);
   assert.equal(maskRects(tab(s), VIEW, IMAGE).length, names.length);
 });
@@ -154,6 +154,16 @@ function withChild(child: unknown, owners: Capture["owners"]): Capture[] {
 
 test("a frame with a known place is not painted, its form fields are, moved by its content box and its scroll", () => {
   assert.deepEqual(maskRects(withChild(frames(CHILD), [OWNER]), VIEW, IMAGE), [PAGE_INPUT, { x: 108, y: 63, width: 38, height: 18 }]);
+});
+
+test("a canvas is painted in the main document and in a frame with a known place, while the frame itself stays visible", () => {
+  const page = frames({ frame: "MAIN", nodes: [["CANVAS", [10, 200, 50, 40], 2], ["IFRAME", [100, 50, 200, 100], 50]] });
+  const child: Doc = { frame: "F1", url: "https://sheet.example/", scroll: [0, 0], nodes: [["CANVAS", [0, 0, 100, 60], 9], ["DIV", [0, 100, 196, 10], 10]] };
+  const captures: Capture[] = [{ layers: [{ session: null, snapshot: page }, { session: "S1", snapshot: frames(child) }], owners: [OWNER] }];
+  assert.deepEqual(maskRects(captures, VIEW, IMAGE), [
+    { x: 6, y: 196, width: 58, height: 48 },
+    { x: 98, y: 48, width: 108, height: 68 },
+  ]);
 });
 
 test("a frame without an owner, which the read rule did not let through, is painted whole and its fields are not looked at", () => {
