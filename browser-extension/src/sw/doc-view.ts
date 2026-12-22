@@ -87,6 +87,7 @@ export class DocView {
       this.imageAlt(index) ??
       this.svgTitle(index) ??
       this.firstOf(index, ["title", "value", "alt"]) ??
+      this.attribute(index, "role") ??
       ""
     );
   }

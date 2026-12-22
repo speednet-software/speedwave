@@ -376,6 +376,7 @@ const UNNAMED_LINKS = domSnapshot({
     ["A", { href: "/icon", $id: 13 }, ["svg", { $hidden: true }, ["title", {}, "Hidden icon"]]],
     ["A", { href: "/help", title: "Help", $id: 11 }],
     ["DIV", { role: "button", tabindex: "0", $id: 12 }],
+    ["A", { href: "#", role: "button", $id: 14 }],
     ["P", {}, "End"],
   ],
 });
@@ -383,11 +384,11 @@ const UNNAMED_LINKS = domSnapshot({
 test("at the act level a link takes its name from aria-labelledby, a rendered image or an svg title, and a hidden or unnamed link gets no reference", () => {
   const book = new ElementBook([], 1);
   const extract = extractPage([tab(UNNAMED_LINKS)], new Set(), () => false, book);
-  assert.equal(extract.text, ["Start", "[Home](#e1)[Shown image](#e2)Reports[Reports](#e3)[Settings](#e4)[Help](#e5)", "[button](#e6)", "End"].join("\n"));
+  assert.equal(extract.text, ["Start", "[Home](#e1)[Shown image](#e2)Reports[Reports](#e3)[Settings](#e4)[Help](#e5)", "[button](#e6)", "[button](#e7)", "End"].join("\n"));
   assert.doesNotMatch(extract.text, /\[a\]|Hidden help|Only hidden text|Hidden image|Hidden icon/);
   assert.deepEqual(
     book.entries.map((e) => e.node),
-    [3, 5, 8, 9, 11, 12],
+    [3, 5, 8, 9, 11, 12, 14],
   );
 });
 

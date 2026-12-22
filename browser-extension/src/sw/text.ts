@@ -108,9 +108,9 @@ class TextWriter {
     this.buffers.push([]);
   }
 
-  closeLink(ref: () => string | null, fallback = ""): void {
+  closeLink(ref: () => string | null, fallback: () => string): void {
     const inner = dropBoundariesAtSpaces((this.buffers.pop() ?? []).join("")).replace(SPACES, " ");
-    const label = trimLine(inner) || fallback;
+    const label = trimLine(inner) || fallback();
     if (label === "") {
       return;
     }
@@ -199,10 +199,10 @@ function documentText(doc: unknown, strings: string[], refs: DocRefs): string {
     const element = refs.element;
     if (name === "A" && id !== undefined && rendered.has(i) && view.attribute(i, "href") !== null) {
       writer.openLink();
-      closers.unshift(() => writer.closeLink(() => refs.link(id), element === null ? "" : view.linkName(i)));
+      closers.unshift(() => writer.closeLink(() => refs.link(id), () => (element === null ? "" : view.linkName(i))));
     } else if (element !== null && id !== undefined && rendered.has(i) && view.interactive(i, name)) {
       writer.openLink();
-      closers.unshift(() => writer.closeLink(() => element(id), view.fallbackLabel(i, name)));
+      closers.unshift(() => writer.closeLink(() => element(id), () => view.fallbackLabel(i, name)));
     }
     closers.push(() => writer.boundary());
     open.push({ index: i, close: () => closers.forEach((close) => close()) });
