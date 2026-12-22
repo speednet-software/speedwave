@@ -364,7 +364,8 @@ pub mod api {
     pub mod runtime {
         pub use crate::runtime::{
             begin_engine_teardown, compose_validate_with_retry, decode_wsl_output, detect_runtime,
-            engine_teardown_started, ensure_exec_healthy, project_has_compose_file, LockedRuntime,
+            engine_teardown_started, ensure_exec_healthy, project_has_compose_file,
+            project_stack_runs, LockedRuntime,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::runtime::{

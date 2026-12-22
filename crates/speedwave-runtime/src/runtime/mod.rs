@@ -830,6 +830,12 @@ pub fn ensure_exec_healthy(
     })
 }
 
+/// Tells whether the project's claude container accepts an exec.
+pub fn project_stack_runs(runtime: &LockedRuntime, project: &str) -> bool {
+    let container = format!("{}_{project}_claude", consts::compose_prefix());
+    probe_container_exec(runtime, &container).is_ok()
+}
+
 const COMPOSE_UP_TIMEOUT_SECS: u64 = 180;
 const COMPOSE_UP_DEADLINE_FRAGMENT: &str = "timeout: sending signal KILL";
 
@@ -2898,6 +2904,24 @@ services:
     }
 
     const STALE_MOUNT_STDERR: &str = "current working directory is outside of container mount namespace root -- possible container breakout detected";
+
+    #[test]
+    fn project_stack_runs_when_the_claude_container_accepts_an_exec() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        assert!(project_stack_runs(&rt, "proj"));
+        assert!(handles.up_projects().is_empty());
+        assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn project_stack_does_not_run_when_the_exec_fails() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure("Error: No such container")
+            .build();
+        assert!(!project_stack_runs(&rt, "proj"));
+        assert!(handles.up_projects().is_empty());
+        assert!(!handles.was_recreated());
+    }
 
     #[test]
     fn test_ensure_exec_healthy_noop_when_healthy() {
