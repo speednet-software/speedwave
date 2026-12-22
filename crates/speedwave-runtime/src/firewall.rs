@@ -213,6 +213,14 @@ mod tests {
         list.iter().map(String::as_str).collect()
     }
 
+    fn node_beside(dir: &str) -> String {
+        std::path::Path::new(dir)
+            .join(crate::consts::NODEJS_SUBDIR)
+            .join("node.exe")
+            .to_string_lossy()
+            .into_owned()
+    }
+
     #[test]
     fn programs_list_the_exe_node_and_the_installed_cli_when_they_exist() {
         let exe = std::path::Path::new("/app/speedwave-desktop.exe");
@@ -220,11 +228,12 @@ mod tests {
 
         let programs = collect_listener_programs(Some(exe), Some(cli), |_| true);
 
+        let node = node_beside("/app");
         assert_eq!(
             paths(&programs.listed),
             [
                 "/app/speedwave-desktop.exe",
-                "/app/nodejs/node.exe",
+                node.as_str(),
                 "/data/bin/speedwave.exe"
             ]
         );
@@ -238,9 +247,10 @@ mod tests {
 
         let programs = collect_listener_programs(Some(exe), Some(cli), |p| p != cli);
 
+        let node = node_beside("/app");
         assert_eq!(
             paths(&programs.listed),
-            ["/app/speedwave-desktop.exe", "/app/nodejs/node.exe"]
+            ["/app/speedwave-desktop.exe", node.as_str()]
         );
         assert_eq!(programs.missing, [cli.to_path_buf()]);
     }
@@ -252,9 +262,10 @@ mod tests {
 
         let programs = collect_listener_programs(Some(exe), Some(same_in_other_case), |_| true);
 
+        let node = node_beside("/data/bin");
         assert_eq!(
             paths(&programs.listed),
-            ["/data/bin/speedwave.exe", "/data/bin/nodejs/node.exe"]
+            ["/data/bin/speedwave.exe", node.as_str()]
         );
     }
 
