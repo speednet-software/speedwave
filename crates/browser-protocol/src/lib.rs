@@ -13,13 +13,13 @@ mod version;
 mod wire;
 
 pub use action::{
-    ActionArgs, ClickArgs, DialogRespondArgs, HoverArgs, NavigateArgs, PressKeyArgs, SelectArgs,
-    TypeArgs, UploadArgs, UploadFile, WaitArgs,
+    ActionArgs, ClickArgs, DialogRespondArgs, HoverArgs, Inconsistency, NavigateArgs, PressKeyArgs,
+    SelectArgs, TypeArgs, UploadArgs, UploadFile, WaitArgs,
 };
 pub use body::{
     ActionOutput, AuthHelloBody, Body, BrowserInfo, ByeBody, ClosedTabOutput, ConsentAnswerBody,
     ConsentRequestBody, DesktopHelloBody, Digest, EmptyBody, ErrorBody, EventBody, ExtHelloBody,
-    ExtPolicy, HostHelloBody, Limits, ListTabsOutput, Nonce, OpCallBody, OpCancelBody,
+    ExtPolicy, HostHelloBody, KeyTarget, Limits, ListTabsOutput, Nonce, OpCallBody, OpCancelBody,
     OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, PairOfferBody,
     PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport, ProjectActiveBody,
     ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionOpenBody,
@@ -27,16 +27,17 @@ pub use body::{
     TabInfo, TabOutput, WaitOutput,
 };
 pub use codes::{
-    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, DialogKind, Direction, ErrorCode,
-    EventKind, FrameType, HistoryStep, Key, Level, MouseButton, Op, ScrollDirection,
-    SessionCloseReason, SitesMode, SkipReason, UserStep,
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, DialogKind,
+    Direction, ErrorCode, EventKind, FrameType, HistoryStep, Key, Level, MouseButton, Op,
+    ScrollDirection, SessionCloseReason, SitesMode, SkipReason, UserStep,
 };
 pub use consts::{
     ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, BRIDGE_LOCK_SUBDIR, BRIDGE_NAME, BROWSER_SUBDIR,
     CAPABILITY_LEVEL_ACT, CAPABILITY_LEVEL_BROWSE, HOST_BINARY, HOST_SUBDIR, MAX_FRAME_TO_DESKTOP,
     MAX_FRAME_TO_EXTENSION, MAX_PAGE_PATTERN_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PAGE_URL_CHARS,
     MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
-    MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, NATIVE_HOST_NAME, PROTOCOL_CURRENT, PROTOCOL_PREVIOUS,
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, NATIVE_HOST_NAME, PAIRING_WINDOW_SECS, PROTOCOL_CURRENT,
+    PROTOCOL_PREVIOUS,
 };
 pub use crypto::{
     auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, instance_id,
@@ -50,6 +51,7 @@ pub use schema::protocol_schema;
 pub use sites::{denied, SitesPolicy, FIXED_DENYLIST};
 pub use version::{negotiate, UpdateSide, VersionRange};
 pub use wire::{
-    BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId, InvalidValue,
-    JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site, TabRef,
+    AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId,
+    InvalidValue, JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site,
+    TabRef,
 };

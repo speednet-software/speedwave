@@ -1,7 +1,7 @@
 import type { ActionTarget, Gathered, SelectOption } from "./action-target.ts";
 import { basisDigest } from "./basis.ts";
 import { classify, type FormContext, type FormField, type TargetNode } from "./classify.ts";
-import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
+import { sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { DocView } from "./doc-view.ts";
 import { elementOf, fieldKey } from "./elements.ts";
 import { focusedNodes } from "./focus.ts";
@@ -10,12 +10,14 @@ import type { OpenDialog } from "./page-watch.ts";
 import { resolveHref, resolveLink } from "./links.ts";
 import { webOrigin } from "./origin.ts";
 import type { ActionArgs, ErrorCode } from "./protocol.ts";
+import { actionFailure } from "./session.ts";
 import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 import { charCount } from "../shared/chars.ts";
 import type { SessionTab } from "../shared/types.ts";
 
 export interface GatherContext {
+  sessionId: string;
   tab: SessionTab;
   sensitivePages: readonly string[];
   frames: FrameSessions;
@@ -32,6 +34,7 @@ interface Located {
   frameOrigin: string;
   linkUrl: string | null;
   nearbyText: string;
+  name: string;
 }
 
 interface AxFacts {
@@ -67,7 +70,7 @@ export async function gather(action: ActionArgs, context: GatherContext): Promis
     if (error instanceof Refusal) {
       return error.code;
     }
-    return error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE";
+    return actionFailure(context.sessionId, context.tab, error);
   }
 }
 
@@ -106,7 +109,10 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
   if ("click" in action || "type" in action || "select" in action || "hover" in action || "upload" in action) {
     located = await locate(elementArgument(action), page, topOrigin, context, passwords);
   } else if ("press_key" in action) {
-    located = await focused(page, topOrigin, context, passwords);
+    located =
+      action.press_key.element === null
+        ? await focused(page, topOrigin, context, passwords)
+        : await locate(action.press_key.element, page, topOrigin, context, passwords);
     if (located === null && EDITING_KEYS.has(action.press_key.key)) {
       throw new Refusal("NOT_ACTIONABLE");
     }
@@ -152,7 +158,8 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     destinationUrl,
     historyEntry,
     passwords,
-    name: located === null ? "" : located.node.name || located.node.text,
+    name: located?.name ?? "",
+    role: located?.node.role ?? "",
     row: located?.nearbyText ?? "",
     fields: located?.form?.fields.map((f) => ({ name: f.name, length: charCount(f.value) })) ?? [],
   };
@@ -191,20 +198,14 @@ async function pageAction(action: ActionArgs, context: GatherContext): Promise<G
     historyEntry: null,
     passwords: [],
     name: "",
+    role: "",
     row: "",
     fields: [],
   };
 }
 
 async function capture(target: CdpTarget, context: GatherContext): Promise<Snapshot> {
-  try {
-    return asSnapshot(await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, context.timeoutMs()));
-  } catch (error) {
-    if (error instanceof CdpTimeout) {
-      throw error;
-    }
-    throw new Refusal("TAB_UNAVAILABLE");
-  }
+  return asSnapshot(await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, context.timeoutMs()));
 }
 
 function elementArgument(action: ActionArgs): string {
@@ -246,7 +247,10 @@ async function frameSession(frame: string, context: GatherContext): Promise<CdpT
 
 async function focused(page: Snapshot, topOrigin: string, context: GatherContext, passwords: string[]): Promise<Located | null> {
   await context.frames.arm(context.tab.tabId, context.timeoutMs());
-  const hits = await focusedNodes(context.tab.tabId, context.frames, context.timeoutMs);
+  const { hits, droppedFrame } = await focusedNodes(context.tab.tabId, context.frames, context.timeoutMs);
+  if (droppedFrame) {
+    throw new Refusal("NOT_ACTIONABLE");
+  }
   const hit = hits.find((h) => h.frame !== null) ?? hits[0];
   if (hit === undefined) {
     return null;
@@ -316,6 +320,7 @@ async function describe(
     submitsForm,
     text: view.visibleText(i, MAX_TARGET_TEXT),
   };
+  const formField = FIELD_TAGS.has(tag) || view.editable(i);
   const linkIndex = tag === "A" ? i : view.ancestor(i, (at) => view.nameOf(at) === "A");
   const href = linkIndex === null ? null : view.attribute(linkIndex, "href");
   const around =
@@ -337,6 +342,7 @@ async function describe(
     frameOrigin,
     linkUrl: href === null ? null : resolveHref(href, base),
     nearbyText: around === null ? "" : view.visibleText(around, MAX_NEARBY_TEXT),
+    name: formField ? target.name : target.name || target.text,
   };
 }
 

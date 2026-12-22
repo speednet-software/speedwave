@@ -294,7 +294,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"Tab\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"yPnGc31aHba9DR02R5FkNmYiQf3fIBkseLyRTYnOLJA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"Tab\\\",\\\"element\\\":null}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"Avgd12P0IP-sphm91rOX5MtOV5x9BdcjOPsjlrDaEL4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "press_key with Tab",
@@ -304,7 +304,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"a\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"sotIrLoXihs5PhpCHaT_04EBgWnLp_v0MaXq5JiBFc8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"a\\\",\\\"element\\\":null}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"0gCdNhyc3wPKIukU3KaXUp_sgwXDfDrjDhdALPKQPUE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "press_key with a letter",
@@ -314,7 +314,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"ArrowDown\\\",\\\"modifiers\\\":[\\\"Control\\\"]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"D9gr-YkZ1-TcIXXTyxL9AQkiGcz-HdaXIn0m4EhiFVk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"ArrowDown\\\",\\\"element\\\":null,\\\"modifiers\\\":[\\\"Control\\\"]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"ZoOstnTVPkK81VXtqpZ6PCPLmDRkAD5Sg_fsQaGlyz0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "press_key with modifiers",
@@ -374,10 +374,50 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"S0Tk-XizMT5SHNwu3ocEUGq_GBAGrSwx9iI09JDcK5c\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"\\\",\\\"replace\\\":false}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"p8EgVgWh9p8eU-QGU0Ioh-3ZFa5OfD3B6A-xYmFKDIU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "typing an empty text",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"Gotowe, PR #12\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"d6uGjLtUToDvu8dcnJ3wUmDYLVphe3fc0yrFXP-nRiQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "typing without the replace switch",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"ArrowDown\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"ktIKLO5B9XsWU1EG2leCpswGAhzoOR48OjlAwL9naTs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key without the element",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"Backspace\\\",\\\"element\\\":\\\"#e42\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"pCwhZI7ofXtt5lhM47HAsd2ad1E4MJYhFFcJcvCygak\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key on a malformed element",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":{\\\"role\\\":\\\"text box\\\",\\\"name\\\":\\\"Notatki\\\"},\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"XhOPbM_0srkpfxzRoT9iVNZGMDftT4-ntgWllcHOzPE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "key target with a role that is not a word",
     "pad_to_bytes": null
   },
   {
@@ -484,7 +524,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":\\\"STALE_REF\\\"}\",\"id\":\"f1\",\"mac\":\"JUhyT-86wcuYjEC3fuiUBAQ1ouGXOrtysfAnIyF_DO8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":\\\"STALE_REF\\\"}\",\"id\":\"f1\",\"mac\":\"vG8xTbfYYqJseVwHZqWydB416Gmanni-CqYK3lSmxeI\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "prepared with a report and an error",
@@ -504,7 +544,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"pin\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"asFYgBJMCpbL9499wnw7gz66kj7apG07p2oBbcJmPQo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"pin\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"UmrmwTnt83gGokAFXjEG40bjDYomwgwxuJ0SEglFyYw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "unknown user step",
@@ -514,7 +554,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"pay\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"zCRTEUb_ZWbCQUaYFUAaM3O0QgEkSGDp-ERThTdX9z8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"pay\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"6RuOWaSm1wtBFgDTp0jLPsIKscCGVm0ikXHlqeTIMKw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "unknown action kind",
@@ -524,7 +564,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example/admin\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"Zlh4KawV1FulS0D_0LW3Jv-DTh2G_2T3yJGestUYkNk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example/admin\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"ruK0D1TxFpHz1S_38CW_Q9ZBESaitx4Y7MvLKdeY1Q4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "report origin with a path",
@@ -534,7 +574,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"AAblFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"}\",\"id\":\"f1\",\"mac\":\"biubNTNkAyYE0UxpXFpeWcLbcGjxkq5_gOzWm8p9KkU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.commit\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"AA0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"}\",\"id\":\"f1\",\"mac\":\"iUycw69AjGaMpJg0-gbfgBmVzuTB_BIgXJmvZMp7buc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.commit\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "short action digest",
@@ -544,7 +584,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\",\\\"answer\\\":\\\"always\\\"}\",\"id\":\"f1\",\"mac\":\"8ZRIarPICyAvNt90r9gBq25iR9S7oZivn6tMIatOQK8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"answer\\\":\\\"always\\\"}\",\"id\":\"f1\",\"mac\":\"d2CVJ6xyHJyVr5b69YtXixnekPDFCAqpJjDHGHXu76k\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "unknown consent answer",
@@ -554,7 +594,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\",\\\"answer\\\":\\\"once\\\"}\",\"id\":\"f1\",\"mac\":\"hmGP7BSAueTQrawqA27GnmiKoGtAqFfIHY_GYwoEoNo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"answer\\\":\\\"once\\\"}\",\"id\":\"f1\",\"mac\":\"c20mCzowzwDM5jtplEEdE_k8aAuLzZ8C7leOJ5EKgeY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "consent answer without a digest",
@@ -564,7 +604,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"}\",\"id\":\"f1\",\"mac\":\"97BcEqyRMOmPLR9vHBtcpYB2lGQ64NzyJJbNbFPuosk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.request\",\"v\":1}"
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"}\",\"id\":\"f1\",\"mac\":\"Jp5O7-8_ODP-cxdLAEVuXDEFu9Yz4uqr-qHUjevAQf0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.request\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "consent request without task_allowed",
@@ -624,7 +664,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"extra\\\":1,\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"CN4nwoNtrIgczH8c_poviekbVcovFHhRJqNOGJ35-IU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"extra\\\":1,\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"8fRUelxOKFRoGIXaDWHB_ukXJTti0x_6leNFhzI1kMo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "extra key in the prepared report",
@@ -634,7 +674,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"extra\\\":1,\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\"}\",\"id\":\"f1\",\"mac\":\"8se3lmxRg4vl74l5dKKtH8owPSUk5yhJlSQBAQfWpiE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.commit\",\"v\":1}"
+      "{\"body\":\"{\\\"extra\\\":1,\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"}\",\"id\":\"f1\",\"mac\":\"Z5XxUkwvPG9mviTQlTMhDCtk1azG_EzT1D6BO0WE6NM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.commit\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "extra key in op.commit",
@@ -694,7 +734,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"extra\\\":1,\\\"consent_id\\\":\\\"k1\\\",\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\",\\\"task_allowed\\\":true}\",\"id\":\"f1\",\"mac\":\"tLQ0bTW2DwpliMa6REZ9XNeciD26zSAUXlAk76MIwKA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.request\",\"v\":1}"
+      "{\"body\":\"{\\\"extra\\\":1,\\\"consent_id\\\":\\\"k1\\\",\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"task_allowed\\\":true}\",\"id\":\"f1\",\"mac\":\"c8b6jEhSHckQ-Pfebq-LumP1PKh_aYJ70DSCLpGtDeA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.request\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "extra key in consent.request",
@@ -704,7 +744,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"extra\\\":1,\\\"consent_id\\\":\\\"k1\\\",\\\"action_digest\\\":\\\"blFOE_bpb5lodUkcDZQmDw2gLlmdEFLMx9bfhFVZmdE\\\",\\\"answer\\\":\\\"once\\\"}\",\"id\":\"f1\",\"mac\":\"DClsG18BKnQ_S3j6fvlJ_tgM6dNAJiwEJEXNMZarECc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
+      "{\"body\":\"{\\\"extra\\\":1,\\\"consent_id\\\":\\\"k1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"answer\\\":\\\"once\\\"}\",\"id\":\"f1\",\"mac\":\"Pjrn_Q5572PgIlWDalRXEio9wOZHiY0QT5a4Im5ZO-M\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "extra key in consent.answer",
@@ -714,7 +754,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"extra\\\":1,\\\"effect\\\":\\\"navigated\\\",\\\"selected\\\":null,\\\"dialog\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"DQ0VOWe9RJl8CdGIiM07SzyUtM1D9uAevb4IgG_4HWU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"extra\\\":1,\\\"effect\\\":\\\"navigated\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"w8yR_jaFeeEQU9weej-1mwJ5WJSO97AlyOXcLotb3U8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "extra key in an action result",
@@ -754,7 +794,7 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"downloaded\\\",\\\"selected\\\":null,\\\"dialog\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"T-hjTDMfQUZwZeXkOtZylWC5fcqkAFeZ4x_HMussOhQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"downloaded\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"4KaIXHrgMC0V7cFmYcZdugzIaUt2nU_X5SFOxBYwNNU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
     ],
     "key": "k_e2d",
     "name": "action result with an unknown effect",
@@ -1074,7 +1114,7 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com:443\\\",\\\"*.example.org\\\"]}}\",\"id\":\"f1\",\"mac\":\"CS4aGtvqFPBk5q8rAxrz2-a8fCvrwTCkRohRreKctZE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
+      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com:443\\\",\\\"*.example.org\\\"]},\\\"consent\\\":\\\"ask\\\"}\",\"id\":\"f1\",\"mac\":\"r_a7LRvn4xBbsscmx0beaMktq4YTJpcT9sUNMppw8s8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "site with the default port",
@@ -1084,10 +1124,30 @@
     "direction": "desktop_to_extension",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"always\\\",\\\"rules\\\":[]}}\",\"id\":\"f1\",\"mac\":\"-LzL77GvDWrZmZoIXAuSOM0W2H5ayjhRT2DaVl7rUE0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
+      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"always\\\",\\\"rules\\\":[]},\\\"consent\\\":\\\"relaxed\\\"}\",\"id\":\"f1\",\"mac\":\"9bNxGJIoVrfc_vc4mw01Nj54BUL7XQwhSwfSBcIMGd8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
     ],
     "key": "k_d2e",
     "name": "unknown sites mode",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"ask\\\",\\\"rules\\\":[]},\\\"consent\\\":\\\"careful\\\"}\",\"id\":\"f1\",\"mac\":\"TGdfwQ-HcgWcnTLU3c7fH6vx-7-a3KKws4rhpAccNHs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown consent mode",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com\\\",\\\"*.example.org\\\"]}}\",\"id\":\"f1\",\"mac\":\"xNED32Toly8FDfAQAD0X7p5aghRzu9caVJpRIC4pefw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "session open without a consent mode",
     "pad_to_bytes": null
   },
   {

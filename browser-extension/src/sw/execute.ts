@@ -1,27 +1,33 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import type { Deadline } from "./deadline.ts";
-import { CdpTimeout, ISOLATED_WORLD, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { holdsText } from "./classify.ts";
+import { textFingerprintOf } from "./fingerprint.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
-import { focusedNodes } from "./focus.ts";
+import { focusedNodes, type FocusHit } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import { selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
+  AX_ROLE_PATTERN,
   failure,
   hasControlCharacter,
   MAX_OPTION_CHARS,
   MAX_OPTIONS,
+  MAX_TARGET_NAME_CHARS,
   type ActionArgs,
   type ActionEffect,
   type ErrorCode,
   type Key,
+  type KeyTarget,
   type OpResult,
 } from "./protocol.ts";
 import { redactSecrets } from "./secrets.ts";
-import { confirmRead, currentRefusal, describeTab, event, notify } from "./session.ts";
+import { actionFailure, confirmRead, describeTab, event, notify } from "./session.ts";
 import { childCaptures } from "./read-page.ts";
 import { extractPage } from "./text.ts";
 import { field, numberField, stringField } from "./unknown.ts";
+import { charCount } from "../shared/chars.ts";
 import type { SessionTab } from "../shared/types.ts";
 
 interface Execution {
@@ -37,9 +43,18 @@ interface Execution {
   check(): Promise<Gathered | ErrorCode>;
 }
 
+interface Detail {
+  selected: string[] | null;
+  target: KeyTarget | null;
+  length_before: number | null;
+  length_after: number | null;
+}
+
 interface Point {
   x: number;
   y: number;
+  pageX: number;
+  pageY: number;
 }
 
 class Stop extends Error {
@@ -51,7 +66,7 @@ class Stop extends Error {
   }
 }
 
-class Keyboard {
+class Input {
   private sent = false;
   private readonly tab: CdpTarget;
   private readonly deadline: Deadline;
@@ -67,6 +82,12 @@ class Keyboard {
     await sendCommand(this.tab, method, params, left);
   }
 
+  async mouse(target: CdpTarget, params: Record<string, unknown>): Promise<void> {
+    const left = this.deadline.left();
+    this.sent = true;
+    await sendCommand(target, "Input.dispatchMouseEvent", params, left);
+  }
+
   failureCode(cause: ErrorCode): ErrorCode {
     return this.sent ? "INPUT_UNCONFIRMED" : cause;
   }
@@ -75,11 +96,14 @@ class Keyboard {
 const SHOW_PAUSE_MS = 300;
 const SETTLE_MS = 300;
 const INSERT_SETTLE_MS = 50;
+const ONLY_LINE_BREAKS = /^\n+$/;
 const WAIT_LIMIT_MS = 10_000;
 const WAIT_POLL_MS = 250;
 const HIGHLIGHT = { r: 10, g: 102, b: 194, a: 0.25 };
 const OUTLINE = { r: 10, g: 102, b: 194, a: 0.9 };
 const MARKER_SIZE = 12;
+const NO_DETAIL: Detail = { selected: null, target: null, length_before: null, length_after: null };
+const FALLBACK_ROLE = "generic";
 const KEY_CODES: Record<Key, { code: string; keyCode: number }> = {
   ArrowUp: { code: "ArrowUp", keyCode: 38 },
   ArrowDown: { code: "ArrowDown", keyCode: 40 },
@@ -100,14 +124,16 @@ export async function execute(run: Execution): Promise<OpResult> {
   const tabTarget: CdpTarget = { tabId: run.tab.tabId };
   const deadline = run.browse.deadline;
   const pointer = "click" in action || "hover" in action;
-  const keyboard = new Keyboard(tabTarget, deadline);
+  const emulated = !("close_tab" in action) && (!run.showActions || "type" in action || "select" in action || "press_key" in action);
+  const input = new Input(tabTarget, deadline);
   try {
     if (run.showActions && !("wait" in action) && !("close_tab" in action)) {
       await sendCommand(tabTarget, "Page.bringToFront", {}, deadline.left());
       if (run.highlighted !== null) {
         await highlight(run.highlighted, pointer, deadline).catch(() => undefined);
       }
-    } else if (!run.showActions && !("close_tab" in action)) {
+    }
+    if (emulated) {
       await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: true }, deadline.left());
     }
     const fresh = await run.check();
@@ -117,21 +143,20 @@ export async function execute(run: Execution): Promise<OpResult> {
     if (!("wait" in action)) {
       await notify(run.browse.env, run.sessionId, event("action.started", run.tab.ref));
     }
-    return await perform(run, fresh, keyboard);
+    return await perform(run, fresh, input);
   } catch (error) {
-    const cause =
-      error instanceof Stop
-        ? error.code
-        : ((await currentRefusal(run.sessionId, run.tab.ref)) ?? (error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE"));
-    return failure(keyboard.failureCode(cause));
+    if (error instanceof Stop) {
+      return failure(input.failureCode(error.code));
+    }
+    return failure(input.failureCode(await actionFailure(run.sessionId, run.tab, error)));
   } finally {
-    if (!run.showActions && !("close_tab" in action)) {
+    if (emulated) {
       await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
     }
   }
 }
 
-async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): Promise<OpResult> {
+async function perform(run: Execution, gathered: Gathered, input: Input): Promise<OpResult> {
   const { action, tab } = run;
   if ("wait" in action) {
     return waitFor(run, action.wait);
@@ -145,25 +170,25 @@ async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): 
   if ("close_tab" in action) {
     return closeTab(tab);
   }
-  return withEffects(run, keyboard, gathered.target, async (tracker) => {
+  return withEffects(run, input, gathered.target, async (tracker) => {
     const target = gathered.target;
     if ("press_key" in action) {
-      return pressKey(run, keyboard, target, action.press_key.key);
+      return pressKey(run, input, gathered, action.press_key);
     }
     if (target === null) {
       throw new Stop("NOT_ACTIONABLE");
     }
     if ("click" in action) {
-      return click(target, action.click.button, action.click.click_count, run.browse.deadline);
+      return click(input, target, action.click.button, action.click.click_count, run.browse.deadline);
     }
     if ("hover" in action) {
       return hover(target, run.browse.deadline);
     }
     if ("type" in action) {
-      return typeText(run, keyboard, target, action.type.text);
+      return typeText(run, input, target, action.type);
     }
     if ("select" in action) {
-      return select(run, keyboard, target, action.select.values, tracker);
+      return select(run, input, target, action.select.values, tracker);
     }
     return upload(
       target,
@@ -175,28 +200,28 @@ async function perform(run: Execution, gathered: Gathered, keyboard: Keyboard): 
 
 async function withEffects(
   run: Execution,
-  keyboard: Keyboard,
+  input: Input,
   target: ActionTarget | null,
-  work: (tracker: Tracker) => Promise<string[] | null>,
+  work: (tracker: Tracker) => Promise<Detail>,
 ): Promise<OpResult> {
   const tracker = run.watch.track(run.tab.tabId);
   const deadline = run.browse.deadline;
   try {
     await watchDialogs(run, target);
-    const done = work(tracker).then((selected) => ({ selected }));
+    const done = work(tracker).then((detail) => ({ detail }));
     done.catch(() => undefined);
     const first = await deadline.wait(Promise.race([done, tracker.dialog.then((dialog) => ({ dialog }))]));
     if ("dialog" in first) {
-      return actionResult(run.tab.ref, run.tab.origin, "dialog", null, first.dialog);
+      return actionResult(run.tab.ref, run.tab.origin, "dialog", NO_DETAIL, first.dialog);
     }
     await Promise.race([tracker.navigation, sleep(SETTLE_MS)]);
     const effect: ActionEffect = tracker.newTab ? "new_tab" : tracker.navigated ? "navigated" : "none";
     const live = await describeTab(run.tab.tabId, deadline.left());
     const refused = await confirmRead(run.sessionId, run.tab.ref, live.origin, run.browse.env, true);
     if (refused !== null || live.origin === null) {
-      return failure(keyboard.failureCode(refused ?? "TAB_NOT_IN_SESSION"));
+      return failure(input.failureCode(refused ?? "TAB_NOT_IN_SESSION"));
     }
-    return actionResult(run.tab.ref, live.origin, effect, first.selected, null);
+    return actionResult(run.tab.ref, live.origin, effect, first.detail, null);
   } finally {
     tracker.stop();
   }
@@ -209,8 +234,9 @@ async function watchDialogs(run: Execution, target: ActionTarget | null): Promis
   }
 }
 
-function actionResult(tab: string, origin: string, effect: ActionEffect, selected: string[] | null, dialog: OpenDialog | null): OpResult {
-  return { result: { tab, origin, effect, selected, dialog: dialog?.type ?? null }, error: null };
+function actionResult(tab: string, origin: string, effect: ActionEffect, detail: Detail, dialog: OpenDialog | null): OpResult {
+  const { selected, target, length_before, length_after } = detail;
+  return { result: { tab, origin, effect, selected, dialog: dialog?.type ?? null, target, length_before, length_after }, error: null };
 }
 
 async function highlight(target: ActionTarget, marker: boolean, deadline: Deadline): Promise<void> {
@@ -248,10 +274,9 @@ async function highlight(target: ActionTarget, marker: boolean, deadline: Deadli
   }
 }
 
-async function click(target: ActionTarget, button: "left" | "right", count: number, deadline: Deadline): Promise<null> {
+async function click(input: Input, target: ActionTarget, button: "left" | "right", count: number, deadline: Deadline): Promise<Detail> {
   const at = await aim(target, deadline);
-  const mouse = (type: string, clickCount: number): Promise<unknown> =>
-    sendCommand(target.session, "Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button, clickCount }, deadline.left());
+  const mouse = (type: string, clickCount: number): Promise<void> => input.mouse(target.session, { type, x: at.x, y: at.y, button, clickCount });
   for (let clickCount = 1; clickCount <= count; clickCount++) {
     await mouse("mousePressed", clickCount);
     if (!(await hits(target, at, deadline))) {
@@ -259,13 +284,13 @@ async function click(target: ActionTarget, button: "left" | "right", count: numb
     }
     await mouse("mouseReleased", clickCount);
   }
-  return null;
+  return NO_DETAIL;
 }
 
-async function hover(target: ActionTarget, deadline: Deadline): Promise<null> {
+async function hover(target: ActionTarget, deadline: Deadline): Promise<Detail> {
   const at = await aim(target, deadline);
   await sendCommand(target.session, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y }, deadline.left());
-  return null;
+  return NO_DETAIL;
 }
 
 async function aim(target: ActionTarget, deadline: Deadline): Promise<Point> {
@@ -283,13 +308,15 @@ async function point(target: ActionTarget, deadline: Deadline): Promise<Point> {
   const viewport = field(await sendCommand(session, "Page.getLayoutMetrics", {}, deadline.left()), "cssLayoutViewport");
   const width = numberField(viewport, "clientWidth") ?? 0;
   const height = numberField(viewport, "clientHeight") ?? 0;
+  const pageX = numberField(viewport, "pageX") ?? 0;
+  const pageY = numberField(viewport, "pageY") ?? 0;
   for (const quad of Array.isArray(quads) ? quads : []) {
     const xs = [0, 2, 4, 6].map((i) => (Array.isArray(quad) ? Number(quad[i]) : NaN));
     const ys = [1, 3, 5, 7].map((i) => (Array.isArray(quad) ? Number(quad[i]) : NaN));
     const x = Math.round(xs.reduce((a, b) => a + b, 0) / 4);
     const y = Math.round(ys.reduce((a, b) => a + b, 0) / 4);
     if (Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < width && y < height) {
-      return { x, y };
+      return { x, y, pageX, pageY };
     }
   }
   throw new Stop("NOT_ACTIONABLE");
@@ -299,30 +326,57 @@ async function hits(target: ActionTarget, at: Point, deadline: Deadline): Promis
   const hit = await sendCommand(
     target.session,
     "DOM.getNodeForLocation",
-    { x: at.x, y: at.y, includeUserAgentShadowDOM: false, ignorePointerEventsNone: true },
+    { x: Math.floor(at.x + at.pageX), y: Math.floor(at.y + at.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: false },
     deadline.left(),
   );
   const node = numberField(hit, "backendNodeId");
   return node !== null && target.hitArea.has(node);
 }
 
-async function typeText(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<null> {
+async function typeText(run: Execution, input: Input, target: ActionTarget, args: { text: string; replace: boolean }): Promise<Detail> {
+  const { text, replace } = args;
+  const deadline = run.browse.deadline;
   const native = target.tag === "INPUT" || target.tag === "TEXTAREA";
   if (!native && hasControlCharacter(text)) {
     throw new Stop("NOT_ACTIONABLE");
   }
   await focus(run, target);
-  if (native) {
-    await keyboard.send("Input.insertText", { text });
-    return null;
+  const before = await fieldValue(target, deadline);
+  const took = native ? null : await insertionCheck(target, before, replace ? text : null, deadline);
+  if (replace) {
+    await callInWorld(target, SELECT_CONTENTS, null, deadline);
   }
-  const took = await insertionCheck(target, run.browse.deadline);
-  await keyboard.send("Input.insertText", { text });
-  await sleep(INSERT_SETTLE_MS);
-  if (!(await took())) {
-    await typeKeys(run, keyboard, target, text);
+  if (replace && text === "") {
+    await sendKey(input, "Delete");
+  } else {
+    await input.send("Input.insertText", { text });
   }
-  return null;
+  if (took !== null) {
+    await sleep(INSERT_SETTLE_MS);
+    if (!(await took())) {
+      if (text === "") {
+        throw new Stop("NOT_ACTIONABLE");
+      }
+      await typeKeys(run, input, target, text);
+    }
+  }
+  const after = await fieldValue(target, deadline);
+  return { ...NO_DETAIL, length_before: lengthOf(before), length_after: lengthOf(after) };
+}
+
+async function fieldValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
+  const node = await axNode(target, deadline);
+  const value = field(node, "value");
+  const native = holdsText(target.tag, target.inputType);
+  if (node !== undefined && value === undefined && native) {
+    return "";
+  }
+  const text = stringField(value, "value");
+  return text !== null && !native && ONLY_LINE_BREAKS.test(text) ? "" : text;
+}
+
+function lengthOf(value: string | null): number | null {
+  return value === null ? null : charCount(value);
 }
 
 async function focus(run: Execution, target: ActionTarget): Promise<void> {
@@ -333,7 +387,10 @@ async function focus(run: Execution, target: ActionTarget): Promise<void> {
 }
 
 async function onlyFocus(run: Execution, target: ActionTarget | null): Promise<boolean> {
-  const hits = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
+  return holdsOnlyFocus((await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left())).hits, target);
+}
+
+function holdsOnlyFocus(hits: FocusHit[], target: ActionTarget | null): boolean {
   if (target === null) {
     return hits.length === 0;
   }
@@ -341,23 +398,27 @@ async function onlyFocus(run: Execution, target: ActionTarget | null): Promise<b
   return hits.length === 1 && hit !== undefined && hit.node === target.node && hit.session.sessionId === target.session.sessionId;
 }
 
-async function insertionCheck(target: ActionTarget, deadline: Deadline): Promise<() => Promise<boolean>> {
-  const before = await axValue(target, deadline);
+async function insertionCheck(
+  target: ActionTarget,
+  before: string | null,
+  expected: string | null,
+  deadline: Deadline,
+): Promise<() => Promise<boolean>> {
   if (before !== null) {
     return async () => {
-      const after = await axValue(target, deadline);
+      const after = await fieldValue(target, deadline);
       if (after === null) {
         throw new Stop("NOT_ACTIONABLE");
       }
-      return after !== before;
+      return after !== before || after === expected;
     };
   }
   const shown = await textFingerprint(target, deadline);
-  return async () => (await textFingerprint(target, deadline)) !== shown;
-}
-
-async function axValue(target: ActionTarget, deadline: Deadline): Promise<string | null> {
-  return stringField(field(await axNode(target, deadline), "value"), "value");
+  const wanted = expected === null ? null : textFingerprintOf(expected);
+  return async () => {
+    const now = await textFingerprint(target, deadline);
+    return now !== shown || now === wanted;
+  };
 }
 
 async function axNode(target: ActionTarget, deadline: Deadline): Promise<unknown> {
@@ -403,23 +464,26 @@ async function callInWorld(target: ActionTarget, functionDeclaration: string, ar
       { objectId, functionDeclaration, arguments: argument === null ? [] : [{ value: argument }], returnByValue: true },
       deadline.left(),
     );
+    if (field(answer, "exceptionDetails") !== undefined) {
+      throw new Stop("NOT_ACTIONABLE");
+    }
     return field(field(answer, "result"), "value");
   } finally {
     await sendCommand(session, "Runtime.releaseObject", { objectId }).catch(() => undefined);
   }
 }
 
-async function typeKeys(run: Execution, keyboard: Keyboard, target: ActionTarget, text: string): Promise<void> {
+async function typeKeys(run: Execution, input: Input, target: ActionTarget, text: string): Promise<void> {
   for (const character of text) {
     if (!(await onlyFocus(run, target))) {
       throw new Stop("TARGET_CHANGED");
     }
-    await keyboard.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
-    await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
+    await input.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
+    await input.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
   }
 }
 
-async function select(run: Execution, keyboard: Keyboard, target: ActionTarget, values: string[], tracker: Tracker): Promise<string[]> {
+async function select(run: Execution, input: Input, target: ActionTarget, values: string[], tracker: Tracker): Promise<Detail> {
   const deadline = run.browse.deadline;
   const wanted = values.map((value) => target.options.find((o) => o.value === value || o.label === value));
   if (target.tag !== "SELECT" || wanted.some((o) => o === undefined)) {
@@ -429,7 +493,7 @@ async function select(run: Execution, keyboard: Keyboard, target: ActionTarget, 
   const [only] = labels;
   if (labels.length === 1 && only !== undefined && only !== "" && !hasControlCharacter(only)) {
     await focus(run, target);
-    await typeKeys(run, keyboard, target, only);
+    await typeKeys(run, input, target, only);
   }
   let selected = await selectedLabels(target, deadline.left());
   if (!sameSet(selected, labels) && !tracker.navigated) {
@@ -439,7 +503,7 @@ async function select(run: Execution, keyboard: Keyboard, target: ActionTarget, 
   if (selected === null || !sameSet(selected, labels)) {
     throw new Stop("NOT_ACTIONABLE");
   }
-  return selected.slice(0, MAX_OPTIONS).map((label) => [...redactSecrets(label)].slice(0, MAX_OPTION_CHARS).join(""));
+  return { ...NO_DETAIL, selected: selected.slice(0, MAX_OPTIONS).map((label) => [...redactSecrets(label)].slice(0, MAX_OPTION_CHARS).join("")) };
 }
 
 function sameSet(selected: string[] | null, wanted: string[]): boolean {
@@ -452,26 +516,51 @@ async function selectInWorld(target: ActionTarget, values: string[], deadline: D
   }
 }
 
-async function pressKey(run: Execution, keyboard: Keyboard, target: ActionTarget | null, key: Key): Promise<null> {
-  if (!(await onlyFocus(run, target))) {
+async function pressKey(run: Execution, input: Input, gathered: Gathered, args: { key: Key; element: string | null }): Promise<Detail> {
+  const target = gathered.target;
+  if (args.element !== null) {
+    if (target === null) {
+      throw new Stop("NOT_ACTIONABLE");
+    }
+    await focus(run, target);
+  } else if (!(await onlyFocusForKey(run, target))) {
     throw new Stop("TARGET_CHANGED");
   }
+  await sendKey(input, args.key);
+  return { ...NO_DETAIL, target: target === null ? null : keyTarget(gathered) };
+}
+
+async function onlyFocusForKey(run: Execution, target: ActionTarget | null): Promise<boolean> {
+  const { hits, droppedFrame } = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
+  if (droppedFrame) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  return holdsOnlyFocus(hits, target);
+}
+
+async function sendKey(input: Input, key: Key): Promise<void> {
   const { code, keyCode } = KEY_CODES[key];
   const down =
     key === "Enter"
       ? { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text: "\r", unmodifiedText: "\r" }
       : { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode };
-  await keyboard.send("Input.dispatchKeyEvent", down);
-  await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
-  return null;
+  await input.send("Input.dispatchKeyEvent", down);
+  await input.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
 }
 
-async function upload(target: ActionTarget, files: string[], deadline: Deadline): Promise<null> {
+function keyTarget(gathered: Gathered): KeyTarget {
+  return {
+    role: AX_ROLE_PATTERN.test(gathered.role) ? gathered.role : FALLBACK_ROLE,
+    name: [...redactSecrets(gathered.name)].slice(0, MAX_TARGET_NAME_CHARS).join(""),
+  };
+}
+
+async function upload(target: ActionTarget, files: string[], deadline: Deadline): Promise<Detail> {
   if (target.tag !== "INPUT" || target.inputType !== "file") {
     throw new Stop("NOT_ACTIONABLE");
   }
   await sendCommand(target.session, "DOM.setFileInputFiles", { files, backendNodeId: target.node }, deadline.left());
-  return null;
+  return NO_DETAIL;
 }
 
 async function waitFor(run: Execution, wait: { ms: number | null; text: string | null; navigation: boolean | null }): Promise<OpResult> {
@@ -523,7 +612,7 @@ async function respond(run: Execution, answer: { accept: boolean; prompt_text: s
   const params = answer.prompt_text === null ? { accept: answer.accept } : { accept: answer.accept, promptText: answer.prompt_text };
   await sendCommand(session, "Page.handleJavaScriptDialog", params, run.browse.deadline.left());
   run.watch.dialogClosed(run.tab.tabId);
-  return actionResult(run.tab.ref, run.tab.origin, "none", null, dialog);
+  return actionResult(run.tab.ref, run.tab.origin, "none", NO_DETAIL, dialog);
 }
 
 async function navigateBy(run: Execution, gathered: Gathered): Promise<OpResult> {
@@ -540,7 +629,7 @@ async function navigateBy(run: Execution, gathered: Gathered): Promise<OpResult>
     done.catch(() => undefined);
     const first = await Promise.race([done, tracker.dialog.then((dialog) => ({ dialog }))]);
     if (first !== null && typeof first === "object" && "dialog" in first) {
-      return actionResult(run.tab.ref, run.tab.origin, "dialog", null, first.dialog);
+      return actionResult(run.tab.ref, run.tab.origin, "dialog", NO_DETAIL, first.dialog);
     }
     return first;
   } finally {

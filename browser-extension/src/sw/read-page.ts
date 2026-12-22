@@ -7,7 +7,7 @@ import {
   type CdpTarget,
 } from "./debugger.ts";
 import { ElementBook } from "./elements.ts";
-import { adFrameIds, type FrameSessions } from "./frame-sessions.ts";
+import { adFrames, type FrameSessions } from "./frame-sessions.ts";
 import { pageOf } from "./paging.ts";
 import { documentUrls } from "./snapshot.ts";
 import { failure, MAX_SKIPPED_FRAMES, type ErrorCode, type OpResult } from "./protocol.ts";
@@ -18,30 +18,23 @@ export async function childCaptures(
   tabId: number,
   frames: FrameSessions,
   timeoutMs: number | undefined,
-): Promise<{ capture: FrameCapture; target: CdpTarget | null }[]> {
+): Promise<{ capture: FrameCapture; target: CdpTarget | null; parent: string | null }[]> {
   const read = await Promise.all(
     frames.list(tabId).map(async (child) => {
       const target: CdpTarget = { tabId, sessionId: child.sessionId };
       try {
         const snapshot = await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, timeoutMs);
-        return { capture: { snapshot, url: child.url, frame: child.targetId }, target };
+        return { capture: { snapshot, url: child.url, frame: child.targetId }, target, parent: child.parent };
       } catch (error) {
         if (cdpErrorCode(error) === CDP_SESSION_NOT_FOUND) {
           frames.drop(tabId, child.sessionId);
           return null;
         }
-        return { capture: { snapshot: null, url: child.url, frame: child.targetId }, target: null };
+        return { capture: { snapshot: null, url: child.url, frame: child.targetId }, target: null, parent: child.parent };
       }
     }),
   );
   return read.filter((entry) => entry !== null);
-}
-
-async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Promise<Set<string>> {
-  const trees = await Promise.all(
-    targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)),
-  );
-  return new Set(trees.flatMap(adFrameIds));
 }
 
 interface PageRead {

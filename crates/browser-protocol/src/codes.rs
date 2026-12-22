@@ -179,6 +179,7 @@ wire_enum!(
         BrowseDisabled => "BROWSE_DISABLED",
         TabNotOpenedByAgent => "TAB_NOT_OPENED_BY_AGENT",
         ActDisabled => "ACT_DISABLED",
+        ActionFailed => "ACTION_FAILED",
     }
 );
 
@@ -269,6 +270,14 @@ wire_enum!(
         View => "view",
         Browse => "browse",
         Act => "act",
+    }
+);
+
+wire_enum!(
+    /// Which actions ask the person, shown in the panel.
+    ConsentMode {
+        Ask => "ask",
+        Relaxed => "relaxed",
     }
 );
 
@@ -469,6 +478,7 @@ mod tests {
             "BROWSE_DISABLED",
             "TAB_NOT_OPENED_BY_AGENT",
             "ACT_DISABLED",
+            "ACTION_FAILED",
         ] {
             assert!(ErrorCode::from_wire(required).is_some(), "{required}");
         }
@@ -549,6 +559,12 @@ mod tests {
         assert_eq!(SitesMode::from_wire("list"), Some(SitesMode::List));
         assert_eq!(SitesMode::from_wire("ask"), Some(SitesMode::Ask));
         assert_eq!(SitesMode::from_wire("always"), None);
+        assert_eq!(ConsentMode::from_wire("ask"), Some(ConsentMode::Ask));
+        assert_eq!(
+            ConsentMode::from_wire("relaxed"),
+            Some(ConsentMode::Relaxed)
+        );
+        assert_eq!(ConsentMode::from_wire("careful"), None);
         assert_eq!(ScrollDirection::from_wire("up"), Some(ScrollDirection::Up));
         assert_eq!(
             ScrollDirection::from_wire("down"),

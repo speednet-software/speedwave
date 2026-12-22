@@ -89,6 +89,14 @@ describe('IntegrationAccessComponent', () => {
     });
   });
 
+  it('says the level below applies while the browser follows a full project setting', async () => {
+    await create('browser', 'Browser');
+
+    expect(el('integration-access-status')?.textContent?.trim()).toBe(
+      'Off. The level below applies.'
+    );
+  });
+
   it('names the integration in the accessible name of the switch', async () => {
     await create('slack', 'Slack');
 
@@ -133,6 +141,23 @@ describe('IntegrationAccessComponent', () => {
     });
     expect(projectState.requestRestartFor).toHaveBeenCalledWith('proj');
     expect(toggle().checked).toBe(true);
+  });
+
+  it('announces a stored mode and stays silent after a rejected save', async () => {
+    await create();
+    const saved = vi.fn();
+    fixture.componentInstance.saved.subscribe(saved);
+
+    flip(true);
+    await settle();
+    expect(saved).toHaveBeenCalledTimes(1);
+
+    responses['set_integration_access_mode'] = async () => {
+      throw new Error('unknown integration: slack');
+    };
+    flip(false);
+    await settle();
+    expect(saved).toHaveBeenCalledTimes(1);
   });
 
   it('stores the follow mode when the user turns the switch off', async () => {

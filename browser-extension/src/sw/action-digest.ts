@@ -18,14 +18,15 @@ function actionFields(action: ActionArgs): Uint8Array[] {
     return [lp("click"), lpField(a.element), lpField(a.button), lpField(String(a.click_count))];
   }
   if ("type" in action) {
-    return [lp("type"), lpField(action.type.element), lpField(action.type.text)];
+    const a = action.type;
+    return [lp("type"), lpField(a.element), lpField(a.text), lpField(boolText(a.replace))];
   }
   if ("select" in action) {
     const a = action.select;
     return [lp("select"), lpField(a.element), listHeader(a.values.length), ...a.values.map((v) => lp(v))];
   }
   if ("press_key" in action) {
-    return [lp("press_key"), lpField(action.press_key.key)];
+    return [lp("press_key"), lpField(action.press_key.key), lpField(action.press_key.element)];
   }
   if ("hover" in action) {
     return [lp("hover"), lpField(action.hover.element)];

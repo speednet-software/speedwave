@@ -1,10 +1,11 @@
-import { consentCopy, fileName, originParts, outcomeText, requestCopy, sizeText, stepReason } from "./view.ts";
+import { icon, type IconName } from "./icons.ts";
+import { consentCopy, fileName, originParts, requestCopy, sizeText, stepReason } from "./view.ts";
 import type { ConsentAnswer } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
-import { actionDescription, byAction, lengthText, type PerAction } from "../shared/descriptions.ts";
-import type { ActionRequest, ActionView, HistoryEntry, PendingConsent, UserStepNote } from "../shared/types.ts";
+import { byAction, lengthText, type PerAction } from "../shared/descriptions.ts";
+import type { ActionRequest, ActionView, PendingConsent, UserStepNote } from "../shared/types.ts";
 
-type Tone = "primary" | "secondary";
+type Tone = "primary" | "secondary" | "ghost" | "danger";
 
 interface Place {
   index: number;
@@ -46,8 +47,11 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string,
   return node;
 }
 
-export function button(label: string, enabled: boolean, tone: Tone, onClick: () => unknown): HTMLButtonElement {
-  const node = el("button", label, tone);
+export function button(label: string, enabled: boolean, tone: Tone, onClick: () => unknown, iconName?: IconName): HTMLButtonElement {
+  const node = el("button", label, tone === "secondary" ? "btn" : `btn ${tone}`);
+  if (iconName !== undefined) {
+    node.prepend(icon(iconName));
+  }
   node.type = "button";
   node.disabled = !enabled;
   node.addEventListener("click", (event) => {
@@ -55,6 +59,13 @@ export function button(label: string, enabled: boolean, tone: Tone, onClick: () 
       void onClick();
     }
   });
+  return node;
+}
+
+export function iconButton(iconName: IconName, label: string, enabled: boolean, onClick: () => unknown): HTMLButtonElement {
+  const node = button("", enabled, "ghost", onClick, iconName);
+  node.classList.add("icon");
+  node.setAttribute("aria-label", label);
   return node;
 }
 
@@ -94,7 +105,7 @@ export function actionCard(
   const { view } = request;
   const copy = requestCopy(view);
   const card = el("div", undefined, "card");
-  card.append(requestHead(el("p", "Agent wants to:", "request-label"), place));
+  card.append(requestHead(el("p", "The agent asks to", "request-label"), place));
   const action = el("p", undefined, "request-action");
   action.append(el("span", copy.verb, "verb"));
   if (copy.name !== null) {
@@ -150,24 +161,6 @@ export function stepCard(note: UserStepNote, tabTitle: string): HTMLElement {
   tab.title = tabTitle;
   card.append(text, site, tab);
   return card;
-}
-
-export function stepNotice(note: UserStepNote): HTMLElement {
-  const node = el("p", undefined, "step-note one-line");
-  node.append(...stepSentence(note));
-  node.title = node.textContent ?? "";
-  return node;
-}
-
-export function nowLine(view: ActionView): HTMLElement {
-  const text = actionDescription(view);
-  const node = el("p", text, "now two-lines");
-  node.title = text;
-  return node;
-}
-
-export function historyLines(entries: readonly HistoryEntry[], waiting: boolean): HTMLElement[] {
-  return waiting ? [] : entries.map(historyLine);
 }
 
 function stepSentence(note: UserStepNote): (HTMLElement | string)[] {
@@ -247,13 +240,4 @@ function list(items: ListItem[]): HTMLElement {
   }
   holder.append(ul);
   return holder;
-}
-
-function historyLine(entry: HistoryEntry): HTMLElement {
-  const what = entry.count > 1 ? `${entry.text} ×${entry.count}` : entry.text;
-  const outcome = outcomeText(entry.outcome);
-  const node = el("p", undefined, "history-entry small muted");
-  node.append(oneLine("span", what, "grow"), el("span", outcome, "history-outcome"));
-  node.title = `${what} · ${outcome}`;
-  return node;
 }

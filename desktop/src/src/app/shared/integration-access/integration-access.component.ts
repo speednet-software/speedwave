@@ -5,6 +5,7 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -37,7 +38,7 @@ import { ToggleComponent } from '../toggle.component';
               @if (current.mode === 'read_only') {
                 Currently read-only.
               } @else if (!current.global_read_only) {
-                Currently full. Follows the project setting.
+                {{ fullText() }}
               } @else if (current.global_locked) {
                 Currently read-only, set by your organization for all integrations.
               } @else {
@@ -80,6 +81,7 @@ export class IntegrationAccessComponent {
   readonly project = input<string | null>(null);
   readonly service = input.required<string>();
   readonly displayName = input('');
+  readonly saved = output<void>();
 
   protected readonly settingsSection = READ_ONLY_SECTION_ID;
   protected readonly view = signal<IntegrationAccessView | null>(null);
@@ -98,6 +100,12 @@ export class IntegrationAccessComponent {
     }
     return 'Read-only blocks the tools that send, create, edit or delete. Reads still work.';
   });
+
+  protected readonly fullText = computed(() =>
+    this.service() === BROWSER_SERVICE
+      ? 'Off. The level below applies.'
+      : 'Currently full. Follows the project setting.'
+  );
 
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);
@@ -138,6 +146,7 @@ export class IntegrationAccessComponent {
       });
       if (this.project() === project && this.service() === service) this.view.set(next);
       this.projectState.requestRestartFor(project);
+      this.saved.emit();
     } catch (e: unknown) {
       this.error.set(errorText(e));
       await this.load(project, service);

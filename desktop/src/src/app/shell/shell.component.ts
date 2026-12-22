@@ -24,6 +24,7 @@ import { ProjectStateService } from '../services/project-state.service';
 import { SecretStoreService } from '../services/secret-store.service';
 import { TabSwitcherService } from '../services/tab-switcher.service';
 import { TranscriptionService } from '../services/transcription.service';
+import { FeatureFlagsService } from '../services/feature-flags.service';
 import { UiStateService } from '../services/ui-state.service';
 import { CommandPaletteComponent } from './command-palette/command-palette.component';
 import { ModalOverlayComponent } from './modal-overlay/modal-overlay.component';
@@ -34,6 +35,7 @@ import { SecretStoreDialogComponent } from './secret-store-dialog/secret-store-d
 import { SecretStoreNoticeComponent } from './secret-store-notice/secret-store-notice.component';
 
 const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
+const BROWSER_ENTRY_ID = 'browser';
 
 /**
  * Application shell — hosts the icon rail, routed content, global keyboard
@@ -197,6 +199,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   readonly ui = inject(UiStateService);
   private readonly chat = inject(ChatStateService);
   private readonly transcription = inject(TranscriptionService);
+  private readonly flags = inject(FeatureFlagsService);
   private readonly tabSwitcher = inject(TabSwitcherService);
   private readonly document = inject(DOCUMENT);
   private readonly dialogs = inject(Dialog);
@@ -242,6 +245,13 @@ export class ShellComponent implements OnInit, OnDestroy {
       shortcut: '⌘5',
     },
     {
+      id: BROWSER_ENTRY_ID,
+      label: 'Browser',
+      route: '/browser',
+      iconName: 'globe',
+      shortcut: '⌘6',
+    },
+    {
       id: 'settings',
       label: 'Settings',
       route: '/settings',
@@ -255,9 +265,10 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   readonly visibleEntries = computed<readonly NavRailEntry[]>(() => {
     const recording = this.transcription.recording();
-    return this.entryCatalog.map((e) =>
-      e.id === TRANSCRIPTION_ENTRY_ID ? { ...e, recording } : e
-    );
+    const browser = this.flags.enabled('browser');
+    return this.entryCatalog
+      .filter((e) => browser || e.id !== BROWSER_ENTRY_ID)
+      .map((e) => (e.id === TRANSCRIPTION_ENTRY_ID ? { ...e, recording } : e));
   });
 
   /** Active entry id derived from the current router URL — used by the rail. */
@@ -367,6 +378,12 @@ export class ShellComponent implements OnInit, OnDestroy {
       case '5':
         event.preventDefault();
         void this.router.navigateByUrl('/usage');
+        return;
+      case '6':
+        if (this.flags.enabled('browser')) {
+          event.preventDefault();
+          void this.router.navigateByUrl('/browser');
+        }
         return;
       case ',':
         event.preventDefault();

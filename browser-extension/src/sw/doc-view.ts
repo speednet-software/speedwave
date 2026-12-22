@@ -80,21 +80,27 @@ export class DocView {
     return this.firstOf(index, ["aria-label", "title", "value", "alt"]) ?? this.attribute(index, "role") ?? name.toLowerCase();
   }
 
+  linkName(index: number): string {
+    return (
+      (this.labelledBy(index) || null) ??
+      this.firstOf(index, ["aria-label"]) ??
+      this.imageAlt(index) ??
+      this.svgTitle(index) ??
+      this.firstOf(index, ["title", "value", "alt"]) ??
+      this.attribute(index, "role") ??
+      ""
+    );
+  }
+
+  showsAnything(index: number): boolean {
+    return this.rendered.has(index) || this.descendants(index).some((i) => this.rendered.has(i));
+  }
+
   fieldLabel(index: number, name: string): string {
-    const labelledBy = this.attribute(index, "aria-labelledby");
-    const byIds =
-      labelledBy === null
-        ? ""
-        : this.short(
-            labelledBy
-              .split(/\s+/)
-              .map((id) => this.textOf(this.inTree(this.idIndex(), index, id)))
-              .join(" "),
-          );
     const id = this.attribute(index, "id");
     const forId = id === null ? undefined : this.inTree(this.labelIndex(), index, id);
     return (
-      (byIds || null) ??
+      (this.labelledBy(index) || null) ??
       this.firstOf(index, ["aria-label"]) ??
       (this.short(this.textOf(forId)) || null) ??
       (this.short(this.textOf(this.enclosingLabel(index))) || null) ??
@@ -146,10 +152,56 @@ export class DocView {
     return this.short(this.allText(index));
   }
 
+  editable(index: number): boolean {
+    const own = this.attribute(index, "contenteditable");
+    const holder = own === null ? this.ancestor(index, (at) => this.attribute(at, "contenteditable") !== null) : index;
+    const value = holder === null ? null : this.attribute(holder, "contenteditable");
+    return value !== null && EDITABLE.has(value.toLowerCase());
+  }
+
   ancestor(index: number, matches: (at: number) => boolean): number | null {
     for (let at = this.parents[index] ?? -1; at >= 0; at = this.parents[at] ?? -1) {
       if (matches(at)) {
         return at;
+      }
+    }
+    return null;
+  }
+
+  private labelledBy(index: number): string {
+    const labelledBy = this.attribute(index, "aria-labelledby");
+    return labelledBy === null
+      ? ""
+      : this.short(
+          labelledBy
+            .split(/\s+/)
+            .map((id) => this.textOf(this.inTree(this.idIndex(), index, id)))
+            .join(" "),
+        );
+  }
+
+  private imageAlt(index: number): string | null {
+    for (const image of this.descendants(index)) {
+      const alt = this.nameOf(image) === "IMG" && this.rendered.has(image) ? this.firstOf(image, ["alt"]) : null;
+      if (alt !== null) {
+        return alt;
+      }
+    }
+    return null;
+  }
+
+  private svgTitle(index: number): string | null {
+    const own = this.childLists()[index]?.find((i) => this.nameOf(i) === "TITLE");
+    const ownText = own === undefined ? "" : this.short(this.allText(own));
+    if (ownText !== "") {
+      return ownText;
+    }
+    for (const svg of this.descendants(index)) {
+      const title =
+        this.nameOf(svg) === "SVG" && this.rendered.has(svg) ? this.descendants(svg).find((i) => this.nameOf(i) === "TITLE") : undefined;
+      const text = title === undefined ? "" : this.short(this.allText(title));
+      if (text !== "") {
+        return text;
       }
     }
     return null;

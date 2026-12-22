@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { BrowserIntegrationComponent } from './browser-integration.component';
+import { BrowserSettingsComponent } from './browser-settings.component';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { provideRouter } from '@angular/router';
@@ -164,21 +166,30 @@ describe('BrowserIntegrationComponent', () => {
     fixture.destroy();
   });
 
-  it('shows the connection state and the pair button while running', async () => {
+  it('starts with the labelled switch and its help while on', async () => {
     const root = await render();
-    expect(byTestId(root, 'browser-connection')?.textContent?.trim()).toBe('Waiting for Chrome');
-    expect(byTestId(root, 'browser-pair')).not.toBeNull();
-    expect(byTestId(root, 'browser-fallback')).toBeNull();
+    const row = byTestId(root, 'browser-enable-row') as HTMLElement;
+    expect(row.textContent).toContain('Use the browser in this project');
+    expect(byTestId(root, 'browser-enable-help')?.textContent?.trim()).toBe(
+      'The agent can use Chrome with the settings below.'
+    );
+    const toggle = byTestId(root, 'browser-toggle') as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(toggle.getAttribute('aria-label')).toBe('Use the browser in this project');
+    expect(row.querySelector('app-toggle')).not.toBeNull();
+    const section = byTestId(root, 'browser-integration') as HTMLElement;
+    expect(section.firstElementChild).toBe(row);
+    expect(byTestId(root, 'browser-connection')).toBeNull();
   });
 
-  it('shows Pair a browser as a filled button that keeps its label on one line', async () => {
+  it('shows No browser paired with Pair a browser as the one primary button', async () => {
     const root = await render();
+    expect(byTestId(root, 'browser-unpaired')?.textContent).toContain('No browser paired');
     const pair = byTestId(root, 'browser-pair') as HTMLButtonElement;
     expect(pair.textContent?.trim()).toBe('Pair a browser');
-    expect(pair.classList).toContain('bg-[var(--accent)]');
-    expect(pair.classList).toContain('whitespace-nowrap');
-    expect(pair.classList).toContain('shrink-0');
-    expect(pair.classList).not.toContain('btn');
+    expect(pair.classList).toContain('browser-btn-primary');
+    expect(root.querySelectorAll('.browser-btn-primary').length).toBe(1);
+    expect(byTestId(root, 'browser-fallback')).toBeNull();
   });
 
   it('shows the fallback marker when the bridge runs on IPv4', async () => {
@@ -209,18 +220,35 @@ describe('BrowserIntegrationComponent', () => {
         },
       ],
     });
+    current = { ...current, pairings: [pairing({ pairing_id: 'BBBBBBBBBBBBBBBBBBBBBB' })] };
     const root = await render();
-    expect(byTestId(root, 'browser-connection')?.textContent?.trim()).toBe(
-      'Connected, 2 tab(s) shared'
-    );
+    expect(byTestId(root, 'browser-session-tabs')?.textContent?.trim()).toBe('2 tabs');
+    expect(byTestId(root, 'browser-session')?.textContent).toContain('Session open in demo');
   });
 
-  it('hides the pairing controls while the integration is off', async () => {
+  it('leaves only the switch row while the integration is off', async () => {
     current = status({ running: false, enabled: false, bridge_mode: null });
     const root = await render();
-    expect(byTestId(root, 'browser-connection')?.textContent?.trim()).toBe('Off');
+    expect(byTestId(root, 'browser-enable-help')?.textContent?.trim()).toBe(
+      'Off. The agent has no access to Chrome. Your settings stay.'
+    );
+    expect((byTestId(root, 'browser-toggle') as HTMLInputElement).checked).toBe(false);
     expect(byTestId(root, 'browser-pair')).toBeNull();
-    expect(byTestId(root, 'browser-toggle')?.getAttribute('aria-pressed')).toBe('false');
+    expect(byTestId(root, 'browser-pairing-block')).toBeNull();
+    expect(root.querySelector('app-browser-settings')).toBeNull();
+    const section = byTestId(root, 'browser-integration') as HTMLElement;
+    expect(section.children.length).toBe(1);
+  });
+
+  it('leaves only the switch row in a project with the browser off while another project keeps the bridge running', async () => {
+    current = status({ running: true, enabled: false });
+    const root = await render();
+    expect((byTestId(root, 'browser-toggle') as HTMLInputElement).checked).toBe(false);
+    expect(byTestId(root, 'browser-pairing-block')).toBeNull();
+    expect(byTestId(root, 'browser-pair')).toBeNull();
+    expect(root.querySelector('app-browser-settings')).toBeNull();
+    const section = byTestId(root, 'browser-integration') as HTMLElement;
+    expect(section.children.length).toBe(1);
   });
 
   it('pairs with the code the panel shows and lists the paired browser', async () => {
@@ -314,7 +342,19 @@ describe('BrowserIntegrationComponent', () => {
       args: { project: 'demo', service: 'browser', enabled: false },
     });
     expect(requestRestartFor).toHaveBeenCalledWith('demo');
-    expect(byTestId(root, 'browser-connection')?.textContent?.trim()).toBe('Off');
+    expect((byTestId(root, 'browser-toggle') as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('turns the integration on from the switch row and asks for a restart', async () => {
+    current = status({ running: false, enabled: false, bridge_mode: null });
+    const root = await render();
+    byTestId(root, 'browser-toggle')?.click();
+    await settle();
+    expect(calls).toContainEqual({
+      cmd: 'set_integration_enabled',
+      args: { project: 'demo', service: 'browser', enabled: true },
+    });
+    expect(requestRestartFor).toHaveBeenCalledWith('demo');
   });
 
   it('polls the status while it is shown and stops once destroyed', async () => {
@@ -335,24 +375,82 @@ describe('BrowserIntegrationComponent', () => {
     }
   });
 
-  it('says where to load the extension from next to the pair button', async () => {
+  it('says where to load the extension from while no browser is paired', async () => {
     const root = await render();
     expect(byTestId(root, 'browser-pair-hint')?.textContent?.trim()).toBe(
-      'Load the Speedwave extension from a folder outside your Speedwave projects: the agent can change files inside a project.'
+      'Open the Speedwave panel in Chrome, then enter its code here. Load the extension from a folder outside your Speedwave projects: the agent can change files inside a project.'
     );
   });
 
-  it('shows whether each paired browser is connected', async () => {
+  it('keeps the extension hint during pairing and drops it once a browser is paired', async () => {
+    current = status({
+      pairings: [pairing()],
+      pairing: { pending: true, expires_in_s: 120, unpacked: false },
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-pair-hint')).not.toBeNull();
+    current = status({ pairings: [pairing()] });
+    fixture.destroy();
+    fixture = TestBed.createComponent(BrowserIntegrationComponent);
+    const paired = await render();
+    expect(byTestId(paired, 'browser-pair-hint')).toBeNull();
+  });
+
+  it('marks a paired browser that is not connected and tells how to connect it', async () => {
     current = status({
       pairings: [pairing(), pairing({ pairing_id: 'p2', label: 'Home', connected: false })],
     });
     const root = await render();
-    const states = Array.from(root.querySelectorAll('[data-testid="browser-pairing-state"]')).map(
-      (e) => e.textContent?.trim()
-    );
-    expect(states).toEqual(['Connected', 'Not connected']);
+    const rows = root.querySelectorAll('[data-testid="browser-pairing"]');
+    expect(rows[0].querySelector('[data-testid="browser-pairing-state"]')).toBeNull();
+    expect(rows[0].querySelector('[data-testid="browser-pairing-offline-help"]')).toBeNull();
+    expect(
+      rows[1].querySelector('[data-testid="browser-pairing-state"]')?.textContent?.trim()
+    ).toBe('not connected');
+    expect(
+      rows[1].querySelector('[data-testid="browser-pairing-offline-help"]')?.textContent?.trim()
+    ).toBe('Open Chrome to connect.');
   });
 
+  it('names the browser once when its label already is the browser name', async () => {
+    current = status({
+      pairings: [pairing({ label: 'Google Chrome 140', browser: 'Google Chrome 140' })],
+    });
+    const root = await render();
+    const row = byTestId(root, 'browser-pairing') as HTMLElement;
+    expect(byTestId(row, 'browser-pairing-name')?.textContent?.trim()).toBe('Google Chrome 140');
+    expect(byTestId(row, 'browser-pairing-browser')).toBeNull();
+    expect(row.textContent?.split('Google Chrome 140').length).toBe(2);
+  });
+
+  it('shows Start session as the one primary button and the others as ghost buttons', async () => {
+    current = status({ connected: true, pairings: [pairing()] });
+    const root = await render();
+    expect(root.querySelectorAll('.browser-btn-primary').length).toBe(1);
+    expect(byTestId(root, 'browser-session-start')?.classList).toContain('browser-btn-primary');
+    expect(byTestId(root, 'browser-disconnect')?.classList).toContain('browser-btn-ghost');
+    const another = byTestId(root, 'browser-pair') as HTMLElement;
+    expect(another.textContent?.trim()).toBe('Pair another browser');
+    expect(another.classList).toContain('browser-btn-ghost');
+    byTestId(root, 'browser-disconnect')?.click();
+    await settle();
+    expect(byTestId(root, 'browser-remove-cancel')?.classList).toContain('browser-btn-ghost');
+  });
+
+  it('passes whether a browser is paired and connected to the settings', async () => {
+    const linkOf = async (next: BrowserStatus): Promise<string> => {
+      current = next;
+      fixture.destroy();
+      fixture = TestBed.createComponent(BrowserIntegrationComponent);
+      await render();
+      return fixture.debugElement
+        .query(By.directive(BrowserSettingsComponent))
+        .componentInstance.link();
+    };
+    expect(await linkOf(status())).toBe('unpaired');
+    expect(await linkOf(status({ pairings: [pairing({ connected: false })] }))).toBe('offline');
+    expect(await linkOf(status({ connected: true, pairings: [pairing()] }))).toBe('connected');
+  });
   it('starts a session only from a connected browser without one', async () => {
     current = status({
       connected: true,
@@ -388,13 +486,47 @@ describe('BrowserIntegrationComponent', () => {
     });
     const root = await render();
     const session = byTestId(root, 'browser-session');
-    expect(session?.textContent).toContain('other');
-    expect(session?.textContent).toContain('3 tab(s)');
-    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Stopped');
+    expect(session?.textContent?.replace(/\s+/g, ' ')).toContain('Session open in other');
+    expect(byTestId(root, 'browser-session-tabs')?.textContent?.trim()).toBe('3 tabs');
+    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Paused');
     (byTestId(root, 'browser-session-end') as HTMLButtonElement).click();
     await settle();
     expect(calls).toContainEqual({ cmd: 'browser_session_end', args: { pairingId: 'p1' } });
     expect(byTestId(root, 'browser-session')).toBeNull();
+  });
+
+  it('names the paired browser, when it was paired and whether it is connected', async () => {
+    current = status({
+      connected: true,
+      pairings: [
+        pairing({ created: '2026-12-10T12:00:00.000Z' }),
+        pairing({ pairing_id: 'p2', label: 'Home', connected: false }),
+      ],
+    });
+    const root = await render();
+    const rows = root.querySelectorAll('[data-testid="browser-pairing"]');
+    expect(rows[0].textContent).toContain('Work');
+    expect(rows[0].textContent).toContain('Google Chrome 140');
+    expect(
+      rows[0].querySelector('[data-testid="browser-pairing-created"]')?.textContent?.trim()
+    ).toBe('paired 10 Dec');
+    expect(rows[0].querySelector('[data-testid="browser-pairing-dot"]')?.classList).toContain(
+      'green'
+    );
+    expect(rows[1].querySelector('[data-testid="browser-pairing-dot"]')?.classList).not.toContain(
+      'green'
+    );
+    expect(byTestId(root, 'browser-pair')?.textContent?.trim()).toBe('Pair another browser');
+  });
+
+  it('counts a single tab without a plural', async () => {
+    current = status({
+      connected: true,
+      pairings: [pairing()],
+      sessions: [{ pairing_id: 'p1', project: 'demo', tabs: 1, stopped: false, acts: false }],
+    });
+    const root = await render();
+    expect(byTestId(root, 'browser-session-tabs')?.textContent?.trim()).toBe('1 tab');
   });
 
   it('has no stopped marker on a running session', async () => {
@@ -429,10 +561,15 @@ describe('BrowserIntegrationComponent', () => {
     });
     const root = await render();
     expect(byTestId(root, 'browser-session-resume-hint')).toBeNull();
-    (byTestId(root, 'browser-session-stop') as HTMLButtonElement).click();
+    const stop = byTestId(root, 'browser-session-stop') as HTMLButtonElement;
+    expect(stop.textContent?.trim()).toBe('Pause');
+    expect(stop.getAttribute('title')).toBe(
+      'Pauses the agent in this browser. Resume it in the Speedwave panel in Chrome.'
+    );
+    stop.click();
     await settle();
     expect(calls).toContainEqual({ cmd: 'browser_session_stop', args: { pairingId: 'p1' } });
-    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Stopped');
+    expect(byTestId(root, 'browser-session-stopped')?.textContent?.trim()).toBe('Paused');
     expect(byTestId(root, 'browser-session-stop')).toBeNull();
     expect(byTestId(root, 'browser-session-resume-hint')?.textContent?.trim()).toBe(
       'Resume in the Speedwave panel in Chrome.'
@@ -457,6 +594,15 @@ describe('BrowserIntegrationComponent', () => {
     });
     const root = await render();
     expect(byTestId(root, 'browser-session-hint')).toBeNull();
+  });
+
+  it('puts Pair a browser before the settings while nothing is paired', async () => {
+    const root = await render();
+    const pair = byTestId(root, 'browser-pair') as HTMLElement;
+    const settings = root.querySelector('app-browser-settings') as Element;
+    expect(pair).not.toBeNull();
+    expect(settings).not.toBeNull();
+    expect(pair.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('shows the project settings while the integration is on', async () => {
@@ -489,7 +635,7 @@ describe('BrowserIntegrationComponent', () => {
         e.getAttribute('title') ?? '',
       ]),
     ].join('\n');
-    expect(shown).toContain('What these levels do not cover');
+    expect(shown).toContain('What these settings do not protect against');
     expect(shown).not.toMatch(BANNED_WORDS);
     byTestId(root, 'browser-pair')?.click();
     await settle();

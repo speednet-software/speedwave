@@ -446,7 +446,7 @@ test("a form submitter is a submit, and a password, code or card field in the fo
 });
 
 test("typing is input, and a user step in a password field, any field of a password form, a code or card field or a card number", () => {
-  const typing: ActionArgs = { type: { element: "e1", text: "hello" } };
+  const typing: ActionArgs = { type: { element: "e1", text: "hello", replace: false } };
   const typeInto = (target: TargetNode, extra: Partial<ClassifyInput> = {}) => classify(input({ action: typing, target, ...extra }));
   const text = (name: string, extra: Partial<TargetNode> = {}) =>
     node(name, { role: "textbox", tag: "input", inputType: "text", ...extra });
@@ -495,12 +495,12 @@ test("typing is input, and a user step in a password field, any field of a passw
   });
   assert.deepEqual(typeInto(text("Numer karty")), { kind: "input", userStep: "payment" });
   assert.deepEqual(typeInto(text("Data ważności")), { kind: "input", userStep: "payment" });
-  const card: ActionArgs = { type: { element: "e1", text: "my card 4111 1111 1111 1111" } };
+  const card: ActionArgs = { type: { element: "e1", text: "my card 4111 1111 1111 1111", replace: false } };
   assert.deepEqual(classify(input({ action: card, target: text("Comment") })), {
     kind: "input",
     userStep: "payment",
   });
-  const notCard: ActionArgs = { type: { element: "e1", text: "4111 1111 1111 1112" } };
+  const notCard: ActionArgs = { type: { element: "e1", text: "4111 1111 1111 1112", replace: false } };
   assert.deepEqual(classify(input({ action: notCard, target: text("Comment") })), {
     kind: "input",
     userStep: null,
@@ -513,7 +513,7 @@ test("typing is input, and a user step in a password field, any field of a passw
 });
 
 test("Enter submits from a text field or a form and is judged by the form's default button", () => {
-  const enter: ActionArgs = { press_key: { key: "Enter" } };
+  const enter: ActionArgs = { press_key: { key: "Enter", element: null } };
   const box = node("Reply", { role: "textbox", tag: "textarea" });
   assert.deepEqual(classify(input({ action: enter, target: box })), EXPECTED.submit);
   assert.deepEqual(
@@ -557,9 +557,9 @@ test("Enter submits from a text field or a form and is judged by the form's defa
 test("keys, hover, wait, upload, navigation and closing have their fixed kinds", () => {
   const field = node("Password", { role: "textbox", tag: "input", inputType: "password" });
   const cases: [ActionArgs, TargetNode | null, Classification][] = [
-    [{ press_key: { key: "ArrowDown" } }, null, { kind: "interact", userStep: null }],
-    [{ press_key: { key: "Backspace" } }, node("Comment", { role: "textbox" }), { kind: "input", userStep: null }],
-    [{ press_key: { key: "Delete" } }, field, { kind: "input", userStep: "password" }],
+    [{ press_key: { key: "ArrowDown", element: null } }, null, { kind: "interact", userStep: null }],
+    [{ press_key: { key: "Backspace", element: null } }, node("Comment", { role: "textbox" }), { kind: "input", userStep: null }],
+    [{ press_key: { key: "Delete", element: null } }, field, { kind: "input", userStep: "password" }],
     [{ hover: { element: "e1" } }, node("Menu"), { kind: "interact", userStep: null }],
     [{ wait: { ms: 100, text: null, navigation: null } }, null, { kind: "read", userStep: null }],
     [{ upload: { element: "e1", files: [{ path: "/p/a.pdf", bytes: 1 }] } }, node("Attach"), { kind: "upload", userStep: null }],
@@ -596,7 +596,7 @@ test("every action on a credential, sensitive or CAPTCHA page is a user step, cl
   const tokens = "https://gitlab.example.com/-/user_settings/personal_access_tokens";
   const actions: ActionArgs[] = [
     CLICK,
-    { type: { element: "e1", text: "x" } },
+    { type: { element: "e1", text: "x", replace: false } },
     { hover: { element: "e1" } },
     { wait: { ms: 1, text: null, navigation: null } },
     { navigate: { url: null, link: null, history: "reload" } },

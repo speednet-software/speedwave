@@ -173,6 +173,7 @@ export function createController(deps: ControllerDeps): Controller {
       randomBytes: deps.randomBytes,
       generateKeyPair: deps.generateKeyPair,
       clock,
+      now: navigation.now,
       keptError,
       handlers: {
         onProjectActive: (label) => setActiveProject(label),
@@ -238,7 +239,7 @@ export function createController(deps: ControllerDeps): Controller {
       await abandonSession();
       await resetActPanel();
       await showSession(null);
-      await setLinkStatus({ state: "disconnected", code: null, error: (await getLinkStatus()).error });
+      await setLinkStatus({ state: "disconnected", code: null, expiresAt: null, error: (await getLinkStatus()).error });
       await connect("worker_start");
     },
     connect,
@@ -253,6 +254,8 @@ export function createController(deps: ControllerDeps): Controller {
         case "pair":
           (await connect("person")).requestPairing();
           return { ok: true, detail: "pairing" };
+        case "cancel_pairing":
+          return { ok: true, detail: (await link?.cancelPairing()) === true ? "cancelled" : "nothing to cancel" };
         case "add_tab":
           return { ok: true, detail: await addTab(request.tabId, request.projectLabel, env) };
         case "remove_tab":
@@ -271,7 +274,7 @@ export function createController(deps: ControllerDeps): Controller {
           forgetActions();
           return { ok: true, detail: "ended" };
         case "consent":
-          await decideConsent(request.origin, request.address, request.allow, env);
+          await decideConsent(request.origin, request.address, request.allow, env, navigation.now());
           return { ok: true, detail: request.allow ? "allowed" : "denied" };
         case "answer":
           await answerConsent(request.consentId, request.digest, request.answer, act);
@@ -319,7 +322,7 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
     const { consentId, digest, answer } = value as { consentId?: unknown; digest?: unknown; answer?: unknown };
     return typeof consentId === "string" && typeof digest === "string" && CONSENT_ANSWERS.includes(answer as ConsentAnswer);
   }
-  return ["open", "connect", "pair", "stop", "resume", "end"].includes(String(cmd));
+  return ["open", "connect", "pair", "cancel_pairing", "stop", "resume", "end"].includes(String(cmd));
 }
 
 export function isFromPanel(sender: chrome.runtime.MessageSender): boolean {

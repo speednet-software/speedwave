@@ -95,17 +95,17 @@ test("in ask mode a new origin waits for approval, an approval adds it to the ca
     { origin: "https://new.example", address: null },
     { origin: "https://other.example", address: null },
   ]);
-  await decideConsent("https://new.example", null, true, env);
+  await decideConsent("https://new.example", null, true, env, 1_000);
   assert.deepEqual(stored().sites, { mode: "ask", rules: ["https://new.example"] });
   assert.deepEqual(stored().unsettledSites, ["https://new.example"]);
   assert.deepEqual(sent, [{ kind: "site.approved", tab: null, origin: "https://new.example", title: null, blocker: null }]);
   assert.equal(await checkTarget("https://new.example/y", null), null);
-  await decideConsent("https://other.example", null, false, env);
+  await decideConsent("https://other.example", null, false, env, 1_000);
   assert.deepEqual(stored().denied, ["https://other.example"]);
   assert.equal(await checkTarget("https://other.example/y", null), "CONSENT_DENIED");
   assert.deepEqual(stored().consents, []);
   assert.deepEqual(sent.at(-1), { kind: "site.denied", tab: null, origin: "https://other.example", title: null, blocker: null });
-  await assert.rejects(decideConsent("https://other.example", null, true, env), /waiting for approval/);
+  await assert.rejects(decideConsent("https://other.example", null, true, env, 1_000), /waiting for approval/);
 });
 
 test("in ask mode the approval of an address the agent built names the address the panel showed", async () => {
@@ -113,10 +113,10 @@ test("in ask mode the approval of an address the agent built names the address t
   assert.equal(await checkTarget("https://new.example/a?q=1", "https://new.example/a?q=1"), "CONSENT_PENDING");
   assert.equal(await checkTarget("https://new.example/next", null), "CONSENT_PENDING");
   assert.deepEqual(stored().consents, [{ origin: "https://new.example", address: "https://new.example/a?q=1" }]);
-  await assert.rejects(decideConsent("https://new.example", null, true, env), /changed/);
-  await assert.rejects(decideConsent("https://new.example", "https://new.example/b", true, env), /changed/);
+  await assert.rejects(decideConsent("https://new.example", null, true, env, 1_000), /changed/);
+  await assert.rejects(decideConsent("https://new.example", "https://new.example/b", true, env, 1_000), /changed/);
   assert.deepEqual(sent, []);
-  await decideConsent("https://new.example", "https://new.example/a?q=1", true, env);
+  await decideConsent("https://new.example", "https://new.example/a?q=1", true, env, 1_000);
   assert.deepEqual(sent, [{ kind: "site.approved", tab: null, origin: "https://new.example", title: null, blocker: null }]);
 });
 

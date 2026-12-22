@@ -306,10 +306,18 @@ pub fn set_browser_settings(
     Ok(with_act_available(view))
 }
 
-fn with_act_available(mut view: BrowserSettingsView) -> BrowserSettingsView {
-    view.act_available = service()
+fn with_act_available(view: BrowserSettingsView) -> BrowserSettingsView {
+    let act_available = service()
         .as_ref()
         .is_some_and(|running| running.channel.act_available());
+    capped_to_link_level(view, act_available)
+}
+
+fn capped_to_link_level(mut view: BrowserSettingsView, act_available: bool) -> BrowserSettingsView {
+    view.act_available = act_available;
+    if !act_available {
+        view.effective_level = view.effective_level.min(BrowserLevel::Browse);
+    }
     view
 }
 
@@ -740,6 +748,37 @@ mod tests {
     }
 
     #[test]
+    fn max_site_rules_matches_ts_mirror() {
+        let max = speedwave_browser_protocol::MAX_SITE_RULES;
+        assert!(
+            TS.contains(&format!("export const MAX_SITE_RULES = {max};")),
+            "models/browser.ts MAX_SITE_RULES must equal speedwave_browser_protocol::MAX_SITE_RULES ({max})"
+        );
+    }
+
+    #[test]
+    fn capped_to_link_level_keeps_the_effective_level_at_browse_while_no_link_can_act() {
+        let act = BrowserSettingsView {
+            effective_level: BrowserLevel::Act,
+            ..settings_sample()
+        };
+        let offline = capped_to_link_level(act.clone(), false);
+        assert_eq!(offline.effective_level, BrowserLevel::Browse);
+        assert!(!offline.act_available);
+        let online = capped_to_link_level(act, true);
+        assert_eq!(online.effective_level, BrowserLevel::Act);
+        assert!(online.act_available);
+        let view = BrowserSettingsView {
+            act_available: true,
+            ..settings_sample()
+        };
+        assert_eq!(
+            capped_to_link_level(view, false).effective_level,
+            BrowserLevel::View
+        );
+    }
+
+    #[test]
     fn settings_match_ts_mirror() {
         let view = settings_sample();
         assert_eq!(
@@ -812,6 +851,7 @@ mod tests {
     fn the_settings_view_says_whether_and_why_read_only_decides_the_level() {
         let open = settings_view(&settings_config(false, &[]), "proj", None).unwrap();
         assert_eq!(open.settings.level, BrowserLevel::Browse);
+        assert!(!open.settings.screenshot);
         assert_eq!(open.effective_level, BrowserLevel::Browse);
         assert_eq!(open.read_only, None);
         assert!(!open.pii_policy_active);
@@ -1053,13 +1093,17 @@ mod tests {
     }
 
     #[test]
-    fn the_screenshot_switch_is_on_by_default_and_a_pii_policy_wins() {
+    fn the_screenshot_switch_is_off_by_default_and_a_pii_policy_wins() {
         let unset = entry(serde_json::json!({ "browser": { "enabled": true } }));
         let on = entry(serde_json::json!({ "browser": { "screenshot": true } }));
         let switched_off = entry(serde_json::json!({ "browser": { "screenshot": false } }));
         assert_eq!(
             screenshot_access_of(&unset, Ok(None)),
-            ScreenshotAccess::Enabled
+            ScreenshotAccess::Disabled
+        );
+        assert_eq!(
+            screenshot_access_of(&entry(serde_json::json!({})), Ok(None)),
+            ScreenshotAccess::Disabled
         );
         assert_eq!(
             screenshot_access_of(&switched_off, Ok(None)),
@@ -1127,12 +1171,12 @@ mod tests {
         write_config(tmp.path(), &[("alpha", true), ("beta", true)], true);
         let path = tmp.path().join("config.json");
         let mut cfg = config::load_user_config_from(&path).unwrap();
-        let integrations = cfg.projects[0]
-            .integrations
-            .get_or_insert_with(Default::default);
-        let mut settings = integrations.browser_settings();
-        settings.screenshot = false;
-        integrations.set_browser_settings(settings);
+        for (project, screenshot) in cfg.projects.iter_mut().zip([false, true]) {
+            let integrations = project.integrations.get_or_insert_with(Default::default);
+            let mut settings = integrations.browser_settings();
+            settings.screenshot = screenshot;
+            integrations.set_browser_settings(settings);
+        }
         config::save_user_config_to(&cfg, &path).unwrap();
         let check = authorize_with(tmp.path(), || Ok(None));
         let alpha = check(bearer(tmp.path(), "alpha").as_str()).unwrap();

@@ -1,9 +1,9 @@
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
     ActionArgs, ActionEffect, ActionOutput, ClickArgs, DialogRespondArgs, EmptyBody, ErrorCode,
-    HistoryStep, HoverArgs, Key, Level, LinkRef, MouseButton, NavigateArgs, Op, OpCallBody,
-    OpOutput, PageUrl, PressKeyArgs, ReadPageOutput, ScrollDirection, SelectArgs, TabInfo,
-    TabOutput, TabRef, TypeArgs, UserStep, WaitArgs, MAX_UPLOAD_FILES,
+    HistoryStep, HoverArgs, Inconsistency, Key, Level, LinkRef, MouseButton, NavigateArgs, Op,
+    OpCallBody, OpOutput, PageUrl, PressKeyArgs, ReadPageOutput, ScrollDirection, SelectArgs,
+    TabInfo, TabOutput, TabRef, TypeArgs, UserStep, WaitArgs, MAX_UPLOAD_FILES,
 };
 
 use speedwave_browser_protocol::SitesMode;
@@ -51,6 +51,7 @@ const READ_ONLY_HINT: &str = "Read-only mode lets the agent only read the tabs t
 const TAB_NOT_OPENED_BY_AGENT_HINT: &str =
     "closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab.";
 const ACTION_UNCONFIRMED_HINT: &str = "The action was sent to the page, but its result could not be confirmed, so it may have run. Call readPage to see the page before you repeat it.";
+const ACTION_FAILED_HINT: &str = "The action failed on the page, and the tab is still open. Call readPage to see the page and try the action again, or ask the user.";
 const ACT_DISABLED_HINT: &str = "This project does not let the agent act on pages. Ask the user to choose Browse and act in the project's browser settings in Speedwave Desktop.";
 const UPDATE_EXTENSION_HINT: &str = "The Speedwave extension in Chrome is too old to let the agent act. Ask the user to update the Speedwave extension, then call the tool again.";
 const SENSITIVE_PAGES_UPDATE_HINT: &str = "This project lists sensitive pages, and the Speedwave extension in Chrome is too old to keep the agent off them, so Speedwave reads no page in this browser. Ask the user to update the Speedwave extension.";
@@ -62,7 +63,7 @@ const NOT_PREPARED_HINT: &str = "The browser no longer holds this prepared actio
 const PREPARE_EXPIRED_HINT: &str = "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.";
 const TARGET_CHANGED_HINT: &str = "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.";
 const TARGET_OBSCURED_HINT: &str = "Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.";
-const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. Call readPage again and pick another element, or ask the user.";
+const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. For pressKey without ref it means no element has the focus, or a frame of the page changed while the focus was checked: call pressKey again with the ref of the field. Otherwise call readPage again and pick another element, or ask the user.";
 const DIALOG_OPEN_HINT: &str = "The page shows a dialog. Answer it with dialogRespond first.";
 const ACTION_BLOCKED_HINT: &str =
     "Speedwave does not let the agent take this action. Ask the user to do it.";
@@ -72,7 +73,8 @@ const ELEMENT_HINT: &str =
 const HISTORY_HINT: &str = "Call navigate with history back, forward or reload.";
 const BUTTON_HINT: &str = "Call click with button left or right.";
 const CLICK_COUNT_HINT: &str = "Call click with clickCount 1 or 2.";
-const TEXT_HINT: &str = "Pass the text to type, at most 65536 characters.";
+const TEXT_HINT: &str = "Pass the text to type, at most 65536 characters. An empty text is accepted only with replace: true, which clears the field.";
+const REPLACE_HINT: &str = "Pass replace as true to replace the field's whole value, or leave it out to insert at the cursor.";
 const VALUES_HINT: &str = "Pass values, a list of the option texts to choose.";
 const KEY_HINT: &str = "Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.";
 const WAIT_HINT: &str = "Call wait with exactly one of text (the text to wait for), navigation: true, or ms from 1 to 60000.";
@@ -494,14 +496,6 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
         let received = given("ref").ok_or_else(|| missing("ref", ELEMENT_HINT))?;
         link_ref("ref", received)
     };
-    let text = |name: &str, hint: &str| -> Result<String, Decision> {
-        let received = given(name).ok_or_else(|| missing(name, hint))?;
-        received
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| invalid(name, received, None, hint))
-    };
     let action = match tool {
         Tool::Click => {
             let button = match given("button") {
@@ -525,10 +519,25 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                 click_count,
             })
         }
-        Tool::Type => ActionArgs::Type(TypeArgs {
-            element: element()?,
-            text: text("text", TEXT_HINT)?,
-        }),
+        Tool::Type => {
+            let replace = match given("replace") {
+                None => false,
+                Some(received) => received
+                    .as_bool()
+                    .ok_or_else(|| invalid("replace", received, None, REPLACE_HINT))?,
+            };
+            let element = element()?;
+            let received = given("text").ok_or_else(|| missing("text", TEXT_HINT))?;
+            let text = received
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| invalid("text", received, None, TEXT_HINT))?;
+            ActionArgs::Type(TypeArgs {
+                element,
+                text,
+                replace,
+            })
+        }
         Tool::Select => {
             let received = given("values").ok_or_else(|| missing("values", VALUES_HINT))?;
             let values: Option<Vec<String>> = received
@@ -553,6 +562,9 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                     .as_str()
                     .and_then(Key::from_wire)
                     .ok_or_else(|| invalid("key", received, None, KEY_HINT))?,
+                element: given("ref")
+                    .map(|received| link_ref("ref", received))
+                    .transpose()?,
             })
         }
         Tool::Hover => ActionArgs::Hover(HoverArgs {
@@ -570,7 +582,12 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             };
             let text = match given("text") {
                 None => None,
-                Some(_) => Some(text("text", WAIT_HINT)?),
+                Some(received) => Some(
+                    received
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| invalid("text", received, None, WAIT_HINT))?,
+                ),
             };
             let navigation = match given("navigation") {
                 None => None,
@@ -627,20 +644,23 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
         }
         _ => return Err(Decision::Deny(failure(ErrorCode::Internal))),
     };
-    if action.is_consistent() {
-        Ok(PlannedAction::Ready(action))
-    } else {
-        Err(invalid(
-            "arguments",
-            args,
-            None,
-            match tool {
-                Tool::Wait => WAIT_HINT,
-                Tool::DialogRespond => DIALOG_HINT,
-                Tool::Select => VALUES_HINT,
-                _ => TEXT_HINT,
-            },
-        ))
+    let hint = match tool {
+        Tool::Wait => WAIT_HINT,
+        Tool::DialogRespond => DIALOG_HINT,
+        Tool::Select => VALUES_HINT,
+        _ => TEXT_HINT,
+    };
+    match action.inconsistency() {
+        None => Ok(PlannedAction::Ready(action)),
+        Some(Inconsistency::Field(field)) => {
+            let param = match field {
+                "click_count" => "clickCount",
+                "prompt_text" => "promptText",
+                other => other,
+            };
+            Err(invalid(param, given(param).unwrap_or(args), None, hint))
+        }
+        Some(Inconsistency::Combination) => Err(invalid("arguments", args, None, hint)),
     }
 }
 
@@ -768,6 +788,8 @@ pub fn act_output(
             "tabRef": tab,
             "origin": out.origin.as_str(),
             "length": args.text.chars().count(),
+            "lengthBefore": out.length_before,
+            "lengthAfter": out.length_after,
         })),
         (Tool::Select, _, OpOutput::Action(out)) => Some(json!({
             "tabRef": tab,
@@ -779,7 +801,15 @@ pub fn act_output(
                 .map(|label| wrap(label, nonce))
                 .collect::<Vec<_>>(),
         })),
-        (Tool::PressKey | Tool::Hover, _, OpOutput::Action(out)) => Some(json!({
+        (Tool::PressKey, _, OpOutput::Action(out)) => Some(json!({
+            "tabRef": tab,
+            "origin": out.origin.as_str(),
+            "target": out.target.as_ref().map(|target| json!({
+                "role": target.role.as_str(),
+                "name": wrap(&target.name, nonce),
+            })),
+        })),
+        (Tool::Hover, _, OpOutput::Action(out)) => Some(json!({
             "tabRef": tab,
             "origin": out.origin.as_str(),
         })),
@@ -855,6 +885,7 @@ pub fn failure(code: ErrorCode) -> Denial {
         ErrorCode::TargetObscured => TARGET_OBSCURED_HINT,
         ErrorCode::NotActionable => NOT_ACTIONABLE_HINT,
         ErrorCode::InputUnconfirmed => ACTION_UNCONFIRMED_HINT,
+        ErrorCode::ActionFailed => ACTION_FAILED_HINT,
         ErrorCode::DialogOpen => DIALOG_OPEN_HINT,
         ErrorCode::ActionBlockedByPolicy => ACTION_BLOCKED_HINT,
         ErrorCode::FrameOutOfScope => FRAME_OUT_OF_SCOPE_HINT,
@@ -900,7 +931,8 @@ mod tests {
     use std::sync::LazyLock;
 
     use speedwave_browser_protocol::{
-        DialogKind, Origin, SessionId, SkipReason, SkippedFrame, MAX_PAGE_TEXT_CHARS,
+        AxRole, DialogKind, KeyTarget, Origin, SessionId, SkipReason, SkippedFrame,
+        MAX_PAGE_TEXT_CHARS,
     };
 
     static VIEW: LazyLock<ProjectPolicy> = LazyLock::new(ProjectPolicy::default);
@@ -1560,8 +1592,92 @@ mod tests {
                 Reach::Session(&session),
                 acting(&act),
             )),
-            ActionArgs::PressKey(PressKeyArgs { key: Key::Enter })
+            ActionArgs::PressKey(PressKeyArgs {
+                key: Key::Enter,
+                element: None
+            })
         );
+        assert_eq!(
+            ready(decide(
+                "pressKey",
+                &json!({"tabRef": "t1", "key": "Backspace", "ref": "#e42"}),
+                Reach::Session(&session),
+                acting(&act),
+            )),
+            ActionArgs::PressKey(PressKeyArgs {
+                key: Key::Backspace,
+                element: Some(LinkRef::new("e42").unwrap_or_else(|_| panic!("ref")))
+            })
+        );
+        let d = denial(decide(
+            "pressKey",
+            &json!({"tabRef": "t1", "key": "Backspace", "ref": "f1e2"}),
+            Reach::Session(&session),
+            acting(&act),
+        ));
+        assert_eq!(d.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn type_replaces_the_field_only_when_asked_and_clears_it_with_an_empty_text() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        let call = |args: Value| decide("type", &args, Reach::Session(&session), acting(&act));
+        let typing = |text: &str, replace: bool| {
+            ActionArgs::Type(TypeArgs {
+                element: LinkRef::new("e40").unwrap_or_else(|_| panic!("ref")),
+                text: text.into(),
+                replace,
+            })
+        };
+        assert_eq!(
+            ready(call(
+                json!({"tabRef": "t1", "ref": "e40", "text": "test", "replace": true})
+            )),
+            typing("test", true)
+        );
+        assert_eq!(
+            ready(call(
+                json!({"tabRef": "t1", "ref": "e40", "text": "", "replace": true})
+            )),
+            typing("", true)
+        );
+        assert_eq!(
+            ready(call(
+                json!({"tabRef": "t1", "ref": "e40", "text": "test", "replace": null})
+            )),
+            typing("test", false)
+        );
+        for args in [
+            json!({"tabRef": "t1", "ref": "e40", "text": "", "replace": false}),
+            json!({"tabRef": "t1", "ref": "e40", "text": ""}),
+            json!({"tabRef": "t1", "ref": "e40", "text": "x", "replace": "yes"}),
+        ] {
+            assert_eq!(
+                denial(call(args.clone())).code,
+                ErrorCode::InvalidArgument,
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_text_without_replace_is_refused_as_the_text() {
+        let act = browse_policy(false, BrowserLevel::Act);
+        let session = agent_session();
+        for (tool, args, hint) in [
+            (
+                "type",
+                json!({"tabRef": "t1", "ref": "e40", "text": ""}),
+                TEXT_HINT,
+            ),
+            ("wait", json!({"tabRef": "t1", "text": ""}), WAIT_HINT),
+        ] {
+            let d = denial(decide(tool, &args, Reach::Session(&session), acting(&act)));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{tool}");
+            assert!(d.message.starts_with("Invalid text "), "{}", d.message);
+            assert!(d.message.ends_with(hint), "{}", d.message);
+        }
     }
 
     #[test]
@@ -1578,6 +1694,7 @@ mod tests {
             ActionArgs::Type(TypeArgs {
                 element: LinkRef::new("e40").unwrap_or_else(|_| panic!("ref")),
                 text: "Gotowe, PR #12".into(),
+                replace: false,
             })
         );
         assert!(matches!(
@@ -1822,6 +1939,16 @@ mod tests {
     }
 
     #[test]
+    fn an_action_that_failed_on_a_live_tab_teaches_to_read_the_page_and_try_again() {
+        let failed = failure(ErrorCode::ActionFailed);
+        assert_eq!(failed.code, ErrorCode::ActionFailed);
+        assert_eq!(
+            failed.message,
+            "The action failed on the page, and the tab is still open. Call readPage to see the page and try the action again, or ask the user."
+        );
+    }
+
+    #[test]
     fn an_unconfirmed_input_teaches_to_read_the_page_before_repeating() {
         let input = failure(ErrorCode::InputUnconfirmed);
         assert_eq!(input.code, ErrorCode::InputUnconfirmed);
@@ -1847,11 +1974,15 @@ mod tests {
                 effect,
                 selected: Some(vec!["Code Review".into()]),
                 dialog,
+                target: None,
+                length_before: Some(8),
+                length_after: Some(22),
             })
         };
         let typing = ActionArgs::Type(TypeArgs {
             element: LinkRef::new("e40").unwrap_or_else(|_| panic!("ref")),
             text: "Gotowe, PR #12".into(),
+            replace: false,
         });
         let none = out(ActionEffect::None, None);
         assert_eq!(
@@ -1865,7 +1996,39 @@ mod tests {
         );
         assert_eq!(
             act_output(&call(Tool::Type), &typing, &none, &NONCE),
-            Some(json!({"tabRef": "t1", "origin": "https://example.com", "length": 14}))
+            Some(
+                json!({"tabRef": "t1", "origin": "https://example.com", "length": 14, "lengthBefore": 8, "lengthAfter": 22})
+            )
+        );
+        let key = ActionArgs::PressKey(PressKeyArgs {
+            key: Key::Backspace,
+            element: None,
+        });
+        let pressed = |target: Option<KeyTarget>| {
+            OpOutput::Action(ActionOutput {
+                tab: tab.clone(),
+                origin: origin(),
+                effect: ActionEffect::None,
+                selected: None,
+                dialog: None,
+                target,
+                length_before: None,
+                length_after: None,
+            })
+        };
+        let notes = KeyTarget {
+            role: AxRole::new("textbox").unwrap_or_else(|_| panic!("role")),
+            name: "Notatki".into(),
+        };
+        assert_eq!(
+            act_output(&call(Tool::PressKey), &key, &pressed(Some(notes)), &NONCE),
+            Some(
+                json!({"tabRef": "t1", "origin": "https://example.com", "target": {"role": "textbox", "name": untrusted("Notatki")}})
+            )
+        );
+        assert_eq!(
+            act_output(&call(Tool::PressKey), &key, &pressed(None), &NONCE),
+            Some(json!({"tabRef": "t1", "origin": "https://example.com", "target": null}))
         );
         assert_eq!(
             act_output(&call(Tool::Select), &typing, &none, &NONCE),
@@ -1922,6 +2085,9 @@ mod tests {
             effect: ActionEffect::None,
             selected: None,
             dialog: None,
+            target: None,
+            length_before: None,
+            length_after: None,
         });
         assert_eq!(
             act_output(&call(Tool::Hover), &typing, &other_tab, &NONCE),

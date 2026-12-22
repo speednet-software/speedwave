@@ -27,6 +27,7 @@ import {
   LOCAL_RANGE,
   MAX_FRAME_TO_DESKTOP,
   MAX_FRAME_TO_EXTENSION,
+  PAIRING_WINDOW_SECS,
   negotiate,
   ProtocolError,
   type AnyFrame,
@@ -84,6 +85,7 @@ export interface LinkDeps {
   randomBytes(length: number): Uint8Array;
   generateKeyPair(): Promise<CryptoKeyPair>;
   clock: Clock;
+  now(): number;
   keptError: string | null;
   handlers: LinkHandlers;
 }
@@ -193,6 +195,16 @@ export class Link {
       throw new Error("pairing is possible only when not paired");
     }
     this.pairingRequested = true;
+  }
+
+  async cancelPairing(): Promise<boolean> {
+    if (this.phase !== "pair_revealed") {
+      return false;
+    }
+    this.finalState = "unpaired";
+    this.keptError = null;
+    await this.close();
+    return true;
   }
 
   private async startPairing(): Promise<void> {
@@ -664,7 +676,8 @@ export class Link {
 
   private async status(state: LinkState, code: string | null = null, error: string | null = null): Promise<void> {
     if (this.phase !== "closed") {
-      await setLinkStatus({ state, code, error: error ?? this.keptError });
+      const expiresAt = code === null ? null : this.deps.now() + PAIRING_WINDOW_SECS * 1000;
+      await setLinkStatus({ state, code, expiresAt, error: error ?? this.keptError });
     }
   }
 
@@ -679,7 +692,7 @@ export class Link {
     this.attempt = null;
     this.directionKeys = null;
     this.pairingKey = null;
-    await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, error: this.finalError ?? this.keptError });
+    await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, expiresAt: null, error: this.finalError ?? this.keptError });
     await this.deps.handlers.onClosed();
   }
 }

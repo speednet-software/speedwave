@@ -2,6 +2,7 @@ import { Routes } from '@angular/router';
 import { setupCompleteGuard } from './guards/setup-complete.guard';
 import { setupNotCompleteGuard } from './guards/setup-not-complete.guard';
 import { settingsUnsavedChangesGuard } from './guards/settings-unsaved-changes.guard';
+import { browserFlagGuard } from './guards/browser-flag.guard';
 
 export const routes: Routes = [
   {
@@ -47,6 +48,12 @@ export const routes: Routes = [
         path: 'usage',
         loadComponent: () =>
           import('./usage-view/usage-view.component').then((m) => m.UsageViewComponent),
+      },
+      {
+        path: 'browser',
+        canActivate: [browserFlagGuard],
+        loadComponent: () =>
+          import('./browser-view/browser-view.component').then((m) => m.BrowserViewComponent),
       },
       {
         path: 'settings',

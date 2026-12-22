@@ -17,7 +17,7 @@ export async function setLinkStatus(status: LinkStatus): Promise<void> {
 }
 
 export async function getLinkStatus(): Promise<LinkStatus> {
-  return readSession<LinkStatus>(SESSION_KEYS.link, { state: "disconnected", code: null, error: null });
+  return readSession<LinkStatus>(SESSION_KEYS.link, { state: "disconnected", code: null, expiresAt: null, error: null });
 }
 
 export async function getSession(): Promise<SessionState | null> {

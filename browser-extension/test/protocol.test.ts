@@ -5,6 +5,7 @@ import { FrameReader, FrameWriter, type Direction } from "../src/sw/frames.ts";
 import {
   ERROR_CODES,
   MAX_ACTION_TEXT_CHARS,
+  MAX_TARGET_NAME_CHARS,
   MAX_HOST_PATH_CHARS,
   MAX_PREPARE_TTL_MS,
   MAX_OPTIONS,
@@ -71,8 +72,8 @@ const BODIES: Record<string, unknown> = {
   "auth.ok": {},
   "project.active": { project_label: "speedwave" },
   "session.request": { project_label: "speedwave" },
-  "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] } },
-  "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] } },
+  "session.open": { project_label: "speedwave", level: "view", sites: { mode: "list", rules: [] }, consent: "ask" },
+  "session.policy": { level: "browse", sites: { mode: "ask", rules: ["https://example.com", "*.example.org"] }, consent: "relaxed" },
   "session.pages": { sensitive_pages: ["gitlab.example.com/-/user_settings/*", "*.bank.example"], show_actions: true },
   "session.stop": {},
   "site.request": { origin: "http://homeassistant.local:8123" },
@@ -159,7 +160,9 @@ test("unknown body keys, unknown types and bad values are BAD_FRAME", async () =
     ["op.call", { op: "read_page", tab: "t1", cursor: null }],
     ["session.open", { project_label: "x", level: "admin", sites: { mode: "list", rules: [] } }],
     ["session.open", { project_label: "x", level: "view" }],
-    ["session.policy", { level: "browse", sites: { mode: "always", rules: [] } }],
+    ["session.policy", { level: "browse", sites: { mode: "always", rules: [] }, consent: "ask" }],
+    ["session.policy", { level: "browse", sites: { mode: "list", rules: [] }, consent: "careful" }],
+    ["session.policy", { level: "browse", sites: { mode: "list", rules: [] } }],
     ["event", { kind: "site.approved", tab: "t1", origin: "https://example.com", title: null, blocker: null }],
     ["event", { kind: "site.approved", tab: null, origin: null, title: null, blocker: null }],
     ["event", { kind: "nav.navigated", tab: null, origin: "https://example.com", title: null, blocker: null }],
@@ -481,7 +484,7 @@ test("a tab result carries a tab and an origin, a closed tab result only the tab
 
 test("a sites policy has at most 100 rules", async () => {
   const rules = (n: number) => Array.from({ length: n }, (_, i) => `https://s${i}.example`);
-  const policy = (n: number) => envelope("session.policy", { level: "browse", sites: { mode: "list", rules: rules(n) } });
+  const policy = (n: number) => envelope("session.policy", { level: "browse", sites: { mode: "list", rules: rules(n) }, consent: "ask" });
   assert.equal((await decodeValue(policy(MAX_SITE_RULES))).type, "session.policy");
   assert.equal(await code(() => decodeValue(policy(MAX_SITE_RULES + 1))), "BAD_FRAME");
 });
@@ -559,6 +562,7 @@ test("the new error codes follow NO_PROJECT in the schema's order", () => {
   const codes = schema.$defs.ErrorCode.enum;
   const tail = codes.slice(codes.indexOf("NO_PROJECT"));
   assert.deepEqual(tail.slice(1).sort(), [
+    "ACTION_FAILED",
     "ACT_DISABLED",
     "AUDIT_UNAVAILABLE",
     "BLOCKED_BY_OTHER_EXTENSION",
@@ -588,9 +592,11 @@ async function prepareCode(action: unknown): Promise<string | null> {
 test("op.prepare carries exactly one known action with its own arguments", async () => {
   for (const action of [
     { click: { element: "e1", button: "right", click_count: 2 } },
-    { type: { element: "e1", text: "ż".repeat(MAX_ACTION_TEXT_CHARS) } },
+    { type: { element: "e1", text: "ż".repeat(MAX_ACTION_TEXT_CHARS), replace: false } },
+    { type: { element: "e1", text: "", replace: true } },
     { select: { element: "e1", values: [""] } },
-    { press_key: { key: "Escape" } },
+    { press_key: { key: "Escape", element: null } },
+    { press_key: { key: "Backspace", element: "e42" } },
     { wait: { ms: null, text: null, navigation: true } },
     { dialog_respond: { accept: true, prompt_text: "" } },
     { upload: { element: "e1", files: [{ path: "C:\\a\\b.pdf", bytes: 0 }] } },
@@ -602,12 +608,16 @@ test("op.prepare carries exactly one known action with its own arguments", async
     assert.equal(await prepareCode(action), null, JSON.stringify(action));
   }
   for (const action of [
-    { type: { element: "e1", text: "ż".repeat(MAX_ACTION_TEXT_CHARS + 1) } },
-    { type: { element: "e1", text: "" } },
-    { press_key: { key: "Tab" } },
-    { press_key: { key: "a" } },
-    { press_key: { key: "Control+a" } },
-    { press_key: { key: "Meta+c" } },
+    { type: { element: "e1", text: "ż".repeat(MAX_ACTION_TEXT_CHARS + 1), replace: true } },
+    { type: { element: "e1", text: "", replace: false } },
+    { type: { element: "e1", text: "x" } },
+    { type: { element: "e1", text: "x", replace: "yes" } },
+    { press_key: { key: "Tab", element: null } },
+    { press_key: { key: "a", element: null } },
+    { press_key: { key: "Control+a", element: null } },
+    { press_key: { key: "Meta+c", element: null } },
+    { press_key: { key: "Escape" } },
+    { press_key: { key: "Escape", element: "#e1" } },
     { click: { element: "e1", button: "left", click_count: 0 } },
     { hover: { element: "e1" }, close_tab: {} },
     {},
@@ -649,11 +659,33 @@ test("every act frame names its session and no stage one frame has to", async ()
 });
 
 test("an action or wait result reads as its own shape and an event about a consent or an action names only its tab", async () => {
-  const action = { tab: "t1", origin: "https://example.com", effect: "dialog", selected: null, dialog: "prompt" };
-  for (const result of [action, { ...action, selected: ["a"], dialog: null }, { tab: "t1", met: false }]) {
+  const action = {
+    tab: "t1",
+    origin: "https://example.com",
+    effect: "dialog",
+    selected: null,
+    dialog: "prompt",
+    target: null,
+    length_before: null,
+    length_after: null,
+  };
+  for (const result of [
+    action,
+    { ...action, selected: ["a"], dialog: null },
+    { ...action, target: { role: "textbox", name: "Notatki" } },
+    { ...action, length_before: 0, length_after: 4 },
+    { tab: "t1", met: false },
+  ]) {
     await decodeValue(envelope("op.result", { result, error: null }));
   }
-  for (const result of [{ ...action, effect: "downloaded" }, { ...action, met: true }, { tab: "t1", met: 1 }]) {
+  for (const result of [
+    { ...action, effect: "downloaded" },
+    { ...action, met: true },
+    { tab: "t1", met: 1 },
+    { ...action, target: { role: "text box", name: "" } },
+    { ...action, target: { role: "textbox", name: "x".repeat(MAX_TARGET_NAME_CHARS + 1) } },
+    { ...action, length_before: -1 },
+  ]) {
     assert.equal(await code(() => decodeValue(envelope("op.result", { result, error: null }))), "BAD_FRAME");
   }
   for (const kind of ["consent.pending", "action.started"]) {

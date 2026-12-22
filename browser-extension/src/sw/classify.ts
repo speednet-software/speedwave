@@ -249,8 +249,7 @@ function isTextField(target: TargetNode | null): boolean {
   }
   const tag = target.tag.toLowerCase();
   return (
-    tag === "textarea" ||
-    (tag === "input" && TEXT_INPUT_TYPES.has((target.inputType ?? "text").toLowerCase())) ||
+    holdsText(tag, target.inputType) ||
     target.role === "textbox" ||
     target.role === "searchbox" ||
     target.role === "combobox"
@@ -269,6 +268,11 @@ function navigatesAway(input: ClassifyInput): boolean {
   destination.hash = "";
   page.hash = "";
   return destination.href !== page.href;
+}
+
+export function holdsText(tag: string, inputType: string | null): boolean {
+  const name = tag.toLowerCase();
+  return name === "textarea" || (name === "input" && TEXT_INPUT_TYPES.has((inputType ?? "text").toLowerCase()));
 }
 
 export function holdsCardNumber(text: string): boolean {

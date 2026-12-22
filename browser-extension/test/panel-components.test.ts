@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { actionCard, historyLines, nowLine, siteCard, stepCard, stepNotice, waitingSection } from "../src/panel/components.ts";
+import { actionCard, siteCard, stepCard, waitingSection } from "../src/panel/components.ts";
 import type { ActionArgs, ConsentAnswer } from "../src/sw/protocol.ts";
-import type { ActionRequest, ActionView, HistoryEntry } from "../src/shared/types.ts";
+import type { ActionRequest, ActionView } from "../src/shared/types.ts";
 import { FakeElement, installFakeDocument } from "./support/fake-dom.ts";
 
 const PROTOTYPE = readFileSync(new URL("../prototype/panel-states.html", import.meta.url), "utf8");
@@ -65,13 +65,13 @@ test("the window shows the whole text to type in a scrolling frame for 1, 500 an
     [TEXT_500, ORIGIN_SHORT, PROJECT_60],
     [WORD_200, ORIGIN_LONG, PROJECT_60],
   ] as const) {
-    const node = card(request({ type: { element: "e1", text } }, { topOrigin: origin, frameOrigin: origin }), project);
+    const node = card(request({ type: { element: "e1", text, replace: false } }, { topOrigin: origin, frameOrigin: origin }), project);
     assert.equal(node.one("typed-text").textContent, text);
     assert.equal(node.one("typed-text").tabIndex, 0);
     assert.equal(node.one("verb").textContent, `type ${[...text].length} character${text.length === 1 ? "" : "s"} in`);
     assert.equal(node.one("project").title, project);
     assert.equal(node.one("project").textContent, project);
-    assert.equal(node.one("request-label").textContent, "Agent wants to:");
+    assert.equal(node.one("request-label").textContent, "The agent asks to");
     assert.deepEqual(buttons(node), ["Allow once", "Allow on this site until the task ends", "Deny"]);
     assert.ok(node.one("decision").hasClass("decision"));
   }
@@ -110,7 +110,7 @@ test("a delete shows the page and the row, and never offers allowing until the t
 });
 
 test("no task button when Desktop does not offer it", () => {
-  const node = card(request({ type: { element: "e1", text: TEXT_1 } }, {}, false), PROJECT_1);
+  const node = card(request({ type: { element: "e1", text: TEXT_1, replace: false } }, {}, false), PROJECT_1);
   assert.deepEqual(buttons(node), ["Allow once", "Deny"]);
 });
 
@@ -201,7 +201,7 @@ test("an address the agent opens is shown whole, and a frame or destination of a
     node.all("request-where").map((p) => p.textContent),
     [`Site: ${ORIGIN_SHORT} · Project: ${PROJECT_1}`, "Goes to: https://docs.example.org"],
   );
-  const framed = card(request({ type: { element: "e1", text: "x" } }, { frameOrigin: "https://forms.example.net" }), PROJECT_1);
+  const framed = card(request({ type: { element: "e1", text: "x", replace: false } }, { frameOrigin: "https://forms.example.net" }), PROJECT_1);
   assert.deepEqual(
     framed.all("request-where").map((p) => p.textContent),
     [`Site: ${ORIGIN_SHORT} · Project: ${PROJECT_1}`, "In a frame of: https://forms.example.net"],
@@ -210,7 +210,7 @@ test("an address the agent opens is shown whole, and a frame or destination of a
 
 test("each button answers with its own answer", () => {
   const answers: ConsentAnswer[] = [];
-  const node = card(request({ type: { element: "e1", text: TEXT_1 } }), PROJECT_1, answers);
+  const node = card(request({ type: { element: "e1", text: TEXT_1, replace: false } }), PROJECT_1, answers);
   for (const b of node.tags("button")) {
     b.click();
   }
@@ -218,13 +218,13 @@ test("each button answers with its own answer", () => {
 });
 
 test("the queue shows the position on the first request and how many wait after it", () => {
-  const first = card(request({ type: { element: "e1", text: TEXT_1 } }), PROJECT_1, [], { index: 1, total: 3 });
+  const first = card(request({ type: { element: "e1", text: TEXT_1, replace: false } }), PROJECT_1, [], { index: 1, total: 3 });
   assert.equal(first.one("pill").textContent, "1 of 3");
   const section = waitingSection(first as unknown as HTMLElement, 3) as unknown as FakeElement;
   assert.equal(section.tags("h2")[0]?.textContent, "Waiting for your decision");
   assert.equal(section.one("queue-more").textContent, "2 more requests wait after this one.");
   assert.equal((waitingSection(first as unknown as HTMLElement, 2) as unknown as FakeElement).one("queue-more").textContent, "1 more request waits after this one.");
-  const alone = card(request({ type: { element: "e1", text: TEXT_1 } }), PROJECT_1);
+  const alone = card(request({ type: { element: "e1", text: TEXT_1, replace: false } }), PROJECT_1);
   assert.equal(alone.all("pill").length, 0);
   assert.equal((waitingSection(alone as unknown as HTMLElement, 1) as unknown as FakeElement).all("queue-more").length, 0);
 });
@@ -263,67 +263,16 @@ test("the user step says whose step it is, the site and the tab title on one lin
   assert.equal(node.tags("button").length, 0);
 });
 
-test("the dock's step notice is one line naming the step, with the whole sentence in the tooltip", () => {
-  const node = stepNotice({ session: "s1", tab: "t1", step: "password", origin: ORIGIN_LONG }) as unknown as FakeElement;
-  assert.ok(node.hasClass("one-line") && node.hasClass("step-note"));
-  assert.equal(node.tags("strong")[0]?.textContent, "This step is yours: signing in.");
-  assert.equal(node.title, "This step is yours: signing in. Do it in the tab, then tell the agent to continue.");
-  assert.equal(node.textContent, node.title);
-});
-
-test("the action description is at most two lines with the full text in the tooltip and no typed text", () => {
-  const typing = nowLine(request({ type: { element: "e1", text: TEXT_500 } }, { name: WORD_200 }).view) as unknown as FakeElement;
-  assert.ok(typing.hasClass("two-lines") && typing.hasClass("now"));
-  assert.equal(typing.textContent, `Typing 500 characters in "${WORD_200}"`);
-  assert.equal(typing.title, typing.textContent);
-  assert.doesNotMatch(typing.textContent, /Reviewed the migration/);
-});
-
-function entry(text: string, outcome: HistoryEntry["outcome"], count = 1): HistoryEntry {
-  return { session: "s1", text, outcome, count };
-}
-
-test("each history entry is one line with its result, a repeat count and the whole text in the tooltip", () => {
-  const rows = historyLines(
-    [entry("Reading the page", "done", 3), entry(`Clicking "${WORD_200}" in ${ORIGIN_LONG}`, "TARGET_OBSCURED")],
-    false,
-  ) as unknown as FakeElement[];
-  assert.equal(rows.length, 2);
-  const [reads, click] = rows;
-  assert.ok(reads?.hasClass("history-entry") && reads.hasClass("small") && reads.hasClass("muted"));
-  assert.equal(reads.one("one-line").textContent, "Reading the page ×3");
-  assert.equal(reads.one("history-outcome").textContent, "done");
-  assert.equal(reads.title, "Reading the page ×3 · done");
-  assert.equal(click?.one("one-line").textContent, `Clicking "${WORD_200}" in ${ORIGIN_LONG}`);
-  assert.equal(click.one("history-outcome").textContent, "covered by another element");
-  assert.equal(click.title, `Clicking "${WORD_200}" in ${ORIGIN_LONG} · covered by another element`);
-});
-
-test("a history entry says denied, you do it, or a short reason for its error code", () => {
-  const outcome = (o: HistoryEntry["outcome"]): string =>
-    (historyLines([entry('Clicking "Save changes"', o)], false)[0] as unknown as FakeElement).one("history-outcome").textContent;
-  assert.equal(outcome("denied"), "denied");
-  assert.equal(outcome("CONSENT_DENIED"), "denied");
-  assert.equal(outcome("user_step"), "you do it");
-  assert.equal(outcome("USER_STEP"), "you do it");
-  assert.equal(outcome("CONSENT_PENDING"), "waiting for your approval");
-  assert.equal(outcome("INTERNAL"), "failed (INTERNAL)");
-});
-
-test("the history collapses while a consent window waits, so its buttons and Stop fit the narrowest panel", () => {
-  assert.deepEqual(historyLines([entry("Reading the page", "done"), entry("Listing tabs", "done")], true), []);
-  assert.deepEqual(historyLines([], false), []);
-});
-
-test("the stylesheet keeps Stop in a dock outside the scrolling body, the answer buttons stuck to the bottom and long values bounded", () => {
+test("the stylesheet keeps the controls in a dock outside the scrolling body, the answer buttons stuck to the bottom and long values bounded", () => {
   const rule = (selector: string): string => {
     const match = new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`).exec(CSS);
     assert.ok(match?.[2] !== undefined, selector);
     return match[2];
   };
   assert.match(rule(".panel"), /height: 100%;/);
-  assert.match(rule(".panel-body"), /overflow-y: auto;/);
-  assert.match(rule(".panel-body"), /min-height: 0;/);
+  assert.match(rule(".body"), /overflow-y: auto;/);
+  assert.match(rule(".body"), /overflow-x: hidden;/);
+  assert.match(rule(".body"), /min-height: 0;/);
   assert.match(rule(".dock"), /flex: none;/);
   assert.match(rule(".decision"), /position: sticky;/);
   assert.match(rule(".decision"), /bottom: 0;/);
@@ -334,6 +283,13 @@ test("the stylesheet keeps Stop in a dock outside the scrolling body, the answer
   assert.match(rule(".one-line"), /text-overflow: ellipsis;/);
   assert.match(rule(".two-lines"), /-webkit-line-clamp: 2;/);
   assert.match(rule(".origin"), /overflow-wrap: anywhere;/);
-  assert.match(rule(".history-entry"), /display: flex;/);
-  assert.match(rule(".history-outcome"), /flex: none;/);
+  assert.match(rule(".txt"), /min-width: 0;/);
+  assert.match(rule(".btn.icon"), /flex: none;/);
+  assert.match(rule("[hidden]"), /display: none !important;/);
+});
+
+test("the dock's sub-label hides below 340 px, and the new-step highlight lasts 1.5 s and stops under reduced motion", () => {
+  assert.match(CSS, /@container \(max-width: 340px\) \{\s*\.dock-sub \{\s*display: none;/);
+  assert.match(CSS, /\.act-list li\.fresh \{\s*animation: fresh 1\.5s/);
+  assert.match(CSS, /@media \(prefers-reduced-motion: reduce\) \{[^@]*animation: none !important;/);
 });

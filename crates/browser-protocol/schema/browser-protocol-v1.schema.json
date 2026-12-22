@@ -175,6 +175,24 @@
           "$ref": "#/$defs/ActionEffect",
           "description": "Effect."
         },
+        "length_after": {
+          "description": "Length after.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "length_before": {
+          "description": "Length before.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "origin": {
           "$ref": "#/$defs/Origin",
           "description": "Page origin."
@@ -194,14 +212,28 @@
         "tab": {
           "$ref": "#/$defs/TabRef",
           "description": "Tab."
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Key target."
         }
       },
       "required": [
         "dialog",
         "effect",
+        "length_after",
+        "length_before",
         "origin",
         "selected",
-        "tab"
+        "tab",
+        "target"
       ],
       "type": "object"
     },
@@ -223,6 +255,10 @@
         "pairing_id"
       ],
       "type": "object"
+    },
+    "AxRole": {
+      "pattern": "^[A-Za-z]{1,64}$",
+      "type": "string"
     },
     "Base64Url16": {
       "pattern": "^[A-Za-z0-9_-]{22}$",
@@ -368,6 +404,13 @@
     },
     "ConsentId": {
       "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "ConsentMode": {
+      "enum": [
+        "ask",
+        "relaxed"
+      ],
       "type": "string"
     },
     "ConsentRequestBody": {
@@ -570,7 +613,8 @@
         "URL_NOT_FROM_PAGE",
         "BROWSE_DISABLED",
         "TAB_NOT_OPENED_BY_AGENT",
-        "ACT_DISABLED"
+        "ACT_DISABLED",
+        "ACTION_FAILED"
       ],
       "type": "string"
     },
@@ -873,6 +917,26 @@
         "Delete"
       ],
       "type": "string"
+    },
+    "KeyTarget": {
+      "additionalProperties": false,
+      "description": "Key target.",
+      "properties": {
+        "name": {
+          "description": "Name.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/AxRole",
+          "description": "Role."
+        }
+      },
+      "required": [
+        "name",
+        "role"
+      ],
+      "type": "object"
     },
     "Level": {
       "enum": [
@@ -1393,12 +1457,24 @@
       "additionalProperties": false,
       "description": "Arguments of `press_key`.",
       "properties": {
+        "element": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Element."
+        },
         "key": {
           "$ref": "#/$defs/Key",
           "description": "Key."
         }
       },
       "required": [
+        "element",
         "key"
       ],
       "type": "object"
@@ -1596,6 +1672,10 @@
       "additionalProperties": false,
       "description": "Body of `session.open`.",
       "properties": {
+        "consent": {
+          "$ref": "#/$defs/ConsentMode",
+          "description": "Consent mode, for display only."
+        },
         "level": {
           "$ref": "#/$defs/Level",
           "description": "Access level."
@@ -1610,6 +1690,7 @@
         }
       },
       "required": [
+        "consent",
         "level",
         "project_label",
         "sites"
@@ -1643,6 +1724,10 @@
       "additionalProperties": false,
       "description": "Body of `session.policy`.",
       "properties": {
+        "consent": {
+          "$ref": "#/$defs/ConsentMode",
+          "description": "Consent mode, for display only."
+        },
         "level": {
           "$ref": "#/$defs/Level",
           "description": "Access level."
@@ -1653,6 +1738,7 @@
         }
       },
       "required": [
+        "consent",
         "level",
         "sites"
       ],
@@ -1811,15 +1897,19 @@
           "$ref": "#/$defs/LinkRef",
           "description": "Element."
         },
+        "replace": {
+          "description": "Replace.",
+          "type": "boolean"
+        },
         "text": {
           "description": "Text.",
           "maxLength": 65536,
-          "minLength": 1,
           "type": "string"
         }
       },
       "required": [
         "element",
+        "replace",
         "text"
       ],
       "type": "object"

@@ -85,17 +85,22 @@ test("the consent window names the action from the extension's own prepared acti
   assert.deepEqual(requestCopy(view({ click: { element: "e1", button: "right", click_count: 1 } })).verb, "right-click");
   assert.deepEqual(requestCopy(view({ click: { element: "e1", button: "left", click_count: 2 } })).verb, "double-click");
   assert.deepEqual(requestCopy(view(click, { name: "" })), { verb: "click an unnamed element", name: null });
-  assert.deepEqual(requestCopy(view({ type: { element: "e4", text: "7" } }, { kind: "input", name: "Comment" })), {
+  assert.deepEqual(requestCopy(view({ type: { element: "e4", text: "7", replace: false } }, { kind: "input", name: "Comment" })), {
     verb: "type 1 character in",
     name: "Comment",
   });
-  assert.deepEqual(requestCopy(view({ type: { element: "e4", text: "zażółć 🙂" } }, { name: "" })), {
+  assert.deepEqual(requestCopy(view({ type: { element: "e4", text: "zażółć 🙂", replace: false } }, { name: "" })), {
     verb: "type 8 characters in an unnamed field",
     name: null,
   });
+  assert.deepEqual(requestCopy(view({ type: { element: "e4", text: "test", replace: true } }, { name: "Notes" })), {
+    verb: "replace the value with 4 characters in",
+    name: "Notes",
+  });
+  assert.deepEqual(requestCopy(view({ type: { element: "e4", text: "", replace: true } }, { name: "Notes" })), { verb: "clear", name: "Notes" });
   assert.deepEqual(requestCopy(view({ select: { element: "e2", values: ["Code Review"] } }, { name: "Status" })).verb, "choose 1 option in");
-  assert.deepEqual(requestCopy(view({ press_key: { key: "Enter" } }, { name: "" })), { verb: "press Enter", name: null });
-  assert.deepEqual(requestCopy(view({ press_key: { key: "ArrowDown" } }, { name: "Cell" })), { verb: "press ArrowDown in", name: "Cell" });
+  assert.deepEqual(requestCopy(view({ press_key: { key: "Enter", element: null } }, { name: "" })), { verb: "press Enter", name: null });
+  assert.deepEqual(requestCopy(view({ press_key: { key: "ArrowDown", element: null } }, { name: "Cell" })), { verb: "press ArrowDown in", name: "Cell" });
   assert.deepEqual(requestCopy(view({ hover: { element: "e9" } })).verb, "point at");
   assert.deepEqual(requestCopy(view({ wait: { ms: 100, text: null, navigation: null } })), { verb: "wait for the page", name: null });
   assert.deepEqual(requestCopy(view({ dialog_respond: { accept: true, prompt_text: null } })), { verb: "accept the page dialog", name: null });
@@ -115,12 +120,17 @@ test("the consent window names the action from the extension's own prepared acti
 test("the action description never carries the typed text and names waiting as waiting for the page", () => {
   assert.equal(actionDescription(view({ click: { element: "e1", button: "left", click_count: 1 } })), 'Clicking "Save changes"');
   const secret = "Gotowe, PR #12";
-  const typing = actionDescription(view({ type: { element: "e4", text: secret } }, { name: "Comment" }));
+  const typing = actionDescription(view({ type: { element: "e4", text: secret, replace: false } }, { name: "Comment" }));
   assert.equal(typing, 'Typing 14 characters in "Comment"');
   assert.doesNotMatch(typing, /Gotowe/);
+  assert.equal(
+    actionDescription(view({ type: { element: "e4", text: secret, replace: true } }, { name: "Comment" })),
+    'Replacing the value with 14 characters in "Comment"',
+  );
+  assert.equal(actionDescription(view({ type: { element: "e4", text: "", replace: true } }, { name: "Comment" })), 'Clearing "Comment"');
   assert.equal(actionDescription(view({ wait: { ms: null, text: "Saved", navigation: null } })), "Waiting for the page");
   assert.equal(actionDescription(view({ select: { element: "e2", values: ["A", "B"] } }, { name: "Labels" })), 'Choosing 2 options in "Labels"');
-  assert.equal(actionDescription(view({ press_key: { key: "Enter" } })), "Pressing Enter");
+  assert.equal(actionDescription(view({ press_key: { key: "Enter", element: null } })), "Pressing Enter");
   assert.equal(actionDescription(view({ hover: { element: "e9" } }, { name: "" })), "Pointing at an unnamed element");
   assert.equal(actionDescription(view({ dialog_respond: { accept: true, prompt_text: "tak" } })), "Answering the page dialog");
   assert.equal(actionDescription(view({ upload: { element: "e5", files: [{ path: "/p/a", bytes: 1 }] } }, { name: "File" })), 'Uploading 1 file to "File"');

@@ -1,3 +1,4 @@
+import { textFingerprintOf } from "./fingerprint.ts";
 import { DIALOG_KINDS, hasControlCharacter, type DialogKind, type Level } from "./protocol.ts";
 import { getSession } from "./state.ts";
 import { field, numberField, stringField } from "./unknown.ts";
@@ -10,6 +11,8 @@ export const VIEW_CDP_METHODS = [
   "Page.getFrameTree",
   "Page.getLayoutMetrics",
   "Page.captureScreenshot",
+  "DOM.getFrameOwner",
+  "DOM.getBoxModel",
 ] as const;
 export const BROWSE_CDP_METHODS = [
   "Page.enable",
@@ -80,19 +83,37 @@ export const SELECT_OPTIONS = `function (values) {
   return true;
 }`;
 export const TEXT_FINGERPRINT = `function () {
-  const text = this.textContent ?? "";
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  }
-  return text.length + ":" + (hash >>> 0);
+  return (${textFingerprintOf.toString()})(this.textContent ?? "");
 }`;
-const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_FINGERPRINT];
+export const SELECT_CONTENTS = `function () {
+  if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) {
+    this.select();
+    return;
+  }
+  if (!this.isContentEditable || (this.parentElement !== null && this.parentElement.isContentEditable)) {
+    throw new Error("not an editing host");
+  }
+  const range = this.ownerDocument.createRange();
+  range.selectNodeContents(this);
+  const selection = this.ownerDocument.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}`;
+const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS];
 export const CDP_COMMAND_TIMEOUT_MS = 20_000;
 const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
 const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;
 
 export class CdpTimeout extends Error {}
+
+export class CdpFailure extends Error {
+  readonly method: CdpMethod;
+
+  constructor(method: CdpMethod, message: string) {
+    super(message);
+    this.method = method;
+  }
+}
 export const CDP_EVENTS = [
   "Target.attachedToTarget",
   "Target.detachedFromTarget",
@@ -113,7 +134,7 @@ export interface CdpTarget {
 }
 
 export type FrameEvent =
-  | { kind: "attached"; sessionId: string; targetId: string; type: string; url: string }
+  | { kind: "attached"; sessionId: string; parent: string | null; targetId: string; type: string; url: string }
   | { kind: "detached"; sessionId: string };
 
 export type PageEvent =
@@ -155,24 +176,29 @@ export async function sendCommand(
   if (!(CDP_METHODS as readonly string[]).includes(method)) {
     throw new Error("CDP method not in the allowlist");
   }
-  const needed = neededLevel(method, params);
-  if (needed !== null && !reaches((await getSession())?.level, needed)) {
-    throw new Error(`CDP method needs a session at the ${needed} level`);
-  }
-  checkParams(method, params);
-  if (method === "DOM.resolveNode" && !isolatedWorlds.has(worldKey(target, params["executionContextId"]))) {
-    throw new Error("DOM.resolveNode resolves a node only into the extension's isolated world of this session");
-  }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new CdpTimeout(`${method} timed out`)), timeoutMs);
-  });
   try {
+    const needed = neededLevel(method, params);
+    if (needed !== null && !reaches((await getSession())?.level, needed)) {
+      throw new Error(`CDP method needs a session at the ${needed} level`);
+    }
+    checkParams(method, params);
+    if (method === "DOM.resolveNode" && !isolatedWorlds.has(worldKey(target, params["executionContextId"]))) {
+      throw new Error("DOM.resolveNode resolves a node only into the extension's isolated world of this session");
+    }
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new CdpTimeout(`${method} timed out`)), timeoutMs);
+    });
     const answer = await Promise.race([chrome.debugger.sendCommand(debuggee(target), method, params), timeout]);
     if (method === "Page.createIsolatedWorld") {
       isolatedWorlds.add(worldKey(target, numberField(answer, "executionContextId")));
     }
     return answer;
+  } catch (error) {
+    if (error instanceof CdpTimeout) {
+      throw error;
+    }
+    throw new CdpFailure(method, error instanceof Error ? error.message : "");
   } finally {
     clearTimeout(timer);
   }
@@ -250,6 +276,16 @@ function checkParams(method: CdpMethod, params: Record<string, unknown>): void {
         refuse("creates only the extension's world without universal access");
       }
       return;
+    case "DOM.getFrameOwner":
+      if (Object.keys(params).join() !== "frameId" || typeof params["frameId"] !== "string") {
+        refuse("takes only a frame id");
+      }
+      return;
+    case "DOM.getBoxModel":
+      if (Object.keys(params).join() !== "backendNodeId" || typeof params["backendNodeId"] !== "number") {
+        refuse("takes only a backend node id");
+      }
+      return;
     case "Overlay.highlightNode":
       if (field(params["highlightConfig"], "showInfo") !== false) {
         refuse("highlights without the element information");
@@ -277,14 +313,14 @@ export function onCdpEvent(listener: (tabId: number, event: CdpEvent) => void): 
     if (source.tabId === undefined || !(CDP_EVENTS as readonly string[]).includes(method)) {
       return;
     }
-    const event = method.startsWith("Target.") ? frameEvent(method, params) : pageEvent(source, method, params);
+    const event = method.startsWith("Target.") ? frameEvent(source, method, params) : pageEvent(source, method, params);
     if (event !== null) {
       listener(source.tabId, event);
     }
   });
 }
 
-function frameEvent(method: string, params: unknown): FrameEvent | null {
+function frameEvent(source: chrome.debugger.DebuggerSession, method: string, params: unknown): FrameEvent | null {
   const sessionId = stringField(params, "sessionId");
   if (sessionId === null) {
     return null;
@@ -296,7 +332,9 @@ function frameEvent(method: string, params: unknown): FrameEvent | null {
   const targetId = stringField(info, "targetId");
   const type = stringField(info, "type");
   const url = stringField(info, "url");
-  return targetId !== null && type !== null && url !== null ? { kind: "attached", sessionId, targetId, type, url } : null;
+  return targetId !== null && type !== null && url !== null
+    ? { kind: "attached", sessionId, parent: source.sessionId ?? null, targetId, type, url }
+    : null;
 }
 
 function pageEvent(source: chrome.debugger.DebuggerSession, method: string, params: unknown): PageEvent | null {

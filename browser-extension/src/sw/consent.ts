@@ -47,7 +47,7 @@ export function askAboutSite(sessionId: string, origin: string): Promise<void> {
   });
 }
 
-export function decideConsent(origin: string, address: string | null, allow: boolean, env: SessionEnv): Promise<void> {
+export function decideConsent(origin: string, address: string | null, allow: boolean, env: SessionEnv, now: number): Promise<void> {
   return serialized(async () => {
     const session = await getSession();
     const pending = session?.consents.find((c) => c.origin === origin);
@@ -61,7 +61,7 @@ export function decideConsent(origin: string, address: string | null, allow: boo
     if (!allow) {
       session.denied = [...session.denied.filter((o) => o !== origin), origin].slice(-MAX_DENIED_ORIGINS);
       await setSession(session);
-      await addHistory(session.id, siteDescription(origin), "denied");
+      await addHistory({ session: session.id, text: siteDescription(origin), outcome: "denied", origin, at: now });
       if (session.sensitivePages !== null) {
         await notify(env, session.id, event("site.denied", null, { origin }));
       }

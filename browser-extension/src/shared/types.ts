@@ -1,4 +1,4 @@
-import type { ActionArgs, ActionKind, ConsentAnswer, ErrorCode, Level, SitesPolicy, UserStep } from "../sw/protocol.ts";
+import type { ActionArgs, ActionKind, ConsentAnswer, ConsentMode, ErrorCode, Level, SitesPolicy, UserStep } from "../sw/protocol.ts";
 
 export const LINK_STATES = [
   "disconnected",
@@ -20,6 +20,7 @@ export type LinkState = (typeof LINK_STATES)[number];
 export interface LinkStatus {
   state: LinkState;
   code: string | null;
+  expiresAt: number | null;
   error: string | null;
 }
 
@@ -63,6 +64,7 @@ export interface SessionState {
   projectLabel: string;
   level: Level;
   sites: SitesPolicy;
+  consent: ConsentMode;
   sensitivePages: string[] | null;
   showActions: boolean;
   groupId: number | null;
@@ -121,6 +123,8 @@ export interface HistoryEntry {
   text: string;
   outcome: HistoryOutcome;
   count: number;
+  at: number;
+  origin: string;
 }
 
 export interface ActState {
@@ -134,6 +138,7 @@ export type PanelRequest =
   | { cmd: "open" }
   | { cmd: "connect" }
   | { cmd: "pair" }
+  | { cmd: "cancel_pairing" }
   | { cmd: "add_tab"; tabId: number; projectLabel?: string }
   | { cmd: "remove_tab"; tabId: number }
   | { cmd: "stop" }

@@ -1,6 +1,7 @@
 import { fieldKey, type ElementBook } from "./elements.ts";
 import { webOrigin } from "./origin.ts";
-import { MAX_FRAME_ORIGINS, type SkippedFrame } from "./protocol.ts";
+import { FrameScope } from "./frame-scope.ts";
+import type { SkippedFrame } from "./protocol.ts";
 import { ELEMENT_BOUNDARY, redactSecrets } from "./secrets.ts";
 import { DocView, SPACE, SPACES, TEXT_NODE } from "./doc-view.ts";
 import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
@@ -107,9 +108,9 @@ class TextWriter {
     this.buffers.push([]);
   }
 
-  closeLink(ref: () => string | null, fallback = ""): void {
+  closeLink(ref: () => string | null, fallback: () => string): void {
     const inner = dropBoundariesAtSpaces((this.buffers.pop() ?? []).join("")).replace(SPACES, " ");
-    const label = trimLine(inner) || fallback;
+    const label = trimLine(inner) || fallback();
     if (label === "") {
       return;
     }
@@ -196,12 +197,12 @@ function documentText(doc: unknown, strings: string[], refs: DocRefs): string {
       writer.text("- ");
     }
     const element = refs.element;
-    if (name === "A" && id !== undefined && view.attribute(i, "href") !== null) {
+    if (name === "A" && id !== undefined && view.attribute(i, "href") !== null && view.showsAnything(i)) {
       writer.openLink();
-      closers.unshift(() => writer.closeLink(() => refs.link(id), element === null ? "" : view.fallbackLabel(i, name)));
+      closers.unshift(() => writer.closeLink(() => refs.link(id), () => (element === null ? "" : view.linkName(i))));
     } else if (element !== null && id !== undefined && rendered.has(i) && view.interactive(i, name)) {
       writer.openLink();
-      closers.unshift(() => writer.closeLink(() => element(id), view.fallbackLabel(i, name)));
+      closers.unshift(() => writer.closeLink(() => element(id), () => view.fallbackLabel(i, name)));
     }
     closers.push(() => writer.boundary());
     open.push({ index: i, close: () => closers.forEach((close) => close()) });
@@ -244,10 +245,7 @@ export function extractPage(
   if (pageOrigin === null) {
     return { origin: null, text: "", skippedFrames: [], links: [], frameOrigins: [], passwords: [] };
   }
-  const frameOrigins: string[] = [];
-  const isAllowed = (origin: string | null): boolean =>
-    origin === pageOrigin ||
-    (origin !== null && allowsFrame(origin) && (frameOrigins.includes(origin) || frameOrigins.length < MAX_FRAME_ORIGINS));
+  const scope = new FrameScope(pageOrigin, adFrames, allowsFrame);
   const links: number[] = [];
   const passwords: string[] = [];
   const sections: string[] = [];
@@ -290,12 +288,9 @@ export function extractPage(
         seenFrames.add(frameId);
       }
       const origin = origins[index] ?? null;
-      if (adFrames.has(frameId)) {
-        skippedFrames.push({ origin, reason: "ad" });
-        return;
-      }
-      if (!isAllowed(origin)) {
-        skippedFrames.push({ origin, reason: "origin_not_allowed" });
+      const refusal = scope.refusal(frameId, origin);
+      if (refusal !== null) {
+        skippedFrames.push({ origin, reason: refusal });
         return;
       }
       const first = frame === null && index === 0;
@@ -303,9 +298,7 @@ export function extractPage(
       if (text === "") {
         return;
       }
-      if (origin !== null && origin !== pageOrigin && !frameOrigins.includes(origin)) {
-        frameOrigins.push(origin);
-      }
+      scope.admit(origin);
       if (first) {
         sections.push(text);
       } else {
@@ -330,5 +323,5 @@ export function extractPage(
     }
   }
   const text = redactSecrets(sections.join("\n").toWellFormed());
-  return { origin: pageOrigin, text, skippedFrames, links, frameOrigins, passwords };
+  return { origin: pageOrigin, text, skippedFrames, links, frameOrigins: scope.origins, passwords };
 }

@@ -110,7 +110,7 @@ test("no input value, script, style, hidden node, attribute, href, foreign-exten
   assert.doesNotMatch(old, /SECRET|color: red|\?q=1/);
 });
 
-test("the RM-87100 sample keeps its text, now with the heading marked and the frame labelled", () => {
+test("the sample snapshot keeps its text, now with the heading marked and the frame labelled", () => {
   assert.deepEqual(extractPage([tab(sample)], new Set()), {
     origin: "https://example.com",
     text: "# Visible heading\nParagraph with spaces\n[Frame 1: https://example.com]\nSame-origin frame text",
@@ -359,4 +359,79 @@ test("a read takes frames of at most 64 other origins and lists a frame of a fur
   assert.equal(extract.frameOrigins.length, 64);
   assert.doesNotMatch(extract.text, /frame 64/);
   assert.deepEqual(extract.skippedFrames, [{ origin: "https://f64.example", reason: "origin_not_allowed" }]);
+});
+
+const UNNAMED_LINKS = domSnapshot({
+  url: "https://example.com/",
+  body: [
+    ["P", {}, "Start"],
+    ["A", { href: "/hidden", "aria-label": "Hidden help", $id: 1, $hidden: true }],
+    ["A", { href: "/inner", $id: 2 }, ["SPAN", { $hidden: true }, "Only hidden text"]],
+    ["A", { href: "/home", $id: 3 }, ["IMG", { alt: "Home", $id: 4 }]],
+    ["A", { href: "/gone", $id: 5 }, ["IMG", { alt: "Hidden image", $id: 6, $hidden: true }], ["IMG", { alt: "Shown image", $id: 7 }]],
+    ["SPAN", { id: "lbl" }, "Reports"],
+    ["A", { href: "/reports", "aria-labelledby": "lbl", $id: 8 }],
+    ["A", { href: "/settings", $id: 9 }, ["svg", {}, ["title", { $hidden: true }, "Settings"]]],
+    ["A", { href: "/blank", $id: 10 }],
+    ["A", { href: "/icon", $id: 13 }, ["svg", { $hidden: true }, ["title", {}, "Hidden icon"]]],
+    ["A", { href: "/help", title: "Help", $id: 11 }],
+    ["DIV", { role: "button", tabindex: "0", $id: 12 }],
+    ["A", { href: "#", role: "button", $id: 14 }],
+    ["P", {}, "End"],
+  ],
+});
+
+test("at the act level a link takes its name from aria-labelledby, a rendered image or an svg title, and a hidden or unnamed link gets no reference", () => {
+  const book = new ElementBook([], 1);
+  const extract = extractPage([tab(UNNAMED_LINKS)], new Set(), () => false, book);
+  assert.equal(extract.text, ["Start", "[Home](#e1)[Shown image](#e2)Reports[Reports](#e3)[Settings](#e4)[Help](#e5)", "[button](#e6)", "[button](#e7)", "End"].join("\n"));
+  assert.doesNotMatch(extract.text, /\[a\]|Hidden help|Only hidden text|Hidden image|Hidden icon/);
+  assert.deepEqual(
+    book.entries.map((e) => e.node),
+    [3, 5, 8, 9, 11, 12, 14],
+  );
+});
+
+test("at the browse level unnamed links stay out of the text as before", () => {
+  const extract = extractPage([tab(UNNAMED_LINKS)], new Set());
+  assert.doesNotMatch(extract.text, /\[a\]|Hidden help|Only hidden text|Home|Shown image|Settings/);
+});
+
+const CONTENTS_LINKS = domSnapshot({
+  url: "https://example.com/",
+  body: [
+    ["A", { href: "/card", $id: 1, $contents: true }, ["DIV", {}, "Card title"]],
+    ["A", { href: "/none", $id: 2, $hidden: true }, "Hidden card"],
+    ["A", { href: "/icons", $id: 3 }, ["IMG", { alt: "", $id: 4 }], ["IMG", { alt: "Profile", $id: 5 }]],
+    ["svg", {}, ["title", { $hidden: true }, "Outer drawing"], ["A", { href: "/inner", $id: 6 }, ["circle", {}]]],
+    ["svg", {}, ["A", { href: "/bar", $id: 7 }, ["title", { $hidden: true }, "Sales bar"], ["rect", {}]]],
+    ["A", { href: "/empty", "aria-label": "Empty card", $id: 8, $contents: true }, ["SPAN", { $hidden: true }, "Hidden"]],
+  ],
+});
+
+test("a link with display: contents keeps its reference and name at the browse and the act level, a link with display: none stays out", () => {
+  const browse = extractPage([tab(CONTENTS_LINKS)], new Set());
+  assert.match(browse.text, /\[Card title\]\(#/);
+  assert.doesNotMatch(browse.text, /Hidden card/);
+  const book = new ElementBook([], 1);
+  const act = extractPage([tab(CONTENTS_LINKS)], new Set(), () => false, book);
+  assert.match(act.text, /\[Card title\]\(#e1\)/);
+  assert.doesNotMatch(act.text, /Hidden card/);
+  assert.ok(!book.entries.some((e) => e.node === 2));
+});
+
+test("a link takes the first rendered image with a non-empty alt, its own svg title, and no title of an svg around it", () => {
+  const book = new ElementBook([], 1);
+  const extract = extractPage([tab(CONTENTS_LINKS)], new Set(), () => false, book);
+  assert.match(extract.text, /\[Profile\]\(#e\d+\)/);
+  assert.match(extract.text, /\[Sales bar\]\(#e\d+\)/);
+  assert.doesNotMatch(extract.text, /Outer drawing/);
+  assert.ok(!book.entries.some((e) => e.node === 6));
+});
+
+test("a link with no box of its own and no rendered descendant gets no reference even with a name", () => {
+  const book = new ElementBook([], 1);
+  const extract = extractPage([tab(CONTENTS_LINKS)], new Set(), () => false, book);
+  assert.doesNotMatch(extract.text, /Empty card/);
+  assert.ok(!book.entries.some((e) => e.node === 8));
 });

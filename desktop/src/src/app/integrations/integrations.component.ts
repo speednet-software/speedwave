@@ -4,7 +4,6 @@ import {
   Component,
   OnDestroy,
   OnInit,
-  computed,
   effect,
   inject,
   signal,
@@ -48,8 +47,6 @@ import { RedmineConfigComponent } from './redmine-config/redmine-config.componen
 import { GitRepositoriesComponent } from './git-repositories/git-repositories.component';
 import { IdeBridgeComponent } from './ide-bridge/ide-bridge.component';
 import { SlackMessageFooterComponent } from './slack-message-footer/slack-message-footer.component';
-import { BrowserIntegrationComponent } from './browser-integration/browser-integration.component';
-import { RecreateOnDirective } from '../shared/recreate-on.directive';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
 
 /** Per-service dot colour cycle used in the table. */
@@ -81,9 +78,7 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
     IntegrationAccessComponent,
     IdeBridgeComponent,
     SlackMessageFooterComponent,
-    BrowserIntegrationComponent,
     ProjectPillComponent,
-    RecreateOnDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -398,12 +393,6 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
           <app-ide-bridge />
         </div>
 
-        @if (browserFlag()) {
-          <div class="mt-6" data-testid="integrations-browser-slot">
-            <app-browser-integration *appRecreateOn="activeProject" [project]="activeProject" />
-          </div>
-        }
-
         @if (osIntegrations.length > 0) {
           <section class="mt-6" data-testid="integrations-os">
             <h2
@@ -499,7 +488,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   private unsubStatusRefresher: (() => void) | null = null;
 
   protected readonly isGitForge = isGitForge;
-  protected readonly browserFlag = computed(() => this.flags.enabled('browser'));
 
   /** Reloads the list when the Office flag changes. */
   constructor() {

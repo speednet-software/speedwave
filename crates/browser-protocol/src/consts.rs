@@ -21,6 +21,9 @@ pub const MAX_PAGE_TEXT_CHARS: usize = 48_000;
 /// Skipped frame limit of one `read_page` result.
 pub const MAX_SKIPPED_FRAMES: usize = 64;
 
+/// Validity of a pairing window, in seconds.
+pub const PAIRING_WINDOW_SECS: u64 = 120;
+
 /// Site rule limit of one sites policy.
 pub const MAX_SITE_RULES: usize = 100;
 
@@ -82,3 +85,20 @@ pub const BRIDGE_LOCK_SUBDIR: &str = concat!(bridge_name!(), "-bridge");
 
 /// Native host binary name.
 pub const HOST_BINARY: &str = "speedwave-browser-host";
+
+#[cfg(test)]
+mod tests {
+    use super::PAIRING_WINDOW_SECS;
+
+    const EXTENSION_PROTOCOL: &str = include_str!("../../../browser-extension/src/sw/protocol.ts");
+
+    #[test]
+    fn pairing_window_matches_the_extension_mirror() {
+        assert!(
+            EXTENSION_PROTOCOL.contains(&format!(
+                "export const PAIRING_WINDOW_SECS = {PAIRING_WINDOW_SECS};"
+            )),
+            "browser-extension/src/sw/protocol.ts must export PAIRING_WINDOW_SECS = {PAIRING_WINDOW_SECS}"
+        );
+    }
+}

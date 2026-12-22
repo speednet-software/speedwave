@@ -8,6 +8,7 @@ import {
   type ControllerDeps,
 } from "../src/sw/controller.ts";
 import { DESKTOP_HELLO_TIMEOUT_MS } from "../src/sw/link.ts";
+import { PAIRING_WINDOW_SECS } from "../src/sw/protocol.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
 import { CDP_COMMAND_TIMEOUT_MS, CDP_METHODS } from "../src/sw/debugger.ts";
 import { checkTarget } from "../src/sw/consent.ts";
@@ -74,7 +75,7 @@ afterEach(async () => {
 });
 
 function status(): LinkStatus {
-  return (fake.session.data.get("link") as LinkStatus | undefined) ?? { state: "disconnected", code: null, error: null };
+  return (fake.session.data.get("link") as LinkStatus | undefined) ?? { state: "disconnected", code: null, expiresAt: null, error: null };
 }
 
 function session(): SessionState | null {
@@ -116,6 +117,38 @@ function body(desktop: FakeDesktop, type: string): Record<string, unknown> {
   return JSON.parse(frame.body) as Record<string, unknown>;
 }
 
+test("the pairing code carries the end of the pairing window, counted from when the code is shown", async () => {
+  let now = 5_000_000;
+  controller = testController({ now: () => now });
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
+  latestDesktop({ pairingWindowOpen: true });
+  await waitFor(() => status().state === "code");
+  assert.equal(status().expiresAt, 5_000_000 + PAIRING_WINDOW_SECS * 1000);
+  now += 1000;
+  assert.equal(status().expiresAt, 5_000_000 + PAIRING_WINDOW_SECS * 1000);
+});
+
+test("cancelling a pairing closes the connection at once and leaves the extension unpaired without a code", async () => {
+  await unpairedAndClosed();
+  await controller.handlePanelRequest({ cmd: "pair" });
+  const desktop = latestDesktop({ pairingWindowOpen: true });
+  await waitFor(() => status().state === "code");
+  const link = controller.link;
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "cancel_pairing" }), { ok: true, detail: "cancelled" });
+  await waitFor(() => link?.isClosed === true && !desktop.port.connected);
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: null });
+  assert.ok(!desktop.received.some((f) => f.type === "auth.hello"));
+  assert.equal(keyStore.key, null);
+});
+
+test("cancelling when no pairing runs changes nothing", async () => {
+  const desktop = await pairedAndReady();
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "cancel_pairing" }), { ok: true, detail: "nothing to cancel" });
+  assert.ok(desktop.port.connected);
+  assert.equal(status().state, "ready");
+});
+
 test("handshake fills ext.hello and an unpaired extension closes the connection instead of waiting for the gesture", async () => {
   await controller.start();
   const clock = new ManualClock();
@@ -132,7 +165,7 @@ test("handshake fills ext.hello and an unpaired extension closes the connection 
   assert.equal(desktop.received.length, 1, "nothing is sent before the person asks for pairing");
   clock.advance(HANDSHAKE_STEP_TIMEOUT_MS);
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: null });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: null });
   assert.ok(!desktop.sent.some((f) => f.type === "error"));
 });
 
@@ -158,7 +191,7 @@ test("a link without desktop.hello for 35 s closes as disconnected and Connect o
   assert.equal(status().state, "connecting");
   clock.advance(1);
   await waitFor(() => link.isClosed && !silent.hostEnd.connected);
-  assert.deepEqual(status(), { state: "disconnected", code: null, error: null });
+  assert.deepEqual(status(), { state: "disconnected", code: null, expiresAt: null, error: null });
 
   assert.deepEqual(await controller.handlePanelRequest({ cmd: "connect" }), { ok: true, detail: "connecting" });
   assert.notEqual(controller.link, link);
@@ -202,7 +235,7 @@ test("a TIMEOUT from Desktop before authentication shows disconnected, not faile
   await waitFor(() => second.received.some((f) => f.type === "auth.hello"));
   clock.advance(HANDSHAKE_STEP_TIMEOUT_MS);
   await waitFor(() => link.isClosed);
-  assert.deepEqual(status(), { state: "disconnected", code: null, error: null });
+  assert.deepEqual(status(), { state: "disconnected", code: null, expiresAt: null, error: null });
   assert.ok(keyStore.key !== null);
 });
 
@@ -230,12 +263,12 @@ test("a pairing error survives the alarm's reconnect and the panel opening until
   const states: LinkStatus[] = [];
   fake.session.onChanged.addListener(() => states.push(status()));
   await connectionClosedAfter(() => controller.connect("alarm"));
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: "PAIRING_NOT_STARTED" });
   assert.ok(states.some((s) => s.state === "connecting" && s.error === "PAIRING_NOT_STARTED"));
   await connectionClosedAfter(() => controller.handlePanelRequest({ cmd: "open" }));
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: "PAIRING_NOT_STARTED" });
   await connectionClosedAfter(() => controller.handlePanelRequest({ cmd: "connect" }));
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: null });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: null });
 });
 
 test("a kept error clears once an alarm's connection reaches ready", async () => {
@@ -250,7 +283,7 @@ test("a kept error clears once an alarm's connection reaches ready", async () =>
   await controller.connect("alarm");
   const next = latestDesktop({}, first.pairings);
   await waitFor(() => next.authenticated && status().state === "ready");
-  assert.deepEqual(status(), { state: "ready", code: null, error: null });
+  assert.deepEqual(status(), { state: "ready", code: null, expiresAt: null, error: null });
 });
 
 test("the reconnect alarm runs every minute, every 5 minutes after 10 failed attempts, and again every minute after ready", async () => {
@@ -370,7 +403,7 @@ async function pairingEndsWith(code: string, end: (desktop: FakeDesktop) => void
   await waitFor(() => status().state === "code");
   end(desktop);
   await waitFor(() => link?.isClosed === true && !desktop.port.connected);
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: code });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: code });
   assert.equal(keyStore.key, null);
 }
 
@@ -380,7 +413,7 @@ test("pairing without an open Desktop window shows PAIRING_NOT_STARTED after Des
   const link = controller.link;
   const desktop = latestDesktop({ pairingWindowOpen: false });
   await waitFor(() => link?.isClosed === true && !desktop.port.connected);
-  assert.deepEqual(status(), { state: "unpaired", code: null, error: "PAIRING_NOT_STARTED" });
+  assert.deepEqual(status(), { state: "unpaired", code: null, expiresAt: null, error: "PAIRING_NOT_STARTED" });
   assert.equal(keyStore.key, null);
 });
 
@@ -465,7 +498,7 @@ test("a bad proof in auth.challenge fails with AUTH_FAILED, sends no auth.respon
   const link = await controller.connect();
   const second = latestDesktop({ badProof: "auth.challenge" }, first.pairings);
   await waitFor(() => link.isClosed && !second.port.connected);
-  assert.deepEqual(status(), { state: "failed", code: null, error: "AUTH_FAILED" });
+  assert.deepEqual(status(), { state: "failed", code: null, expiresAt: null, error: "AUTH_FAILED" });
   assert.deepEqual(
     second.received.map((f) => f.type),
     ["ext.hello", "auth.hello", "bye"],
@@ -484,7 +517,7 @@ test("a bad proof in pair.done fails with AUTH_FAILED and stores neither the key
   await waitFor(() => status().state === "code");
   assert.ok(desktop.confirm(status().code ?? ""));
   await waitFor(() => link?.isClosed === true && !desktop.port.connected);
-  assert.deepEqual(status(), { state: "failed", code: null, error: "AUTH_FAILED" });
+  assert.deepEqual(status(), { state: "failed", code: null, expiresAt: null, error: "AUTH_FAILED" });
   assert.deepEqual(
     desktop.received.map((f) => f.type),
     ["ext.hello", "pair.request", "pair.reveal", "bye"],
@@ -507,7 +540,7 @@ async function refusedBeforeAuthOk(
   frame(desktop);
   await waitFor(() => link.isClosed && desktop.errors.length > 0);
   assert.deepEqual(desktop.errors, ["BAD_FRAME"]);
-  assert.deepEqual(status(), { state: "failed", code: null, error: "BAD_FRAME" });
+  assert.deepEqual(status(), { state: "failed", code: null, expiresAt: null, error: "BAD_FRAME" });
   assert.equal(link.isReady, false);
   assert.equal(session(), null);
   assert.equal(desktop.results.size, 0);
@@ -974,7 +1007,10 @@ function shotSnapshot(inputY: number, url = "https://example.com/page"): unknown
 }
 
 function metrics(pageY = 0): unknown {
-  return { cssVisualViewport: { offsetX: 0, offsetY: 0, pageX: 0, pageY, clientWidth: 100, clientHeight: 50, scale: 1, zoom: 1 } };
+  return {
+    cssLayoutViewport: { pageX: 0, pageY, clientWidth: 100, clientHeight: 50 },
+    cssVisualViewport: { offsetX: 0, offsetY: 0, pageX: 0, pageY, clientWidth: 100, clientHeight: 50, scale: 1, zoom: 1 },
+  };
 }
 
 async function screenshotSetup(): Promise<FakeDesktop> {
@@ -1009,14 +1045,18 @@ test("screenshot captures the visible viewport between two snapshots and returns
   assert.deepEqual(shotCalls(), [
     { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
     { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
+    { method: "Page.getFrameTree", params: {}, sessionId: null },
     {
       method: "Page.captureScreenshot",
       params: { format: "png", fromSurface: true, captureBeyondViewport: false, clip },
       sessionId: null,
     },
     { method: "DOMSnapshot.captureSnapshot", params: { computedStyles: [] }, sessionId: null },
+    { method: "Page.getFrameTree", params: {}, sessionId: null },
     { method: "Page.getLayoutMetrics", params: {}, sessionId: null },
   ]);
+  const arm = fake.cdpCalls.filter((c) => c.method === "Target.setAutoAttach").map((c) => c.params["autoAttach"]);
+  assert.deepEqual(arm, [false, true]);
   assert.deepEqual(canvas.events, ["decode", "paint", "encode"]);
   assert.equal(Buffer.from(canvas.decoded[0] ?? []).toString(), "PNG-SENTINEL-UNMASKED-PIXELS");
   assert.deepEqual(canvas.painted[0], [
@@ -1104,6 +1144,121 @@ test("screenshot of a tab outside the session gives TAB_NOT_IN_SESSION without t
   const before = fake.cdpCalls.length;
   assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t9")), { result: null, error: "TAB_NOT_IN_SESSION" });
   assert.equal(fake.cdpCalls.length, before);
+});
+
+type ShotNode = [string, [number, number, number, number], number];
+
+function frameShot(url: string, frameId: string, nodes: ShotNode[]): unknown {
+  const strings = [url, frameId, "#document", ...nodes.map(([name]) => name)];
+  return {
+    strings,
+    documents: [
+      {
+        documentURL: 0,
+        frameId: 1,
+        scrollOffsetX: 0,
+        scrollOffsetY: 0,
+        nodes: {
+          parentIndex: [-1, ...nodes.map(() => 0)],
+          nodeType: [9, ...nodes.map(() => 1)],
+          nodeName: [2, ...nodes.map((_, i) => i + 3)],
+          backendNodeId: [0, ...nodes.map(([, , id]) => id)],
+        },
+        layout: { nodeIndex: nodes.map((_, i) => i + 1), bounds: nodes.map(([, box]) => box) },
+      },
+    ],
+  };
+}
+
+function borderBox(x: number, y: number, width: number, height: number, edge = 2): unknown {
+  const quad = (l: number, t: number, w: number, h: number) => [l, t, l + w, t, l + w, t + h, l, t + h];
+  return { model: { border: quad(x, y, width, height), content: quad(x + edge, y + edge, width - 2 * edge, height - 2 * edge), width, height } };
+}
+
+const SHOT_PAGE_INPUT = { x: 6, y: 6, width: 28, height: 18 };
+const SHOT_WHOLE_FRAME = { x: 36, y: 6, width: 58, height: 38 };
+const SHOT_FRAME_INPUT = { x: 43, y: 13, width: 18, height: 13 };
+
+async function frameShotSetup(level: "view" | "browse" | "act" = "act", denied: string[] = []): Promise<FakeDesktop> {
+  const desktop = level === "act" ? await actSession() : await browseSession({ level, sites: BROWSE.sites });
+  const state = session();
+  assert.ok(state !== null);
+  fake.session.data.set("session", { ...state, denied });
+  fake.snapshots.set(7, frameShot("https://example.com/page", "MAIN", [["INPUT", [10, 10, 20, 10], 1], ["IFRAME", [40, 10, 50, 30], 50]]));
+  fake.frameTargets.set(7, [childFrame("S1", "https://docs.example.org/frame")]);
+  fake.sessionSnapshots.set("S1", frameShot("https://docs.example.org/frame", "T-S1", [["INPUT", [5, 5, 10, 5], 7], ["DIV", [0, 0, 46, 26], 8]]));
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: SHOT_PNG }));
+  fake.cdp.set("DOM.getFrameOwner", (call) => (call.sessionId === undefined && call.params["frameId"] === "T-S1" ? { backendNodeId: 50 } : {}));
+  fake.cdp.set("DOM.getBoxModel", (call) => (call.params["backendNodeId"] === 50 ? borderBox(40, 10, 50, 30) : {}));
+  return desktop;
+}
+
+function ownerCalls(): { method: string; params: unknown; sessionId: string | null }[] {
+  return fake.cdpCalls.filter((c) => c.method.startsWith("DOM.")).map((c) => ({ method: c.method, params: c.params, sessionId: c.sessionId ?? null }));
+}
+
+test("a screenshot leaves a frame the read rule allows unpainted and paints its form fields where the frame shows them", async () => {
+  const desktop = await frameShotSetup();
+  const res = await result(desktop, desktop.call("s1", "screenshot", "t1"));
+  assert.equal((res["result"] as Record<string, unknown>)["masked"], 2);
+  assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_FRAME_INPUT]);
+  const owner = [
+    { method: "DOM.getFrameOwner", params: { frameId: "T-S1" }, sessionId: null },
+    { method: "DOM.getBoxModel", params: { backendNodeId: 50 }, sessionId: null },
+  ];
+  assert.deepEqual(ownerCalls(), [...owner, ...owner]);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOMSnapshot.captureSnapshot").map((c) => c.sessionId ?? null),
+    [null, "S1", null, "S1"],
+  );
+});
+
+test("a screenshot paints a frame whole when the person declined its site or Chrome marks it an ad, and asks nothing about it", async () => {
+  const declined = await frameShotSetup("act", ["https://docs.example.org"]);
+  await result(declined, declined.call("s1", "screenshot", "t1"));
+  assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+  assert.deepEqual(ownerCalls(), []);
+
+  fake.session.data.set("session", { ...session(), denied: [] });
+  fake.frameTrees.set("S1", { frameTree: { frame: { id: "T-S1", adFrameStatus: { adFrameType: "root" } } } });
+  canvas.painted.length = 0;
+  await result(declined, declined.call("s1", "screenshot", "t1"));
+  assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+  assert.deepEqual(ownerCalls(), []);
+});
+
+for (const level of ["view", "browse"] as const) {
+  test(`a screenshot in a ${level} session leaves an allowed frame unpainted like one at the act level`, async () => {
+    const desktop = await frameShotSetup(level);
+    const res = await result(desktop, desktop.call("s1", "screenshot", "t1"));
+    assert.equal((res["result"] as Record<string, unknown>)["masked"], 2);
+    assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_FRAME_INPUT]);
+    const owner = [
+      { method: "DOM.getFrameOwner", params: { frameId: "T-S1" }, sessionId: null },
+      { method: "DOM.getBoxModel", params: { backendNodeId: 50 }, sessionId: null },
+    ];
+    assert.deepEqual(ownerCalls(), [...owner, ...owner]);
+  });
+}
+
+test("a screenshot paints an allowed frame whole when its owner or its box cannot be read", async () => {
+  const desktop = await frameShotSetup();
+  fake.cdpErrors.set("7:DOM.getFrameOwner", { code: -32000, message: "Frame with given id does not belong to the target." });
+  await result(desktop, desktop.call("s1", "screenshot", "t1"));
+  assert.deepEqual(canvas.painted[0], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+  fake.cdpErrors.delete("7:DOM.getFrameOwner");
+  fake.cdp.set("DOM.getBoxModel", () => ({ model: null }));
+  await result(desktop, desktop.call("s1", "screenshot", "t1"));
+  assert.deepEqual(canvas.painted[1], [SHOT_PAGE_INPUT, SHOT_WHOLE_FRAME]);
+});
+
+test("a screenshot of a page whose frame session is on a credential page gives USER_STEP", async () => {
+  const desktop = await frameShotSetup();
+  fake.frameTargets.set(7, [childFrame("S1", "https://github.com/settings/tokens")]);
+  fake.sessionSnapshots.set("S1", frameShot("https://github.com/settings/tokens", "T-S1", []));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "USER_STEP" });
+  assert.deepEqual(canvas.events, []);
 });
 
 test("DOM events with page content reach no console call, no frame to Desktop and no storage write", async () => {
@@ -1553,6 +1708,13 @@ test("Allow in the panel adds the site, sends site.approved and clears the ? bad
   assert.equal(desktop.events.length, 2, "a Desktop that sent no session.pages gets no site.denied");
   desktop.policy("s1", { level: "browse", sites: { mode: "ask", rules: [] } });
   await waitFor(() => session()?.sites.rules.length === 0);
+});
+
+test("the session keeps the consent mode Desktop sends and a session.policy changes it", async () => {
+  const desktop = await browseSession({ level: "act", sites: { mode: "list", rules: [] }, consent: "relaxed" });
+  assert.equal(session()?.consent, "relaxed");
+  desktop.policy("s1", { level: "act", sites: { mode: "list", rules: [] }, consent: "ask" });
+  await waitFor(() => session()?.consent === "ask");
 });
 
 test("ask mode: a session.policy without an approved site takes the site back and the panel says so", async () => {

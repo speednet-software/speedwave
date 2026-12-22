@@ -45,7 +45,7 @@ describe('ExperimentalSectionComponent', () => {
     expect(text).toContain('Telemetry settings');
     expect(text).toContain('Shows the Telemetry section.');
     expect(text).toContain('Browser integration');
-    expect(text).toContain('Shows Browser in Integrations.');
+    expect(text).toContain('Shows the Browser view.');
   });
 
   it('shows every switch off while every flag is off', () => {

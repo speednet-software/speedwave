@@ -11,14 +11,14 @@ use serde_json::Value;
 use speedwave_browser_protocol::{
     auth_transcript_hash, commitment, denied, desktop_auth_proof, extension_auth_proof,
     pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys,
-    verify_commitment, ActionEffect, ActionOutput, Body, Bytes, ClosedTabOutput, Direction,
-    DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, EventBody, EventKind, ExtensionId, FrameId,
-    FrameReceiver, FrameSender, FrameType, InstallId, JpegImage, Level, LinkRef, ListTabsOutput,
-    Nonce, Op, OpCallBody, OpCancelBody, OpOutput, OpResultBody, Origin, PageUrl, PairTranscript,
-    PairingId, PrepareId, PublicKey, ReadPageOutput, ScreenshotOutput, ScrollDirection,
-    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, SessionPolicyBody, Site,
-    SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput, TabRef, WaitOutput,
-    FIXED_DENYLIST, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
+    verify_commitment, ActionEffect, ActionOutput, Body, Bytes, ClosedTabOutput, ConsentMode,
+    Direction, DirectionKey, EcdhKeyPair, ErrorBody, ErrorCode, EventBody, EventKind, ExtensionId,
+    FrameId, FrameReceiver, FrameSender, FrameType, InstallId, JpegImage, Level, LinkRef,
+    ListTabsOutput, Nonce, Op, OpCallBody, OpCancelBody, OpOutput, OpResultBody, Origin, PageUrl,
+    PairTranscript, PairingId, PrepareId, PublicKey, ReadPageOutput, ScreenshotOutput,
+    ScrollDirection, SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody,
+    SessionPolicyBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput,
+    TabRef, WaitOutput, FIXED_DENYLIST, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
 };
 
 fn fixture(name: &str) -> Value {
@@ -681,6 +681,9 @@ fn each_output_sample_reads_as_its_own_variant_only() {
             effect: ActionEffect::None,
             selected: None,
             dialog: None,
+            target: None,
+            length_before: None,
+            length_after: None,
         })
         .unwrap(),
         serde_json::to_value(WaitOutput {
@@ -859,6 +862,7 @@ fn a_session_policy_travels_to_the_extension_with_at_most_the_rule_limit() {
         Body::SessionPolicy(SessionPolicyBody {
             level: Level::Browse,
             sites: sites(n),
+            consent: ConsentMode::Ask,
         })
     };
     let open = |n| {
@@ -866,6 +870,7 @@ fn a_session_policy_travels_to_the_extension_with_at_most_the_rule_limit() {
             project_label: "demo".into(),
             level: Level::Browse,
             sites: sites(n),
+            consent: ConsentMode::Relaxed,
         })
     };
     assert!(accepted(&policy(MAX_SITE_RULES), to_ext));

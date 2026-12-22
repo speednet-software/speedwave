@@ -39,6 +39,8 @@ export interface BrowserStatus {
   sessions: BrowserSession[];
 }
 
+export const MAX_SITE_RULES = 100;
+
 /** What the agent may do in the browser. */
 export type BrowserLevel = 'view' | 'browse' | 'act';
 

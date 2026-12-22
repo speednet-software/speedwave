@@ -5,8 +5,10 @@ import {
   CDP_METHODS,
   ISOLATED_WORLD,
   onCdpEvent,
+  SELECT_CONTENTS,
   SELECT_OPTIONS,
   sendCommand,
+  TEXT_FINGERPRINT,
   VIEW_CDP_METHODS,
   type CdpEvent,
   type CdpMethod,
@@ -159,6 +161,27 @@ test("an act method is sent only for a session at the act level, the releasing o
   }
 });
 
+test("the frame geometry methods reach CDP at the view level with a frame id or a backend node id only", async () => {
+  storeSession("view");
+  fake.cdp.set("DOM.getFrameOwner", () => ({}));
+  fake.cdp.set("DOM.getBoxModel", () => ({}));
+  assert.deepEqual(await sendCommand({ tabId: 7 }, "DOM.getFrameOwner", { frameId: "F1" }), {});
+  assert.deepEqual(await sendCommand({ tabId: 7, sessionId: "S1" }, "DOM.getBoxModel", { backendNodeId: 5 }), {});
+  const refused: [CdpMethod, Record<string, unknown>][] = [
+    ["DOM.getFrameOwner", {}],
+    ["DOM.getFrameOwner", { frameId: 5 }],
+    ["DOM.getFrameOwner", { frameId: "F1", depth: -1 }],
+    ["DOM.getBoxModel", { nodeId: 5 }],
+    ["DOM.getBoxModel", { objectId: "o1" }],
+    ["DOM.getBoxModel", { backendNodeId: "5" }],
+    ["DOM.getBoxModel", { backendNodeId: 5, objectId: "o1" }],
+  ];
+  for (const [method, params] of refused) {
+    await assert.rejects(sendCommand({ tabId: 7 }, method, params), /takes only/, `${method} ${JSON.stringify(params)}`);
+  }
+  assert.equal(fake.cdpCalls.length, 2);
+});
+
 test("act methods reach CDP only with the parameters the extension's tools use", async () => {
   storeSession("act");
   for (const method of ACT_CDP_METHODS) {
@@ -186,6 +209,68 @@ test("act methods reach CDP only with the parameters the extension's tools use",
     await assert.rejects(sendCommand({ tabId: 7 }, method as CdpMethod, params), undefined, `${method} ${JSON.stringify(params)}`);
   }
   assert.deepEqual(fake.cdpCalls, []);
+});
+
+test("each of the extension's world functions reaches CDP on a resolved node, a changed copy of one does not", async () => {
+  storeSession("act");
+  fake.cdp.set("Runtime.callFunctionOn", () => ({}));
+  for (const functionDeclaration of [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS]) {
+    await sendCommand({ tabId: 7 }, "Runtime.callFunctionOn", { functionDeclaration, objectId: "o1", arguments: [] });
+  }
+  await assert.rejects(
+    sendCommand({ tabId: 7 }, "Runtime.callFunctionOn", { functionDeclaration: SELECT_CONTENTS.replace("return;", "return 1;"), objectId: "o1" }),
+  );
+  assert.equal(fake.cdpCalls.length, 3);
+});
+
+test("SELECT_CONTENTS selects a native field's whole value or the contents of the editing host it runs on, throws on any other node, focuses nothing and returns nothing", () => {
+  class FakeInput {
+    selected = false;
+    select(): void {
+      this.selected = true;
+    }
+  }
+  class FakeTextArea extends FakeInput {}
+  const globals = globalThis as Record<string, unknown>;
+  globals["HTMLInputElement"] = FakeInput;
+  globals["HTMLTextAreaElement"] = FakeTextArea;
+  try {
+    const run = new Function(`return ${SELECT_CONTENTS}`)() as (this: unknown) => unknown;
+    for (const field of [new FakeInput(), new FakeTextArea()]) {
+      assert.equal(run.call(field), undefined);
+      assert.equal(field.selected, true);
+    }
+    const ranges: unknown[] = [];
+    let cleared = 0;
+    const doc = {
+      createRange: () => ({ selectNodeContents: (node: unknown) => ranges.push(node) }),
+      getSelection: () => ({ removeAllRanges: () => cleared++, addRange: () => undefined }),
+    };
+    let focused = 0;
+    const editable = (parent: unknown, isContentEditable: boolean) => ({
+      parentElement: parent,
+      isContentEditable,
+      ownerDocument: doc,
+      focus(): void {
+        focused++;
+      },
+    });
+    const page = editable(null, false);
+    const host = editable(page, true);
+    assert.equal(run.call(host), undefined);
+    assert.deepEqual(ranges, [host]);
+    assert.equal(cleared, 1);
+    assert.equal(run.call(editable(null, true)), undefined);
+    assert.equal(ranges.length, 2);
+    assert.throws(() => run.call(editable(host, true)));
+    assert.throws(() => run.call(editable(page, false)));
+    assert.equal(ranges.length, 2);
+    assert.equal(cleared, 2);
+    assert.equal(focused, 0);
+  } finally {
+    delete globals["HTMLInputElement"];
+    delete globals["HTMLTextAreaElement"];
+  }
 });
 
 test("a page dialog becomes an event from any session of the tab, with its kind and message only", () => {

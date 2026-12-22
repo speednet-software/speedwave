@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::ActionArgs;
 use crate::codes::{
-    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, DialogKind, ErrorCode, EventKind,
-    FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason, UserStep,
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, DialogKind,
+    ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason,
+    UserStep,
 };
 use crate::consts::{
     MAX_FRAME_ORIGINS, MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
@@ -12,8 +13,8 @@ use crate::consts::{
 };
 use crate::sites::SitesPolicy;
 use crate::wire::{
-    nullable, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId, JpegImage,
-    LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
+    nullable, AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId,
+    JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
 };
 
 /// Pairing id.
@@ -28,6 +29,7 @@ pub type Digest = Bytes<32>;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
 const MAX_TITLE_CHARS: usize = 512;
+const MAX_TARGET_NAME_CHARS: usize = 512;
 
 /// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -210,6 +212,8 @@ pub struct SessionOpenBody {
     pub level: Level,
     /// Sites policy.
     pub sites: SitesPolicy,
+    /// Consent mode, for display only.
+    pub consent: ConsentMode,
 }
 
 /// Body of `session.policy`.
@@ -220,6 +224,8 @@ pub struct SessionPolicyBody {
     pub level: Level,
     /// Sites policy.
     pub sites: SitesPolicy,
+    /// Consent mode, for display only.
+    pub consent: ConsentMode,
 }
 
 /// Body of `session.pages`.
@@ -384,6 +390,26 @@ pub struct ActionOutput {
     /// Dialog kind.
     #[serde(deserialize_with = "nullable")]
     pub dialog: Option<DialogKind>,
+    /// Key target.
+    #[serde(deserialize_with = "nullable")]
+    pub target: Option<KeyTarget>,
+    /// Length before.
+    #[serde(deserialize_with = "nullable")]
+    pub length_before: Option<u32>,
+    /// Length after.
+    #[serde(deserialize_with = "nullable")]
+    pub length_after: Option<u32>,
+}
+
+/// Key target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyTarget {
+    /// Role.
+    pub role: AxRole,
+    /// Name.
+    #[schemars(length(max = MAX_TARGET_NAME_CHARS))]
+    pub name: String,
 }
 
 /// Wait result.

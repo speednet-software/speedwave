@@ -62,6 +62,8 @@ test("the CDP method and event allowlists are pinned and every CDP name in the s
       "Page.getFrameTree",
       "Page.getLayoutMetrics",
       "Page.captureScreenshot",
+      "DOM.getFrameOwner",
+      "DOM.getBoxModel",
     ],
   );
   assert.deepEqual(
@@ -142,14 +144,18 @@ test("sendCommand checks the allowlist, the level and the parameters before it c
   assert.equal(source.match(/chrome\.debugger\.sendCommand/g)?.length, 1);
 });
 
-test("the DOM, accessibility, overlay and runtime domains are named only by the act modules, form values are read only to classify, and nothing pierces", () => {
+test("the DOM, accessibility, overlay and runtime domains are named only by the act modules and the screenshot's frame geometry, form values are read only to classify, and nothing pierces", () => {
   const actModules = ["src/sw/debugger.ts", "src/sw/execute.ts", "src/sw/focus.ts", "src/sw/gather.ts"];
+  const screenshot = files.find((f) => f.path === "src/sw/screenshot.ts")?.text ?? "";
+  assert.deepEqual([...new Set(screenshot.match(/\bDOM\.[A-Za-z]+/g))], ["DOM.getFrameOwner", "DOM.getBoxModel"]);
+  const geometryUsers = files.filter(({ text }) => /\bDOM\.(getFrameOwner|getBoxModel)\b/.test(text)).map((f) => f.path);
+  assert.deepEqual(geometryUsers.sort(), ["src/sw/debugger.ts", "src/sw/screenshot.ts"]);
   const banned: [string, RegExp, readonly string[]][] = [
     ["pierce", /pierce/i, []],
     ["getDocument", /getDocument/, []],
     ["textValue", /textValue/, []],
     ["inputValue", /inputValue/, ["src/sw/gather.ts"]],
-    ["DOM domain", /\bDOM\.[A-Za-z]/, actModules],
+    ["DOM domain", /\bDOM\.[A-Za-z]/, [...actModules, "src/sw/screenshot.ts"]],
     ["Accessibility domain", /\bAccessibility\./, actModules],
     ["Overlay domain", /\bOverlay\./, actModules],
     ["Runtime domain", /\bRuntime\.[a-z]/, actModules],
@@ -188,10 +194,12 @@ test("the panel shows the session controls and never claims the agent is safe", 
     "Add this tab to ${",
     "No project in Speedwave Desktop has the browser integration on.",
     "The project in Speedwave Desktop changed.",
-    '"Pause agent"',
-    '"Resume agent"',
+    '"Pause"',
+    '"Resume"',
     '"End session"',
-    '"Remove"',
+    "End the session?",
+    "The agent loses access to these tabs. The tabs stay open and leave the Speedwave group.",
+    "Remove ${name} from the session",
     '"Add"',
     "Paused by another extension",
     "Add tabs to the Speedwave: ",

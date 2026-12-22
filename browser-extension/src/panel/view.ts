@@ -1,8 +1,22 @@
 import { hostOf } from "../sw/origin.ts";
-import type { ConsentAnswer, Level, SitesMode, UserStep } from "../sw/protocol.ts";
+import type { ConsentAnswer, ConsentMode, Level, SitesMode, UserStep } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
 import { byAction, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
 import type { ActionView, HistoryOutcome, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
+
+export type AgentState = "paused" | "waiting" | "step" | "working" | "idle";
+
+interface AgentActivity {
+  halted: boolean;
+  asking: boolean;
+  step: boolean;
+  running: boolean;
+}
+
+interface DockLabel {
+  label: string;
+  sub: string;
+}
 
 interface ConsentCopy {
   host: string;
@@ -26,6 +40,30 @@ const STATE_TEXT: Record<LinkState, string> = {
   update_extension: "Update the Speedwave extension to work with this Speedwave Desktop.",
   update_desktop: "Update Speedwave Desktop to work with this extension.",
   failed: "The connection to Speedwave Desktop failed.",
+};
+
+const CONNECTION_LABEL: Record<LinkState, string> = {
+  disconnected: "Not connected",
+  connecting: "Connecting",
+  host_missing: "Not connected",
+  host_forbidden: "Not connected",
+  desktop_unavailable: "Not connected",
+  unpaired: "Not paired",
+  pairing: "Pairing",
+  code: "Pairing",
+  authenticating: "Connecting",
+  ready: "Connected",
+  update_extension: "Not connected",
+  update_desktop: "Not connected",
+  failed: "Not connected",
+};
+
+const STATE_LABEL: Record<AgentState, string> = {
+  paused: "Paused",
+  waiting: "Waiting for you",
+  step: "Your turn",
+  working: "Agent working",
+  idle: "Agent idle",
 };
 
 interface RequestCopy {
@@ -93,7 +131,7 @@ const STEP_REASON: Record<UserStep, string> = {
 
 const REQUEST_COPY: PerAction<RequestCopy> = {
   click: (args, view) => named(view, clickVerb(view, args.button, args.click_count), "an unnamed element"),
-  type: (args, view) => named(view, `type ${lengthText(charCount(args.text))} in`, "an unnamed field"),
+  type: (args, view) => named(view, typeVerb(args.text, args.replace), "an unnamed field"),
   select: (args, view) => named(view, `choose ${plural(args.values.length, "option")} in`, "an unnamed field"),
   press_key: (args, view) => (view.name === "" ? { verb: `press ${args.key}`, name: null } : { verb: `press ${args.key} in`, name: view.name }),
   hover: (_args, view) => named(view, "point at", "an unnamed element"),
@@ -104,14 +142,16 @@ const REQUEST_COPY: PerAction<RequestCopy> = {
   close_tab: () => ({ verb: "close the tab", name: null }),
 };
 
+export type OutcomeTone = "ok" | "no" | "you" | "wait" | "fail";
+
 const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
   done: "done",
-  denied: "denied",
-  user_step: "you do it",
-  USER_STEP: "you do it",
-  HUMAN_TAKEOVER_REQUIRED: "you do it",
-  USER_DENIED: "denied",
-  CONSENT_DENIED: "denied",
+  denied: "denied by you",
+  user_step: "handed to you",
+  USER_STEP: "handed to you",
+  HUMAN_TAKEOVER_REQUIRED: "handed to you",
+  USER_DENIED: "denied by you",
+  CONSENT_DENIED: "denied by you",
   CONSENT_PENDING: "waiting for your approval",
   CONSENT_EXPIRED: "approval expired",
   PREPARE_EXPIRED: "expired",
@@ -121,6 +161,7 @@ const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
   STALE_REF: "element no longer on the page",
   NOT_ACTIONABLE: "element cannot take it",
   INPUT_UNCONFIRMED: "input not confirmed",
+  ACTION_FAILED: "action failed",
   DIALOG_OPEN: "a page dialog is open",
   TIMEOUT: "timed out",
   TAB_UNAVAILABLE: "tab unavailable",
@@ -147,6 +188,17 @@ const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
   ACT_DISABLED: "not allowed at this level",
 };
 
+const OUTCOME_TONE: Partial<Record<HistoryOutcome, OutcomeTone>> = {
+  done: "ok",
+  denied: "no",
+  USER_DENIED: "no",
+  CONSENT_DENIED: "no",
+  user_step: "you",
+  USER_STEP: "you",
+  HUMAN_TAKEOVER_REQUIRED: "you",
+  CONSENT_PENDING: "wait",
+};
+
 const ANSWER_FLASH: Record<ConsentAnswer, string> = {
   deny: "Action denied.",
   once: "Action allowed once.",
@@ -157,6 +209,11 @@ const LEVEL_TEXT: Record<Level, string> = {
   view: "View only",
   browse: "Browse",
   act: "Browse and act",
+};
+
+const CONSENT_TEXT: Record<ConsentMode, string> = {
+  ask: "Careful",
+  relaxed: "Relaxed",
 };
 
 const SITES_TEXT: Record<SitesMode, string> = {
@@ -194,8 +251,45 @@ export function errorText(code: string): string {
   return text === undefined ? `Something went wrong (${code}).` : `${text} (${code})`;
 }
 
-export function sessionSummary(session: Pick<SessionState, "projectLabel" | "level" | "sites">): string {
-  return `${session.projectLabel} · ${LEVEL_TEXT[session.level]} · ${SITES_TEXT[session.sites.mode]}`;
+export function connectionLabel(state: LinkState): string {
+  return CONNECTION_LABEL[state];
+}
+
+export function sessionPills(session: Pick<SessionState, "level" | "consent" | "sites">): string[] {
+  const consent = session.level === "act" ? [CONSENT_TEXT[session.consent]] : [];
+  return [LEVEL_TEXT[session.level], ...consent, SITES_TEXT[session.sites.mode]];
+}
+
+export function agentState(now: AgentActivity): AgentState {
+  if (now.halted) {
+    return "paused";
+  }
+  if (now.asking) {
+    return "waiting";
+  }
+  if (now.step) {
+    return "step";
+  }
+  return now.running ? "working" : "idle";
+}
+
+export function stateLabel(state: AgentState): string {
+  return STATE_LABEL[state];
+}
+
+export function dockLabel(state: AgentState, tabs: number): DockLabel {
+  switch (state) {
+    case "working":
+      return { label: "Agent is working", sub: `in ${plural(tabs, "tab")}` };
+    case "waiting":
+      return { label: "Agent is waiting", sub: "for your decision above" };
+    case "step":
+      return { label: "Agent is waiting", sub: "for you to finish your step" };
+    case "paused":
+      return { label: "Agent is paused", sub: "resume to let it continue" };
+    case "idle":
+      return { label: "Agent is idle", sub: `${plural(tabs, "tab")} in the session` };
+  }
 }
 
 export function stopText(cause: StopCause | null, level: Level): string {
@@ -246,6 +340,10 @@ export function outcomeText(outcome: HistoryOutcome): string {
   return OUTCOME_TEXT[outcome] ?? `failed (${outcome})`;
 }
 
+export function outcomeTone(outcome: HistoryOutcome): OutcomeTone {
+  return OUTCOME_TONE[outcome] ?? "fail";
+}
+
 export function answerFlash(answer: ConsentAnswer): string {
   return ANSWER_FLASH[answer];
 }
@@ -292,6 +390,13 @@ function clickVerb(view: ActionView, button: string, clicks: number): string {
     return "double-click";
   }
   return button === "right" ? "right-click" : "click";
+}
+
+function typeVerb(text: string, replace: boolean): string {
+  if (!replace) {
+    return `type ${lengthText(charCount(text))} in`;
+  }
+  return text === "" ? "clear" : `replace the value with ${lengthText(charCount(text))} in`;
 }
 
 function navigateVerb(url: string | null, history: string | null): string {

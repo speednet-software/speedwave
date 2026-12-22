@@ -59,8 +59,10 @@ pub struct TypeArgs {
     /// Element.
     pub element: LinkRef,
     /// Text.
-    #[schemars(length(min = 1, max = MAX_ACTION_TEXT_CHARS))]
+    #[schemars(length(max = MAX_ACTION_TEXT_CHARS))]
     pub text: String,
+    /// Replace.
+    pub replace: bool,
 }
 
 /// Arguments of `select`.
@@ -80,6 +82,9 @@ pub struct SelectArgs {
 pub struct PressKeyArgs {
     /// Key.
     pub key: Key,
+    /// Element.
+    #[serde(deserialize_with = "nullable")]
+    pub element: Option<LinkRef>,
 }
 
 /// Arguments of `hover`.
@@ -157,6 +162,15 @@ pub struct NavigateArgs {
     pub history: Option<HistoryStep>,
 }
 
+/// Argument fault of an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inconsistency {
+    /// One argument is outside its limits.
+    Field(&'static str),
+    /// The arguments do not go together.
+    Combination,
+}
+
 impl OpPrepareBody {
     /// Action digest.
     pub fn action_digest(&self, session: &SessionId, basis: &Digest) -> Digest {
@@ -169,7 +183,7 @@ impl OpPrepareBody {
     }
 
     pub(crate) fn is_consistent(&self) -> bool {
-        (1..=MAX_PREPARE_TTL_MS).contains(&self.ttl_ms) && self.action.is_consistent()
+        (1..=MAX_PREPARE_TTL_MS).contains(&self.ttl_ms) && self.action.inconsistency().is_none()
     }
 }
 
@@ -185,6 +199,7 @@ impl ActionArgs {
             Self::Type(a) => {
                 push_field(out, Some(a.element.as_str()));
                 push_field(out, Some(&a.text));
+                push_field(out, Some(bool_text(a.replace)));
             }
             Self::Select(a) => {
                 push_field(out, Some(a.element.as_str()));
@@ -193,7 +208,10 @@ impl ActionArgs {
                     push_lp(out, value.as_bytes());
                 }
             }
-            Self::PressKey(a) => push_field(out, Some(a.key.as_str())),
+            Self::PressKey(a) => {
+                push_field(out, Some(a.key.as_str()));
+                push_field(out, a.element.as_ref().map(LinkRef::as_str));
+            }
             Self::Hover(a) => push_field(out, Some(a.element.as_str())),
             Self::Wait(a) => {
                 push_field(out, a.ms.map(|ms| ms.to_string()).as_deref());
@@ -236,40 +254,48 @@ impl ActionArgs {
         }
     }
 
-    /// Whether the arguments are within the protocol's limits.
-    pub fn is_consistent(&self) -> bool {
+    /// First argument fault against the protocol's limits.
+    pub fn inconsistency(&self) -> Option<Inconsistency> {
+        let field = |name, within: bool| (!within).then_some(Inconsistency::Field(name));
         match self {
-            Self::Click(a) => (1..=2).contains(&a.click_count),
-            Self::Type(a) => !a.text.is_empty() && fits(&a.text, MAX_ACTION_TEXT_CHARS),
-            Self::Select(a) => {
+            Self::Click(a) => field("click_count", (1..=2).contains(&a.click_count)),
+            Self::Type(a) => field(
+                "text",
+                (a.replace || !a.text.is_empty()) && fits(&a.text, MAX_ACTION_TEXT_CHARS),
+            ),
+            Self::Select(a) => field(
+                "values",
                 (1..=MAX_OPTIONS).contains(&a.values.len())
-                    && a.values.iter().all(|v| fits(v, MAX_OPTION_CHARS))
-            }
-            Self::PressKey(_) | Self::Hover(_) | Self::CloseTab(_) => true,
+                    && a.values.iter().all(|v| fits(v, MAX_OPTION_CHARS)),
+            ),
+            Self::PressKey(_) | Self::Hover(_) | Self::CloseTab(_) => None,
             Self::Wait(a) => match (a.ms, &a.text, a.navigation) {
-                (Some(ms), None, None) => (1..=MAX_WAIT_MS).contains(&ms),
-                (None, Some(text), None) => !text.is_empty() && fits(text, MAX_WAIT_TEXT_CHARS),
-                (None, None, Some(navigation)) => navigation,
-                _ => false,
+                (Some(ms), None, None) => field("ms", (1..=MAX_WAIT_MS).contains(&ms)),
+                (None, Some(text), None) => {
+                    field("text", !text.is_empty() && fits(text, MAX_WAIT_TEXT_CHARS))
+                }
+                (None, None, Some(navigation)) => field("navigation", navigation),
+                _ => Some(Inconsistency::Combination),
             },
-            Self::DialogRespond(a) => a
-                .prompt_text
-                .as_ref()
-                .is_none_or(|text| a.accept && fits(text, MAX_ACTION_TEXT_CHARS)),
-            Self::Upload(a) => {
+            Self::DialogRespond(a) => match &a.prompt_text {
+                None => None,
+                Some(_) if !a.accept => Some(Inconsistency::Combination),
+                Some(text) => field("prompt_text", fits(text, MAX_ACTION_TEXT_CHARS)),
+            },
+            Self::Upload(a) => field(
+                "files",
                 (1..=MAX_UPLOAD_FILES).contains(&a.files.len())
                     && a.files.iter().all(|f| is_host_path(&f.path))
                     && a.files
                         .iter()
                         .try_fold(0_u64, |total, f| total.checked_add(f.bytes))
-                        .is_some_and(|total| total <= MAX_UPLOAD_BYTES)
-            }
-            Self::Navigate(a) => {
-                usize::from(a.url.is_some())
-                    + usize::from(a.link.is_some())
-                    + usize::from(a.history.is_some())
-                    == 1
-            }
+                        .is_some_and(|total| total <= MAX_UPLOAD_BYTES),
+            ),
+            Self::Navigate(a) => (usize::from(a.url.is_some())
+                + usize::from(a.link.is_some())
+                + usize::from(a.history.is_some())
+                != 1)
+                .then_some(Inconsistency::Combination),
         }
     }
 }
@@ -362,10 +388,11 @@ mod tests {
         let typing = prepare(ActionArgs::Type(TypeArgs {
             element: element(),
             text: "Gotowe, PR #12".into(),
+            replace: false,
         }));
         assert_eq!(
             digest_text(&typing),
-            "YxyKQS7WDw9OYZIHKMWGrA7UdYLVy6xRMrBv0-uzKHQ"
+            "AIyvbS9pKqEcUtBqGOq9L-ouluw0-iK2vbV07acxBjk"
         );
         assert_eq!(
             digest_text(&dialog(None)),
@@ -454,6 +481,7 @@ mod tests {
             prepare(ActionArgs::Type(TypeArgs {
                 element: element(),
                 text,
+                replace: false,
             }))
         };
         assert!(typing("ż".repeat(MAX_ACTION_TEXT_CHARS)).is_consistent());
@@ -516,6 +544,42 @@ mod tests {
     }
 
     #[test]
+    fn an_inconsistency_names_the_argument_outside_its_limits() {
+        let typing = |text: &str, replace: bool| {
+            ActionArgs::Type(TypeArgs {
+                element: element(),
+                text: text.into(),
+                replace,
+            })
+        };
+        assert_eq!(typing("", true).inconsistency(), None);
+        assert_eq!(
+            typing("", false).inconsistency(),
+            Some(Inconsistency::Field("text"))
+        );
+        assert_eq!(
+            wait(None, Some(""), None).inconsistency(),
+            Some(Inconsistency::Field("text"))
+        );
+        assert_eq!(
+            wait(Some(0), None, None).inconsistency(),
+            Some(Inconsistency::Field("ms"))
+        );
+        assert_eq!(
+            wait(Some(1), Some("x"), None).inconsistency(),
+            Some(Inconsistency::Combination)
+        );
+        assert_eq!(
+            ActionArgs::DialogRespond(DialogRespondArgs {
+                accept: false,
+                prompt_text: Some("x".into()),
+            })
+            .inconsistency(),
+            Some(Inconsistency::Combination)
+        );
+    }
+
+    #[test]
     fn an_upload_takes_absolute_paths_without_parent_segments_up_to_the_byte_limit() {
         let upload = |files: &[(&str, u64)]| {
             prepare(ActionArgs::Upload(UploadArgs {
@@ -561,17 +625,58 @@ mod tests {
     }
 
     #[test]
+    fn the_digest_binds_the_key_target_and_the_replace_switch() {
+        let key = |element: Option<LinkRef>| {
+            digest_text(&prepare(ActionArgs::PressKey(PressKeyArgs {
+                key: Key::Backspace,
+                element,
+            })))
+        };
+        let typing = |replace: bool| {
+            digest_text(&prepare(ActionArgs::Type(TypeArgs {
+                element: element(),
+                text: "test".into(),
+                replace,
+            })))
+        };
+        let all = [key(None), key(Some(element())), typing(false), typing(true)];
+        let unique: std::collections::BTreeSet<&String> = all.iter().collect();
+        assert_eq!(unique.len(), all.len());
+    }
+
+    #[test]
+    fn an_empty_text_types_only_as_a_replacement() {
+        let typing = |text: &str, replace: bool| {
+            prepare(ActionArgs::Type(TypeArgs {
+                element: element(),
+                text: text.into(),
+                replace,
+            }))
+            .is_consistent()
+        };
+        assert!(typing("", true));
+        assert!(!typing("", false));
+        assert!(typing("x", false));
+        assert!(typing(&"ż".repeat(MAX_ACTION_TEXT_CHARS), true));
+        assert!(!typing(&"ż".repeat(MAX_ACTION_TEXT_CHARS + 1), true));
+    }
+
+    #[test]
     fn the_action_is_one_key_named_after_it_and_nothing_else_parses() {
-        let text = serde_json::to_string(&ActionArgs::PressKey(PressKeyArgs { key: Key::Enter }))
-            .unwrap_or_default();
-        assert_eq!(text, r#"{"press_key":{"key":"Enter"}}"#);
+        let text = serde_json::to_string(&ActionArgs::PressKey(PressKeyArgs {
+            key: Key::Enter,
+            element: None,
+        }))
+        .unwrap_or_default();
+        assert_eq!(text, r#"{"press_key":{"key":"Enter","element":null}}"#);
         let close = serde_json::to_string(&ActionArgs::CloseTab(EmptyBody {})).unwrap_or_default();
         assert_eq!(close, r#"{"close_tab":{}}"#);
         for bad in [
-            r#"{"press_key":{"key":"Enter"},"hover":{"element":"e1"}}"#,
-            r#"{"press_key":{"key":"Tab"}}"#,
-            r#"{"press_key":{"key":"Enter","modifiers":[]}}"#,
-            r#"{"press_key":{"key":"Enter","key":"Escape"}}"#,
+            r#"{"press_key":{"key":"Enter","element":null},"hover":{"element":"e1"}}"#,
+            r#"{"press_key":{"key":"Tab","element":null}}"#,
+            r#"{"press_key":{"key":"Enter","element":null,"modifiers":[]}}"#,
+            r#"{"press_key":{"key":"Enter","element":null,"key":"Escape"}}"#,
+            r##"{"press_key":{"key":"Enter","element":"#e1"}}"##,
             r#"{"evaluate":{}}"#,
             r#""close_tab""#,
             r#"{"wait":{"ms":1,"text":null}}"#,

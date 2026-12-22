@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { consentCopy, errorText, linkText, sessionSummary, stopText } from "../src/panel/view.ts";
+import { agentState, connectionLabel, consentCopy, dockLabel, errorText, linkText, outcomeText, outcomeTone, sessionPills, stateLabel, stopText } from "../src/panel/view.ts";
 import { LINK_STATES } from "../src/shared/types.ts";
 
 test("every link state has a sentence and a missing host is not called an uninstalled Desktop", () => {
@@ -11,15 +11,50 @@ test("every link state has a sentence and a missing host is not called an uninst
   assert.match(linkText("host_missing"), /Turn on the Browser integration/);
 });
 
-test("the session summary names the project, the level and the site mode", () => {
-  assert.equal(
-    sessionSummary({ projectLabel: "speedwave", level: "browse", sites: { mode: "ask", rules: [] } }),
-    "speedwave · Browse · asks about new sites",
-  );
-  assert.equal(
-    sessionSummary({ projectLabel: "zażółć", level: "view", sites: { mode: "list", rules: ["https://example.com"] } }),
-    "zażółć · View only · only sites on the list",
-  );
+test("the status strip names the level and the site mode", () => {
+  assert.deepEqual(sessionPills({ level: "browse", consent: "relaxed", sites: { mode: "ask", rules: [] } }), ["Browse", "asks about new sites"]);
+  assert.deepEqual(sessionPills({ level: "act", consent: "ask", sites: { mode: "list", rules: ["https://example.com"] } }), [
+    "Browse and act",
+    "Careful",
+    "only sites on the list",
+  ]);
+  assert.deepEqual(sessionPills({ level: "act", consent: "relaxed", sites: { mode: "ask", rules: [] } }), ["Browse and act", "Relaxed", "asks about new sites"]);
+  assert.deepEqual(sessionPills({ level: "view", consent: "ask", sites: { mode: "list", rules: [] } }), ["View only", "only sites on the list"]);
+});
+
+test("the agent's state is paused before waiting, waiting before your turn, and your turn before working", () => {
+  const all = { halted: true, asking: true, step: true, running: true };
+  assert.equal(agentState(all), "paused");
+  assert.equal(agentState({ ...all, halted: false }), "waiting");
+  assert.equal(agentState({ ...all, halted: false, asking: false }), "step");
+  assert.equal(agentState({ halted: false, asking: false, step: false, running: true }), "working");
+  assert.equal(agentState({ halted: false, asking: false, step: false, running: false }), "idle");
+});
+
+test("the strip and the dock name the agent's state, and the dock says how many tabs it works in", () => {
+  assert.equal(stateLabel("working"), "Agent working");
+  assert.equal(stateLabel("waiting"), "Waiting for you");
+  assert.equal(stateLabel("step"), "Your turn");
+  assert.equal(stateLabel("paused"), "Paused");
+  assert.equal(stateLabel("idle"), "Agent idle");
+  assert.deepEqual(dockLabel("working", 2), { label: "Agent is working", sub: "in 2 tabs" });
+  assert.deepEqual(dockLabel("working", 1), { label: "Agent is working", sub: "in 1 tab" });
+  assert.deepEqual(dockLabel("waiting", 2), { label: "Agent is waiting", sub: "for your decision above" });
+  assert.deepEqual(dockLabel("step", 2), { label: "Agent is waiting", sub: "for you to finish your step" });
+  assert.deepEqual(dockLabel("paused", 2), { label: "Agent is paused", sub: "resume to let it continue" });
+  assert.deepEqual(dockLabel("idle", 0), { label: "Agent is idle", sub: "0 tabs in the session" });
+});
+
+test("the top bar says connected, pairing, not paired or not connected", () => {
+  assert.equal(connectionLabel("ready"), "Connected");
+  assert.equal(connectionLabel("code"), "Pairing");
+  assert.equal(connectionLabel("pairing"), "Pairing");
+  assert.equal(connectionLabel("unpaired"), "Not paired");
+  assert.equal(connectionLabel("connecting"), "Connecting");
+  assert.equal(connectionLabel("authenticating"), "Connecting");
+  for (const state of ["disconnected", "host_missing", "host_forbidden", "desktop_unavailable", "update_extension", "update_desktop", "failed"] as const) {
+    assert.equal(connectionLabel(state), "Not connected", state);
+  }
 });
 
 test("a site consent says Allow adds the site to the project and, for an address the agent built, to read the whole address", () => {
@@ -61,4 +96,15 @@ test("the stop text names Chrome's Cancel bar or Speedwave Desktop by the cause,
     stopText("desktop", "act"),
     "Paused in Speedwave Desktop. The agent cannot read or act in the tabs until you resume here.",
   );
+});
+
+test("a history entry says denied by you, handed to you, or a short reason for its error code, with an icon tone to match", () => {
+  assert.deepEqual([outcomeText("denied"), outcomeTone("denied")], ["denied by you", "no"]);
+  assert.deepEqual([outcomeText("CONSENT_DENIED"), outcomeTone("CONSENT_DENIED")], ["denied by you", "no"]);
+  assert.deepEqual([outcomeText("user_step"), outcomeTone("user_step")], ["handed to you", "you"]);
+  assert.deepEqual([outcomeText("USER_STEP"), outcomeTone("USER_STEP")], ["handed to you", "you"]);
+  assert.deepEqual([outcomeText("CONSENT_PENDING"), outcomeTone("CONSENT_PENDING")], ["waiting for your approval", "wait"]);
+  assert.deepEqual([outcomeText("done"), outcomeTone("done")], ["done", "ok"]);
+  assert.deepEqual([outcomeText("ACTION_FAILED"), outcomeTone("ACTION_FAILED")], ["action failed", "fail"]);
+  assert.deepEqual([outcomeText("INTERNAL"), outcomeTone("INTERNAL")], ["failed (INTERNAL)", "fail"]);
 });
