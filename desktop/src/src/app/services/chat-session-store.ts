@@ -26,6 +26,7 @@ import {
   submitQuestionAnswer,
   switchChatModel,
 } from './tauri-commands.generated';
+import { isTabWorking } from './tab-working';
 import { ProjectStateService } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
@@ -1210,6 +1211,13 @@ export class ChatSessionStore {
     () => foldAgents(this.toolCalls(), this._subagentRuns()),
     { equal: sameAgents }
   );
+
+  /**
+   * Whether the tab has a response in progress or a running agent.
+   */
+  isWorking(): boolean {
+    return isTabWorking(this.isStreaming, this.agentViews());
+  }
 
   readonly agentsById: Signal<ReadonlyMap<string, AgentView>> = computed(
     () => new Map(this.agentViews().map((a) => [a.id, a]))

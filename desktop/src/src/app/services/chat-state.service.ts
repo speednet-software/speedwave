@@ -110,6 +110,7 @@ export class ChatStateService {
   private readonly _tabs = signal<ReadonlyMap<string, ChatSessionStore>>(new Map());
   private readonly _activeTabId = signal<string>('');
   private readonly _closingTabs = new Set<Promise<void>>();
+  private readonly _closeRequest = signal<string | null>(null);
   private readonly _chatViewOpen = signal(false);
   private readonly activeTabSeen = computed(
     () => this._chatViewOpen() && this.windowFocus.focused()
@@ -117,6 +118,10 @@ export class ChatStateService {
 
   /** Every open chat tab keyed by its tab id. */
   readonly tabs: Signal<ReadonlyMap<string, ChatSessionStore>> = this._tabs.asReadonly();
+  readonly closeRequest: Signal<string | null> = computed(() => {
+    const id = this._closeRequest();
+    return id !== null && this._tabs().has(id) ? id : null;
+  });
   /** Tab id currently shown in the UI. */
   readonly activeTabId: Signal<string> = this._activeTabId.asReadonly();
   /** Store backing the active tab; every facade delegation flows through this. */
@@ -229,11 +234,27 @@ export class ChatStateService {
   }
 
   /**
-   * Removes the tab at once and activates its right neighbor, else its left one; the last tab is
-   * replaced by a fresh one. The returned promise settles once the backend teardown is done.
+   * Closes an idle tab, or asks to confirm for a working one.
    * @param tabId - Id of the tab to close.
    */
-  async closeTab(tabId: string): Promise<void> {
+  async requestCloseTab(tabId: string): Promise<void> {
+    if (this._tabs().get(tabId)?.isWorking()) this._closeRequest.set(tabId);
+    else await this.closeTab(tabId);
+  }
+
+  /** Closes the tab awaiting confirmation. */
+  async confirmCloseTab(): Promise<void> {
+    const tabId = this.closeRequest();
+    this._closeRequest.set(null);
+    if (tabId !== null) await this.closeTab(tabId);
+  }
+
+  /** Keeps the tab awaiting confirmation open. */
+  cancelCloseTab(): void {
+    this._closeRequest.set(null);
+  }
+
+  private async closeTab(tabId: string): Promise<void> {
     const store = this._tabs().get(tabId);
     if (!store) return;
     const ids = Array.from(this._tabs().keys());

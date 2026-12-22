@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Component, signal, computed } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router, RouterModule } from '@angular/router';
 import { ShellComponent } from './shell.component';
 import { TauriService } from '../services/tauri.service';
@@ -48,13 +49,17 @@ class FakeChatState {
   );
   private readonly _activeTabId = signal('t1');
   private readonly _canOpenTab = signal(true);
+  private readonly _closeRequest = signal<string | null>(null);
 
+  readonly closeRequest = this._closeRequest.asReadonly();
   readonly tabs = this._tabs.asReadonly();
   readonly activeTabId = this._activeTabId.asReadonly();
   readonly canOpenTab = this._canOpenTab.asReadonly();
 
   readonly openTab = vi.fn().mockResolvedValue('new-tab-id');
-  readonly closeTab = vi.fn().mockResolvedValue(undefined);
+  readonly requestCloseTab = vi.fn().mockResolvedValue(undefined);
+  readonly confirmCloseTab = vi.fn().mockResolvedValue(undefined);
+  readonly cancelCloseTab = vi.fn();
   readonly activateTab = vi.fn();
 
   setTabCount(n: number): void {
@@ -64,6 +69,9 @@ class FakeChatState {
   }
   setCanOpenTab(v: boolean): void {
     this._canOpenTab.set(v);
+  }
+  setCloseRequest(id: string | null): void {
+    this._closeRequest.set(id);
   }
   setActiveTabId(id: string): void {
     this._activeTabId.set(id);
@@ -551,6 +559,65 @@ describe('ShellComponent', () => {
     });
   });
 
+  describe('close tab confirmation', () => {
+    function q(sel: string): HTMLElement | null {
+      return document.querySelector(sel) as HTMLElement | null;
+    }
+
+    function openRequest(id: string | null): void {
+      chatState.setCloseRequest(id);
+      component['cdr'].markForCheck();
+      fixture.detectChanges();
+    }
+
+    it('shows no modal without a pending close request', () => {
+      openRequest(null);
+
+      expect(q('[data-testid="close-tab-confirm-overlay"]')).toBeNull();
+    });
+
+    it('shows the modal with the agent-still-working text for a pending close request', () => {
+      openRequest('t1');
+
+      const overlay = q('[data-testid="close-tab-confirm-overlay"]');
+      expect(overlay).not.toBeNull();
+      expect(overlay!.textContent).toContain('close tab');
+      expect(overlay!.textContent).toContain('Close tab?');
+      expect(overlay!.textContent).toContain(
+        'The agent is still working. Closing the tab stops it.'
+      );
+    });
+
+    it('confirms the close through the Close tab button', () => {
+      openRequest('t1');
+
+      (q('[data-testid="close-tab-confirm-close"]') as HTMLButtonElement).click();
+
+      expect(chatState.confirmCloseTab).toHaveBeenCalledTimes(1);
+      expect(chatState.cancelCloseTab).not.toHaveBeenCalled();
+    });
+
+    it('cancels through the Cancel button', () => {
+      openRequest('t1');
+
+      (q('[data-testid="close-tab-confirm-cancel"]') as HTMLButtonElement).click();
+
+      expect(chatState.cancelCloseTab).toHaveBeenCalledTimes(1);
+      expect(chatState.confirmCloseTab).not.toHaveBeenCalled();
+    });
+
+    it('cancels when the modal is dismissed by Escape or a backdrop click', () => {
+      openRequest('t1');
+
+      fixture.debugElement
+        .query(By.directive(ModalOverlayComponent))
+        .componentInstance.closed.emit();
+
+      expect(chatState.cancelCloseTab).toHaveBeenCalledTimes(1);
+      expect(chatState.confirmCloseTab).not.toHaveBeenCalled();
+    });
+  });
+
   describe('restart overlay', () => {
     function q(sel: string): HTMLElement | null {
       return document.querySelector(sel) as HTMLElement | null;
@@ -1017,17 +1084,26 @@ describe('ShellComponent', () => {
       return event;
     }
 
-    it('closes the active tab when more than one tab is open', () => {
+    it('asks to close the active tab when more than one tab is open', () => {
       chatState.setTabCount(2);
       chatState.setActiveTabId('t1');
       const event = pressCmdW();
-      expect(chatState.closeTab).toHaveBeenCalledWith('t1');
+      expect(chatState.requestCloseTab).toHaveBeenCalledWith('t1');
+      expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('swallows the shortcut while the close confirmation is open', () => {
+      chatState.setTabCount(2);
+      chatState.setActiveTabId('t1');
+      chatState.setCloseRequest('t1');
+      const event = pressCmdW();
+      expect(chatState.requestCloseTab).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBe(true);
     });
 
     it('never closes the last remaining tab, and never prevents the default browser/native close', () => {
       const event = pressCmdW();
-      expect(chatState.closeTab).not.toHaveBeenCalled();
+      expect(chatState.requestCloseTab).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBe(false);
     });
   });
@@ -1090,7 +1166,7 @@ describe('ShellComponent', () => {
       const event = press({ key: 'w', ctrlKey: true });
 
       expect(event.defaultPrevented).toBe(true);
-      expect(chatState.closeTab).not.toHaveBeenCalled();
+      expect(chatState.requestCloseTab).not.toHaveBeenCalled();
     });
 
     it('cancels on Escape before the focused field or the chat sees it', async () => {
