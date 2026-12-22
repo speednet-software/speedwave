@@ -70,8 +70,6 @@
         class="min-h-0 flex-1 overflow-hidden"
         [messages]="chat.messagesFromState()"
         [currentBlocks]="chat.currentBlocksFromState()"
-        [agents]="chat.activeStore().agentsById()"
-        [workflows]="chat.activeStore().workflowsById()"
         [isStreaming]="chat.isStreamingFromState()"
         [loadingTranscript]="chat.loadingTranscriptFromState()"
         [lastAssistantIndex]="lastAssistantIndex()"
@@ -82,6 +80,7 @@
         (findChanged)="chat.activeStore().find.set($event)"
         (findClosed)="onFindClosed()"
         (questionAnswered)="onQuestionAnswered($event)"
+        (stepsOpened)="openWorkSteps($event)"
       />
       <div class="shrink-0 border-t border-[var(--line)] bg-[var(--bg-2)] px-4 pb-3 pt-3 md:px-6">
         <div class="relative mx-auto max-w-3xl">
@@ -185,6 +184,14 @@
         </div>
       </div>
     </div>
+
+    <app-work-steps-drawer
+      [group]="workStepsGroup()"
+      [focusError]="workStepsFocusError()"
+      [agents]="chat.activeStore().agentsById()"
+      [workflows]="chat.activeStore().workflowsById()"
+      (closed)="closeWorkSteps()"
+    />
 
     <app-memory-panel
       [open]="ui.memoryOpen()"

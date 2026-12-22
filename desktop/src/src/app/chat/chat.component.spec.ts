@@ -1720,6 +1720,182 @@ describe('ChatComponent', () => {
     });
   });
 
+  describe('work steps drawer', () => {
+    const finishedTurn = {
+      role: 'assistant' as const,
+      timestamp: 7,
+      meta: {},
+      blocks: [
+        {
+          type: 'tool_use' as const,
+          tool: {
+            type: 'tool_use' as const,
+            tool_id: 't1',
+            tool_name: 'Read',
+            input_json: '{}',
+            status: 'done' as const,
+            result: 'ok',
+            result_is_error: false as const,
+          },
+        },
+      ],
+    };
+
+    function flush(): void {
+      fixture.detectChanges();
+      TestBed.tick();
+      fixture.detectChanges();
+    }
+
+    const drawer = (): Element | null =>
+      document.querySelector('[data-testid="work-steps-drawer"]');
+
+    async function openDrawer(): Promise<void> {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      chatState._setState({ messages: [finishedTurn] });
+      flush();
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      flush();
+    }
+
+    it('opens the drawer on a click of the pill', async () => {
+      await openDrawer();
+      expect(drawer()).not.toBeNull();
+    });
+
+    it('closes the drawer when the chat tab changes', async () => {
+      await openDrawer();
+      await chatState.openTab();
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
+    it('closes the drawer when the active project changes', async () => {
+      await openDrawer();
+      projectState.activeProject.set('other');
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
+    it('closes the drawer when the conversation is reset', async () => {
+      await openDrawer();
+      chatState._setState({ messages: [] });
+      await component.newConversation();
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
+    it('keeps the drawer open on the same group when the live turn finishes', async () => {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      const toolBlock = finishedTurn.blocks[0];
+      chatState.isStreaming = true;
+      chatState._setState({ currentBlocks: [toolBlock] });
+      chatState.activeStore()['notifyChange']();
+      flush();
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      flush();
+      expect(drawer()).not.toBeNull();
+
+      chatState.isStreaming = false;
+      chatState._setState({ currentBlocks: [], messages: [finishedTurn] });
+      chatState.activeStore()['notifyChange']();
+      flush();
+
+      expect(drawer()).not.toBeNull();
+    });
+
+    const thinking = { type: 'thinking' as const, content: 'hm', collapsed: true };
+
+    function setLive(blocks: unknown[], streaming: boolean): void {
+      chatState.isStreaming = streaming;
+      chatState._setState({ currentBlocks: blocks as never });
+      chatState.activeStore()['notifyChange']();
+      flush();
+    }
+
+    async function openLiveThinkingGroup(): Promise<void> {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      setLive([thinking], true);
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      flush();
+    }
+
+    it('keeps the drawer on a thinking-led group when its first tool call arrives and when the turn finishes', async () => {
+      await openLiveThinkingGroup();
+      expect(drawer()).not.toBeNull();
+
+      setLive([thinking, finishedTurn.blocks[0]], true);
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-tool-block')).toHaveLength(1);
+
+      chatState._setState({
+        messages: [
+          {
+            role: 'assistant',
+            timestamp: 9,
+            meta: {},
+            blocks: [thinking, finishedTurn.blocks[0], { type: 'text', content: 'done' }],
+          },
+        ],
+      });
+      setLive([], false);
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-tool-block')).toHaveLength(1);
+    });
+
+    it('keeps the drawer on a thinking-only group when the turn finishes', async () => {
+      await openLiveThinkingGroup();
+
+      chatState._setState({
+        messages: [
+          {
+            role: 'assistant',
+            timestamp: 9,
+            meta: {},
+            blocks: [thinking, { type: 'text', content: 'done' }],
+          },
+        ],
+      });
+      setLive([], false);
+
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-thinking-block')).toHaveLength(1);
+    });
+
+    it('does not reopen the drawer on the next turn once its group is gone', async () => {
+      await openLiveThinkingGroup();
+      chatState._setState({ messages: [] });
+      setLive([], false);
+      expect(drawer()).toBeNull();
+
+      setLive([thinking], true);
+
+      expect(drawer()).toBeNull();
+    });
+
+    it('closes the drawer on Escape without stopping a streaming turn', async () => {
+      const stop = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
+      await openDrawer();
+      chatState.isStreaming = true;
+      drawer()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      flush();
+      expect(drawer()).toBeNull();
+      expect(stop).not.toHaveBeenCalled();
+    });
+  });
+
   describe('context-overflow dialog', () => {
     it('promptResumeOrFresh opens the dialog and resolves "resume" on confirm', async () => {
       const choice = component.promptResumeOrFresh();

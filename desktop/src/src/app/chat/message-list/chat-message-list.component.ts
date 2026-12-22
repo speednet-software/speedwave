@@ -17,8 +17,7 @@ import {
   viewChild,
 } from '@angular/core';
 import type { ChatMessage, MessageBlock } from '../../models/chat';
-import { NO_AGENT_VIEWS, type AgentView } from '../agents/agents';
-import { NO_WORKFLOW_VIEWS, type WorkflowView } from '../agents/workflows';
+import type { WorkStepsGroup } from '../blocks/work-steps';
 import { ChatMessageComponent } from '../message/chat-message.component';
 import { SpinIconComponent } from '../../shared/spin-icon.component';
 import { IconComponent } from '../../shared/icon.component';
@@ -63,9 +62,8 @@ const SCROLL_BOTTOM_THRESHOLD_PX = 16;
             [isLast]="i === lastAssistantIndex()"
             [entry]="msg"
             [precedingEdited]="isPrecedingUserEdited(i)"
-            [agents]="agents()"
-            [workflows]="workflows()"
             (questionAnswered)="questionAnswered.emit($event)"
+            (stepsOpened)="stepsOpened.emit($event)"
           />
         }
         @if (showStreaming()) {
@@ -74,9 +72,8 @@ const SCROLL_BOTTOM_THRESHOLD_PX = 16;
             [blocks]="currentBlocks()"
             role="assistant"
             [streaming]="true"
-            [agents]="agents()"
-            [workflows]="workflows()"
             (questionAnswered)="questionAnswered.emit($event)"
+            (stepsOpened)="stepsOpened.emit($event)"
           />
         } @else if (showAwaitingCaret()) {
           <!-- Standalone caret placeholder: streaming started, no block yet. -->
@@ -120,8 +117,6 @@ const SCROLL_BOTTOM_THRESHOLD_PX = 16;
 export class ChatMessageListComponent implements AfterViewChecked, OnChanges, OnDestroy {
   readonly messages = input.required<readonly ChatMessage[]>();
   readonly currentBlocks = input<readonly MessageBlock[]>([]);
-  readonly agents = input<ReadonlyMap<string, AgentView>>(NO_AGENT_VIEWS);
-  readonly workflows = input<ReadonlyMap<string, WorkflowView>>(NO_WORKFLOW_VIEWS);
   readonly isStreaming = input(false);
   /** Shows a centered spinner while a resumed transcript is being fetched. */
   readonly loadingTranscript = input(false);
@@ -136,6 +131,7 @@ export class ChatMessageListComponent implements AfterViewChecked, OnChanges, On
   readonly findFocusRequest = input(0);
 
   readonly questionAnswered = output<{ toolId: string; questionIdx: number; value: string }>();
+  readonly stepsOpened = output<WorkStepsGroup>();
   /** The next find state after a typed query, a toggle, or a moved current match. */
   readonly findChanged = output<ChatFindState>();
   /** The bar asked to close (Escape or its button). */
