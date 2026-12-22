@@ -32,6 +32,15 @@ import { IntegrationAccessComponent } from '../../shared/integration-access/inte
 
 type LevelState = 'on' | 'saved' | 'not on yet';
 
+/** Whether a browser is paired with Desktop, and whether one of them is connected now. */
+export type BrowserLink = 'unpaired' | 'offline' | 'connected';
+
+const SUMMARY_LEADS: Readonly<Record<BrowserLink, string>> = {
+  unpaired: 'After pairing, the agent can',
+  offline: 'When Chrome connects, the agent can',
+  connected: 'In this project the agent can',
+};
+
 const LEVEL_ORDER: readonly BrowserLevel[] = ['view', 'browse', 'act'];
 
 const LEVEL_LABELS: Readonly<Record<BrowserLevel, string>> = {
@@ -103,6 +112,8 @@ const SITES_MODES: readonly { value: BrowserSitesMode; label: string }[] = [
 
 const FILTER_THRESHOLD = 8;
 
+const SCROLL_THRESHOLD = 20;
+
 const UNDO_MS = 6000;
 
 const BUILD_URLS_WILDCARD_RULE =
@@ -136,16 +147,23 @@ const NOT_COVERED: readonly string[] = [
     @if (current !== null) {
       <div data-testid="browser-settings">
         <div class="browser-summary" role="status" data-testid="browser-summary">
-          <span class="mr-1 text-[12px] text-[var(--ink-dim)]">In this project the agent can</span>
+          <span class="mr-1 text-[12px] text-[var(--ink-dim)]" data-testid="browser-summary-lead">{{
+            summaryLead()
+          }}</span>
           <span
             class="mr-1 text-[13px] font-semibold text-[var(--ink)]"
             data-testid="browser-summary-level"
-            >{{ levelLabel(current.effective_level) }}</span
+            >{{ levelLabel(summaryLevel()) }}</span
           >
-          @if (current.effective_level === 'act') {
+          @if (summaryLevel() === 'act') {
             <span class="pill">asks: {{ consentShort(current.settings.consent) }}</span>
           }
           <span class="pill">{{ current.settings.allowlist.length }} sites</span>
+          @if (summaryLevel() === 'act' && trustedCount() > 0) {
+            <span class="pill amber" data-testid="browser-summary-trusted"
+              >{{ trustedCount() }} without asking</span
+            >
+          }
           <span class="pill">{{
             current.settings.sites === 'ask' ? 'asks about new sites' : 'listed sites only'
           }}</span>
@@ -259,7 +277,7 @@ const NOT_COVERED: readonly string[] = [
                       Your organization allows at most
                       {{ levelLabel(current.organization.max_level) }}.
                     </span>
-                  } @else if (level.value === 'act' && !current.act_available) {
+                  } @else if (level.value === 'act' && extensionTooOld()) {
                     <span class="browser-opt-foot browser-lock" data-testid="browser-level-update">
                       Update the Speedwave extension to let the agent act.
                     </span>
@@ -487,17 +505,6 @@ const NOT_COVERED: readonly string[] = [
                 >
                   Add site
                 </button>
-                @if (current.settings.allowlist.length > filterThreshold) {
-                  <input
-                    type="text"
-                    class="browser-input w-[180px] font-sans"
-                    placeholder="Filter sites"
-                    aria-label="Filter sites"
-                    data-testid="browser-site-filter"
-                    [value]="filter()"
-                    (input)="onFilter($event)"
-                  />
-                }
               </div>
               @for (shortened of current.shortened_sites; track shortened.site) {
                 <p
@@ -517,6 +524,22 @@ const NOT_COVERED: readonly string[] = [
                   Your organization does not allow sites where the agent acts without asking.
                 </p>
               }
+              <div class="browser-list-head" data-testid="browser-site-list-head">
+                @if (current.settings.allowlist.length > filterThreshold) {
+                  <input
+                    type="text"
+                    class="browser-input w-[180px] font-sans"
+                    placeholder="Filter sites"
+                    aria-label="Filter sites"
+                    data-testid="browser-site-filter"
+                    [value]="filter()"
+                    (input)="onFilter($event)"
+                  />
+                }
+                <span class="browser-site-count" data-testid="browser-site-count"
+                  >{{ current.settings.allowlist.length }} of {{ maxSites }} sites</span
+                >
+              </div>
               @if (current.settings.allowlist.length === 0 && removed() === null) {
                 <p
                   class="rounded border border-[var(--line)] p-4 text-center text-[12px] text-[var(--ink-mute)]"
@@ -527,7 +550,7 @@ const NOT_COVERED: readonly string[] = [
               } @else {
                 <div
                   class="browser-table-wrap"
-                  [class.scroll]="current.settings.allowlist.length > filterThreshold"
+                  [class.scroll]="current.settings.allowlist.length > scrollThreshold"
                 >
                   <table class="browser-sites-table" data-testid="browser-sites-table">
                     <thead>
@@ -574,7 +597,7 @@ const NOT_COVERED: readonly string[] = [
                               </div>
                             </td>
                             <td class="c browser-toggle-cell" data-label="Types addresses">
-                              <span class="inline-flex items-center gap-2">
+                              <span class="browser-cell">
                                 <app-toggle
                                   [testId]="'browser-site-build-urls-' + rule.site"
                                   [ariaLabel]="'Types addresses on ' + rule.site"
@@ -591,7 +614,7 @@ const NOT_COVERED: readonly string[] = [
                             </td>
                             @if (trustedColumn()) {
                               <td class="c browser-toggle-cell" data-label="Acts without asking">
-                                <span class="inline-flex items-center gap-2">
+                                <span class="browser-cell">
                                   <app-toggle
                                     [testId]="'browser-site-trusted-' + rule.site"
                                     [ariaLabel]="'Acts without asking on ' + rule.site"
@@ -637,12 +660,6 @@ const NOT_COVERED: readonly string[] = [
                   </table>
                 </div>
               }
-              <p
-                class="mt-1.5 text-right font-mono text-[11px] text-[var(--ink-mute)]"
-                data-testid="browser-site-count"
-              >
-                {{ current.settings.allowlist.length }} of {{ maxSites }} sites
-              </p>
             </div>
           </section>
         }
@@ -800,6 +817,7 @@ const NOT_COVERED: readonly string[] = [
 })
 export class BrowserSettingsComponent {
   readonly project = input<string | null>(null);
+  readonly link = input<BrowserLink>('connected');
 
   protected readonly levels = LEVELS;
   protected readonly consentModes = CONSENT_MODES;
@@ -818,14 +836,16 @@ export class BrowserSettingsComponent {
   protected readonly removed = signal<{ rule: BrowserSiteRule; index: number } | null>(null);
   protected readonly maxSites = MAX_SITE_RULES;
   protected readonly filterThreshold = FILTER_THRESHOLD;
+  protected readonly scrollThreshold = SCROLL_THRESHOLD;
   protected readonly buildUrlsWildcardRule = BUILD_URLS_WILDCARD_RULE;
   protected readonly trustedWildcardRule = TRUSTED_WILDCARD_RULE;
 
   private readonly tauri = inject(TauriService);
   private readonly router = inject(Router);
   private undoTimer: ReturnType<typeof setTimeout> | undefined;
+  private shownLink: BrowserLink | null = null;
 
-  /** Reloads the settings when the project changes. */
+  /** Reloads the settings when the project or the browser connection changes. */
   constructor() {
     effect(() => {
       const project = this.project();
@@ -838,6 +858,14 @@ export class BrowserSettingsComponent {
         this.filter.set('');
         this.clearRemoved();
         if (project) void this.load(project);
+      });
+    });
+    effect(() => {
+      const link = this.link();
+      untracked(() => {
+        const changed = this.shownLink !== null && this.shownLink !== link;
+        this.shownLink = link;
+        if (changed) this.reload();
       });
     });
     inject(DestroyRef).onDestroy(() => clearTimeout(this.undoTimer));
@@ -853,10 +881,32 @@ export class BrowserSettingsComponent {
     if (!current) return null;
     if (current.read_only !== null) return SUMMARY_READ_ONLY[current.read_only];
     if (this.aboveOrganization(current.settings.level)) return 'capped by your organization';
-    if (current.settings.level === 'act' && !current.act_available) {
+    if (current.settings.level === 'act' && this.extensionTooOld()) {
       return 'the Speedwave extension needs an update to act';
     }
     return null;
+  }
+
+  protected summaryLead(): string {
+    return SUMMARY_LEADS[this.link()];
+  }
+
+  protected summaryLevel(): BrowserLevel {
+    const current = this.view();
+    if (!current) return 'view';
+    if (this.link() === 'connected') return current.effective_level;
+    if (current.read_only !== null) return 'view';
+    return this.aboveOrganization(current.settings.level)
+      ? current.organization.max_level
+      : current.settings.level;
+  }
+
+  protected trustedCount(): number {
+    return this.view()?.settings.allowlist.filter((rule) => rule.trusted).length ?? 0;
+  }
+
+  protected extensionTooOld(): boolean {
+    return this.link() === 'connected' && this.view()?.act_available === false;
   }
 
   protected actBodyShown(): boolean {
@@ -884,7 +934,7 @@ export class BrowserSettingsComponent {
   protected actUnavailable(level: BrowserLevel): boolean {
     const current = this.view();
     return (
-      level === 'act' && !!current && !current.act_available && current.settings.level !== 'act'
+      level === 'act' && !!current && this.extensionTooOld() && current.settings.level !== 'act'
     );
   }
 
@@ -923,6 +973,7 @@ export class BrowserSettingsComponent {
     const current = this.view();
     if (!current) return null;
     if (this.actPrompt() && level === 'act') return 'not on yet';
+    if (this.link() !== 'connected') return null;
     if (level === current.effective_level) return 'on';
     if (level === current.settings.level) return 'saved';
     return null;

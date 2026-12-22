@@ -96,7 +96,7 @@ describe('BrowserViewComponent', () => {
     expect(settingsCalls).toEqual(['alpha']);
   });
 
-  it('puts the title, the lede, the project, the connection and the toggle in one header', async () => {
+  it('puts only the title, the lede and the project in the header', async () => {
     fixture.detectChanges();
     await settle();
     const header = root().querySelector('[data-testid="browser-header"]');
@@ -107,9 +107,12 @@ describe('BrowserViewComponent', () => {
       'The agent works in your Chrome, in the tabs you share with it.'
     );
     expect(header?.querySelector('app-project-pill')).not.toBeNull();
-    expect(header?.querySelector('[data-testid="browser-connection"]')).not.toBeNull();
-    expect(header?.querySelector('[data-testid="browser-toggle"]')).not.toBeNull();
+    expect(header?.querySelector('[data-testid="browser-toggle"]')).toBeNull();
+    expect(header?.querySelector('[data-testid="browser-enable-row"]')).toBeNull();
     expect(root().querySelector('[data-testid="browser-integration"] app-project-pill')).toBeNull();
+    expect(
+      root().querySelector('[data-testid="browser-view-body"] [data-testid="browser-toggle"]')
+    ).not.toBeNull();
   });
 
   it('builds the browser integration anew for another project', async () => {

@@ -507,6 +507,32 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-sites-mode')?.classList).not.toContain('items-center');
   });
 
+  it('keeps the site table free of a horizontal scrollbar, with switches centred in their row', async () => {
+    current = view({
+      settings: settings({
+        level: 'act',
+        allowlist: [{ site: 'https://gitlab.example.com', build_urls: true, trusted: false }],
+      }),
+    });
+    await render();
+    for (const id of [
+      'browser-site-build-urls-https://gitlab.example.com',
+      'browser-site-trusted-https://gitlab.example.com',
+    ]) {
+      expect(el(id)?.closest('.browser-cell')?.parentElement?.tagName).toBe('TD');
+    }
+    const css = readFileSync(join(findSrcRoot(), 'styles.css'), 'utf-8');
+    const block = (selector: string): string => {
+      const at = css.indexOf(`  ${selector} {`);
+      expect(at, selector).toBeGreaterThan(-1);
+      return css.slice(at, css.indexOf('}', at));
+    };
+    expect(block('.browser-table-wrap')).toContain('overflow-x: hidden');
+    expect(block('.browser-table-wrap.scroll')).toContain('max-height: 560px');
+    expect(block('.browser-sites-table')).toContain('table-layout: fixed');
+    expect(block('.browser-cell')).toContain('align-items: center');
+  });
+
   it('stacks the site rows and the New sites buttons up to 640 px without sideways scrolling', () => {
     const css = readFileSync(join(findSrcRoot(), 'styles.css'), 'utf-8');
     const start = css.indexOf('@media (max-width: 640px)');
@@ -644,7 +670,6 @@ describe('BrowserSettingsComponent', () => {
     await render();
     const filter = el('browser-site-filter') as HTMLInputElement;
     expect(filter.getAttribute('aria-label')).toBe('Filter sites');
-    expect(el('browser-sites-table')?.closest('.scroll')).not.toBeNull();
     filter.value = 'SITE3';
     filter.dispatchEvent(new Event('input'));
     fixture.detectChanges();
@@ -654,6 +679,49 @@ describe('BrowserSettingsComponent', () => {
     filter.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(el('browser-site-no-match')?.textContent?.trim()).toBe('No site matches "nothing".');
+  });
+
+  it('scrolls the table on its own only above twenty sites', async () => {
+    const sites = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        site: `https://site${i}.example.com`,
+        build_urls: true,
+        trusted: false,
+      }));
+    current = view({ settings: settings({ level: 'browse', allowlist: sites(20) }) });
+    await render();
+    expect(el('browser-sites-table')?.closest('.browser-table-wrap')?.classList).not.toContain(
+      'scroll'
+    );
+    fixture.destroy();
+    current = view({ settings: settings({ level: 'browse', allowlist: sites(21) }) });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    expect(el('browser-sites-table')?.closest('.browser-table-wrap')?.classList).toContain(
+      'scroll'
+    );
+  });
+
+  it('puts the counter and the filter in one row under the add field, above the table', async () => {
+    current = view({
+      settings: settings({
+        level: 'browse',
+        allowlist: Array.from({ length: 9 }, (_, i) => ({
+          site: `https://site${i}.example.com`,
+          build_urls: true,
+          trusted: false,
+        })),
+      }),
+    });
+    await render();
+    const head = el('browser-site-list-head') as HTMLElement;
+    expect(head.contains(el('browser-site-filter'))).toBe(true);
+    expect(head.contains(el('browser-site-count'))).toBe(true);
+    expect(el('browser-site-add')?.parentElement?.contains(el('browser-site-filter'))).toBe(false);
+    const follows = (a: Element | null, b: Element | null): boolean =>
+      !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(el('browser-site-input'), head)).toBe(true);
+    expect(follows(head, el('browser-sites-table'))).toBe(true);
   });
 
   it('counts the sites against the limit and stops adding at the limit', async () => {
@@ -872,6 +940,118 @@ describe('BrowserSettingsComponent', () => {
   it('has no screenshot PII line without a PII policy', async () => {
     await render();
     expect(el('browser-screenshot-pii')).toBeNull();
+  });
+
+  it('lets a project choose acting before a browser is paired or connected', async () => {
+    for (const link of ['unpaired', 'offline'] as const) {
+      current = view({
+        act_available: false,
+        effective_level: 'browse',
+        settings: settings({ level: 'browse' }),
+      });
+      fixture = TestBed.createComponent(BrowserSettingsComponent);
+      fixture.componentRef.setInput('link', link);
+      await render();
+      expect((el('browser-level-act') as HTMLInputElement).disabled).toBe(false);
+      expect(el('browser-level-update')).toBeNull();
+      expect(el('browser-level-browse-state')).toBeNull();
+      expect(el('browser-level-act-state')).toBeNull();
+      await check('browser-level-act');
+      (el('browser-act-turn-on') as HTMLButtonElement).click();
+      await settle();
+      expect(saved().at(-1)).toMatchObject({ level: 'act' });
+      fixture.destroy();
+      calls = [];
+    }
+  });
+
+  it('starts the summary with pairing or connecting and shows the saved level', async () => {
+    const cases = [
+      { link: 'unpaired', lead: 'After pairing, the agent can' },
+      { link: 'offline', lead: 'When Chrome connects, the agent can' },
+      { link: 'connected', lead: 'In this project the agent can' },
+    ] as const;
+    for (const { link, lead } of cases) {
+      current = view({
+        act_available: link === 'connected',
+        effective_level: link === 'connected' ? 'act' : 'browse',
+        settings: settings({ level: 'act' }),
+      });
+      fixture = TestBed.createComponent(BrowserSettingsComponent);
+      fixture.componentRef.setInput('link', link);
+      await render();
+      expect(el('browser-summary-lead')?.textContent?.trim()).toBe(lead);
+      expect(el('browser-summary-level')?.textContent?.trim()).toBe('Browse and act');
+      expect(el('browser-summary-reason')).toBeNull();
+      fixture.destroy();
+    }
+  });
+
+  it('limits the saved level in the offline summary by read-only and the organization', async () => {
+    current = view({
+      act_available: false,
+      effective_level: 'view',
+      read_only: 'integration',
+      settings: settings({ level: 'act' }),
+    });
+    fixture.componentRef.setInput('link', 'offline');
+    await render();
+    expect(el('browser-summary-level')?.textContent?.trim()).toBe('View only');
+    expect(el('browser-level-act-state')).toBeNull();
+    fixture.destroy();
+    current = view({
+      act_available: false,
+      effective_level: 'browse',
+      organization: {
+        max_level: 'browse',
+        relaxed: true,
+        trusted_sites: true,
+        sensitive_pages: [],
+      },
+      settings: settings({ level: 'act' }),
+    });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    fixture.componentRef.setInput('link', 'unpaired');
+    await render();
+    expect(el('browser-summary-level')?.textContent?.trim()).toBe('Browse');
+  });
+
+  it('reloads the settings when the browser connection changes, not before', async () => {
+    fixture.componentRef.setInput('link', 'offline');
+    await render();
+    const loads = () => calls.filter((c) => c.cmd === 'browser_settings').length;
+    expect(loads()).toBe(1);
+    fixture.componentRef.setInput('link', 'offline');
+    fixture.detectChanges();
+    await settle();
+    expect(loads()).toBe(1);
+    fixture.componentRef.setInput('link', 'connected');
+    fixture.detectChanges();
+    await settle();
+    expect(loads()).toBe(2);
+    expect(calls.at(-1)).toEqual({ cmd: 'browser_settings', args: { project: 'demo' } });
+  });
+
+  it('counts the sites where the agent acts without asking in an amber pill', async () => {
+    const allowlist = [
+      { site: 'https://a.example.com', build_urls: true, trusted: true },
+      { site: 'https://b.example.com', build_urls: true, trusted: true },
+      { site: 'https://c.example.com', build_urls: true, trusted: false },
+    ];
+    current = view({ settings: settings({ level: 'act', allowlist }) });
+    await render();
+    const pill = el('browser-summary-trusted') as HTMLElement;
+    expect(pill.textContent?.trim()).toBe('2 without asking');
+    expect(pill.classList).toContain('amber');
+    fixture.destroy();
+    current = view({
+      act_available: false,
+      effective_level: 'browse',
+      settings: settings({ level: 'act', allowlist }),
+    });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    expect(el('browser-summary-trusted')).toBeNull();
   });
 
   it('offers acting only to an extension that announced it', async () => {

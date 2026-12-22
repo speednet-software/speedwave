@@ -38,7 +38,7 @@ import { ToggleComponent } from '../toggle.component';
               @if (current.mode === 'read_only') {
                 Currently read-only.
               } @else if (!current.global_read_only) {
-                Currently full. Follows the project setting.
+                {{ fullText() }}
               } @else if (current.global_locked) {
                 Currently read-only, set by your organization for all integrations.
               } @else {
@@ -100,6 +100,12 @@ export class IntegrationAccessComponent {
     }
     return 'Read-only blocks the tools that send, create, edit or delete. Reads still work.';
   });
+
+  protected readonly fullText = computed(() =>
+    this.service() === BROWSER_SERVICE
+      ? 'Off. The level below applies.'
+      : 'Currently full. Follows the project setting.'
+  );
 
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);

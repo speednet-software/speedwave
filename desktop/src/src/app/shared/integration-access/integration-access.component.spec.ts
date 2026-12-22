@@ -89,6 +89,14 @@ describe('IntegrationAccessComponent', () => {
     });
   });
 
+  it('says the level below applies while the browser follows a full project setting', async () => {
+    await create('browser', 'Browser');
+
+    expect(el('integration-access-status')?.textContent?.trim()).toBe(
+      'Off. The level below applies.'
+    );
+  });
+
   it('names the integration in the accessible name of the switch', async () => {
     await create('slack', 'Slack');
 
