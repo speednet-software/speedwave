@@ -236,10 +236,21 @@ export class ProjectScopeError extends Error {
    * @param configuredProject - The project reference from the configuration.
    * @param requestedResource - What the request names, or why the scope failed.
    * @param scope - The configured project as Redmine reports it, when it was resolved.
+   * @param ownsResource - True when requestedResource is the project owning an issue or time entry, not a project the request named.
    */
-  constructor(configuredProject: string, requestedResource?: string, scope?: ProjectScope) {
+  constructor(
+    configuredProject: string,
+    requestedResource?: string,
+    scope?: ProjectScope,
+    ownsResource = false
+  ) {
     let msg = `Project scope violation: Redmine is configured to only access project '${configuredProject}'`;
-    if (scope) {
+    if (scope && ownsResource) {
+      const owner = requestedResource
+        ? `belongs to project '${requestedResource}'`
+        : 'has no project in the Redmine response';
+      msg = `Project scope violation: this Redmine integration is limited to project '${scope.name}' (id ${scope.id}, identifier '${scope.identifier}'); the requested resource ${owner}.`;
+    } else if (scope) {
       msg = `Project scope violation: this Redmine integration is limited to project '${scope.name}' (id ${scope.id}, identifier '${scope.identifier}'); the request names '${requestedResource}'. Either form of the configured project works as project_id.`;
     } else if (requestedResource) {
       msg = `Project scope violation: configured project is '${configuredProject}', but requested resource belongs to '${requestedResource}'`;
@@ -962,15 +973,15 @@ export class RedmineClient {
     return scope;
   }
 
-  private async _ensureInScope(reference: string | number): Promise<void> {
+  private async _ensureInScope(reference: string | number, ownsResource = false): Promise<void> {
     const configured = this.getProjectScope();
     if (!configured) {
       return;
     }
-    const named = String(reference).trim();
+    const named = reference === undefined ? '' : String(reference).trim();
     const scope = await this._resolveScope(configured);
     if (named !== String(scope.id) && named !== scope.identifier) {
-      throw new ProjectScopeError(configured, named, scope);
+      throw new ProjectScopeError(configured, named, scope, ownsResource);
     }
   }
 
@@ -1053,7 +1064,7 @@ export class RedmineClient {
     const response = await this.client.get(`/issues/${pathSegment(issueId)}.json`, { params });
     const issue = response.data.issue;
 
-    await this._ensureInScope(issue.project?.id);
+    await this._ensureInScope(issue.project?.id as string | number, true);
 
     return issue;
   }
@@ -1397,7 +1408,7 @@ export class RedmineClient {
     if (this.getProjectScope()) {
       const response = await this.client.get(`/time_entries/${pathSegment(timeEntryId)}.json`);
       const entry = response.data.time_entry as RedmineTimeEntry;
-      await this._ensureInScope(entry.project.id);
+      await this._ensureInScope(entry.project?.id as string | number, true);
     }
 
     const time_entry: Partial<TimeEntryPayload> = {};

@@ -4084,6 +4084,65 @@ describe('RedmineClient', () => {
           );
         });
 
+        it('says the issue belongs to another project without the project_id hint', async () => {
+          const scopedClient = scopedTo(configured);
+          mockAxiosInstance.get.mockImplementation((url: string) =>
+            Promise.resolve(
+              url === `/projects/${configured}.json`
+                ? { data: { project: speedwave } }
+                : { data: { issue: { ...outOfScopeIssue, project: { id: 2054, name: 'T' } } } }
+            )
+          );
+
+          await expect(scopedClient.showIssue(2)).rejects.toThrow(
+            "Project scope violation: this Redmine integration is limited to project 'Speedwave' (id 2057, identifier 'speedwave'); the requested resource belongs to project '2054'."
+          );
+        });
+
+        it('does not print undefined when the issue has no project', async () => {
+          const scopedClient = scopedTo(configured);
+          mockAxiosInstance.get.mockImplementation((url: string) =>
+            Promise.resolve(
+              url === `/projects/${configured}.json`
+                ? { data: { project: speedwave } }
+                : { data: { issue: { id: 2 } } }
+            )
+          );
+
+          const error = await scopedClient.showIssue(2).catch((e: Error) => e);
+
+          expect(error).toBeInstanceOf(ProjectScopeError);
+          expect((error as Error).message).toBe(
+            "Project scope violation: this Redmine integration is limited to project 'Speedwave' (id 2057, identifier 'speedwave'); the requested resource has no project in the Redmine response."
+          );
+        });
+
+        it('rejects a time entry of another project and one without a project', async () => {
+          const scopedClient = scopedTo(configured);
+          mockAxiosInstance.get.mockImplementation((url: string) =>
+            Promise.resolve(
+              url === `/projects/${configured}.json`
+                ? { data: { project: speedwave } }
+                : { data: { time_entry: { id: 7, project: { id: 2054 } } } }
+            )
+          );
+          await expect(scopedClient.updateTimeEntry(7, { hours: 1 })).rejects.toThrow(
+            "the requested resource belongs to project '2054'."
+          );
+
+          mockAxiosInstance.get.mockImplementation((url: string) =>
+            Promise.resolve(
+              url === `/projects/${configured}.json`
+                ? { data: { project: speedwave } }
+                : { data: { time_entry: { id: 7 } } }
+            )
+          );
+          await expect(scopedClient.updateTimeEntry(7, { hours: 1 })).rejects.toThrow(
+            'the requested resource has no project in the Redmine response.'
+          );
+          expect(mockAxiosInstance.put).not.toHaveBeenCalled();
+        });
+
         it('queries Redmine with the configured reference', async () => {
           const scopedClient = scopedTo(configured);
 
@@ -4117,7 +4176,9 @@ describe('RedmineClient', () => {
             )
           );
 
-          await expect(scopedClient.showIssue(2)).rejects.toThrow("the request names '2054'");
+          await expect(scopedClient.showIssue(2)).rejects.toThrow(
+            "the requested resource belongs to project '2054'"
+          );
         });
       });
 
@@ -4163,25 +4224,39 @@ describe('RedmineClient', () => {
       });
 
       it.each([
-        ['listVersions', (c: RedmineClient) => c.listVersions(' speedwave '), 'get'],
-        ['listCategories', (c: RedmineClient) => c.listCategories(' speedwave '), 'get'],
-        ['showProject', (c: RedmineClient) => c.showProject(' speedwave '), 'get'],
+        [
+          'listVersions',
+          (c: RedmineClient) => c.listVersions(' speedwave '),
+          'get',
+          ['/projects/speedwave.json', '/projects/speedwave/versions.json'],
+        ],
+        [
+          'listCategories',
+          (c: RedmineClient) => c.listCategories(' speedwave '),
+          'get',
+          ['/projects/speedwave.json', '/projects/speedwave/issue_categories.json'],
+        ],
+        [
+          'showProject',
+          (c: RedmineClient) => c.showProject(' speedwave '),
+          'get',
+          ['/projects/speedwave.json', '/projects/speedwave.json'],
+        ],
         [
           'createCategory',
           (c: RedmineClient) => c.createCategory(' speedwave ', { name: 'x' }),
           'post',
+          ['/projects/speedwave/issue_categories.json'],
         ],
-      ])('%s asks Redmine for the trimmed reference', async (_name, run, method) => {
+      ])('%s asks Redmine for the trimmed reference', async (_name, run, method, expected) => {
         const scopedClient = scopedTo('speedwave');
 
         await run(scopedClient);
 
-        const urls = (mockAxiosInstance[method as 'get' | 'post'].mock.calls as any[][])
-          .map((c) => c[0] as string)
-          .filter((url) => url !== '/projects/speedwave.json' || method === 'get');
-        expect(urls.length).toBeGreaterThan(0);
-        expect(urls.every((url) => !url.includes('%20'))).toBe(true);
-        expect(urls.some((url) => url.startsWith('/projects/speedwave'))).toBe(true);
+        const urls = (mockAxiosInstance[method as 'get' | 'post'].mock.calls as any[][]).map(
+          (c) => c[0] as string
+        );
+        expect(urls).toEqual(expected);
       });
 
       it('denies a numeric project_id of another project on updateIssue', async () => {
