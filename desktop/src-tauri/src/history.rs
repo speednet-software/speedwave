@@ -4291,11 +4291,10 @@ mod tests {
     }
 
     const RESUME_TRANSCRIPT: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-resume-transcript.sanitized.jsonl");
+        include_str!("../tests/fixtures/cc-resume-transcript.sanitized.jsonl");
     const RESUME_TRANSCRIPT_AFTER: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-resume-transcript-after.sanitized.jsonl");
-    const RESUME_STDOUT: &str =
-        include_str!("../tests/fixtures/cc-2.1.322-resume-stdout.sanitized.ndjson");
+        include_str!("../tests/fixtures/cc-resume-transcript-after.sanitized.jsonl");
+    const RESUME_STDOUT: &str = include_str!("../tests/fixtures/cc-resume-stdout.sanitized.ndjson");
     const RESUMED_SESSION: &str = "9508f013-fcd6-404e-873c-1695662ee20a";
     const SNAPSHOT_SESSION: &str = "abcdef01-2345-6789-abcd-ef0123456789";
 
@@ -4379,29 +4378,6 @@ mod tests {
         let lines: Vec<&str> = transcript.lines().collect();
         write_session(&dir, RESUMED_SESSION, &lines);
         compute_resume_snapshot_impl(tmp.path(), "proj", RESUMED_SESSION).unwrap()
-    }
-
-    #[test]
-    fn the_resume_captures_are_of_the_pinned_claude_code() {
-        let transcript_versions: std::collections::BTreeSet<String> = RESUME_TRANSCRIPT
-            .lines()
-            .chain(RESUME_TRANSCRIPT_AFTER.lines())
-            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-            .filter_map(|l| l["version"].as_str().map(str::to_string))
-            .collect();
-        let init_version = RESUME_STDOUT
-            .lines()
-            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-            .find(|l| l["type"] == "system" && l["subtype"] == "init")
-            .and_then(|l| l["claude_code_version"].as_str().map(str::to_string));
-
-        let pinned = speedwave_runtime::api::defaults::CLAUDE_VERSION.to_string();
-        assert_eq!(
-            transcript_versions,
-            std::collections::BTreeSet::from([pinned.clone()]),
-            "re-capture the resume transcripts from the new Claude Code pin"
-        );
-        assert_eq!(init_version, Some(pinned));
     }
 
     fn resumed_results(

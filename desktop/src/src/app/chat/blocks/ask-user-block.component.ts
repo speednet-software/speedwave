@@ -102,18 +102,18 @@ import type { AskUserQuestionBlock, AskUserQuestionItem } from '../../models/cha
                   class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-2)] px-3 py-1 text-[12px] text-[var(--ink)] placeholder-[var(--ink-mute)] focus:outline-none"
                   [class]="freeformSilenced() ? 'border-[var(--line-strong)] opacity-50' : ''"
                   placeholder="or type your own answer..."
+                  [attr.aria-describedby]="notSentId"
                   [value]="freeformText()"
                   (input)="onFreeformInput($event)"
                   (keydown.enter)="onFreeformEnter($event)"
                 />
-                @if (freeformSilenced()) {
-                  <span
-                    data-testid="ask-freeform-hint"
-                    class="mono mt-1 block text-[11px] text-[var(--ink-mute)]"
-                  >
-                    freeform input ignored when option selected
-                  </span>
-                }
+                <span
+                  data-testid="ask-not-sent"
+                  [id]="notSentId"
+                  aria-live="polite"
+                  class="mono mt-1 block text-[11px] text-[var(--ink-dim)]"
+                  >{{ notSentHint() }}</span
+                >
               </div>
             }
 
@@ -190,10 +190,19 @@ export class AskUserBlockComponent {
     return v === 'single-freeform' || v === 'freeform';
   });
 
-  /** Freeform value will be silently dropped on submit because an option is also selected. */
   readonly freeformSilenced = computed(
     () => this.selected().size > 0 && this.freeformText().trim().length > 0
   );
+
+  readonly notSentId = `${this.freeformId}-not-sent`;
+
+  readonly notSentHint = computed(() => {
+    if (!this.freeformSilenced()) return '';
+    const selected = this.selected();
+    const option = this.activeQuestion()?.options.find((o) => selected.has(o.value));
+    const label = option?.label ?? [...selected][0];
+    return `Not sent: "${label}" is selected. Type to send your text instead.`;
+  });
 
   /** Whether the Send button may fire. */
   readonly canSend = computed(() => {
@@ -266,14 +275,15 @@ export class AskUserBlockComponent {
           next.add(value);
         }
       } else {
+        const wasSelected = next.has(value);
         next.clear();
-        next.add(value);
+        if (!wasSelected) next.add(value);
       }
       return next;
     });
   }
 
-  /** Emits the user's answer for the active question; multi-select labels join with `", "` (Agent SDK contract). Selection wins over freeform when both are populated. */
+  /** Emits the user's answer for the active question; multi-select labels join with `", "` (Agent SDK contract). */
   submit(): void {
     const q = this.activeQuestion();
     if (!q) return;
@@ -294,12 +304,14 @@ export class AskUserBlockComponent {
   }
 
   /**
-   * Stores the input value on each input event for the active question.
+   * Stores the input value and deselects the option when the text is not blank.
    * @param event DOM input event whose target carries the latest text value.
    */
   onFreeformInput(event: Event): void {
     const target = event.target as HTMLInputElement | null;
-    this.freeformText.set(target?.value ?? '');
+    const text = target?.value ?? '';
+    this.freeformText.set(text);
+    if (text.trim().length > 0) this.selected.set(new Set());
   }
 
   /**

@@ -79,6 +79,7 @@ mod tests {
             log_assistant_responses: false,
             log_tool_details: false,
             log_raw_api_bodies: false,
+            log_tool_names: false,
             metric_export_interval_ms: None,
             logs_export_interval_ms: None,
             locked_keys: Default::default(),

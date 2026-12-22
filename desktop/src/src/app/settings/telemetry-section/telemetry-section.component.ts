@@ -416,8 +416,9 @@ class TriStateField<T> {
                     class="mt-2 text-[11px] leading-relaxed text-[var(--red)]"
                     data-testid="telemetry-privacy-warning"
                   >
-                    Enabling these sends the content of your conversations and code to the
-                    collector. Off by default.
+                    Prompts, responses, tool details and raw API bodies send the content of your
+                    conversations and code to the collector. Tool names send only the names of MCP
+                    servers, tools and skills. All are off by default.
                   </p>
                   <div class="mt-2 space-y-1.5 text-[11px] text-[var(--ink)]">
                     <label class="flex items-center gap-1.5">
@@ -460,6 +461,16 @@ class TriStateField<T> {
                         (change)="onPrivacyToggle('logRawApiBodies', $event)"
                       />
                       Log raw API bodies
+                    </label>
+                    <label class="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        class="accent-[var(--accent)]"
+                        [checked]="logToolNames()"
+                        [disabled]="c.locks.log_tool_names"
+                        (change)="onPrivacyToggle('logToolNames', $event)"
+                      />
+                      Log MCP server, tool and skill names
                     </label>
                   </div>
                 </details>
@@ -529,7 +540,8 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
       (l.log_user_prompts ||
         l.log_assistant_responses ||
         l.log_tool_details ||
-        l.log_raw_api_bodies)
+        l.log_raw_api_bodies ||
+        l.log_tool_names)
     );
   });
   readonly saving = signal(false);
@@ -549,6 +561,7 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
   readonly logAssistantResponses = signal(false);
   readonly logToolDetails = signal(false);
   readonly logRawApiBodies = signal(false);
+  readonly logToolNames = signal(false);
 
   private readonly endpointField = new TriStateField('');
   private readonly headersField = new TriStateField('');
@@ -611,6 +624,7 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
       this.logAssistantResponses.set(c.log_assistant_responses);
       this.logToolDetails.set(c.log_tool_details);
       this.logRawApiBodies.set(c.log_raw_api_bodies);
+      this.logToolNames.set(c.log_tool_names);
       this.error.set('');
       this.loadedFormSnapshot.set(this.computeFormSnapshot());
     } catch (e: unknown) {
@@ -630,6 +644,7 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
       logAssistantResponses: this.logAssistantResponses(),
       logToolDetails: this.logToolDetails(),
       logRawApiBodies: this.logRawApiBodies(),
+      logToolNames: this.logToolNames(),
       endpoint: [this.endpoint(), this.endpointTouched()],
       headers: [this.headers(), this.headersTouched()],
       resourceAttributes: [this.resourceAttributes(), this.resourceAttributesTouched()],
@@ -644,14 +659,20 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
    * @param ev - the change event from the toggle input
    */
   onPrivacyToggle(
-    field: 'logUserPrompts' | 'logAssistantResponses' | 'logToolDetails' | 'logRawApiBodies',
+    field:
+      | 'logUserPrompts'
+      | 'logAssistantResponses'
+      | 'logToolDetails'
+      | 'logRawApiBodies'
+      | 'logToolNames',
     ev: Event
   ): void {
     const on = eventChecked(ev);
-    if (
-      on &&
-      !confirm('This sends the content of your conversations and code to the collector. Continue?')
-    ) {
+    const warning =
+      field === 'logToolNames'
+        ? 'This sends the names of the MCP servers, tools and skills Claude uses to the collector. Continue?'
+        : 'This sends the content of your conversations and code to the collector. Continue?';
+    if (on && !confirm(warning)) {
       (ev.target as HTMLInputElement).checked = false;
       return;
     }
@@ -782,6 +803,9 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
     }
     if (!locks?.log_raw_api_bodies) {
       update.log_raw_api_bodies = this.logRawApiBodies();
+    }
+    if (!locks?.log_tool_names) {
+      update.log_tool_names = this.logToolNames();
     }
     const emptyToNull = (v: string): string | null => (v === '' ? null : v);
     this.headersField.applyMappedTo(update, 'headers', !!locks?.headers, emptyToNull);

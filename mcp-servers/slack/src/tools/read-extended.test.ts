@@ -20,6 +20,7 @@ const FULL_MESSAGE = {
   bot_id: 'B0123',
   files: [{ id: 'F1', name: 'a.md', title: 'A', mimetype: 'text/markdown', size: 3 }],
   attachments: [{ title: 'T', text: 'body' }],
+  reactions: [{ name: 'tada', count: 1, users: ['U0D62CS0L'] }],
   blocks: [
     {
       type: 'rich_text',
@@ -160,6 +161,151 @@ describe('extended message read', () => {
     const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
 
     expect(message).toEqual({ ts: '1.0', user: 'U1', text: 'plain', type: 'message' });
+  });
+
+  describe('reactions', () => {
+    const withReactions = [
+      { name: 'white_check_mark', count: 3, users: ['U1', 'U2'] },
+      { name: 'custom_party', count: 1, users: ['U9'] },
+    ];
+
+    beforeEach(() => {
+      api.users.list.mockResolvedValue({
+        ok: true,
+        members: [
+          { id: 'U1', name: 'ania', real_name: 'Anna Nowak' },
+          { id: 'U2', name: 'pawel', profile: { display_name: 'pawelk' } },
+        ],
+      });
+    });
+
+    it('returns name, count, users and resolved authors from a channel read', async () => {
+      api.conversations.history.mockResolvedValue({
+        ok: true,
+        messages: [
+          { ts: '1.0', user: 'U1', text: 'ok?', type: 'message', reactions: withReactions },
+        ],
+      });
+
+      const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
+
+      expect(message.reactions).toEqual([
+        {
+          name: 'white_check_mark',
+          count: 3,
+          users: ['U1', 'U2'],
+          authors: ['Anna Nowak', 'pawelk'],
+        },
+        { name: 'custom_party', count: 1, users: ['U9'], authors: [] },
+      ]);
+    });
+
+    it('returns reactions from a thread read', async () => {
+      api.conversations.replies.mockResolvedValue({
+        ok: true,
+        messages: [
+          { ts: '1.0', user: 'U1', text: 'ok?', type: 'message', reactions: withReactions },
+        ],
+      });
+
+      const [message] = messagesOf(
+        await call('getThreadMessages', { channel: CHANNEL, thread_ts: THREAD_TS })
+      );
+
+      expect(message.reactions).toEqual([
+        {
+          name: 'white_check_mark',
+          count: 3,
+          users: ['U1', 'U2'],
+          authors: ['Anna Nowak', 'pawelk'],
+        },
+        { name: 'custom_party', count: 1, users: ['U9'], authors: [] },
+      ]);
+    });
+
+    it('has no reactions field for a message without reactions', async () => {
+      api.conversations.history.mockResolvedValue({
+        ok: true,
+        messages: [
+          { ts: '1.0', user: 'U1', text: 'a', type: 'message' },
+          { ts: '2.0', user: 'U1', text: 'b', type: 'message', reactions: [] },
+        ],
+      });
+
+      const messages = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
+
+      expect(messages[0]).not.toHaveProperty('reactions');
+      expect(messages[1]).not.toHaveProperty('reactions');
+    });
+
+    it('keeps the Slack count when the user list is shorter', async () => {
+      api.conversations.history.mockResolvedValue({
+        ok: true,
+        messages: [
+          {
+            ts: '1.0',
+            user: 'U1',
+            text: 'a',
+            type: 'message',
+            reactions: [{ name: 'eyes', count: 120, users: ['U1'] }],
+          },
+        ],
+      });
+
+      const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
+
+      expect(message.reactions).toEqual([
+        { name: 'eyes', count: 120, users: ['U1'], authors: ['Anna Nowak'] },
+      ]);
+    });
+
+    it('fills defaults for a named reaction Slack sent without count or users', async () => {
+      api.conversations.history.mockResolvedValue({
+        ok: true,
+        messages: [
+          { ts: '1.0', user: 'U1', text: 'a', type: 'message', reactions: [{ name: 'eyes' }] },
+        ],
+      });
+
+      const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
+
+      expect(message.reactions).toEqual([{ name: 'eyes', count: 0, users: [], authors: [] }]);
+    });
+
+    it('drops a reaction Slack sent without a name and keeps the named one next to it', async () => {
+      api.conversations.history.mockResolvedValue({
+        ok: true,
+        messages: [
+          {
+            ts: '1.0',
+            user: 'U1',
+            text: 'a',
+            type: 'message',
+            reactions: [
+              { count: 2, users: ['U1'] },
+              { name: 'eyes', count: 1, users: ['U1'] },
+            ],
+          },
+        ],
+      });
+
+      const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
+
+      expect(message.reactions).toEqual([
+        { name: 'eyes', count: 1, users: ['U1'], authors: ['Anna Nowak'] },
+      ]);
+    });
+
+    it('omits reactions when the only reaction has no name', async () => {
+      api.conversations.history.mockResolvedValue({
+        ok: true,
+        messages: [{ ts: '1.0', user: 'U1', text: 'a', type: 'message', reactions: [{}] }],
+      });
+
+      const [message] = messagesOf(await call('getChannelMessages', { channel: CHANNEL }));
+
+      expect(message).not.toHaveProperty('reactions');
+    });
   });
 
   describe('blocks_text', () => {

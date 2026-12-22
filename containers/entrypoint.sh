@@ -239,6 +239,22 @@ if [ -f "${SPEEDWAVE_RESOURCES}/output-styles/Speedwave.md" ]; then
     ln -sf "${SPEEDWAVE_RESOURCES}/output-styles/Speedwave.md" "${HOME}/.claude/output-styles/Speedwave.md"
 fi
 
+MCP_HUB_PORT="${MCP_HUB_PORT:-4000}"
+
+cat > "${HOME}/.claude/mcp-config.json" << EOF
+{
+  "mcpServers": {
+    "speedwave-hub": {
+      "type": "http",
+      "url": "http://mcp-hub:${MCP_HUB_PORT}",
+      "headers": {
+        "x-speedwave-proxy-auth": "\${SPEEDWAVE_CALLER_TOKEN}"
+      }
+    }
+  }
+}
+EOF
+
 _bundled_marker="${HOME}/.claude/.speedwave-bundled-plugins-installed.v2"
 rm -f "${HOME}/.claude/.speedwave-bundled-plugins-installed"
 
@@ -246,6 +262,11 @@ _plugin_installed() {
     jq -r --arg id "$1" \
         'if (.plugins | type) == "object" then (.plugins[$id] | type == "array" and length > 0) else empty end' \
         "${HOME}/.claude/plugins/installed_plugins.json" 2>/dev/null || true
+}
+
+_marketplace_known() {
+    jq -r --arg name "$1" 'if type == "object" then has($name) else empty end' \
+        "${HOME}/.claude/plugins/known_marketplaces.json" 2>/dev/null || true
 }
 
 _retired="superpowers@claude-plugins-official"
@@ -315,6 +336,7 @@ if [ -n "${SPEEDWAVE_BUNDLED_PLUGINS:-}" ]; then
     fi
     if [ -n "${SPEEDWAVE_BUNDLED_PLUGINS}" ] && [ "${_all_recorded}" -eq 0 ]; then
         _new_marker="$(mktemp)"
+        _mp_state=unchecked
         if [ -n "${_retired_keep}" ]; then
             echo "${_retired_keep}" >> "${_new_marker}"
         fi
@@ -334,15 +356,20 @@ if [ -n "${SPEEDWAVE_BUNDLED_PLUGINS:-}" ]; then
                 _diag INFO SKIP "${_plugin}@${_mp} (already installed)"
                 continue
             fi
-            if [ "${_mp}" = "claude-plugins-official" ]; then
-                if _err="$(timeout 150 claude plugin install "${_plugin}" --marketplace "anthropics/${_mp}" 2>&1 >/dev/null)"; then
-                    echo "${_plugin}@${_mp}" >> "${_new_marker}"
-                    _diag INFO OK "${_plugin}@${_mp}"
+            if [ "${_mp}" = "claude-plugins-official" ] && [ "${_mp_state}" = unchecked ]; then
+                if [ "$(_marketplace_known "${_mp}")" = "true" ]; then
+                    _mp_state=ready
+                elif _err="$(timeout 150 claude plugin marketplace add "anthropics/${_mp}" 2>&1 >/dev/null)"; then
+                    _mp_state=ready
+                    _diag INFO OK "marketplace ${_mp}"
                 else
-                    echo "WARNING: failed to install bundled plugin ${_plugin}@${_mp}: ${_err} (continuing)" >&2
-                    _diag ERROR FAIL "${_plugin}@${_mp}: ${_err}"
+                    _mp_state=failed
+                    echo "WARNING: failed to add bundled-plugin marketplace ${_mp}: ${_err} (continuing)" >&2
+                    _diag ERROR FAIL "marketplace ${_mp}: ${_err}"
                 fi
-            elif _err="$(timeout 120 claude plugin install "${_plugin}@${_mp}" 2>&1 >/dev/null)"; then
+            fi
+            [ "${_mp_state}" != failed ] || continue
+            if _err="$(timeout 120 claude plugin install "${_plugin}@${_mp}" 2>&1 >/dev/null)"; then
                 echo "${_plugin}@${_mp}" >> "${_new_marker}"
                 _diag INFO OK "${_plugin}@${_mp}"
             else
@@ -356,7 +383,7 @@ if [ -n "${SPEEDWAVE_BUNDLED_PLUGINS:-}" ]; then
             rm -f "${_new_marker}"
         fi
     fi
-    unset _mp _plugin _err _all_recorded _new_marker _match
+    unset _mp _plugin _err _all_recorded _new_marker _match _mp_state
 fi
 unset _bundled_marker _retired_keep
 
@@ -487,22 +514,6 @@ if (Object.keys(managed).length > 0) {
     unset _decl_dirs
 fi
 unset _managed_hooks
-
-MCP_HUB_PORT="${MCP_HUB_PORT:-4000}"
-
-cat > "${HOME}/.claude/mcp-config.json" << EOF
-{
-  "mcpServers": {
-    "speedwave-hub": {
-      "type": "http",
-      "url": "http://mcp-hub:${MCP_HUB_PORT}",
-      "headers": {
-        "x-speedwave-proxy-auth": "\${SPEEDWAVE_CALLER_TOKEN}"
-      }
-    }
-  }
-}
-EOF
 
 creds_valid() {
     local f="${HOME}/.claude/.credentials.json"

@@ -9,6 +9,10 @@
 
 Speedwave runs an on-host **IDE Bridge** that impersonates an IDE to the isolated Claude process. Claude connects to the bridge over WebSocket (believing it is talking to a real editor); the bridge forwards `openFile` / `getDiagnostics` events to the actual VS Code or JetBrains extension on the host.
 
+## Amendment (RM-86665, 2026-12-21: the stub IDE tools are removed)
+
+In `ide_bridge.rs` no tool call is forwarded to an editor. Its `tools/list` answered seven further tools that only returned a stub result: `openFile`, `getOpenEditors`, `getWorkspaceFolders`, `getCurrentSelection`, `getLatestSelection`, `checkDocumentDirty` and `saveDocument`. They are removed. `desktop/src-tauri/src/bridges/ide_bridge.rs` lists `openDiff`, `getDiagnostics`, `close_tab`, `closeAllDiffTabs` and `executeCode`. Today `getDiagnostics` answers an empty list, and `openDiff`, `close_tab`, `closeAllDiffTabs` and `executeCode` answer an error result, because no editor is attached. The Decision above describes forwarding to an editor, which this file does not do.
+
 ## Why
 
 - Claude Code's IDE integration protocol[^1] is lock-file + WebSocket: an editor writes `~/.claude/ide/<port>.lock`, Claude reads the port from the filename and connects to `ws://<host>:<port>`. The bridge writes that lock file on the host and serves the WebSocket itself.

@@ -31,6 +31,8 @@ pub enum TelemetryField {
     LogToolDetails,
     /// Privacy gate: log raw API request/response bodies.
     LogRawApiBodies,
+    /// Privacy gate: log MCP server, tool and skill names.
+    LogToolNames,
     /// Metrics export interval (ms).
     MetricExportInterval,
     /// Logs export interval (ms).
@@ -52,6 +54,7 @@ impl TelemetryField {
         Self::LogAssistantResponses,
         Self::LogToolDetails,
         Self::LogRawApiBodies,
+        Self::LogToolNames,
         Self::MetricExportInterval,
         Self::LogsExportInterval,
     ];
@@ -72,6 +75,7 @@ pub(crate) fn env_key_for(field: TelemetryField) -> Option<&'static str> {
         LogAssistantResponses => "OTEL_LOG_ASSISTANT_RESPONSES",
         LogToolDetails => "OTEL_LOG_TOOL_DETAILS",
         LogRawApiBodies => "OTEL_LOG_RAW_API_BODIES",
+        LogToolNames => "OTEL_LOG_TOOL_NAMES",
         MetricExportInterval => "OTEL_METRIC_EXPORT_INTERVAL",
         LogsExportInterval => "OTEL_LOGS_EXPORT_INTERVAL",
     })
@@ -126,6 +130,7 @@ fn full_field_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     put!(F::LogAssistantResponses, bool01(t.log_assistant_responses));
     put!(F::LogToolDetails, bool01(t.log_tool_details));
     put!(F::LogRawApiBodies, bool01(t.log_raw_api_bodies));
+    put!(F::LogToolNames, bool01(t.log_tool_names));
     if let Some(v) = t.metric_export_interval_ms {
         put!(F::MetricExportInterval, v.to_string());
     }
@@ -192,6 +197,7 @@ mod tests {
             log_assistant_responses: false,
             log_tool_details: false,
             log_raw_api_bodies: false,
+            log_tool_names: false,
             metric_export_interval_ms: Some(10000),
             logs_export_interval_ms: None,
             locked_keys: Default::default(),
@@ -220,6 +226,42 @@ mod tests {
         );
         assert_eq!(m.get("OTEL_METRIC_EXPORT_INTERVAL").unwrap(), "10000");
         assert!(!m.contains_key("OTEL_LOGS_EXPORT_INTERVAL"));
+    }
+
+    #[test]
+    fn log_tool_names_renders_one_when_on_and_zero_when_off() {
+        let mut t = enabled_sample();
+        t.log_tool_names = true;
+        assert_eq!(
+            telemetry_env_map(&t).get("OTEL_LOG_TOOL_NAMES").unwrap(),
+            "1"
+        );
+        t.log_tool_names = false;
+        assert_eq!(
+            telemetry_env_map(&t).get("OTEL_LOG_TOOL_NAMES").unwrap(),
+            "0"
+        );
+    }
+
+    #[test]
+    fn log_tool_names_is_in_the_locked_map_only_when_locked() {
+        let mut t = enabled_sample();
+        t.log_tool_names = true;
+        assert!(!locked_env_map(&t).contains_key("OTEL_LOG_TOOL_NAMES"));
+        t.locked_keys.insert("OTEL_LOG_TOOL_NAMES".into());
+        let m = locked_env_map(&t);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("OTEL_LOG_TOOL_NAMES").unwrap(), "1");
+    }
+
+    #[test]
+    fn a_locked_log_tool_names_set_to_off_is_emitted_as_zero() {
+        let mut t = enabled_sample();
+        t.log_tool_names = false;
+        t.locked_keys.insert("OTEL_LOG_TOOL_NAMES".into());
+        let m = locked_env_map(&t);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("OTEL_LOG_TOOL_NAMES").unwrap(), "0");
     }
 
     #[test]
@@ -279,6 +321,7 @@ mod tests {
             log_assistant_responses: true,
             log_tool_details: true,
             log_raw_api_bodies: true,
+            log_tool_names: true,
             metric_export_interval_ms: Some(1),
             logs_export_interval_ms: Some(1),
             locked_keys: Default::default(),

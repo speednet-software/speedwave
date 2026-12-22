@@ -24,7 +24,7 @@
   "author": "Speednet",
   "license": "Apache-2.0",
   "dependencies": {
-    "@slack/web-api": "^8.8.0",
+    "@slack/web-api": "^8.10.0",
     "@speedwave/mcp-shared": "file:../shared"
   },
   "devDependencies": {
@@ -33,7 +33,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
-    "eslint-plugin-jsdoc": "^65.8.3",
+    "eslint-plugin-jsdoc": "^65.8.6",
     "eslint-plugin-prettier": "^5.5.7",
     "globals": "^17.15.0",
     "prettier": "^3.10.3",
