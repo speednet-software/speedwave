@@ -504,6 +504,7 @@ describe('BrowserSettingsComponent', () => {
     expect(labelOf('browser-site-build-urls-https://gitlab.example.com')).toBe('Types addresses');
     expect(labelOf('browser-site-trusted-https://gitlab.example.com')).toBe('Acts without asking');
     expect(el('browser-sites-mode')?.classList).toContain('browser-sites-mode');
+    expect(el('browser-sites-mode')?.classList).not.toContain('items-center');
   });
 
   it('stacks the site rows and the New sites buttons up to 640 px without sideways scrolling', () => {
@@ -517,6 +518,7 @@ describe('BrowserSettingsComponent', () => {
       return narrow.slice(at, narrow.indexOf('}', at));
     };
     expect(rule('.browser-sites-mode')).toContain('flex-direction: column');
+    expect(rule('.browser-sites-mode')).toContain('align-items: flex-start');
     expect(rule('.browser-table-wrap')).toContain('overflow-x: hidden');
     expect(rule('.browser-sites-table tbody tr')).toContain('display: grid');
     expect(rule('.browser-sites-table td.browser-toggle-cell')).toContain('grid-column: 1 / -1');

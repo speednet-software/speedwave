@@ -411,10 +411,7 @@ const NOT_COVERED: readonly string[] = [
             <h3 id="browser-sites-title" class="mb-3.5 text-[13px] font-semibold text-[var(--ink)]">
               Sites
             </h3>
-            <fieldset
-              class="browser-sites-mode flex items-center justify-between gap-4"
-              data-testid="browser-sites-mode"
-            >
+            <fieldset class="browser-sites-mode" data-testid="browser-sites-mode">
               <div>
                 <legend class="text-[12.5px] text-[var(--ink)]">New sites</legend>
                 @if (current.settings.sites === 'ask') {
