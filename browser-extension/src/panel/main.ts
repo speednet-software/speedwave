@@ -1,7 +1,7 @@
 import { activity, type NowRow } from "./activity.ts";
 import { actionCard, button, el, siteCard, stepCard, waitingSection } from "./components.ts";
 import { connectionProblem, dock, expiryText, noSession, pairingCode, pairingSteps, statusStrip, tabsSection, topBar, type Message } from "./layout.ts";
-import { agentState, answerFlash, connectionLabel, errorText, FLASH_MS, linkText, sessionPills, siteFlash, stopText } from "./view.ts";
+import { agentState, answerFlash, connectionLabel, errorText, FLASH_MS, linkText, screenshotPill, sessionPills, siteFlash, stopText } from "./view.ts";
 import { paintCrop } from "./crop.ts";
 import { icon } from "./icons.ts";
 import { actionDescription } from "../shared/descriptions.ts";
@@ -102,7 +102,8 @@ async function render(): Promise<void> {
   const asking = requests.length > 0 || session.consents.length > 0;
   const running = act.now?.session === session.id ? act.now.view : null;
   const state = agentState({ halted: session.halted, asking, step: ownSteps.length > 0, running: running !== null });
-  fill(strip, [state, session.level, session.consent, session.sites.mode], () => [statusStrip(state, sessionPills(session))]);
+  const marked = screenshotPill(session);
+  fill(strip, [state, session.level, session.consent, session.sites.mode, marked], () => [statusStrip(state, sessionPills(session), marked)]);
   fill(alerts, [session, requests, ownSteps, ready, link.error], () => alertSections(session, act, ready, link.error));
   steps.show({ entries: act.history.filter((h) => h.session === session.id), now: nowRow(running, requests[0]?.view ?? null) });
   fill(tabs, [session.tabs, session.offered, session.halted, session.projectLabel, ready], () => tabSections(session, ready));

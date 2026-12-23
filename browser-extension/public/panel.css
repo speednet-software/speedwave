@@ -248,6 +248,12 @@ p {
   white-space: nowrap;
 }
 
+.pill.amber {
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
 .dot {
   display: inline-block;
   width: 6px;

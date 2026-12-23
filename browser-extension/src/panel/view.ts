@@ -1,4 +1,5 @@
 import { hostOf } from "../sw/origin.ts";
+import { screenshotSites } from "../sw/verdict.ts";
 import type { ConsentAnswer, ConsentMode, ErrorCode, Level, SitesMode, UserStep } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
 import { byAction, chordText, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
@@ -269,6 +270,10 @@ export function connectionLabel(state: LinkState): string {
 export function sessionPills(session: Pick<SessionState, "level" | "consent" | "sites">): string[] {
   const consent = session.level === "act" ? [CONSENT_TEXT[session.consent]] : [];
   return [LEVEL_TEXT[session.level], ...consent, SITES_TEXT[session.sites.mode]];
+}
+
+export function screenshotPill(session: Pick<SessionState, "level" | "showActions" | "screenshotSites">): string | null {
+  return screenshotSites(session).length > 0 ? "works from screenshots" : null;
 }
 
 export function agentState(now: AgentActivity): AgentState {

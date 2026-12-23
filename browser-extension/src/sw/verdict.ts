@@ -30,7 +30,7 @@ export function framesAllowedBy(session: Pick<SessionState, "denied" | "sites" |
   return (origin) => targetVerdict(session, origin, null).refusal === null;
 }
 
-export function screenshotSites(session: SessionState | null): readonly string[] {
+export function screenshotSites(session: Pick<SessionState, "level" | "showActions" | "screenshotSites"> | null): readonly string[] {
   return session?.level === "act" && session.showActions ? session.screenshotSites : [];
 }
 
