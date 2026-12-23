@@ -4,6 +4,7 @@ import type { Language, TranscriptPrompt, TranscriptSession } from '../models/tr
 import {
   builtInPrompt,
   composeTranscriptPrompt,
+  trimmedPrompts,
 } from '../meeting-transcription/transcript-prompts';
 import { TauriService } from './tauri.service';
 import { getTranscriptPrompts, setTranscriptPrompts } from './tauri-commands.generated';
@@ -24,11 +25,11 @@ export class TranscriptPromptsService {
 
   /**
    * Replaces the saved list.
-   * @param prompts - the whole list, in order.
+   * @param prompts - the list.
    */
   async save(prompts: readonly TranscriptPrompt[]): Promise<void> {
     await setTranscriptPrompts<void>(this.tauri, { prompts });
-    await this.refresh();
+    this.promptsSignal.set(trimmedPrompts(prompts));
   }
 
   /**
@@ -41,8 +42,8 @@ export class TranscriptPromptsService {
 
   /**
    * The text for the composer.
-   * @param session - the recording being attached.
-   * @param choice - the prompt the user picked when there are several.
+   * @param session - the recording.
+   * @param choice - the chosen prompt.
    */
   compose(session: TranscriptSession, choice?: TranscriptPrompt): string {
     return composeTranscriptPrompt(session, choice ?? this.promptsSignal()[0] ?? null);

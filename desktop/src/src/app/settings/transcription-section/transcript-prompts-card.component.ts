@@ -18,6 +18,7 @@ import {
   TRANSCRIPT_PROMPT_TEXT_MAX_CHARS,
   promptErrors,
   trimmedLength,
+  trimmedText,
   type PromptErrors,
 } from '../../meeting-transcription/transcript-prompts';
 import { TranscriptPromptsService } from '../../services/transcript-prompts.service';
@@ -33,6 +34,7 @@ interface DraftRow {
 
 const COUNTER_FROM_CHARS = 9000;
 const FIX_FIELDS_HINT = 'Fix the highlighted fields to save';
+const FILL_FIELDS_HINT = 'Fill in the name and text to save';
 const BUILT_IN_LANGUAGES: readonly { language: Language; label: string }[] = [
   { language: 'en', label: 'English' },
   { language: 'pl', label: 'Polish' },
@@ -102,7 +104,7 @@ const FIELD =
                 <div
                   class="flex items-center justify-between gap-3 text-[12px] text-[var(--ink-dim)]"
                 >
-                  <span>Removed "{{ row.name.trim() || 'Untitled' }}"</span>
+                  <span>Removed "{{ label(row) }}"</span>
                   <button
                     type="button"
                     [class]="button"
@@ -116,7 +118,7 @@ const FIELD =
                 <div class="flex items-center justify-between gap-3">
                   <div class="min-w-0">
                     <div class="truncate text-[12px] text-[var(--ink)]">
-                      {{ row.name.trim() || 'Untitled' }}
+                      {{ label(row) }}
                     </div>
                     <div class="truncate text-[11px] text-[var(--ink-mute)]">
                       {{ firstLine(row.text) }}
@@ -309,11 +311,11 @@ const FIELD =
             <span class="mr-auto text-[11px] text-[var(--red)]" data-testid="prompts-save-error">{{
               failure
             }}</span>
-          } @else if (isDirty() && hasVisibleErrors()) {
+          } @else if (isDirty() && hasErrors()) {
             <span
               class="mr-auto text-[11px] text-[var(--ink-mute)]"
               data-testid="prompts-save-hint"
-              >{{ fixFieldsHint }}</span
+              >{{ hintText() }}</span
             >
           }
           @if (isDirty()) {
@@ -357,7 +359,6 @@ export class TranscriptPromptsCardComponent implements OnInit {
   protected readonly limit = MAX_TRANSCRIPT_PROMPTS;
   protected readonly textMax = TRANSCRIPT_PROMPT_TEXT_MAX_CHARS.toLocaleString('en-US');
   protected readonly counterFrom = COUNTER_FROM_CHARS;
-  protected readonly fixFieldsHint = FIX_FIELDS_HINT;
 
   protected readonly rows = signal<readonly DraftRow[]>([]);
   protected readonly expandedKey = signal<number | null>(null);
@@ -395,8 +396,10 @@ export class TranscriptPromptsCardComponent implements OnInit {
   protected readonly hasErrors = computed(() =>
     [...this.errorsByKey().values()].some((e) => e.name || e.text)
   );
-  protected readonly hasVisibleErrors = computed(() =>
+  protected readonly hintText = computed(() =>
     [...this.visibleErrors().values()].some((e) => e.name || e.text)
+      ? FIX_FIELDS_HINT
+      : FILL_FIELDS_HINT
   );
   protected readonly isDirty = computed(
     () => JSON.stringify(this.livePrompts()) !== JSON.stringify(this.baseline())
@@ -525,7 +528,7 @@ export class TranscriptPromptsCardComponent implements OnInit {
   }
 
   protected firstLine(text: string): string {
-    return text.trim().split('\n')[0];
+    return trimmedText(text).split('\n')[0];
   }
 
   protected textLength(row: DraftRow): number {
@@ -533,7 +536,7 @@ export class TranscriptPromptsCardComponent implements OnInit {
   }
 
   protected label(row: DraftRow): string {
-    return row.name.trim() || 'Untitled';
+    return trimmedText(row.name) || 'Untitled';
   }
 
   protected isFirst(row: DraftRow): boolean {

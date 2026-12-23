@@ -61,6 +61,15 @@ describe('TranscriptPromptsService', () => {
     expect(svc.prompts()).toEqual([weekly]);
   });
 
+  it('saves although the backend cannot be read back afterwards, serving the trimmed list', async () => {
+    tauri.invokeHandler = async (cmd) => {
+      if (cmd === 'get_transcript_prompts') throw 'unreadable';
+      return undefined;
+    };
+    await svc.save([{ name: ' Weekly ', text: ' Summarise the week. ' }]);
+    expect(svc.prompts()).toEqual([{ name: 'Weekly', text: 'Summarise the week.' }]);
+  });
+
   it('keeps the previous list and rethrows the backend error when a save fails', async () => {
     stored = [weekly];
     await svc.refresh();

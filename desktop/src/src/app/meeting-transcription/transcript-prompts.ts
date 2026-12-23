@@ -71,8 +71,8 @@ export function builtInPrompt(language: Language): string {
 
 /**
  * The composer text for a recording.
- * @param session - the recording being attached.
- * @param prompt - the prompt the user chose, or null for the built-in one.
+ * @param session - the recording.
+ * @param prompt - the chosen prompt.
  */
 export function composeTranscriptPrompt(
   session: TranscriptSession,
@@ -83,9 +83,16 @@ export function composeTranscriptPrompt(
 }
 
 /**
+ * A prompt list as the backend stores it.
+ * @param prompts - the list.
+ */
+export function trimmedPrompts(prompts: readonly TranscriptPrompt[]): TranscriptPrompt[] {
+  return prompts.map(({ name, text }) => ({ name: trimmedText(name), text: trimmedText(text) }));
+}
+
+/**
  * Early feedback for a draft list.
- * @param prompts - the drafts, in list order.
- * @returns the error messages of each draft.
+ * @param prompts - the drafts.
  */
 export function promptErrors(prompts: readonly TranscriptPrompt[]): PromptErrors[] {
   const seen = new Set<string>();
@@ -108,7 +115,11 @@ export function trimmedLength(text: string): number {
   return [...trimmedText(text)].length;
 }
 
-function trimmedText(text: string): string {
+/**
+ * A prompt name or text without its padding.
+ * @param text - the text.
+ */
+export function trimmedText(text: string): string {
   return text.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '');
 }
 

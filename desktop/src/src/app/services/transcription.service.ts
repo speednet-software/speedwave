@@ -600,7 +600,7 @@ export class TranscriptionService {
    * markdown rides along with whatever the user sends next.
    * @param sessionId - the session to stage.
    * @param target - `'new-chat'` (default) opens a new chat first; `'current-chat'` keeps the tab that was active.
-   * @param prompt - the prompt the user chose.
+   * @param prompt - the chosen prompt.
    */
   async stageForChat(
     sessionId: string,

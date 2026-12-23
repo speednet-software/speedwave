@@ -141,6 +141,13 @@ describe('TranscriptPromptsCardComponent', () => {
   });
 
   describe('validation', () => {
+    it('names a prompt with unusual padding by its trimmed name', async () => {
+      await open([{ name: '\u0085Weekly\u0085', text: '\u0085First line\nSecond' }]);
+      expect(q('prompt-row-0').textContent).toContain('Weekly');
+      expect(q('prompt-row-0').textContent).toContain('First line');
+      expect(q('prompt-row-0').textContent).not.toContain('\u0085');
+    });
+
     it('shows the error at the field once the row is closed, and disables Save with a reason', async () => {
       await open([retro]);
       await click('prompt-edit-0');
@@ -152,14 +159,14 @@ describe('TranscriptPromptsCardComponent', () => {
       expect(q('prompts-save-hint').textContent).toContain('Fix the highlighted fields');
     });
 
-    it('gives the hint only while an error is on screen', async () => {
+    it('explains a disabled Save, pointing at highlights only when there are some', async () => {
       await open([retro]);
       await click('prompts-add');
       expect(q<HTMLButtonElement>('prompts-save').disabled).toBe(true);
-      expect(q('prompts-save-hint')).toBeNull();
+      expect(q('prompts-save-hint').textContent).toContain('Fill in the name and text to save');
       expect(q('prompt-name-error-1')).toBeNull();
       await click('prompt-done-1');
-      expect(q('prompts-save-hint')).not.toBeNull();
+      expect(q('prompts-save-hint').textContent).toContain('Fix the highlighted fields to save');
       expect(q('prompt-row-1').textContent).toContain('Name is required');
     });
 
