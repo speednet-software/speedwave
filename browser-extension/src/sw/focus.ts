@@ -99,26 +99,28 @@ async function sessionCommand(
   params: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<unknown> {
+  let answer: unknown = null;
   try {
-    return await sendCommand(session, method, params, timeoutMs);
+    answer = await sendCommand(session, method, params, timeoutMs);
   } catch (error) {
     if (session.sessionId === undefined || cdpErrorCode(error) !== CDP_SESSION_NOT_FOUND) {
       throw error;
     }
     frames.drop(tabId, session.sessionId);
-    return null;
   }
+  return answer;
 }
 
 async function frameFocus(session: CdpTarget, frameId: string, timeoutMs: number): Promise<number[] | null> {
+  let nodes: number[] | null = null;
   try {
-    return focusedIn(await sendCommand(session, "Accessibility.getFullAXTree", { frameId }, timeoutMs));
+    nodes = focusedIn(await sendCommand(session, "Accessibility.getFullAXTree", { frameId }, timeoutMs));
   } catch (error) {
     if (error instanceof CdpTimeout || cdpErrorCode(error) === null) {
       throw error;
     }
-    return null;
   }
+  return nodes;
 }
 
 async function ownerNode(owner: FrameOwnerAt | null, timeoutMs: number): Promise<{ session: CdpTarget; node: number } | null> {
