@@ -305,7 +305,7 @@ function gatherContext(session: SessionState, tab: SessionTab, context: ActConte
 }
 
 async function gatherFocus(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {
-  if (!looksUpFocus(action)) {
+  if (!looksUpFocus(action) || context.dialog !== null) {
     return gather(action, context);
   }
   let release: () => Promise<void>;

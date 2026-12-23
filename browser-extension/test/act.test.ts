@@ -10,7 +10,7 @@ import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_CONTENTS, SELECT_OPTIONS, TEXT_
 import { FrameSessions } from "../src/sw/frame-sessions.ts";
 import { PageWatch } from "../src/sw/page-watch.ts";
 import { serialized } from "../src/sw/session.ts";
-import type { Bodies } from "../src/sw/protocol.ts";
+import { MAX_FRAME_ORIGINS, type Bodies } from "../src/sw/protocol.ts";
 import type { ActState, LinkStatus, SessionState } from "../src/shared/types.ts";
 import { domSnapshot, type DomNode } from "./support/dom.ts";
 import { FAKE_JPEG, RecordingCanvas } from "./support/fake-canvas.ts";
@@ -1481,6 +1481,40 @@ test("a click that opens a page dialog answers at once with the dialog, other ac
   assert.doesNotMatch(JSON.stringify(desktop.received), /Delete the row/);
 });
 
+test("with show_actions off a click that opens a page dialog answers at once, and dialogRespond answers it without focus emulation", async () => {
+  const desktop = await savePage({ showActions: false });
+  let dialogOpen = false;
+  const blocked: (() => void)[] = [];
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => (dialogOpen ? new Promise((resolve) => blocked.push(() => resolve({}))) : {}));
+  let release: () => void = () => undefined;
+  stage.onRelease = () => {
+    dialogOpen = true;
+    setImmediate(() => fake.onEvent.fire({ tabId: 7 }, "Page.javascriptDialogOpening", { url: PAGE_URL, message: "Delete the row?", type: "confirm" }));
+    return new Promise((resolve) => {
+      release = () => resolve({});
+    });
+  };
+  const started = Date.now();
+  const clicked = await commit(desktop, await prepare(desktop, CLICK_SAVE));
+  assert.equal((clicked["result"] as Record<string, unknown>)["effect"], "dialog");
+  assert.ok(Date.now() - started < 2_000, `the click took ${Date.now() - started} ms`);
+  assert.equal((await prepare(desktop, { press_key: { key: "ArrowDown", element: null } }, "p1b")).error, "DIALOG_OPEN");
+  const answer = await prepare(desktop, { dialog_respond: { accept: true, prompt_text: null } }, "p2");
+  fake.cdp.set("Page.handleJavaScriptDialog", () => {
+    dialogOpen = false;
+    blocked.splice(0).forEach((resume) => resume());
+    release();
+    return {};
+  });
+  const from = fake.cdpCalls.length;
+  assert.equal((await commit(desktop, answer))["error"], null);
+  assert.deepEqual(
+    fake.cdpCalls.slice(from).filter((c) => c.method === "Emulation.setFocusEmulationEnabled" && c.params["enabled"] === true),
+    [],
+  );
+  assert.equal(blocked.length, 0);
+});
+
 test("wait for a time, for a text or for a navigation answers whether it came", async () => {
   const desktop = await savePage();
   assert.deepEqual(await commit(desktop, await prepare(desktop, { wait: { ms: 5, text: null, navigation: null } })), {
@@ -2443,6 +2477,115 @@ async function framedSheet(): Promise<FakeDesktop> {
   return desktop;
 }
 
+function focusedAx(id: number, role = "generic"): Record<string, unknown> {
+  return { backendDOMNodeId: id, role: { value: role }, properties: [{ name: "focused", value: { value: true } }] };
+}
+
+function focusInSheetFrame(main: number[], frame: number[]): void {
+  fake.cdp.set("Accessibility.getFullAXTree", (call) => ({ nodes: (call.sessionId === "S1" ? frame : main).map((id) => focusedAx(id)) }));
+}
+
+test("typing without a ref takes the focus in a frame of another process when Chrome also marks the frame's owner as focused", async () => {
+  const desktop = await framedSheet();
+  focusInSheetFrame([50], [7]);
+  const report = await prepare(desktop, { type_focus: { text: "Jan" } });
+  assert.equal(report.error, null);
+  assert.equal(report.report?.frame_origin, FRAME_SITE);
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => `${String(c.params["type"])} ${String(c.params["key"])}`),
+    ["keyDown J", "keyUp J", "keyDown a", "keyUp a", "keyDown n", "keyUp n"],
+  );
+  assert.ok(fake.cdpCalls.some((c) => c.method === "DOM.getFrameOwner" && c.sessionId === undefined && c.params["frameId"] === "T-S1"));
+});
+
+test("a focused frame owner counts as a focus when its frame holds none, and another focused element is never skipped", async () => {
+  const desktop = await framedSheet();
+  focusInSheetFrame([50], []);
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p1")).error, "NOT_ACTIONABLE");
+  focusInSheetFrame([51], [7]);
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p2")).error, "NOT_ACTIONABLE");
+  focusInSheetFrame([50, 51], [7]);
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p3")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+async function srcdocEditor(): Promise<FakeDesktop> {
+  const desktop = await actSession();
+  const snapshot = domSnapshot(
+    { url: PAGE_URL, body: [["IFRAME", { $id: 60 }]] },
+    { url: "about:srcdoc", frameId: "F-src", body: [["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 62 }]] },
+  ) as { documents: { nodes: Record<string, unknown> }[] };
+  const top = snapshot.documents[0];
+  assert.ok(top !== undefined);
+  top.nodes["contentDocumentIndex"] = { index: [3], value: [1] };
+  fake.snapshots.set(7, snapshot);
+  fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L" }, childFrames: [{ frame: { id: "F-src", url: "about:srcdoc" } }] } });
+  stage.ax = { 62: { role: "textbox", name: "Comment" } };
+  fake.cdp.set("DOM.getFrameOwner", (call) => (call.sessionId === undefined && call.params["frameId"] === "F-src" ? { backendNodeId: 60 } : {}));
+  return desktop;
+}
+
+function srcdocFocus(ownerMarked: boolean): void {
+  fake.cdp.set("Accessibility.getFullAXTree", (call) => {
+    const inFrame = call.params["frameId"] === "F-src";
+    const nodes = call.sessionId !== undefined || stage.focused !== 62 ? [] : inFrame ? [focusedAx(58, "RootWebArea"), focusedAx(62, "textbox")] : ownerMarked ? [focusedAx(60, "Iframe")] : [];
+    return { nodes };
+  });
+}
+
+for (const ownerMarked of [true, false]) {
+  test(`typing into a field of a same-process frame finds its focus in that frame's own accessibility tree, owner marked: ${String(ownerMarked)}`, async () => {
+    const desktop = await srcdocEditor();
+    srcdocFocus(ownerMarked);
+    assert.match(await readPage(desktop), /\(#e1\)/);
+    const report = await prepare(desktop, { type: { element: "e1", text: "x", replace: false } });
+    assert.equal(report.error, null);
+    assert.equal((await commit(desktop, report))["error"], null);
+    assert.deepEqual(
+      inputs().map((c) => c.method),
+      ["Input.insertText"],
+    );
+    assert.ok(fake.cdpCalls.some((c) => c.method === "Accessibility.getFullAXTree" && c.params["frameId"] === "F-src"));
+  });
+}
+
+test("a same-process frame whose accessibility tree cannot be read leaves the focus unknown, and frames of another process are not read twice", async () => {
+  const desktop = await srcdocEditor();
+  srcdocFocus(false);
+  await readPage(desktop);
+  fake.frameTrees.set("7", {
+    frameTree: { frame: { id: "main", loaderId: "L" }, childFrames: [{ frame: { id: "F-src", url: "about:srcdoc" } }, { frame: { id: "T-S1", url: "https://docs.example.org/x" } }] },
+  });
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: "https://docs.example.org/x", parent: null }]);
+  fake.sessionSnapshots.set("S1", domSnapshot({ url: "https://docs.example.org/x", frameId: "T-S1", body: [] }));
+  const report = await prepare(desktop, { press_key: { key: "ArrowDown", element: null } });
+  assert.equal(report.error, null);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "Accessibility.getFullAXTree" && c.params["frameId"] !== undefined).map((c) => [c.sessionId ?? null, c.params["frameId"]]),
+    [[null, "F-src"]],
+  );
+  const tree = fake.cdp.get("Accessibility.getFullAXTree");
+  fake.cdp.set("Accessibility.getFullAXTree", (call) => {
+    if (call.params["frameId"] !== undefined) {
+      throw new Error(JSON.stringify({ code: -32000, message: "Frame with the given frameId is not found." }));
+    }
+    return tree?.(call) ?? { nodes: [] };
+  });
+  assert.equal((await prepare(desktop, { press_key: { key: "ArrowDown", element: null } }, "p2")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a tab with more same-process frames than the frame limit leaves the focus unknown after reading the limit", async () => {
+  const desktop = await srcdocEditor();
+  srcdocFocus(false);
+  await readPage(desktop);
+  const childFrames = Array.from({ length: MAX_FRAME_ORIGINS + 1 }, (_, i) => ({ frame: { id: `F${i}`, url: "about:blank" } }));
+  fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L" }, childFrames } });
+  assert.equal((await prepare(desktop, { press_key: { key: "ArrowDown", element: null } })).error, "NOT_ACTIONABLE");
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Accessibility.getFullAXTree" && c.params["frameId"] !== undefined).length, MAX_FRAME_ORIGINS);
+});
+
 test("a point over a frame of another process is resolved in the frame session through the owner's content box", async () => {
   const desktop = await framedSheet();
   fake.cdp.set("Page.getLayoutMetrics", (call) => viewMetrics(0, call.sessionId === undefined ? 0 : 100));
@@ -2739,7 +2882,9 @@ test("typing without a ref sends key events, a line break as Enter and a tab as 
   assert.deepEqual(log, [
     focus,
     tree,
+    tree,
     focus,
+    tree,
     tree,
     "keyDown a",
     "keyUp a",
@@ -2751,6 +2896,7 @@ test("typing without a ref sends key events, a line break as Enter and a tab as 
     "keyUp Tab",
     focus,
     tree,
+    tree,
     "keyDown c",
     "keyUp c",
     tree,
@@ -2758,9 +2904,11 @@ test("typing without a ref sends key events, a line break as Enter and a tab as 
     "keyUp Enter",
     focus,
     tree,
+    tree,
     "keyDown d",
     "keyUp d",
     focus,
+    tree,
   ]);
   const enter = inputs().find((c) => c.params["key"] === "Enter")?.params;
   assert.deepEqual(enter, { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
