@@ -1,5 +1,4 @@
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -23,7 +22,12 @@ struct TitleChangedEvent {
 struct KnownTitle {
     session_id: Option<String>,
     title: Option<String>,
-    generated: bool,
+}
+
+#[derive(Debug, Default)]
+struct RequestSlot {
+    epoch: u64,
+    in_flight: bool,
 }
 
 pub(crate) struct TitleState {
@@ -31,7 +35,7 @@ pub(crate) struct TitleState {
     tab_id: String,
     transcript: Arc<Mutex<Option<String>>>,
     known: Mutex<KnownTitle>,
-    request_in_flight: AtomicBool,
+    request: Mutex<RequestSlot>,
     app: Mutex<Option<AppHandle>>,
 }
 
@@ -46,7 +50,7 @@ impl TitleState {
             tab_id: tab_id.to_string(),
             transcript,
             known: Mutex::new(KnownTitle::default()),
-            request_in_flight: AtomicBool::new(false),
+            request: Mutex::new(RequestSlot::default()),
             app: Mutex::new(None),
         })
     }
@@ -66,21 +70,26 @@ impl TitleState {
         self: &Arc<Self>,
         text: &str,
         request: impl FnOnce(&str) -> Result<PendingControl, ControlError>,
-    ) -> bool {
+    ) {
         let Some(description) = description_for(text) else {
-            return false;
+            return;
         };
-        if self.has_title() || !self.begin_request() {
-            return false;
+        if self.has_title() {
+            return;
         }
-        let pending = match request(&description) {
-            Ok(pending) => pending,
+        let Some(epoch) = self.begin_request() else {
+            return;
+        };
+        match request(&description) {
+            Ok(pending) => self.spawn_waiter(pending, epoch),
             Err(e) => {
                 log::warn!("could not ask Claude Code for a session title: {e}");
-                self.end_request();
-                return false;
+                self.end_request(epoch);
             }
-        };
+        }
+    }
+
+    fn spawn_waiter(self: &Arc<Self>, pending: PendingControl, epoch: u64) {
         let state = Arc::clone(self);
         std::thread::spawn(move || {
             match pending
@@ -88,7 +97,6 @@ impl TitleState {
                 .map(|answer| control_channel::generated_title(&answer))
             {
                 Ok(Some(title)) => {
-                    state.mark_generated();
                     log::info!(
                         "Claude Code generated a session title of {} characters",
                         title.chars().count()
@@ -101,33 +109,37 @@ impl TitleState {
                 }
                 Err(e) => log::warn!("the session title request failed: {e}"),
             }
-            state.end_request();
+            state.end_request(epoch);
         });
-        true
+    }
+
+    fn has_title(&self) -> bool {
+        self.lock().title.is_some()
+    }
+
+    fn begin_request(&self) -> Option<u64> {
+        let mut slot = self.slot();
+        let epoch = (!slot.in_flight).then_some(slot.epoch);
+        slot.in_flight |= epoch.is_some();
+        epoch
+    }
+
+    fn end_request(&self, epoch: u64) {
+        let mut slot = self.slot();
+        if slot.epoch == epoch {
+            slot.in_flight = false;
+        }
     }
 
     fn reset(&self) {
         *self.lock() = KnownTitle::default();
-        self.request_in_flight.store(false, Ordering::SeqCst);
+        let mut slot = self.slot();
+        slot.epoch += 1;
+        slot.in_flight = false;
     }
 
-    fn has_title(&self) -> bool {
-        let known = self.lock();
-        known.title.is_some() || known.generated
-    }
-
-    fn begin_request(&self) -> bool {
-        self.request_in_flight
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-    }
-
-    fn end_request(&self) {
-        self.request_in_flight.store(false, Ordering::SeqCst);
-    }
-
-    fn mark_generated(&self) {
-        self.lock().generated = true;
+    fn slot(&self) -> MutexGuard<'_, RequestSlot> {
+        self.request.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn announce_once_persisted(&self) {
@@ -193,9 +205,6 @@ impl TitleState {
         if same_session && known.title == title {
             return None;
         }
-        if !same_session {
-            known.generated = false;
-        }
         known.session_id = Some(session_id.to_string());
         known.title.clone_from(&title);
         Some(title)
@@ -220,22 +229,24 @@ fn poll_persisted_title(
     mut sleep: impl FnMut(),
     announce: impl FnOnce(&str, String) -> bool,
 ) -> bool {
+    let mut announced = false;
     for attempt in 0..PERSIST_POLLS {
         let session_id = transcript
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let Some(session_id) = session_id else {
-            return false;
+            break;
         };
         if let Some(title) = read(&session_id) {
-            return announce(&session_id, title);
+            announced = announce(&session_id, title);
+            break;
         }
         if attempt + 1 < PERSIST_POLLS {
             sleep();
         }
     }
-    false
+    announced
 }
 
 #[cfg(test)]
@@ -336,11 +347,10 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_id_resets_the_title_and_the_generated_mark() {
+    fn a_new_session_id_resets_the_title() {
         let state = state();
         let mut events = Vec::new();
         state.announce_with(SESSION, Some("Auth login fix".into()), collect(&mut events));
-        state.mark_generated();
         assert!(state.announce_with(OTHER_SESSION, None, collect(&mut events)));
         assert_eq!(events.last().unwrap().session_id, OTHER_SESSION);
         assert_eq!(events.last().unwrap().title, None);
@@ -351,25 +361,54 @@ mod tests {
     }
 
     #[test]
-    fn a_generated_title_counts_as_a_title_until_the_session_restarts() {
+    fn only_one_title_request_is_in_flight_per_session() {
         let state = state();
-        assert!(!state.has_title());
-        state.mark_generated();
-        assert!(state.has_title());
-        state.reset();
-        assert!(!state.has_title());
+        let epoch = state.begin_request().unwrap();
+        assert_eq!(state.begin_request(), None);
+        state.end_request(epoch);
+        assert!(state.begin_request().is_some());
     }
 
     #[test]
-    fn only_one_title_request_is_in_flight_per_session() {
+    fn a_restart_frees_the_slot() {
         let state = state();
-        assert!(state.begin_request());
-        assert!(!state.begin_request());
-        assert!(state.request_in_flight.load(Ordering::SeqCst));
-        state.end_request();
-        assert!(state.begin_request());
+        state.begin_request().unwrap();
         state.reset();
-        assert!(!state.request_in_flight.load(Ordering::SeqCst));
+        assert!(state.begin_request().is_some());
+    }
+
+    #[test]
+    fn a_waiter_of_an_earlier_process_does_not_free_the_slot_of_the_next_request() {
+        let state = state();
+        let stale = state.begin_request().unwrap();
+        state.reset();
+        let current = state.begin_request().unwrap();
+        state.end_request(stale);
+        assert_eq!(state.begin_request(), None);
+        state.end_request(current);
+        assert!(state.begin_request().is_some());
+    }
+
+    #[test]
+    fn a_title_that_never_reached_the_transcript_leaves_the_session_eligible_again() {
+        let state = state();
+        let transcript = Mutex::new(Some(SESSION.to_string()));
+        let epoch = state.begin_request().unwrap();
+        let announced = poll_persisted_title(
+            |_| None,
+            &transcript,
+            || {},
+            |session_id, title| state.announce(session_id, Some(title)),
+        );
+        state.end_request(epoch);
+        assert!(!announced);
+        assert!(!state.has_title());
+        let mut asked = false;
+        state.maybe_request("kolejna wiadomość", |_| {
+            asked = true;
+            Err(ControlError::SessionEnded)
+        });
+        assert!(asked, "the next message asks for a title again");
     }
 
     #[test]
@@ -387,18 +426,16 @@ mod tests {
         let state = state();
         let channel = control_channel::ControlChannel::default();
         let mut sink = Vec::new();
-        assert!(!state.maybe_request("/model claude-sonnet-5", |_| {
+        state.maybe_request("/model claude-sonnet-5", |_| {
             panic!("a command asks for no title")
-        }));
-        assert!(state.maybe_request("  pierwsza  ", |description| {
+        });
+        state.maybe_request("  pierwsza  ", |description| {
             assert_eq!(description, "pierwsza");
             channel.send_generate_title(&mut sink, description)
-        }));
-        assert!(
-            !state.maybe_request("druga, gdy pierwsze żądanie trwa", |_| {
-                panic!("one request at a time")
-            })
-        );
+        });
+        state.maybe_request("druga, gdy pierwsze żądanie trwa", |_| {
+            panic!("one request at a time")
+        });
         channel.close();
         let written = String::from_utf8(sink).unwrap();
         assert!(written.contains("\"subtype\":\"generate_session_title\""));
@@ -409,17 +446,17 @@ mod tests {
     fn no_request_is_made_once_the_session_has_a_title() {
         let state = state();
         state.announce_with(SESSION, Some("Auth fix".into()), ok);
-        assert!(!state.maybe_request("kolejna wiadomość", |_| {
+        state.maybe_request("kolejna wiadomość", |_| {
             panic!("no request once the session has a title")
-        }));
-        assert!(!state.request_in_flight.load(Ordering::SeqCst));
+        });
+        assert!(state.begin_request().is_some());
     }
 
     #[test]
     fn a_request_that_cannot_be_written_frees_the_slot_for_the_next_message() {
         let state = state();
-        assert!(!state.maybe_request("pierwsza", |_| Err(ControlError::SessionEnded)));
-        assert!(!state.request_in_flight.load(Ordering::SeqCst));
+        state.maybe_request("pierwsza", |_| Err(ControlError::SessionEnded));
+        assert!(state.begin_request().is_some());
         assert!(!state.has_title());
     }
 
