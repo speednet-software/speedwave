@@ -3577,6 +3577,13 @@ test("a region of a screenshot on a 1x screen is enlarged although the whole scr
   assert.deepEqual(canvas.encoded.at(-1), { from: { x: 10, y: 10, width: 1, height: 1 }, to: { width: 1092, height: 1092 } });
 });
 
+test("a region of a page that works from screenshots leaves the canvas unpainted like the whole screenshot", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  shotResult(await shoot(desktop));
+  assert.equal(shotResult(await shoot(desktop, [0, 0, 100, 50]))["masked"], 1);
+  assert.deepEqual(canvas.painted, [[SCREEN_PAGE_INPUT], [SCREEN_PAGE_INPUT]]);
+});
+
 test("a region without a screenshot of the tab, or outside its image, is refused before Chrome is touched", async () => {
   const desktop = await screenSession([]);
   const before = fake.cdpCalls.length;
