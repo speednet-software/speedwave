@@ -17,11 +17,13 @@ import {
 import { NgTemplateOutlet } from '@angular/common';
 import { Router } from '@angular/router';
 import { Clipboard } from '@angular/cdk/clipboard';
+import { Dialog } from '@angular/cdk/dialog';
 
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { IconComponent } from '../../shared/icon.component';
 import { ChatStateService, NEW_CONVERSATION_STREAMING } from '../../services/chat-state.service';
 import { TranscriptionService, type SendTarget } from '../../services/transcription.service';
+import { TranscriptPromptsService } from '../../services/transcript-prompts.service';
 import {
   RecordingPlaybackService,
   type PlaybackRequest,
@@ -30,6 +32,7 @@ import {
   RECORDING_UNAVAILABLE,
   effectiveSegments,
   type Segment,
+  type TranscriptPrompt,
   type TranscriptSession,
   type TranscriptStatus,
 } from '../../models/transcript';
@@ -41,6 +44,8 @@ import {
 import { SpeakerMarkComponent } from '../speaker-mark/speaker-mark.component';
 import { PlaybackBarComponent, type PlaybackSpeaker } from '../playback-bar/playback-bar.component';
 import { SpeakerNameDialogComponent } from '../speaker-name-dialog/speaker-name-dialog.component';
+import { openPromptPicker } from '../prompt-picker/prompt-picker.component';
+import { TRANSCRIPT_PROMPTS_FRAGMENT } from '../transcript-prompts';
 import {
   nameChangeNote,
   normalizeSpeakerName,
@@ -370,18 +375,20 @@ interface ProgressTrack {
               <span class="relative inline-flex">
                 <span [appTooltip]="sendBlockedReason() || newChatTooltip" placement="bottom">
                   <button
+                    #sendBtn
                     type="button"
                     class="mono rounded-l px-3 py-1.5 font-semibold disabled:pointer-events-none disabled:opacity-40"
                     [class]="needsTranscription() ? secondaryBtn : primaryBtn"
                     data-testid="send-to-chat-btn"
-                    [attr.aria-label]="ariaLabel('Attach to new chat', sendBlockedReason())"
+                    [attr.aria-label]="ariaLabel(attachLabel(), sendBlockedReason())"
                     [disabled]="sending() || sendBlockedReason() !== ''"
                     (click)="stageForChat()"
                   >
-                    {{ sending() ? 'Opening…' : 'Attach to new chat' }}
+                    {{ sending() ? 'Opening…' : attachLabel() }}
                   </button>
                 </span>
                 <button
+                  #chatMenuBtn
                   type="button"
                   class="rounded-r border-l border-black/25 px-1.5 py-1.5"
                   [class]="needsTranscription() ? secondaryBtn : primaryBtn"
@@ -390,6 +397,7 @@ interface ProgressTrack {
                   data-testid="chat-menu-btn"
                   [attr.aria-expanded]="openMenu() === 'chat'"
                   (click)="toggleMenu('chat')"
+                  (keydown)="onChatMenuButtonKeydown($event)"
                 >
                   <app-icon name="chevron-down" class="h-3 w-3" />
                 </button>
@@ -397,7 +405,9 @@ interface ProgressTrack {
                   <div
                     class="absolute left-0 top-full z-20 mt-1 min-w-[15rem] rounded-lg border border-[var(--line-strong)] bg-[var(--bg-2)] p-1 shadow-xl"
                     role="menu"
+                    tabindex="-1"
                     data-testid="chat-menu"
+                    (keydown)="onChatMenuKeydown($event)"
                   >
                     <button
                       type="button"
@@ -412,6 +422,16 @@ interface ProgressTrack {
                       <span class="text-[11px] text-[var(--ink-mute)]">{{
                         appendBlockedReason() || currentChatHint
                       }}</span>
+                    </button>
+                    <div class="my-1 border-t border-[var(--line)]" role="separator"></div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full items-start rounded px-2.5 py-1.5 text-left text-[12.5px] text-[var(--ink)] hover:bg-[var(--bg-3)]"
+                      data-testid="manage-prompts-btn"
+                      (click)="managePrompts()"
+                    >
+                      Manage prompts...
                     </button>
                   </div>
                 }
@@ -781,6 +801,12 @@ export class LiveTranscriptComponent {
   private readonly injector = inject(Injector);
   private readonly clipboard = inject(Clipboard);
   private readonly playback = inject(RecordingPlaybackService);
+  private readonly prompts = inject(TranscriptPromptsService);
+  private readonly dialog = inject(Dialog);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private attaching = false;
+  private readonly sendBtn = viewChild<ElementRef<HTMLElement>>('sendBtn');
+  private readonly chatMenuBtn = viewChild<ElementRef<HTMLElement>>('chatMenuBtn');
 
   protected readonly recordingUnavailable = RECORDING_UNAVAILABLE;
 
@@ -1130,6 +1156,10 @@ export class LiveTranscriptComponent {
     () => this.transcriptBlockedReason() || this.chat.newChatBlockedReason()
   );
 
+  protected readonly attachLabel = computed(() =>
+    this.prompts.asksWhich() ? 'Attach to new chat...' : 'Attach to new chat'
+  );
+
   /**
    * Narrower than {@link sendBlockedReason} on purpose: an open conversation implies a
    * ready project, and `sendMessage` waits out a session start instead of refusing.
@@ -1191,6 +1221,7 @@ export class LiveTranscriptComponent {
   /** Wires the auto-scroll and progress-anchor effects (constructor = injection context). */
   constructor() {
     inject(DestroyRef).onDestroy(() => this.playback.stop());
+    this.prompts.refresh().catch(() => undefined);
     effect(() => {
       const id = this.sessionId();
       const playable = this.canName();
@@ -1276,6 +1307,7 @@ export class LiveTranscriptComponent {
    */
   onEscape(event: Event): void {
     const menuOpen = this.openMenu() !== null;
+    if (this.openMenu() === 'chat') this.chatMenuBtn()?.nativeElement.focus();
     this.closeMenus();
     const target = event.target instanceof Element ? event.target : null;
     if (
@@ -1488,17 +1520,91 @@ export class LiveTranscriptComponent {
    */
   async stageForChat(target: SendTarget = 'new-chat'): Promise<void> {
     const s = this.session();
-    const blocked = target === 'new-chat' ? this.sendBlockedReason() : this.appendBlockedReason();
     this.closeMenus();
-    if (!s || blocked) return;
+    if (!s || this.attaching || this.blockedReason(target)) return;
+    this.attaching = true;
+    try {
+      await this.prompts.refresh();
+      const asks = this.prompts.asksWhich();
+      const choice = asks ? await this.askWhichPrompt(target) : undefined;
+      if ((!asks || choice) && !this.blockedReason(target)) {
+        await this.stage(s.id, target, choice);
+      }
+    } catch (e: unknown) {
+      this.errorOccurred.emit(e instanceof Error ? e.message : String(e));
+    }
+    this.attaching = false;
+  }
+
+  protected managePrompts(): void {
+    this.closeMenus();
+    void this.router.navigate(['/settings'], { fragment: TRANSCRIPT_PROMPTS_FRAGMENT });
+  }
+
+  protected onChatMenuButtonKeydown(event: KeyboardEvent): void {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.openMenu.set('chat');
+      afterNextRender(
+        () =>
+          this.menuItems()
+            .at(event.key === 'ArrowUp' ? -1 : 0)
+            ?.focus(),
+        {
+          injector: this.injector,
+        }
+      );
+    }
+  }
+
+  protected onChatMenuKeydown(event: KeyboardEvent): void {
+    const items = this.menuItems();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const targets: Record<string, number> = {
+      ArrowDown: (at + 1) % items.length,
+      ArrowUp: (at <= 0 ? items.length : at) - 1,
+      Home: 0,
+      End: items.length - 1,
+    };
+    if (event.key in targets && items.length > 0) {
+      event.preventDefault();
+      items[targets[event.key]].focus();
+    }
+  }
+
+  private blockedReason(target: SendTarget): string {
+    return target === 'new-chat' ? this.sendBlockedReason() : this.appendBlockedReason();
+  }
+
+  private askWhichPrompt(target: SendTarget): Promise<TranscriptPrompt | undefined> {
+    const trigger = target === 'new-chat' ? this.sendBtn() : this.chatMenuBtn();
+    return openPromptPicker(
+      this.dialog,
+      { prompts: this.prompts.prompts(), target },
+      trigger?.nativeElement
+    );
+  }
+
+  private async stage(
+    sessionId: string,
+    target: SendTarget,
+    choice: TranscriptPrompt | undefined
+  ): Promise<void> {
     this.sending.set(true);
     try {
-      await this.transcription.stageForChat(s.id, target);
+      await this.transcription.stageForChat(sessionId, target, choice);
       await this.router.navigate(['/chat']);
     } catch (e: unknown) {
       this.errorOccurred.emit(e instanceof Error ? e.message : String(e));
     }
     this.sending.set(false);
+  }
+
+  private menuItems(): HTMLElement[] {
+    const menu = this.host.nativeElement.querySelector('[data-testid="chat-menu"]');
+    return Array.from(
+      menu?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []
+    );
   }
 
   /**

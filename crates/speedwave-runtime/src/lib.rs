@@ -59,6 +59,7 @@ mod signing;
 mod slash;
 mod stream;
 mod telemetry_env;
+mod transcript_prompts;
 #[cfg(feature = "audio-transcription")]
 mod transcription;
 mod tz;
@@ -473,6 +474,10 @@ pub mod api {
         pub mod transcriber {
             pub use crate::transcription::transcriber::TranscriptSource;
         }
+    }
+    /// Items of `transcript_prompts` that other crates use.
+    pub mod transcript_prompts {
+        pub use crate::transcript_prompts::{TranscriptPrompt, TranscriptPromptsError};
     }
     /// Items of `update` that other crates use.
     pub mod update {

@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { signal, type WritableSignal } from '@angular/core';
+import { ApplicationRef, computed, signal, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { provideRouter, Router } from '@angular/router';
 import { LiveTranscriptComponent } from './live-transcript.component';
 import { TranscriptionService } from '../../services/transcription.service';
+import { TranscriptPromptsService } from '../../services/transcript-prompts.service';
 import {
   ChatStateService,
   NEW_CHAT_TAB_LIMIT,
@@ -13,11 +14,13 @@ import {
   NEW_CONVERSATION_STREAMING,
 } from '../../services/chat-state.service';
 import { Clipboard } from '@angular/cdk/clipboard';
+import { Dialog } from '@angular/cdk/dialog';
 import type {
   AudioSource,
   DownloadProgress,
   RecommendedModelEntry,
   Segment,
+  TranscriptPrompt,
   TranscriptSummary,
 } from '../../models/transcript';
 import { makeTranscriptSession as session } from '../../testing/transcript-session';
@@ -119,6 +122,8 @@ describe('LiveTranscriptComponent', () => {
     renameSpeaker: ReturnType<typeof vi.fn>;
   };
   let playback: FakePlayback;
+  let prompts: WritableSignal<readonly TranscriptPrompt[]>;
+  let refreshPrompts: ReturnType<typeof vi.fn>;
   let chat: {
     hasConversation: WritableSignal<boolean>;
     isStreamingFromState: WritableSignal<boolean>;
@@ -154,12 +159,22 @@ describe('LiveTranscriptComponent', () => {
       newChatBlockedReason: signal(''),
     };
     playback = new FakePlayback();
+    prompts = signal<readonly TranscriptPrompt[]>([]);
+    refreshPrompts = vi.fn(async () => undefined);
     await TestBed.configureTestingModule({
       imports: [LiveTranscriptComponent],
       providers: [
         { provide: TranscriptionService, useValue: svc },
         { provide: RecordingPlaybackService, useValue: playback },
         { provide: ChatStateService, useValue: chat },
+        {
+          provide: TranscriptPromptsService,
+          useValue: {
+            prompts,
+            asksWhich: computed(() => prompts().length >= 2),
+            refresh: refreshPrompts,
+          },
+        },
         provideRouter([{ path: '**', children: [] }]),
       ],
     }).compileComponents();
@@ -1158,7 +1173,7 @@ describe('LiveTranscriptComponent', () => {
     fixture.detectChanges();
     await component.stageForChat();
     expect(confirmSpy).not.toHaveBeenCalled();
-    expect(svc.stageForChat).toHaveBeenCalledWith('sess-1', 'new-chat');
+    expect(svc.stageForChat).toHaveBeenCalledWith('sess-1', 'new-chat', undefined);
     expect(navSpy).toHaveBeenCalledWith(['/chat']);
   });
 
@@ -1294,9 +1309,230 @@ describe('LiveTranscriptComponent', () => {
       const btn = fixture.nativeElement.querySelector('[data-testid="append-to-chat-btn"]');
       btn.click();
       await fixture.whenStable();
-      expect(svc.stageForChat).toHaveBeenCalledWith('sess-1', 'current-chat');
+      expect(svc.stageForChat).toHaveBeenCalledWith('sess-1', 'current-chat', undefined);
       expect(navSpy).toHaveBeenCalledWith(['/chat']);
       expect(component.openMenu()).toBeNull();
+    });
+  });
+
+  describe('chat prompts and the attach menu', () => {
+    const weekly: TranscriptPrompt = { name: 'Weekly', text: 'Summarise the week.' };
+    const retro: TranscriptPrompt = { name: 'Retro', text: 'List what went well.' };
+    let navSpy: ReturnType<typeof vi.spyOn>;
+
+    function q<T extends HTMLElement = HTMLElement>(id: string): T {
+      return document.querySelector(`[data-testid="${id}"]`) as T;
+    }
+
+    async function flush(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      TestBed.inject(ApplicationRef).tick();
+      fixture.detectChanges();
+    }
+
+    function key(target: HTMLElement, name: string): void {
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: name,
+          keyCode: name === 'Escape' ? 27 : 0,
+          bubbles: true,
+        })
+      );
+    }
+
+    function ready(): void {
+      chat.hasConversation.set(true);
+      fixture.componentRef.setInput(
+        'session',
+        session({ status: { state: 'done' }, live_segments: [seg(0, 'hi')] })
+      );
+      fixture.detectChanges();
+      document.body.appendChild(fixture.nativeElement);
+    }
+
+    beforeEach(() => {
+      navSpy = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    });
+
+    afterEach(() => {
+      TestBed.inject(Dialog).closeAll();
+      fixture.nativeElement.remove();
+    });
+
+    it('asks in the button label only when there are two or more prompts', () => {
+      ready();
+      expect(q('send-to-chat-btn').textContent?.trim()).toBe('Attach to new chat');
+      prompts.set([weekly]);
+      fixture.detectChanges();
+      expect(q('send-to-chat-btn').textContent?.trim()).toBe('Attach to new chat');
+      prompts.set([weekly, retro]);
+      fixture.detectChanges();
+      expect(q('send-to-chat-btn').textContent?.trim()).toBe('Attach to new chat...');
+    });
+
+    it('attaches at once, without a dialog, when there is one prompt', async () => {
+      prompts.set([weekly]);
+      ready();
+      q('send-to-chat-btn').click();
+      await flush();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(svc.stageForChat).toHaveBeenCalledWith('sess-1', 'new-chat', undefined);
+    });
+
+    it('asks which prompt to use for Attach to new chat and attaches the one chosen with Enter', async () => {
+      prompts.set([weekly, retro]);
+      ready();
+      q('send-to-chat-btn').click();
+      await flush();
+      expect(svc.stageForChat).not.toHaveBeenCalled();
+      expect(q('prompt-picker-kicker').textContent).toContain('attach to new chat');
+      key(q('prompt-picker-list'), 'ArrowDown');
+      key(q('prompt-picker-list'), 'Enter');
+      await flush();
+      expect(svc.stageForChat).toHaveBeenCalledWith('sess-1', 'new-chat', retro);
+      expect(navSpy).toHaveBeenCalledWith(['/chat']);
+      expect(document.activeElement).toBe(q('send-to-chat-btn'));
+    });
+
+    it('asks for Attach to current chat too, and gives focus back to the chevron', async () => {
+      prompts.set([weekly, retro]);
+      ready();
+      q('chat-menu-btn').click();
+      fixture.detectChanges();
+      q('append-to-chat-btn').click();
+      await flush();
+      expect(q('prompt-picker-kicker').textContent).toContain('attach to current chat');
+      key(q('prompt-picker-list'), 'Enter');
+      await flush();
+      expect(svc.stageForChat).toHaveBeenCalledWith('sess-1', 'current-chat', weekly);
+      expect(document.activeElement).toBe(q('chat-menu-btn'));
+    });
+
+    it('stages once when the button is clicked twice before the list is read', async () => {
+      for (const saved of [[], [weekly]]) {
+        svc.stageForChat.mockClear();
+        prompts.set(saved);
+        ready();
+        q('send-to-chat-btn').click();
+        q('send-to-chat-btn').click();
+        await flush();
+        expect(svc.stageForChat).toHaveBeenCalledTimes(1);
+        fixture.nativeElement.remove();
+      }
+    });
+
+    it('reports a failed read of the list and stages nothing', async () => {
+      refreshPrompts.mockRejectedValueOnce(new Error('config.json: unreadable'));
+      const errors: string[] = [];
+      component.errorOccurred.subscribe((e) => errors.push(e));
+      prompts.set([weekly]);
+      ready();
+      q('send-to-chat-btn').click();
+      await flush();
+      expect(errors).toEqual(['config.json: unreadable']);
+      expect(svc.stageForChat).not.toHaveBeenCalled();
+      q('send-to-chat-btn').click();
+      await flush();
+      expect(svc.stageForChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('stages nothing when the attach became blocked while the dialog was open', async () => {
+      prompts.set([weekly, retro]);
+      ready();
+      q('send-to-chat-btn').click();
+      await flush();
+      chat.newChatBlockedReason.set(NEW_CHAT_TAB_LIMIT);
+      key(q('prompt-picker-list'), 'Enter');
+      await flush();
+      expect(svc.stageForChat).not.toHaveBeenCalled();
+      expect(navSpy).not.toHaveBeenCalled();
+    });
+
+    it('opens no chat and stages nothing when the dialog is closed with Escape', async () => {
+      prompts.set([weekly, retro]);
+      ready();
+      q('send-to-chat-btn').click();
+      await flush();
+      key(q('prompt-picker-list'), 'Escape');
+      await flush();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(svc.stageForChat).not.toHaveBeenCalled();
+      expect(navSpy).not.toHaveBeenCalled();
+      expect(component.sending()).toBe(false);
+    });
+
+    describe('menu keyboard', () => {
+      function items(): HTMLElement[] {
+        return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+      }
+
+      it('opens on ArrowDown from the chevron and focuses the first item', async () => {
+        ready();
+        key(q('chat-menu-btn'), 'ArrowDown');
+        await flush();
+        expect(q('chat-menu')).not.toBeNull();
+        expect(document.activeElement).toBe(q('append-to-chat-btn'));
+      });
+
+      it('moves between the items with the arrows, Home and End', async () => {
+        ready();
+        key(q('chat-menu-btn'), 'ArrowDown');
+        await flush();
+        key(q('chat-menu'), 'ArrowDown');
+        expect(document.activeElement).toBe(items()[1]);
+        key(q('chat-menu'), 'ArrowDown');
+        expect(document.activeElement).toBe(items()[0]);
+        key(q('chat-menu'), 'ArrowUp');
+        expect(document.activeElement).toBe(items()[1]);
+        key(q('chat-menu'), 'Home');
+        expect(document.activeElement).toBe(items()[0]);
+        key(q('chat-menu'), 'End');
+        expect(document.activeElement).toBe(items()[1]);
+      });
+
+      it('goes to the last item on ArrowUp when focus is on the menu itself', async () => {
+        ready();
+        q('chat-menu-btn').click();
+        fixture.detectChanges();
+        q('chat-menu').focus();
+        key(q('chat-menu'), 'ArrowUp');
+        expect(document.activeElement).toBe(items()[1]);
+      });
+
+      it('skips an item that is disabled', async () => {
+        chat.hasConversation.set(false);
+        fixture.componentRef.setInput(
+          'session',
+          session({ status: { state: 'done' }, live_segments: [seg(0, 'hi')] })
+        );
+        fixture.detectChanges();
+        document.body.appendChild(fixture.nativeElement);
+        key(q('chat-menu-btn'), 'ArrowDown');
+        await flush();
+        expect(document.activeElement).toBe(q('manage-prompts-btn'));
+      });
+
+      it('closes on Escape and focuses the chevron', async () => {
+        ready();
+        key(q('chat-menu-btn'), 'ArrowDown');
+        await flush();
+        key(q('chat-menu'), 'Escape');
+        await flush();
+        expect(q('chat-menu')).toBeNull();
+        expect(document.activeElement).toBe(q('chat-menu-btn'));
+      });
+
+      it('has Manage prompts, which opens the prompts card in Settings', async () => {
+        ready();
+        q('chat-menu-btn').click();
+        fixture.detectChanges();
+        q('manage-prompts-btn').click();
+        await flush();
+        expect(navSpy).toHaveBeenCalledWith(['/settings'], {
+          fragment: 'section-transcription-prompts',
+        });
+        expect(q('chat-menu')).toBeNull();
+      });
     });
   });
 

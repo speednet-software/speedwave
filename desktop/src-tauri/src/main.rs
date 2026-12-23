@@ -1073,6 +1073,8 @@ fn main() {
             update_commands::get_bundle_reconcile_state,
             ui_prefs_cmd::get_feature_flags,
             ui_prefs_cmd::set_feature_flag,
+            ui_prefs_cmd::get_transcript_prompts,
+            ui_prefs_cmd::set_transcript_prompts,
             export_diagnostics,
             integrations_cmd::get_integrations,
             integrations_cmd::set_integration_enabled,
