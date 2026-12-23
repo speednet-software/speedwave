@@ -90,9 +90,7 @@ pub(crate) fn retry_bundle_reconcile(app_handle: tauri::AppHandle) -> bool {
 }
 
 pub(crate) enum SwitchResult {
-    Succeeded {
-        teardown: Option<String>,
-    },
+    Succeeded,
     Failed {
         error: String,
         cleanup_error: Option<String>,
@@ -109,9 +107,12 @@ impl SwitchResult {
     }
 }
 
+pub(crate) type StartedBySwitch = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
 pub(crate) async fn finish_switch_task(
     task: tokio::task::JoinHandle<SwitchResult>,
     new_project: &str,
+    started_by_switch: &StartedBySwitch,
     teardown: impl FnOnce(String) -> Option<String> + Send + 'static,
 ) -> SwitchResult {
     let join_error = match task.await {
@@ -119,10 +120,13 @@ pub(crate) async fn finish_switch_task(
         Err(join_error) => join_error,
     };
     log::error!("project switch task did not finish: {join_error}");
-    let project = new_project.to_string();
-    let cleanup_error = tokio::task::spawn_blocking(move || teardown(project))
-        .await
-        .unwrap_or_else(|je| Some(format!("teardown of '{new_project}' did not finish: {je}")));
+    let mut cleanup_error = None;
+    if started_by_switch.load(std::sync::atomic::Ordering::SeqCst) {
+        let project = new_project.to_string();
+        cleanup_error = tokio::task::spawn_blocking(move || teardown(project))
+            .await
+            .unwrap_or_else(|je| Some(format!("teardown of '{new_project}' did not finish: {je}")));
+    }
     SwitchResult::failed(
         format!("Project switch did not finish: {join_error}"),
         cleanup_error,
@@ -143,149 +147,29 @@ pub(crate) fn teardown_only(
     })
 }
 
-static PENDING_TEARDOWNS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, std::thread::JoinHandle<()>>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-
-fn pending_teardowns_lock(
-) -> std::sync::MutexGuard<'static, std::collections::HashMap<String, std::thread::JoinHandle<()>>>
-{
-    match PENDING_TEARDOWNS.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-pub(crate) fn spawn_background_teardown(prev: String) {
-    spawn_background_teardown_with(prev, |p| {
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        rt.compose_down(p).map_err(|e| e.to_string())
-    });
-}
-
-fn teardown_intents_path_in(data_dir: &std::path::Path) -> std::path::PathBuf {
-    data_dir.join("pending-teardowns")
-}
-
-fn record_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
-    let _guard = pending_teardowns_lock();
-    let path = teardown_intents_path_in(data_dir);
-    let mut entries: Vec<String> = std::fs::read_to_string(&path)
-        .map(|c| c.lines().map(str::to_string).collect())
-        .unwrap_or_default();
-    if !entries.iter().any(|e| e == project) {
-        entries.push(project.to_string());
-        if let Err(e) = speedwave_fs::write_shared_file_atomic(&path, &entries.join("\n")) {
-            log::warn!("failed to record teardown intent for '{project}': {e}");
-        }
-    }
-}
-
-fn clear_teardown_intent_in(data_dir: &std::path::Path, project: &str) {
-    let _guard = pending_teardowns_lock();
-    let path = teardown_intents_path_in(data_dir);
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let entries: Vec<&str> = content.lines().filter(|l| *l != project).collect();
-    let result = if entries.is_empty() {
-        std::fs::remove_file(&path).map_err(anyhow::Error::from)
-    } else {
-        speedwave_fs::write_shared_file_atomic(&path, &entries.join("\n"))
-    };
-    if let Err(e) = result {
-        log::warn!("failed to clear teardown intent for '{project}': {e}");
-    }
-}
-
-pub(crate) fn crashed_teardown_intents() -> Vec<String> {
-    crashed_teardown_intents_in(speedwave_runtime::api::consts::data_dir())
-}
-
-fn crashed_teardown_intents_in(data_dir: &std::path::Path) -> Vec<String> {
-    speedwave_fs::sweep_stale_atomic_write_temp_files(data_dir);
-    let path = teardown_intents_path_in(data_dir);
-    std::fs::read_to_string(&path)
-        .map(|c| c.lines().map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
-fn spawn_background_teardown_with(
-    prev: String,
-    down: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
-) {
-    spawn_background_teardown_with_in(
-        speedwave_runtime::api::consts::data_dir().clone(),
-        prev,
-        down,
-    );
-}
-
-fn spawn_background_teardown_with_in(
-    data_dir: std::path::PathBuf,
-    prev: String,
-    down: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
-) {
-    record_teardown_intent_in(&data_dir, &prev);
-    let project = prev.clone();
-    let handle = std::thread::spawn(move || {
-        log::info!("stopping previous project '{project}' in the background");
-        match down(&project) {
-            Ok(()) => {
-                log::info!("background teardown of '{project}' stopped");
-                clear_teardown_intent_in(&data_dir, &project);
-            }
-            Err(e) => log::warn!("background compose_down('{project}') failed: {e}"),
-        }
-    });
-    let replaced = pending_teardowns_lock().insert(prev, handle);
-    if let Some(old) = replaced {
-        let _ = old.join();
-    }
-}
-
-pub(crate) fn drain_pending_teardowns() {
-    let handles: Vec<(String, std::thread::JoinHandle<()>)> =
-        pending_teardowns_lock().drain().collect();
-    for (project, handle) in handles {
-        log::info!("draining background teardown of '{project}' before exit");
-        let _ = handle.join();
-    }
-}
-
-pub(crate) fn wait_for_pending_teardown(project: &str) {
-    let handle = pending_teardowns_lock().remove(project);
-    if let Some(h) = handle {
-        log::info!("waiting for background teardown of '{project}' before starting it");
-        let _ = h.join();
-    }
-}
-
 pub(crate) fn switch_project_core(
-    previous: &Option<String>,
     new_project: &str,
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    started_by_switch: &StartedBySwitch,
+    sync_host_services_fn: &dyn Fn(),
     recreate_fn: &dyn Fn(
         &str,
         &speedwave_runtime::api::runtime::LockedRuntime,
     ) -> Result<(), String>,
 ) -> SwitchResult {
+    let mut result = SwitchResult::Succeeded;
     if let Err(e) = rt.ensure_ready() {
-        return SwitchResult::failed(format!("Runtime not ready: {e}"), None);
+        result = SwitchResult::failed(format!("Runtime not ready: {e}"), None);
+    } else if speedwave_runtime::api::runtime::project_stack_runs(rt, new_project) {
+        log::info!("stack of '{new_project}' is running, leaving it as it is");
+        sync_host_services_fn();
+    } else {
+        started_by_switch.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = recreate_fn(new_project, rt) {
+            result = SwitchResult::failed(e, teardown_only(new_project, rt));
+        }
     }
-
-    wait_for_pending_teardown(new_project);
-
-    if let Err(e) = recreate_fn(new_project, rt) {
-        return SwitchResult::failed(e, teardown_only(new_project, rt));
-    }
-
-    SwitchResult::Succeeded {
-        teardown: previous
-            .as_ref()
-            .filter(|p| p.as_str() != new_project)
-            .cloned(),
-    }
+    result
 }
 
 pub(crate) fn project_llm_is_unconfigured(project: &str) -> Result<bool, String> {
@@ -524,44 +408,51 @@ pub async fn add_project(
         serde_json::json!({ "project": name }),
     );
 
-    let prev_clone = previous.clone();
     let new_clone = name.clone();
+    let started_by_switch = StartedBySwitch::default();
+    let started_in_task = started_by_switch.clone();
     let switch_task = tokio::task::spawn_blocking(move || {
         if let Err(e) = ensure_images_ready() {
             return SwitchResult::failed(e, None);
         }
         let rt = speedwave_runtime::api::runtime::detect_runtime();
-        switch_project_core(&prev_clone, &new_clone, &rt, &|proj, rt| {
-            check_project(proj)?;
-            if let Err(sanitized) = crate::integrations_cmd::ensure_project_images_built(rt, proj) {
-                return Err(format!("Image build failed: {sanitized}"));
-            }
-            if project_llm_is_unconfigured(proj)? {
-                log::info!("'{proj}' has no LLM provider — skipping container start");
-                return Ok(());
-            }
-            crate::pii_ner_service::start_if_active_wants();
-            crate::browser::sync_with_active_project();
-            log::info!("starting containers for project={proj}");
-            setup_wizard::start_containers(proj).map_err(|e| {
-                log::error!("failed to start containers: {e:#}");
-                speedwave_runtime::api::build::user_facing_engine_error(&e)
-            })
-        })
+        switch_project_core(
+            &new_clone,
+            &rt,
+            &started_in_task,
+            &sync_host_services,
+            &|proj, rt| {
+                check_project(proj)?;
+                if let Err(sanitized) =
+                    crate::integrations_cmd::ensure_project_images_built(rt, proj)
+                {
+                    return Err(format!("Image build failed: {sanitized}"));
+                }
+                if project_llm_is_unconfigured(proj)? {
+                    log::info!("'{proj}' has no LLM provider — skipping container start");
+                    return Ok(());
+                }
+                sync_host_services();
+                log::info!("starting containers for project={proj}");
+                setup_wizard::start_containers(proj).map_err(|e| {
+                    log::error!("failed to start containers: {e:#}");
+                    speedwave_runtime::api::build::user_facing_engine_error(&e)
+                })
+            },
+        )
     });
-    let switch_result = finish_switch_task(switch_task, &name, teardown_new_project).await;
+    let switch_result =
+        finish_switch_task(switch_task, &name, &started_by_switch, teardown_new_project).await;
 
-    let pending_teardown = match switch_result {
-        SwitchResult::Failed {
-            error,
-            cleanup_error,
-        } => {
-            let full_error =
-                crate::rollback_and_emit_failed(&app, previous, &error, cleanup_error.as_deref());
-            return Err(full_error);
-        }
-        SwitchResult::Succeeded { teardown } => teardown,
-    };
+    if let SwitchResult::Failed {
+        error,
+        cleanup_error,
+    } = switch_result
+    {
+        let full_error =
+            crate::rollback_and_emit_failed(&app, previous, &error, cleanup_error.as_deref());
+        return Err(full_error);
+    }
 
     let registry = chat_state.inner().clone();
     if let Err(je) =
@@ -570,9 +461,6 @@ pub async fn add_project(
         log::warn!("clearing the chat sessions after adding the project did not finish: {je}");
     }
 
-    if let Some(prev) = pending_teardown {
-        spawn_background_teardown(prev);
-    }
     crate::pii_ner_service::stop_unless_active_wants();
     crate::browser::sync_with_active_project();
 
@@ -581,6 +469,11 @@ pub async fn add_project(
         serde_json::json!({ "project": name }),
     );
     Ok(())
+}
+
+pub(crate) fn sync_host_services() {
+    crate::pii_ner_service::start_if_active_wants();
+    crate::browser::sync_with_active_project();
 }
 
 pub(crate) fn remove_project_core(
@@ -816,14 +709,6 @@ pub async fn factory_reset(
     crate::browser::unregister_native_host();
 
     let wipe = tokio::task::spawn_blocking(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            drain_pending_teardowns();
-            let _ = tx.send(());
-        });
-        if rx.recv_timeout(std::time::Duration::from_secs(30)).is_err() {
-            log::warn!("background teardown drain did not finish within 30s, continuing with wipe");
-        }
         log::info!("starting factory reset wipe");
         setup_wizard::factory_reset()
     })
@@ -2298,6 +2183,10 @@ mod tests {
     use crate::types::{CustomPolicyDtoInput, SecurityPolicyCustomPatternInput};
     use config::{ClaudeOverrides, LlmConfig, ProjectUserEntry, SpeedwaveUserConfig};
 
+    fn started_by_switch(value: bool) -> StartedBySwitch {
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(value))
+    }
+
     fn recording_teardown(
         result: Option<String>,
     ) -> (
@@ -2315,9 +2204,10 @@ mod tests {
     #[tokio::test]
     async fn a_switch_task_that_panics_tears_the_new_project_down_and_fails() {
         let (torn_down, teardown) = recording_teardown(None);
+        let started = started_by_switch(true);
         let task =
             tokio::task::spawn_blocking(|| -> SwitchResult { panic!("the switch step panicked") });
-        match finish_switch_task(task, "beta", teardown).await {
+        match finish_switch_task(task, "beta", &started, teardown).await {
             SwitchResult::Failed {
                 error,
                 cleanup_error,
@@ -2328,7 +2218,7 @@ mod tests {
                 );
                 assert_eq!(cleanup_error, None);
             }
-            SwitchResult::Succeeded { .. } => {
+            SwitchResult::Succeeded => {
                 panic!("a panicked switch must not read as a finished one")
             }
         }
@@ -2338,10 +2228,11 @@ mod tests {
     #[tokio::test]
     async fn a_failed_teardown_after_a_panicked_switch_is_reported() {
         let (_, teardown) = recording_teardown(Some("teardown of 'beta' failed: boom".to_string()));
+        let started = started_by_switch(true);
         let task =
             tokio::task::spawn_blocking(|| -> SwitchResult { panic!("the switch step panicked") });
         let SwitchResult::Failed { cleanup_error, .. } =
-            finish_switch_task(task, "beta", teardown).await
+            finish_switch_task(task, "beta", &started, teardown).await
         else {
             panic!("a panicked switch must fail");
         };
@@ -2354,15 +2245,27 @@ mod tests {
     #[tokio::test]
     async fn a_finished_switch_task_keeps_its_result_without_a_teardown() {
         let (torn_down, teardown) = recording_teardown(None);
-        let task = tokio::task::spawn_blocking(|| SwitchResult::Succeeded {
-            teardown: Some("alpha".to_string()),
-        });
-        let SwitchResult::Succeeded { teardown: previous } =
-            finish_switch_task(task, "beta", teardown).await
+        let started = started_by_switch(true);
+        let task = tokio::task::spawn_blocking(|| SwitchResult::Succeeded);
+        assert!(matches!(
+            finish_switch_task(task, "beta", &started, teardown).await,
+            SwitchResult::Succeeded
+        ));
+        assert!(torn_down.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_panicked_switch_leaves_a_stack_it_did_not_start_running() {
+        let (torn_down, teardown) = recording_teardown(None);
+        let started = started_by_switch(false);
+        let task =
+            tokio::task::spawn_blocking(|| -> SwitchResult { panic!("the switch step panicked") });
+        let SwitchResult::Failed { cleanup_error, .. } =
+            finish_switch_task(task, "beta", &started, teardown).await
         else {
-            panic!("a finished switch must keep its result");
+            panic!("a panicked switch must fail");
         };
-        assert_eq!(previous.as_deref(), Some("alpha"));
+        assert_eq!(cleanup_error, None);
         assert!(torn_down.lock().unwrap().is_empty());
     }
 
@@ -4966,6 +4869,27 @@ mod tests {
         );
     }
 
+    fn stopped_stack() -> MockRuntimeBuilder {
+        MockRuntimeBuilder::new().push_exec_piped_failure("Error: No such container")
+    }
+
+    fn run_switch(
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
+        project: &str,
+        recreate_fn: &dyn Fn(
+            &str,
+            &speedwave_runtime::api::runtime::LockedRuntime,
+        ) -> Result<(), String>,
+    ) -> SwitchResult {
+        switch_project_core(
+            project,
+            rt,
+            &StartedBySwitch::default(),
+            &|| {},
+            recreate_fn,
+        )
+    }
+
     fn ok_recreate(
         _proj: &str,
         _rt: &speedwave_runtime::api::runtime::LockedRuntime,
@@ -4984,10 +4908,12 @@ mod tests {
 
     #[test]
     fn switch_core_redacts_worker_auth_tokens_from_the_start_error() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let result = switch_project_core(&None, "new", &rt, &|_proj, _rt| {
-            Err(LEAKY_ENGINE_ERROR.to_string())
-        });
+        let (rt, handles) = stopped_stack().build();
+        let result = run_switch(
+            &rt,
+            "new",
+            &|_proj, _rt| Err(LEAKY_ENGINE_ERROR.to_string()),
+        );
         match result {
             SwitchResult::Failed {
                 error,
@@ -5004,18 +4930,17 @@ mod tests {
                 );
                 assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
         assert_eq!(handles.down_projects(), vec!["new"]);
     }
 
     #[test]
     fn switch_core_redacts_worker_auth_tokens_from_the_runtime_not_ready_error() {
-        let (rt, handles) = MockRuntimeBuilder::new()
+        let (rt, handles) = stopped_stack()
             .with_ensure_ready_error(LEAKY_ENGINE_ERROR)
             .build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &ok_recreate);
+        let result = run_switch(&rt, "new", &ok_recreate);
         match result {
             SwitchResult::Failed {
                 error,
@@ -5028,7 +4953,7 @@ mod tests {
                 assert!(!error.contains("MCP_X_AUTH_TOKEN=abc"), "leaked: {error}");
                 assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
         assert!(handles.down_projects().is_empty());
     }
@@ -5055,7 +4980,7 @@ mod tests {
                     "leaked: {cleanup}"
                 );
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
     }
 
@@ -5069,17 +4994,16 @@ mod tests {
                 assert_eq!(error, "plain");
                 assert!(cleanup_error.is_none());
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
     }
 
     #[test]
-    fn switch_core_happy_path_with_previous() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &ok_recreate);
+    fn switch_core_happy_path() {
+        let (rt, handles) = stopped_stack().build();
+        let result = run_switch(&rt, "new", &ok_recreate);
         match result {
-            SwitchResult::Succeeded { teardown } => assert_eq!(teardown.as_deref(), Some("prev")),
+            SwitchResult::Succeeded => {}
             SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
         }
         assert!(handles.down_projects().is_empty());
@@ -5087,22 +5011,21 @@ mod tests {
 
     #[test]
     fn switch_core_brings_destination_up_without_recreate() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let prev = Some("prev".to_string());
+        let (rt, handles) = stopped_stack().build();
         let up_closure =
             |proj: &str,
              rt: &speedwave_runtime::api::runtime::LockedRuntime|
              -> Result<(), String> { rt.compose_up(proj).map_err(|e| e.to_string()) };
 
-        let result = switch_project_core(&prev, "new", &rt, &up_closure);
+        let result = run_switch(&rt, "new", &up_closure);
 
         match result {
-            SwitchResult::Succeeded { teardown } => assert_eq!(teardown.as_deref(), Some("prev")),
+            SwitchResult::Succeeded => {}
             SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
         }
         assert!(
             handles.down_projects().is_empty(),
-            "previous is torn down in the background, not in core"
+            "a switch that succeeds tears nothing down"
         );
         assert_eq!(
             handles.up_projects(),
@@ -5116,35 +5039,11 @@ mod tests {
     }
 
     #[test]
-    fn switch_core_happy_path_no_previous() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let result = switch_project_core(&None, "new", &rt, &ok_recreate);
-        match result {
-            SwitchResult::Succeeded { teardown } => assert!(teardown.is_none()),
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(handles.down_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_core_happy_path_same_project() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let prev = Some("same".to_string());
-        let result = switch_project_core(&prev, "same", &rt, &ok_recreate);
-        match result {
-            SwitchResult::Succeeded { teardown } => assert!(teardown.is_none()),
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(handles.down_projects().is_empty());
-    }
-
-    #[test]
     fn switch_core_ensure_ready_fails() {
-        let (rt, handles) = MockRuntimeBuilder::new()
+        let (rt, handles) = stopped_stack()
             .with_ensure_ready_error("VM not ready")
             .build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &ok_recreate);
+        let result = run_switch(&rt, "new", &ok_recreate);
         match result {
             SwitchResult::Failed {
                 ref error,
@@ -5153,38 +5052,16 @@ mod tests {
                 assert!(error.contains("Runtime not ready"), "got: {error}");
                 assert!(cleanup_error.is_none());
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
         assert!(handles.down_projects().is_empty());
         assert!(handles.up_projects().is_empty());
     }
 
     #[test]
-    fn switch_core_recreate_fails_with_previous() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &fail_recreate);
-        match result {
-            SwitchResult::Failed {
-                ref error,
-                ref cleanup_error,
-            } => {
-                assert!(error.contains("recreate failed"), "got: {error}");
-                assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
-            }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
-        }
-        assert_eq!(handles.down_projects(), vec!["new"]);
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
     fn switch_core_recreate_fails_teardown_fails() {
-        let (rt, handles) = MockRuntimeBuilder::new()
-            .with_fail_on_down(&["new"])
-            .build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &fail_recreate);
+        let (rt, handles) = stopped_stack().with_fail_on_down(&["new"]).build();
+        let result = run_switch(&rt, "new", &fail_recreate);
         match result {
             SwitchResult::Failed {
                 ref error,
@@ -5194,15 +5071,15 @@ mod tests {
                 let ce = cleanup_error.as_ref().expect("should have cleanup_error");
                 assert!(ce.contains("teardown of 'new' failed"), "got: {ce}");
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
         assert!(handles.up_projects().is_empty());
     }
 
     #[test]
-    fn switch_core_recreate_fails_no_previous() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let result = switch_project_core(&None, "new", &rt, &fail_recreate);
+    fn switch_core_recreate_fails() {
+        let (rt, handles) = stopped_stack().build();
+        let result = run_switch(&rt, "new", &fail_recreate);
         match result {
             SwitchResult::Failed {
                 ref error,
@@ -5211,183 +5088,24 @@ mod tests {
                 assert!(error.contains("recreate failed"), "got: {error}");
                 assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
         assert_eq!(handles.down_projects(), vec!["new"]);
         assert!(handles.up_projects().is_empty());
     }
 
     #[test]
-    fn switch_core_recreate_fails_via_closure_with_previous() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &|_proj, _rt| {
-            Err("render error".to_string())
-        });
+    fn switch_core_recreate_fails_via_closure() {
+        let (rt, handles) = stopped_stack().build();
+        let result = run_switch(&rt, "new", &|_proj, _rt| Err("render error".to_string()));
         match result {
             SwitchResult::Failed { ref error, .. } => {
                 assert!(error.contains("render error"), "got: {error}");
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
         assert_eq!(handles.down_projects(), vec!["new"]);
         assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_core_recreate_fails_via_closure_no_previous() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let result = switch_project_core(&None, "new", &rt, &|_proj, _rt| {
-            Err("render error".to_string())
-        });
-        match result {
-            SwitchResult::Failed { ref error, .. } => {
-                assert!(error.contains("render error"), "got: {error}");
-            }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
-        }
-        assert_eq!(handles.down_projects(), vec!["new"]);
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    #[serial_test::serial(teardown_intents)]
-    fn background_teardown_runs_down_and_wait_joins_it() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-        let done = Arc::new(AtomicBool::new(false));
-        let done_clone = done.clone();
-        spawn_background_teardown_with("bg-test-proj".to_string(), move |p| {
-            assert_eq!(p, "bg-test-proj");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            done_clone.store(true, Ordering::SeqCst);
-            Ok(())
-        });
-        wait_for_pending_teardown("bg-test-proj");
-        assert!(done.load(Ordering::SeqCst));
-        assert!(!pending_teardowns_lock().contains_key("bg-test-proj"));
-    }
-
-    #[test]
-    #[serial_test::serial(teardown_intents)]
-    fn background_teardown_failure_does_not_panic_wait() {
-        spawn_background_teardown_with("bg-fail-proj".to_string(), |_p| {
-            Err("compose down failed".to_string())
-        });
-        wait_for_pending_teardown("bg-fail-proj");
-        assert!(!pending_teardowns_lock().contains_key("bg-fail-proj"));
-    }
-
-    #[test]
-    fn teardown_intent_recorded_and_cleared_on_success() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().to_path_buf();
-        let project = format!("intent-ok-{}", std::process::id());
-        spawn_background_teardown_with_in(data_dir.clone(), project.clone(), |_p| Ok(()));
-        wait_for_pending_teardown(&project);
-        assert!(!crashed_teardown_intents_in(&data_dir).contains(&project));
-    }
-
-    #[test]
-    fn teardown_intent_survives_failed_teardown_for_next_launch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().to_path_buf();
-        let project = format!("intent-fail-{}", std::process::id());
-        spawn_background_teardown_with_in(data_dir.clone(), project.clone(), |_p| {
-            Err("down failed".to_string())
-        });
-        wait_for_pending_teardown(&project);
-        assert!(crashed_teardown_intents_in(&data_dir).contains(&project));
-        clear_teardown_intent_in(&data_dir, &project);
-        assert!(!crashed_teardown_intents_in(&data_dir).contains(&project));
-    }
-
-    #[test]
-    fn wait_for_pending_teardown_is_noop_without_entry() {
-        wait_for_pending_teardown("bg-absent-proj");
-    }
-
-    #[test]
-    fn teardown_intent_write_is_durable_atomic_rename() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().to_path_buf();
-        let project = format!("intent-atomic-{}", std::process::id());
-        record_teardown_intent_in(&data_dir, &project);
-        let path = teardown_intents_path_in(&data_dir);
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert!(content.lines().any(|l| l == project));
-        let stray = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|e| speedwave_fs::is_atomic_write_temp_name(&e.file_name().to_string_lossy()));
-        assert!(!stray, "no tempfile should remain after atomic rename");
-        clear_teardown_intent_in(&data_dir, &project);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn teardown_intents_file_is_not_owner_restricted() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().to_path_buf();
-        let project = format!("intent-perm-{}", std::process::id());
-        record_teardown_intent_in(&data_dir, &project);
-        let path = teardown_intents_path_in(&data_dir);
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o644, "shared intents file must stay world-readable");
-        clear_teardown_intent_in(&data_dir, &project);
-    }
-
-    #[test]
-    fn background_teardown_replaces_stale_entry_for_same_project() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().to_path_buf();
-        spawn_background_teardown_with_in(data_dir.clone(), "bg-dup-proj".to_string(), |_p| Ok(()));
-        spawn_background_teardown_with_in(data_dir, "bg-dup-proj".to_string(), |_p| Ok(()));
-        wait_for_pending_teardown("bg-dup-proj");
-        assert!(!pending_teardowns_lock().contains_key("bg-dup-proj"));
-    }
-
-    #[test]
-    #[serial_test::serial(teardown_intents)]
-    fn replacing_a_live_teardown_does_not_join_it_under_the_registry_lock() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().to_path_buf();
-        let project = format!("bg-live-dup-{}", std::process::id());
-
-        let (started_tx, started_rx) = mpsc::channel();
-        let (go_tx, go_rx) = mpsc::channel::<()>();
-        spawn_background_teardown_with_in(data_dir.clone(), project.clone(), move |_p| {
-            started_tx.send(()).ok();
-            go_rx.recv().ok();
-            drop(pending_teardowns_lock());
-            Ok(())
-        });
-        started_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("first teardown must start");
-
-        let (done_tx, done_rx) = mpsc::channel();
-        let replacing_dir = data_dir.clone();
-        let replacing_project = project.clone();
-        let replacing = std::thread::spawn(move || {
-            spawn_background_teardown_with_in(replacing_dir, replacing_project, |_p| Ok(()));
-            done_tx.send(()).ok();
-        });
-        std::thread::sleep(Duration::from_millis(100));
-        go_tx.send(()).ok();
-
-        let finished = done_rx.recv_timeout(Duration::from_secs(10)).is_ok();
-        if finished {
-            replacing.join().expect("replacing thread must not panic");
-            wait_for_pending_teardown(&project);
-        }
-        assert!(
-            finished,
-            "replacing a still-running teardown must release the registry lock before joining it"
-        );
     }
 
     #[test]
@@ -5477,11 +5195,10 @@ mod tests {
 
     #[test]
     fn add_project_ensure_ready_fails() {
-        let (rt, handles) = MockRuntimeBuilder::new()
+        let (rt, handles) = stopped_stack()
             .with_ensure_ready_error("VM not ready")
             .build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &add_project_recreate);
+        let result = run_switch(&rt, "new", &add_project_recreate);
         match result {
             SwitchResult::Failed {
                 ref error,
@@ -5490,7 +5207,7 @@ mod tests {
                 assert!(error.contains("Runtime not ready"), "got: {error}");
                 assert!(cleanup_error.is_none());
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
         assert!(
             handles.down_projects().is_empty(),
@@ -5500,12 +5217,11 @@ mod tests {
     }
 
     #[test]
-    fn add_project_happy_path_with_previous() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &add_project_recreate);
+    fn add_project_happy_path() {
+        let (rt, handles) = stopped_stack().build();
+        let result = run_switch(&rt, "new", &add_project_recreate);
         match result {
-            SwitchResult::Succeeded { teardown } => assert_eq!(teardown.as_deref(), Some("prev")),
+            SwitchResult::Succeeded => {}
             SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
         }
         assert!(handles.down_projects().is_empty());
@@ -5514,9 +5230,8 @@ mod tests {
 
     #[test]
     fn add_project_start_containers_fails_previous_untouched() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let prev = Some("prev".to_string());
-        let result = switch_project_core(&prev, "new", &rt, &add_project_recreate_fail);
+        let (rt, handles) = stopped_stack().build();
+        let result = run_switch(&rt, "new", &add_project_recreate_fail);
         match result {
             SwitchResult::Failed {
                 ref error,
@@ -5525,38 +5240,25 @@ mod tests {
                 assert!(error.contains("start_containers failed"), "got: {error}");
                 assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
             }
-            SwitchResult::Succeeded { .. } => panic!("expected Failed"),
+            SwitchResult::Succeeded => panic!("expected Failed"),
         }
         assert_eq!(handles.down_projects(), vec!["new"]);
         assert!(handles.up_projects().is_empty());
     }
 
     #[test]
-    fn add_project_happy_path_no_previous() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let result = switch_project_core(&None, "new", &rt, &add_project_recreate);
-        match result {
-            SwitchResult::Succeeded { teardown } => assert!(teardown.is_none()),
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(handles.down_projects().is_empty());
-        assert_eq!(handles.up_projects(), vec!["new"]);
-    }
-
-    #[test]
     fn add_project_skips_start_when_no_provider_configured() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
+        let (rt, handles) = stopped_stack().build();
         let cfg = make_config_with_active_project();
-        let prev = Some("prev".to_string());
         let recreate = |proj: &str, _rt: &speedwave_runtime::api::runtime::LockedRuntime| {
             if project_llm_is_unconfigured_in(&cfg, proj).unwrap_or(false) {
                 return Ok(());
             }
             panic!("test project must be unconfigured");
         };
-        let result = switch_project_core(&prev, "alpha", &rt, &recreate);
+        let result = run_switch(&rt, "alpha", &recreate);
         match result {
-            SwitchResult::Succeeded { teardown } => assert_eq!(teardown.as_deref(), Some("prev")),
+            SwitchResult::Succeeded => {}
             SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
         }
         assert!(
@@ -5567,6 +5269,45 @@ mod tests {
             handles.up_projects().is_empty(),
             "no-provider path must never attempt compose_up"
         );
+    }
+
+    fn recreate_must_not_run(
+        _proj: &str,
+        _rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    ) -> Result<(), String> {
+        panic!("a running stack must not be recreated");
+    }
+
+    #[test]
+    fn switch_core_onto_a_running_stack_changes_nothing_and_syncs_host_services() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        let started = StartedBySwitch::default();
+        let synced = std::sync::atomic::AtomicUsize::new(0);
+        let result = switch_project_core(
+            "new",
+            &rt,
+            &started,
+            &|| {
+                synced.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+            &recreate_must_not_run,
+        );
+        assert!(matches!(result, SwitchResult::Succeeded));
+        assert_eq!(synced.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(handles.up_projects().is_empty());
+        assert!(handles.down_projects().is_empty());
+        assert!(handles.build_tags().is_empty());
+        assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn switch_core_onto_a_stopped_stack_marks_it_as_started_by_the_switch() {
+        let (rt, _handles) = stopped_stack().build();
+        let started = StartedBySwitch::default();
+        let result = switch_project_core("new", &rt, &started, &|| {}, &ok_recreate);
+        assert!(matches!(result, SwitchResult::Succeeded));
+        assert!(started.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
@@ -6253,23 +5994,18 @@ mod tests {
     }
 
     #[test]
-    fn factory_reset_stops_clipboard_and_drains_teardowns_before_wipe() {
+    fn factory_reset_stops_clipboard_before_wipe() {
         let src = include_str!("containers_cmd.rs");
         let body = &src[src
             .find("pub async fn factory_reset")
             .expect("factory_reset fn")..];
         let clipboard_stop = body.find("clipboard.lock()").expect("clipboard stop call");
-        let drain = body.find("drain_pending_teardowns();").expect("drain call");
         let wipe = body
             .find("starting factory reset wipe")
             .expect("wipe log line");
         assert!(
             clipboard_stop < wipe,
             "clipboard bridge must stop before the wipe"
-        );
-        assert!(
-            drain < wipe,
-            "pending teardowns must be joined before the wipe"
         );
     }
 

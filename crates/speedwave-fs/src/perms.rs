@@ -1318,7 +1318,7 @@ mod tests {
     #[test]
     fn sweep_leaves_a_persisted_atomic_write_output_untouched() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("pending-teardowns");
+        let path = dir.path().join("state-file");
         write_shared_file_atomic(&path, "proj-a").unwrap();
         backdate(&path, std::time::Duration::from_secs(7200));
 
