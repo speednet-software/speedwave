@@ -797,9 +797,23 @@ mod tests {
             rust_fields(&view.settings),
             ts_interface_fields(TS, "BrowserSettings")
         );
-        assert_eq!(
-            rust_fields(&view.settings.allowlist[0]),
-            ts_interface_fields(TS, "BrowserSiteRule")
+        let flagged = speedwave_browser_policy::SiteRule {
+            work_from_screenshots: true,
+            ..view.settings.allowlist[0].clone()
+        };
+        let mut ts_rule: Vec<&str> = ts_interface_fields(TS, "BrowserSiteRule")
+            .into_iter()
+            .map(|f| f.trim_end_matches('?'))
+            .collect();
+        ts_rule.sort_unstable();
+        assert_eq!(rust_fields(&flagged), ts_rule);
+        let optional: Vec<&str> = ts_interface_fields(TS, "BrowserSiteRule")
+            .into_iter()
+            .filter(|f| f.ends_with('?'))
+            .collect();
+        assert_eq!(optional, ["work_from_screenshots?"]);
+        assert!(
+            !rust_fields(&view.settings.allowlist[0]).contains(&"work_from_screenshots".to_owned())
         );
         assert_eq!(
             rust_fields(&view.organization),
