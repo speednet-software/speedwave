@@ -3746,6 +3746,14 @@ test("a background screenshot of a page that left the flagged site during the pa
   assert.deepEqual(canvas.painted, []);
 });
 
+test("a visibility check that times out gives TIMEOUT instead of a capture in the background", async () => {
+  controller = testController({ cdpTimeoutMs: 50 });
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Runtime.callFunctionOn", () => new Promise(() => undefined));
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TIMEOUT" });
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Emulation.setFocusEmulationEnabled"));
+});
+
 test("a background screenshot waits a second under focus emulation before it captures", async () => {
   const desktop = await screenSession(["https://example.com"]);
   let on = 0;

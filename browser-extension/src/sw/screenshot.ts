@@ -260,13 +260,14 @@ async function checkShown({ shot, behind }: Taken, { tab, revealed }: Pick<ShotR
   if (urls.flatMap((u) => u ?? []).some(env.isProtected)) {
     fail("USER_STEP");
   }
-  if (behind && !flaggedShot(shot, revealed)) {
+  const flagged = flaggedShot(shot, revealed);
+  if (behind && !flagged) {
     fail("TAB_NOT_VISIBLE");
   }
   if (!behind && !(await visible(tab.tabId))) {
     retry("TAB_NOT_VISIBLE", "again");
   }
-  if (!behind && flaggedShot(shot, revealed) && !(await documentVisible(shot, tab.tabId, env.timeoutMs))) {
+  if (!behind && flagged && !(await documentVisible(shot, tab.tabId, env.timeoutMs))) {
     retry("TAB_NOT_VISIBLE", "behind");
   }
 }
@@ -278,7 +279,7 @@ function flaggedShot(shot: Shot, revealed: readonly string[]): boolean {
 
 async function documentVisible(shot: Shot, tabId: number, timeoutMs: number | undefined): Promise<boolean> {
   const main = mainDocument(shot);
-  const state = main === null ? null : await callInWorld({ session: { tabId }, ...main }, VISIBILITY_STATE, null, () => timeoutMs).catch(() => null);
+  const state = main === null ? null : await callInWorld({ session: { tabId }, ...main }, VISIBILITY_STATE, null, () => timeoutMs).catch((error: unknown) => (error instanceof CdpTimeout ? fail("TIMEOUT") : null));
   return state === "visible";
 }
 
