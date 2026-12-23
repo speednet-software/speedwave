@@ -1,7 +1,7 @@
 import type { ActionTarget, Gathered, SelectOption } from "./action-target.ts";
 import { basisDigest } from "./basis.ts";
 import { classify, isFieldStep, type FormContext, type FormField, type TargetNode } from "./classify.ts";
-import { CdpFailure, cdpErrorCode, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
+import { CDP_SERVER_ERROR, CdpFailure, cdpErrorCode, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { DocView } from "./doc-view.ts";
 import { elementOf, fieldKey } from "./elements.ts";
 import { focusedNodes, soleFocus } from "./focus.ts";
@@ -77,7 +77,6 @@ const NAMING_ATTRIBUTES = ["id", "name", "class", "data-testid", "data-test-id",
 const MAX_TARGET_TEXT = 1_000;
 const MAX_NEARBY_TEXT = 1_000;
 const DOCUMENT_NODE = 9;
-const CDP_SERVER_ERROR = -32000;
 const EDITING_KEYS: ReadonlySet<string> = new Set(["Enter", "Backspace", "Delete"]);
 
 export async function gather(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {

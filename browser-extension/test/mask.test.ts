@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canvasSites, maskRects, type Capture } from "../src/sw/mask.ts";
+import { canvasSites, maskRects, ownerInPlace, type Capture, type FrameBox } from "../src/sw/mask.ts";
 
 type Box = [number, number, number, number];
 
@@ -50,13 +50,9 @@ test("form fields and embedded frames of the main document are painted with a 4 
 });
 
 test("every masked element name counts; other documents of the snapshot do not", () => {
-  const names = ["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED", "CANVAS"];
-  const s = snapshot(names.map((name, i): [string, Box[]] => [name, [[i * 50, 0, 10, 10]]]), true);
+  const names = ["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED", "CANVAS", "FENCEDFRAME"];
+  const s = snapshot(names.map((name, i): [string, Box[]] => [name, [[i * 40, 0, 10, 10]]]), true);
   assert.equal(maskRects(tab(s), VIEW, IMAGE).length, names.length);
-});
-
-test("a fenced frame is painted like any frame owner", () => {
-  assert.deepEqual(maskRects(tab(snapshot([["FENCEDFRAME", [[10, 20, 100, 50]]]])), VIEW, IMAGE), [{ x: 6, y: 16, width: 108, height: 58 }]);
 });
 
 test("rectangles move by the scroll offset, scale to the image and take the union of a node's boxes", () => {
@@ -313,4 +309,24 @@ test("a document on a site the session may not work on is no site to offer", () 
   const capture: Capture = { layers: [{ session: null, snapshot: PAGE }, { session: "S1", snapshot: child }], owners: [OWNER] };
   assert.deepEqual(canvasSites(capture, big, new Set(), (origin) => origin !== "https://sheet.example"), []);
   assert.deepEqual(canvasSites(page(["CANVAS", [0, 0, 400, 300], 1]), VIEW, new Set(), (origin) => origin !== "https://example.com"), []);
+});
+
+test("a frame owner is in place only when Chrome gives the same eight-number content quad", () => {
+  const quad = [40, 10, 90, 10, 90, 40, 40, 40];
+  const box = (ownerQuad: number[]): FrameBox => ({
+    frame: "F1",
+    session: "S1",
+    owner: { session: null, node: 50 },
+    ownerQuad,
+    origin: "https://docs.example.org",
+    urlOrigin: "https://docs.example.org",
+    content: { x: 40, y: 10, width: 50, height: 30 },
+  });
+  const model = (content: unknown): unknown => ({ model: { content } });
+  assert.equal(ownerInPlace(box(quad), model(quad)), true);
+  assert.equal(ownerInPlace(box(quad), model([41, 10, 90, 10, 90, 40, 40, 40])), false);
+  assert.equal(ownerInPlace(box(quad), null), false);
+  assert.equal(ownerInPlace(box([]), null), false);
+  assert.equal(ownerInPlace(box([]), model([])), false);
+  assert.equal(ownerInPlace(box([1, 2, 3, 4]), model([1, 2, 3, 4])), false);
 });

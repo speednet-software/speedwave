@@ -126,6 +126,7 @@ export const CDP_EVENTS = [
   "Page.javascriptDialogClosed",
 ] as const;
 const ATTACHMENT = /^\s*attachment\b/i;
+export const CDP_SERVER_ERROR = -32000;
 export const CDP_SESSION_NOT_FOUND = -32001;
 export const SNAPSHOT_PARAMS = { computedStyles: [] };
 

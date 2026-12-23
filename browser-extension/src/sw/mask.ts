@@ -6,6 +6,7 @@ const FRAME_ELEMENTS = new Set(["IFRAME", "FRAME"]);
 const MASK_MARGIN = 4;
 const BOX_TOLERANCE = 1;
 const CANVAS_SHARE = 0.25;
+const QUAD_NUMBERS = 8;
 
 export interface Rect {
   x: number;
@@ -142,7 +143,7 @@ export function sameNode(a: NodeRef, b: NodeRef): boolean {
 
 export function ownerInPlace(box: FrameBox, model: unknown): boolean {
   const quad = contentQuad(model);
-  return quad.length === box.ownerQuad.length && quad.every((value, i) => value === box.ownerQuad[i]);
+  return quad.length === QUAD_NUMBERS && quad.length === box.ownerQuad.length && quad.every((value, i) => value === box.ownerQuad[i]);
 }
 
 export function shownOwners(capture: Capture): NodeRef[] {
