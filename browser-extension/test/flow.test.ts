@@ -3664,6 +3664,19 @@ test("a frame of a site that works from screenshots counts for bringing its tab 
   assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").length, 1);
 });
 
+test("a frame of a site that works from screenshots that the read rule does not let through, or an ad frame, does not bring its tab to the front", async () => {
+  const desktop = await frameShotSetup("act", ["https://docs.example.org"]);
+  await sendPages(desktop, ["https://docs.example.org"]);
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" }, "declined");
+  fake.session.data.set("session", { ...session(), denied: [] });
+  fake.frameTrees.set("S1", { frameTree: { frame: { id: "T-S1", adFrameStatus: { adFrameType: "root" } } } });
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" }, "ad");
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").length, 0);
+});
+
 async function blockedCapture(desktop: FakeDesktop): Promise<Record<string, unknown>> {
   fake.cdpErrors.set("7:Page.captureScreenshot", { code: -32000, message: "Screenshot capture is restricted by policy." });
   return shoot(desktop);

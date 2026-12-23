@@ -132,8 +132,18 @@ async function flaggedPage(tab: SessionTab, revealed: readonly string[], env: Sh
   } catch (error) {
     fail(error instanceof CdpTimeout ? "TIMEOUT" : "CAPTURE_FAILED");
   }
-  const origins = [tab.origin, ...env.frames.list(tab.tabId).map((child) => webOrigin(child.url))];
-  return origins.some((origin) => origin !== null && revealed.includes(origin));
+  const children = env.frames.list(tab.tabId);
+  const ads = await adFrames([{ tabId: tab.tabId }, ...children.map((child) => ({ tabId: tab.tabId, sessionId: child.sessionId }))], env.timeoutMs);
+  const scope = new FrameScope(tab.origin, ads, env.allowsFrame);
+  const admitted = children.flatMap((child) => {
+    const origin = webOrigin(child.url);
+    const allowed = origin !== null && scope.refusal(child.targetId, origin) === null;
+    if (allowed) {
+      scope.admit(origin);
+    }
+    return allowed ? [origin] : [];
+  });
+  return [tab.origin, ...admitted].some((origin) => revealed.includes(origin));
 }
 
 async function visible(tabId: number): Promise<boolean> {
