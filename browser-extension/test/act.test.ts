@@ -2962,6 +2962,24 @@ test("no offer for a Desktop that does not take screenshots.request, nor for a s
   assert.deepEqual(actState().offers, []);
 });
 
+test("View only offers nothing, Browse does, and an offer is not sent once the level is View only", async () => {
+  const desktop = await sheetPage();
+  desktop.policy("s1", { level: "view", sites: SITES });
+  await waitFor(() => session()?.level === "view");
+  await screenshot(desktop);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+  desktop.policy("s1", { level: "browse", sites: SITES });
+  await waitFor(() => session()?.level === "browse");
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  desktop.policy("s1", { level: "view", sites: SITES });
+  await waitFor(() => session()?.level === "view");
+  await assert.rejects(controller.handlePanelRequest({ cmd: "screenshots", origin: SCREEN_SITE, setUp: true }), /View only/);
+  await settle();
+  assert.deepEqual(screenshotRequests(desktop), []);
+});
+
 test("the offers of a session go when it ends", async () => {
   const desktop = await sheetPage();
   await screenshot(desktop);

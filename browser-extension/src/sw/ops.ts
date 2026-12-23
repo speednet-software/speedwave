@@ -190,7 +190,7 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (page.page !== null) {
     await recordRead(session.id, tab.ref, page.page);
   }
-  await offerScreenshots(session.id, tab, page.canvasSites, env);
+  await offerScreenshots(session, tab, page.canvasSites, env);
   return read;
 }
 

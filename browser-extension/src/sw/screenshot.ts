@@ -143,7 +143,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Shown> {
     masked: image.masked,
     ...(origins.length === 0 ? {} : { frame_origins: origins }),
   };
-  return { read: { result, error: null }, canvasSites: region === null ? hiddenCanvases(shot, request.revealed) : [] };
+  return { read: { result, error: null }, canvasSites: region === null ? hiddenCanvases(shot, request.revealed, env.allowsFrame) : [] };
 }
 
 function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: ScreenRegion): void {
@@ -468,9 +468,9 @@ function viewMasks(shot: Shot, revealed: readonly string[]): Rect[] {
   );
 }
 
-function hiddenCanvases(shot: Shot, revealed: readonly string[]): readonly string[] {
+function hiddenCanvases(shot: Shot, revealed: readonly string[], allows: (origin: string) => boolean): readonly string[] {
   const [first] = shot.rounds;
-  return first === undefined ? [] : canvasSites(first.capture, shot.viewport, new Set(revealed));
+  return first === undefined ? [] : canvasSites(first.capture, shot.viewport, new Set(revealed), allows);
 }
 
 function visibleFrameOrigins(shot: Shot): string[] {

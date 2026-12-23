@@ -145,11 +145,11 @@ export function shownOwners(capture: Capture): NodeRef[] {
   });
 }
 
-export function canvasSites(capture: Capture, viewport: Viewport, revealed: ReadonlySet<string>): string[] {
+export function canvasSites(capture: Capture, viewport: Viewport, revealed: ReadonlySet<string>, allows: (origin: string) => boolean): string[] {
   const areas = new Map<string, number>();
   for (const [doc, { shift, nodes }] of placeDocuments(capture, viewport).placed) {
     const origin = doc.urlOrigin;
-    if (origin !== null && !revealed.has(origin)) {
+    if (origin !== null && !revealed.has(origin) && allows(origin)) {
       const area = nodes.filter((node) => node.name === "CANVAS").reduce((sum, node) => sum + visibleArea(moved(node.edges, shift), viewport), 0);
       areas.set(origin, (areas.get(origin) ?? 0) + area);
     }
