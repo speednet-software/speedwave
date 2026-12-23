@@ -97,6 +97,14 @@ Manual tests of 2026-12-21 found that every click and hover on a scrolled page c
 
 Not done: a retry with the target scrolled to the centre of the view on `TARGET_OBSCURED` waits for manual step P14, judged after the layer fix of point 1, because a false `TARGET_OBSCURED` under a sticky header may have had the same cause; a fixed function that reads the focus waits for a test that shows the AX tree misses the focus under emulation.
 
+## Amendment (2026-12-23): actions from a screenshot
+
+Stage 2.5 ([ADR-128](ADR-128-browser-work-from-screenshots.md)) adds a click at a point, typing to the focus and chords on a site where the person turned on work from screenshots.
+
+1. **Point 4 of the decision.** A click at a point, typing to the focus and a chord are in the category `Change`, also in the relaxed mode, so the relaxed mode asks for them like for typing; a site with the flag cannot be trusted (`settings.rs`), and even a trusted origin never lets such an action through without asking (`consent.rs`). "Allow once" binds to the digest of the point, the node under it and the view; "Allow on this site until the task ends" covers these actions as any other action on that site, which is loosening P5 of [ADR-128](ADR-128-browser-work-from-screenshots.md). The consent window of a click at a point shows a fresh crop of the screen around the point with the place of the click and the name of the element under it.
+2. **Security loosenings.** The list of this ADR gains P1 to P7 of [ADR-128](ADR-128-browser-work-from-screenshots.md), each accepted by Kamil P on 2026-12-23 for flagged sites only.
+3. **Point 1 of the amendment of 2026-12-21.** The residual risk named there returns, as foreseen: a layer with `pointer-events: none` over a canvas can show the person and the model another picture than the element that gets a click at a point, and a click at a point has no reference the agent chose from text. It is part of loosening P2.
+
 ## References
 
 [^1]: Chrome side panel API: an extension hosts its own page in the browser's side panel, next to the page's content: https://developer.chrome.com/docs/extensions/reference/api/sidePanel

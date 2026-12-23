@@ -129,7 +129,8 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-124](ADR-124-browser-protocol-contract-between-repositories.md)   | Browser protocol contract between repositories: one crate, generated schema and fixtures, strict frames                     | Proposed (one-repository amendment 2026-12-15)                                     |
 | [ADR-125](ADR-125-page-reading-and-data-protection.md)                 | Page reading and data protection: `DOMSnapshot` text, masked screenshots, no `evalJs`, local journal without page content   | Proposed (screenshot amendments 2026-12-16, 2026-12-21)                            |
 | [ADR-126](ADR-126-browser-browsing-level.md)                           | Browser browsing level (P2): links and start addresses only, site policy on both sides, PSL wildcards, ask mode             | Proposed (defaults amendment 2026-12-16)                                           |
-| [ADR-127](ADR-127-browser-actions-and-consents.md)                     | Browser actions and consents (P3): two phases, Desktop decides and journals, consent window in the Chrome panel, user steps | Proposed (actions amendment 2026-12-21)                                            |
+| [ADR-127](ADR-127-browser-actions-and-consents.md)                     | Browser actions and consents (P3): two phases, Desktop decides and journals, consent window in the Chrome panel, user steps | Proposed (actions amendment 2026-12-21, screenshots amendment 2026-12-23)           |
+| [ADR-128](ADR-128-browser-work-from-screenshots.md)                    | Browser work from screenshots (P2.5): per-site flag, coordinates where readPage gives no element, chords, loosenings P1 to P7 | Proposed                                                                           |
 
 ## Creating a New ADR
 
