@@ -191,6 +191,64 @@ impl TranscriptDedupe {
     }
 }
 
+#[derive(Default)]
+struct HeadTally {
+    last_timestamp: Option<String>,
+    preview: String,
+    message_count: usize,
+    user_message_count: usize,
+    previous: Option<ConversationMessage>,
+    dedupe: TranscriptDedupe,
+}
+
+impl HeadTally {
+    fn record(&mut self, line: &str) {
+        let Some((parsed, msg)) = counted_candidate(line) else {
+            return;
+        };
+        if is_control_chip_user(&msg) || is_turn_origin_message(&msg) {
+            self.previous = None;
+        } else if self.admits(&parsed, &msg) {
+            self.count(msg);
+        }
+    }
+
+    fn admits(&mut self, parsed: &serde_json::Value, msg: &ConversationMessage) -> bool {
+        !is_synthetic_chip_reply(msg) && self.dedupe.admit(parsed, msg, self.message_count)
+    }
+
+    fn count(&mut self, msg: ConversationMessage) {
+        if !self.previous.as_ref().is_some_and(|p| joins_turn(p, &msg)) {
+            self.message_count += 1;
+        }
+        if msg.role == "user" {
+            self.user_message_count += 1;
+        }
+        if msg.timestamp.is_some() {
+            self.last_timestamp.clone_from(&msg.timestamp);
+        }
+        if self.preview.is_empty() && msg.role == "user" {
+            self.preview = truncate_preview(&msg.content, LABEL_MAX_CHARS);
+        }
+        self.previous = Some(msg);
+    }
+}
+
+fn counted_candidate(line: &str) -> Option<(serde_json::Value, ConversationMessage)> {
+    let parsed = parse_jsonl_line(line).filter(|p| !crate::chat::is_sidechain_event(p));
+    let msg = parsed.as_ref().and_then(parse_jsonl_entry);
+    parsed.zip(msg)
+}
+
+fn is_control_chip_user(msg: &ConversationMessage) -> bool {
+    msg.role == "user"
+        && speedwave_runtime::api::slash::parse_control_command(&msg.content).is_some()
+}
+
+fn is_synthetic_chip_reply(msg: &ConversationMessage) -> bool {
+    msg.role == "assistant" && msg.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL)
+}
+
 fn parse_jsonl_entry(parsed: &serde_json::Value) -> Option<ConversationMessage> {
     let msg_type = parsed["type"].as_str().unwrap_or("");
 
@@ -787,54 +845,22 @@ fn list_conversations_impl(
             continue;
         }
 
-        let mut last_timestamp: Option<String> = None;
-        let mut preview = String::new();
-        let mut message_count: usize = 0;
-        let mut user_message_count: usize = 0;
-        let mut previous: Option<ConversationMessage> = None;
-        let mut dedupe = TranscriptDedupe::default();
+        let mut tally = HeadTally::default();
 
-        let scan = match scan_head_and_tail(&path, |line| {
-            let Some(parsed) = parse_jsonl_line(line) else {
-                return;
-            };
-            if crate::chat::is_sidechain_event(&parsed) {
-                return;
-            }
-            let Some(msg) = parse_jsonl_entry(&parsed) else {
-                return;
-            };
-            let is_control_chip_user = msg.role == "user"
-                && speedwave_runtime::api::slash::parse_control_command(&msg.content).is_some();
-            let is_synthetic_chip_reply = msg.role == "assistant"
-                && msg.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL);
-            if is_control_chip_user || is_turn_origin_message(&msg) {
-                previous = None;
-                return;
-            }
-            if is_synthetic_chip_reply || !dedupe.admit(&parsed, &msg, message_count) {
-                return;
-            }
-            if !previous.as_ref().is_some_and(|p| joins_turn(p, &msg)) {
-                message_count += 1;
-            }
-            if msg.role == "user" {
-                user_message_count += 1;
-            }
-            if msg.timestamp.is_some() {
-                last_timestamp = msg.timestamp.clone();
-            }
-            if preview.is_empty() && msg.role == "user" {
-                preview = truncate_preview(&msg.content, LABEL_MAX_CHARS);
-            }
-            previous = Some(msg);
-        }) {
+        let scan = match scan_head_and_tail(&path, |line| tally.record(line)) {
             Ok(scan) => scan,
             Err(e) => {
                 log::debug!("cannot read session file {}: {e}", path.display());
                 continue;
             }
         };
+        let HeadTally {
+            mut last_timestamp,
+            preview,
+            message_count,
+            user_message_count,
+            ..
+        } = tally;
         if scan.tail_timestamp.is_some() {
             last_timestamp = scan.tail_timestamp;
         }
