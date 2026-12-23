@@ -2,6 +2,7 @@ import { build } from "esbuild";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { manifestVersion } from "./manifest-version.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
@@ -10,7 +11,7 @@ export const VARIANTS = {
   dev: { channel: "dev", devKey: true },
 };
 
-export async function buildVariant(name, outRoot) {
+export async function buildVariant(name, outRoot, version) {
   const variant = VARIANTS[name];
   const outdir = resolve(outRoot, name);
   await rm(outdir, { recursive: true, force: true });
@@ -35,9 +36,14 @@ export async function buildVariant(name, outRoot) {
     logLevel: "warning",
   });
   const manifestText = await readFile(join(root, "public", "manifest.json"), "utf8");
-  if (variant.devKey) {
+  if (variant.devKey || version !== undefined) {
     const manifest = JSON.parse(manifestText);
-    manifest.key = (await readFile(join(root, "keys", "dev-key.pub.b64"), "utf8")).trim();
+    if (version !== undefined) {
+      manifest.version = manifestVersion(version);
+    }
+    if (variant.devKey) {
+      manifest.key = (await readFile(join(root, "keys", "dev-key.pub.b64"), "utf8")).trim();
+    }
     await writeFile(join(outdir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   } else {
     await writeFile(join(outdir, "manifest.json"), manifestText);
@@ -45,15 +51,20 @@ export async function buildVariant(name, outRoot) {
   return outdir;
 }
 
-export async function buildAll(outRoot) {
+export async function buildAll(outRoot, version) {
+  if (version !== undefined) {
+    manifestVersion(version);
+  }
   for (const name of Object.keys(VARIANTS)) {
-    await buildVariant(name, outRoot);
+    await buildVariant(name, outRoot, version);
   }
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const outIndex = process.argv.indexOf("--out");
   const outRoot = outIndex === -1 ? join(root, "dist") : resolve(process.argv[outIndex + 1] ?? "dist");
-  await buildAll(outRoot);
+  const versionIndex = process.argv.indexOf("--version");
+  const version = versionIndex === -1 ? undefined : process.argv[versionIndex + 1] ?? "";
+  await buildAll(outRoot, version);
   console.log(`built ${Object.keys(VARIANTS).join(", ")} into ${outRoot}`);
 }
