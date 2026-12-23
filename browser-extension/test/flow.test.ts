@@ -3734,11 +3734,13 @@ function pinchedMetrics(): unknown {
   return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1.5, zoom: 1 } };
 }
 
-test("a pinch-zoomed page gets its screenshot while no site works from screenshots, and SCREENSHOT_OUTDATED once one does", async () => {
+test("a pinch-zoomed page gets its screenshot while its site does not work from screenshots, and SCREENSHOT_OUTDATED once it does", async () => {
   const desktop = await screenSession([]);
   fake.cdp.set("Page.getLayoutMetrics", () => pinchedMetrics());
   assert.equal(shotResult(await shoot(desktop))["width"], 100);
   await sendPages(desktop, ["https://docs.example.org"]);
+  assert.equal(shotResult(await shoot(desktop))["width"], 100);
+  await sendPages(desktop, ["https://docs.example.org", "https://example.com"]);
   assert.deepEqual(await shoot(desktop), { result: null, error: "SCREENSHOT_OUTDATED" });
   await sendPages(desktop, []);
   shotResult(await shoot(desktop));
