@@ -14,8 +14,8 @@ mod wire;
 
 pub use action::{
     ActionArgs, ClickArgs, ClickPointArgs, DialogRespondArgs, HoverArgs, Inconsistency,
-    NavigateArgs, PressChordArgs, PressKeyArgs, ScreenPoint, SelectArgs, TypeArgs, TypeFocusArgs,
-    UploadArgs, UploadFile, WaitArgs,
+    NavigateArgs, PressChordArgs, PressKeyArgs, SelectArgs, TypeArgs, TypeFocusArgs, UploadArgs,
+    UploadFile, WaitArgs,
 };
 pub use body::{
     ActionOutput, AuthHelloBody, Body, BrowserInfo, ByeBody, ClosedTabOutput, ConsentAnswerBody,
@@ -23,9 +23,9 @@ pub use body::{
     ExtPolicy, HostHelloBody, KeyTarget, Limits, ListTabsOutput, Nonce, OpCallBody, OpCancelBody,
     OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, PairOfferBody,
     PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport, ProjectActiveBody,
-    ProofBody, PublicKey, ReadPageOutput, ScreenRegion, ScreenshotOutput, SessionCloseBody,
-    SessionOpenBody, SessionPagesBody, SessionPolicyBody, SessionRequestBody, SiteRequestBody,
-    SkippedFrame, TabInfo, TabOutput, WaitOutput,
+    ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionOpenBody,
+    SessionPagesBody, SessionPolicyBody, SessionRequestBody, SiteRequestBody, SkippedFrame,
+    TabInfo, TabOutput, WaitOutput,
 };
 pub use codes::{
     ActionEffect, ActionKind, ByeReason, Channel, Chord, ConsentAnswer, ConsentMode, DialogKind,

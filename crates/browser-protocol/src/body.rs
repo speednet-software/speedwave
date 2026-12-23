@@ -25,8 +25,7 @@ pub type Nonce = Bytes<32>;
 pub type PublicKey = Bytes<65>;
 /// SHA-256 or HMAC value.
 pub type Digest = Bytes<32>;
-/// A rectangle of the last screenshot of a tab, `[x0, y0, x1, y1]` in its pixels.
-pub type ScreenRegion = [u16; 4];
+type ScreenRegion = [u16; 4];
 
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;

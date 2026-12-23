@@ -249,7 +249,7 @@ impl ProjectPolicy {
         self.sites.mode == SitesMode::Ask && can_be_a_rule(origin)
     }
 
-    /// The `session.pages` body for an extension that may work from screenshots or not.
+    /// The `session.pages` body the extension gets.
     pub fn session_pages(&self, screenshots_capable: bool) -> SessionPagesBody {
         SessionPagesBody {
             sensitive_pages: self
@@ -408,7 +408,7 @@ pub fn announced_level(capabilities: &[String]) -> Level {
     }
 }
 
-/// Whether an extension announced in `ext.hello` that it works from screenshots.
+/// Whether an extension announced working from screenshots.
 pub fn announced_screenshots(capabilities: &[String]) -> bool {
     announced_level(capabilities) == Level::Act
         && capabilities.iter().any(|c| c == CAPABILITY_ACT_SCREENSHOTS)

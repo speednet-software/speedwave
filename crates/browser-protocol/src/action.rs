@@ -13,8 +13,7 @@ use crate::wire::{nullable, LinkRef, PageUrl, SessionId};
 
 const ACTION_DIGEST_LABEL: &[u8] = b"speedwave-browser-action-v1";
 
-/// A point of the last screenshot of a tab, in its pixels.
-pub type ScreenPoint = [u16; 2];
+pub(crate) type ScreenPoint = [u16; 2];
 
 /// Action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -316,7 +315,7 @@ impl ActionArgs {
         }
     }
 
-    /// Whether the action targets a point or the focus of a screenshot's page.
+    /// Whether the action works from a screenshot.
     pub fn works_from_screenshot(&self) -> bool {
         matches!(
             self,
