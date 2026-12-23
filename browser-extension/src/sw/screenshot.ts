@@ -316,7 +316,7 @@ async function redact(canvas: CanvasPort, shot: Shot, revealed: ReadonlySet<stri
     );
     image.paint(rects);
     const from = region === null ? { x: 0, y: 0, width: image.width, height: image.height } : imageRect(region, shot.viewport, image);
-    const to = modelSize(from);
+    const to = modelSize(from, region !== null);
     const jpeg = await image.encodeJpeg(JPEG_QUALITY, from, to);
     if (!isJpeg(jpeg)) {
       return fail("REDACTION_FAILED");
@@ -337,14 +337,24 @@ function imageRect(view: Rect, viewport: Metrics, image: Size): Rect {
   return { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
 }
 
-function modelSize(image: Size): Size {
-  let scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(image.width, image.height));
+function modelSize(image: Size, enlarge: boolean): Size {
+  const fit = MAX_IMAGE_SIDE / Math.max(image.width, image.height);
+  const size = withinTiles(image, enlarge ? fit : Math.min(1, fit));
+  return size.width < image.width && fits(image) ? { width: image.width, height: image.height } : size;
+}
+
+function withinTiles(image: Size, start: number): Size {
+  let scale = start;
   let size = scaled(image, scale);
   while (tiles(size) > MAX_IMAGE_TILES) {
     scale *= SHRINK_STEP;
     size = scaled(image, scale);
   }
   return size;
+}
+
+function fits(size: Size): boolean {
+  return Math.max(size.width, size.height) <= MAX_IMAGE_SIDE && tiles(size) <= MAX_IMAGE_TILES;
 }
 
 function scaled(image: Size, scale: number): Size {

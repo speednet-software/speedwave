@@ -3547,7 +3547,7 @@ test("a screenshot lists no frame that it paints whole or that lies outside the 
   assert.ok(!("frame_origins" in shotResult(await shoot(declined))));
 });
 
-test("a region of the last screenshot comes from a new capture at full resolution and keeps the coordinate frame", async () => {
+test("a region of the last screenshot comes from a new capture at full resolution, enlarged to the image limits, and keeps the coordinate frame", async () => {
   const desktop = await screenSession([]);
   fake.cdp.set("Page.getLayoutMetrics", () => zoomedMetrics(1, 0, 0, 1568, 784));
   canvas.width = 3136;
@@ -3555,12 +3555,26 @@ test("a region of the last screenshot comes from a new capture at full resolutio
   const full = shotResult(await shoot(desktop));
   assert.deepEqual([full["width"], full["height"]], [1568, 784]);
   const region = shotResult(await shoot(desktop, [100, 50, 300, 150]));
-  assert.deepEqual([region["width"], region["height"]], [400, 200]);
-  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 200, y: 100, width: 400, height: 200 }, to: { width: 400, height: 200 } });
+  assert.deepEqual([region["width"], region["height"]], [1568, 784]);
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 200, y: 100, width: 400, height: 200 }, to: { width: 1568, height: 784 } });
   assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.captureScreenshot").length, 2);
   assert.equal(canvas.painted.length, 2);
   shotResult(await shoot(desktop, [1000, 600, 1568, 784]));
-  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 2000, y: 1200, width: 1136, height: 368 }, to: { width: 1136, height: 368 } });
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 2000, y: 1200, width: 1136, height: 368 }, to: { width: 1568, height: 508 } });
+  shotResult(await shoot(desktop, [0, 0, 1568, 784]));
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 0, y: 0, width: 3136, height: 1568 }, to: { width: 1568, height: 784 } });
+  shotResult(await shoot(desktop, [0, 0, 560, 546]));
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 0, y: 0, width: 1120, height: 1092 }, to: { width: 1120, height: 1092 } });
+});
+
+test("a region of a screenshot on a 1x screen is enlarged although the whole screenshot is not", async () => {
+  const desktop = await screenSession([]);
+  const full = shotResult(await shoot(desktop));
+  assert.deepEqual([full["width"], full["height"]], [100, 50]);
+  const region = shotResult(await shoot(desktop, [0, 0, 50, 25]));
+  assert.deepEqual([region["width"], region["height"]], [1568, 784]);
+  shotResult(await shoot(desktop, [10, 10, 11, 11]));
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 10, y: 10, width: 1, height: 1 }, to: { width: 1092, height: 1092 } });
 });
 
 test("a region without a screenshot of the tab, or outside its image, is refused before Chrome is touched", async () => {
