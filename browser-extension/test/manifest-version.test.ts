@@ -11,9 +11,14 @@ test("X.Y.Z+N becomes X.Y.Z.N", () => {
 });
 
 test("a value outside the release version format is refused", () => {
-  for (const bad of ["", "1.2", "v1.2.3", "1.2.3-beta.1", "1.2.3+", "1.2.3+x", "1.2.3.4", " 1.2.3", "1.2.3\n", "1.2.3+1+2"]) {
+  for (const bad of ["", "1.2", "v1.2.3", "1.2.3-beta.1", "1.2.3+", "1.2.3+x", "1.2.3.4", " 1.2.3", "1.2.3\n", "1.2.3+1+2", "01.2.3", "1.02.3", "1.2.03", "1.2.3+01", "00.0.0"]) {
     assert.throws(() => manifestVersion(bad), /invalid extension version/, JSON.stringify(bad));
   }
+});
+
+test("zero is a valid part, other parts have no leading zeros", () => {
+  assert.equal(manifestVersion("0.0.0"), "0.0.0");
+  assert.equal(manifestVersion("10.20.30+40"), "10.20.30.40");
 });
 
 test("each part fits Chrome's limit of 65535", () => {
