@@ -279,7 +279,7 @@ fn render_proxy_config_in(
     egress: Option<&LlmEgress>,
 ) -> anyhow::Result<RenderedProxyConfig> {
     crate::validation::validate_project_name(project)?;
-    let ner = super::pii_ner::live_ner_config_in(data_dir, pii_ner_enabled);
+    let ner = super::pii_ner::ner_config_in(data_dir, pii_ner_enabled)?;
     let content = render_proxy_config_full(
         llm,
         ner.as_ref(),
@@ -470,7 +470,7 @@ mod tests {
     }
 
     fn rendered_content(dir: &Path, llm: &LlmConfig, forges: &[GitForge]) -> String {
-        render_proxy_config_in(dir, "proj", llm, true, forges, None)
+        render_proxy_config_in(dir, "proj", llm, false, forges, None)
             .unwrap()
             .content
     }
@@ -508,21 +508,31 @@ mod tests {
     #[test]
     fn render_proxy_config_rejects_an_invalid_project_name() {
         let dir = tempfile::tempdir().unwrap();
-        let result =
-            render_proxy_config_in(dir.path(), "../evil", &full_provider_mix(), true, &[], None);
+        let result = render_proxy_config_in(
+            dir.path(),
+            "../evil",
+            &full_provider_mix(),
+            false,
+            &[],
+            None,
+        );
         assert!(result.is_err());
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     }
 
     #[test]
-    fn render_proxy_config_renders_ner_only_for_a_live_detector() {
+    fn render_proxy_config_refuses_an_enabled_project_while_no_detector_was_ever_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let result =
+            render_proxy_config_in(dir.path(), "proj", &full_provider_mix(), true, &[], None);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn render_proxy_config_gives_an_enabled_project_the_recorded_detector_address() {
         use crate::host_mcp_process::lock::{self, LockFile, LockService};
         let dir = tempfile::tempdir().unwrap();
         let cfg = full_provider_mix();
-        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, true, &[], None).unwrap();
-        assert!(!rendered.content.contains(r#""ner":"#));
-        assert_eq!(rendered.ner_url, None);
-
         let lock = LockFile::new(
             LockService::PiiNer,
             std::process::id(),
@@ -544,6 +554,20 @@ mod tests {
             "the returned ner url must be the one inside the content"
         );
         assert!(rendered.ner_url.is_some());
+    }
+
+    #[test]
+    fn render_proxy_config_keeps_the_address_while_the_holder_of_the_lock_is_gone() {
+        use crate::host_mcp_process::lock::{self, LockFile, LockService};
+        let dir = tempfile::tempdir().unwrap();
+        let dead_pid = u32::MAX - 7;
+        let lock = LockFile::new(LockService::PiiNer, dead_pid, 50445, "ner-tok".into());
+        lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
+        let rendered =
+            render_proxy_config_in(dir.path(), "proj", &full_provider_mix(), true, &[], None)
+                .unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
+        assert!(doc["ner"]["url"].as_str().unwrap().ends_with(":50445"));
     }
 
     #[test]

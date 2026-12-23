@@ -34,7 +34,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
         ..project
     };
 
-    let started = session::bring_up(&project, &runtime)?;
+    let mut started = session::bring_up(&project, &runtime)?;
 
     err!("{}", login_instructions());
     let instance_id = speedwave_runtime::api::session::new_instance_id();
@@ -53,6 +53,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     terminal_restore::sanitize_host_terminal();
     drop(terminal);
     session::reap_instance(&runtime, &started.container_name, &instance_id);
+    started.release_detector_at_exit();
     let status = status_result?;
     std::process::exit(
         status

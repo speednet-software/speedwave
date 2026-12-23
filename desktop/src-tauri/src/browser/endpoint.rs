@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 
 use super::channel::{Caller, Channel};
 use crate::bridges::host_bridge::bind_with_retry;
-use crate::mirror_relay::RelayedPort;
+use speedwave_runtime::api::mirror_relay::RelayedPort;
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
@@ -47,7 +47,7 @@ impl Endpoint {
         channel: Arc<Channel>,
         authorize: Authorize,
     ) -> anyhow::Result<Self> {
-        crate::firewall::ensure_firewall_rule();
+        speedwave_runtime::api::firewall::ensure_firewall_rule();
         let lock_path = data_dir
             .join(speedwave_browser_protocol::BROWSER_SUBDIR)
             .join(consts::BROWSER_MCP_LOCK_FILE);

@@ -3,9 +3,11 @@ use speedwave_runtime::api::runtime::LockedRuntime;
 use strum::IntoEnumIterator;
 
 use super::compose_inputs;
+use super::pii_ner::SessionDetector;
 use crate::project_command::ProjectContext;
 
 pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
+    let _detector = SessionDetector::ensure_for_attach(&project, &runtime);
     let inputs = compose_inputs::gather(&project, &runtime)?;
     let security_violations = SecurityCheck::run(
         &inputs.compose_yml,

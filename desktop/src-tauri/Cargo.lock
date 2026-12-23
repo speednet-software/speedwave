@@ -8302,7 +8302,6 @@ dependencies = [
  "speedwave-fs",
  "speedwave-migrations",
  "speedwave-pii-engine",
- "speedwave-pii-ner",
  "speedwave-runtime",
  "speedwave-secret-store",
  "speedwave-version",
@@ -8383,6 +8382,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "ash",
+ "axum",
  "base64 0.23.1",
  "cc",
  "chrono",
@@ -8411,6 +8411,7 @@ dependencies = [
  "speedwave-crypto",
  "speedwave-fs",
  "speedwave-pii-engine",
+ "speedwave-pii-ner",
  "speedwave-secret-store",
  "speedwave-version",
  "strum",

@@ -27,6 +27,7 @@ speedwave-browser-protocol = { path = "../browser-protocol" }
 speedwave-crypto = { path = "../speedwave-crypto" }
 speedwave-fs = { path = "../speedwave-fs" }
 speedwave-pii-engine = { path = "../pii-engine" }
+speedwave-pii-ner = { path = "../pii-ner" }
 speedwave-secret-store = { path = "../speedwave-secret-store" }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 ed25519-dalek = "3"
@@ -35,7 +36,8 @@ base64 = "0.23"
 rand = "0.10.2"
 semver = "1"
 url = "2"
-tokio = { version = "1", default-features = false, features = ["sync"] }
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "net", "time"] }
+axum = "0.8"
 parking_lot = "0.12"
 dashmap = "6"
 shlex = "2.0"
@@ -86,6 +88,8 @@ speedwave-fs = { path = "../speedwave-fs", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 mockito = "1"
 serial_test = "4"
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 cc = "1.5"

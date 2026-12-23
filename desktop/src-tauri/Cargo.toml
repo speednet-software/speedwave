@@ -16,7 +16,6 @@ speedwave-fs = { path = "../../crates/speedwave-fs" }
 speedwave-migrations = { path = "../../crates/speedwave-migrations" }
 speedwave-secret-store = { path = "../../crates/speedwave-secret-store" }
 speedwave-pii-engine = { path = "../../crates/pii-engine" }
-speedwave-pii-ner = { path = "../../crates/pii-ner" }
 speedwave-browser-protocol = { path = "../../crates/browser-protocol" }
 speedwave-browser-policy = { path = "../../crates/browser-policy" }
 speedwave-browser-journal = { path = "../../crates/browser-journal" }

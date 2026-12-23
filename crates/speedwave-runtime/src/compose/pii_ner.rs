@@ -46,17 +46,25 @@ impl std::fmt::Debug for LiveNerService {
     }
 }
 
-/// Reads `<data_dir>/pii-ner.lock.json`; `None` unless the recorded PID is alive and a
-/// token is present, so a stale lock never renders a dead endpoint into `proxy.json`.
-pub fn live_service_in(data_dir: &Path) -> Option<LiveNerService> {
+pub(crate) fn live_service_in(data_dir: &Path) -> Option<LiveNerService> {
     let lock = lock::read(
         &data_dir.join(consts::PII_NER_LOCK_FILE),
         LockService::PiiNer,
     )?;
-    if !crate::host_mcp_process::probe::is_pid_alive(lock.pid) || lock.auth_token.is_empty() {
-        return None;
-    }
-    Some(LiveNerService {
+    let alive = crate::host_mcp_process::probe::is_pid_alive(lock.pid);
+    (alive && !lock.auth_token.is_empty()).then_some(LiveNerService {
+        port: lock.port,
+        token: lock.auth_token,
+    })
+}
+
+/// The detector recorded in the lock, alive or not.
+pub fn recorded_service_in(data_dir: &Path) -> Option<LiveNerService> {
+    let lock = lock::read(
+        &data_dir.join(consts::PII_NER_LOCK_FILE),
+        LockService::PiiNer,
+    )?;
+    (!lock.auth_token.is_empty()).then_some(LiveNerService {
         port: lock.port,
         token: lock.auth_token,
     })
@@ -87,17 +95,34 @@ impl std::fmt::Debug for NerRenderConfig {
 
 pub(super) const NER_URL_ENV: &str = "SPW_NER_URL";
 
-pub(super) fn live_ner_config_in(data_dir: &Path, enabled: bool) -> Option<NerRenderConfig> {
-    enabled
-        .then(|| live_service_in(data_dir))
-        .flatten()
-        .map(|live| {
-            log::info!(
-                "rendering the proxy config with the host PII NER detector on port {}",
-                live.port
-            );
-            ner_render_config(&live)
-        })
+pub(super) fn ner_config_in(
+    data_dir: &Path,
+    enabled: bool,
+) -> anyhow::Result<Option<NerRenderConfig>> {
+    let mut config = None;
+    if enabled {
+        let recorded = recorded_service_in(data_dir).ok_or_else(|| {
+            anyhow::anyhow!(
+                "the project has a PII NER policy and no PII NER detector has been started"
+            )
+        })?;
+        log::info!(
+            "rendering the proxy config with the host PII NER detector on port {}",
+            recorded.port
+        );
+        config = Some(ner_render_config(&recorded));
+    }
+    Ok(config)
+}
+
+pub(crate) fn rendered_ner_address_in(data_dir: &Path, project: &str) -> bool {
+    super::rendered_service_env_in(
+        data_dir,
+        project,
+        super::secret_slots::PROXY_SERVICE,
+        NER_URL_ENV,
+    )
+    .is_some()
 }
 
 pub(super) fn apply_ner_url_env(yaml: &str, ner_url: Option<&str>) -> anyhow::Result<String> {
@@ -203,6 +228,39 @@ mod tests {
 
         write_lock(tmp.path(), u32::MAX - 7, 50111, "secret");
         assert!(live_service_in(tmp.path()).is_none());
+    }
+
+    #[test]
+    fn recorded_service_ignores_the_pid_but_needs_a_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(recorded_service_in(tmp.path()).is_none());
+
+        write_lock(tmp.path(), u32::MAX - 7, 50112, "secret");
+        let recorded = recorded_service_in(tmp.path()).unwrap();
+        assert_eq!(recorded.port, 50112);
+        assert!(live_service_in(tmp.path()).is_none());
+
+        write_lock(tmp.path(), u32::MAX - 7, 50112, "");
+        assert!(recorded_service_in(tmp.path()).is_none());
+    }
+
+    #[test]
+    fn a_rendered_compose_with_the_detector_env_has_an_address() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!rendered_ner_address_in(tmp.path(), "proj"));
+
+        let dir = tmp.path().join("compose").join("proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("compose.yml"), proxy_compose_with_ner_url(None)).unwrap();
+        assert!(!rendered_ner_address_in(tmp.path(), "proj"));
+
+        let url = super::super::workers::worker_gateway_url(50446);
+        std::fs::write(
+            dir.join("compose.yml"),
+            proxy_compose_with_ner_url(Some(&url)),
+        )
+        .unwrap();
+        assert!(rendered_ner_address_in(tmp.path(), "proj"));
     }
 
     #[test]

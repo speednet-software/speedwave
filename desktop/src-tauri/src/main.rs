@@ -19,7 +19,6 @@ mod control_channel;
 mod diagnostics;
 #[cfg(any(test, feature = "e2e"))]
 mod e2e_support;
-mod firewall;
 mod git_cmd;
 mod git_repositories_cmd;
 mod gitlab_connection_cmd;
@@ -366,7 +365,7 @@ pub(crate) fn ensure_ide_bridge_running(
     ide_bridge: &SharedIdeBridge,
     app_handle: &tauri::AppHandle,
 ) {
-    firewall::ensure_firewall_rule();
+    speedwave_runtime::api::firewall::ensure_firewall_rule();
     let mut guard = match ide_bridge.lock() {
         Ok(g) => g,
         Err(e) => {
@@ -383,7 +382,7 @@ pub(crate) fn ensure_ide_bridge_running(
 }
 
 fn ensure_mcp_os_running(mcp_os: &SharedMcpOs, app_handle: &tauri::AppHandle) {
-    firewall::ensure_firewall_rule();
+    speedwave_runtime::api::firewall::ensure_firewall_rule();
     let mut guard = match mcp_os.lock() {
         Ok(g) => g,
         Err(e) => {
@@ -511,11 +510,12 @@ fn main() {
     let plugin_bridges: SharedPluginBridges =
         Arc::new(Mutex::new(std::collections::HashMap::new()));
     let mcp_os: SharedMcpOs = Arc::new(Mutex::new(None));
-    let pii_ner: pii_ner_service::SharedPiiNer = Arc::new(Mutex::new(None));
+    let pii_ner =
+        Arc::new(speedwave_runtime::api::pii_ner_service::DetectorHost::with_firewall_rule());
     let auto_check_handle: SharedAutoCheckHandle = Arc::new(Mutex::new(None));
 
     reconcile::set_global_plugin_bridges(plugin_bridges.clone());
-    pii_ner_service::set_global_pii_ner(pii_ner.clone());
+    pii_ner_service::start_guardian(pii_ner.clone());
 
     let tray_available = Arc::new(AtomicBool::new(false));
     let tray_available_setup = tray_available.clone();

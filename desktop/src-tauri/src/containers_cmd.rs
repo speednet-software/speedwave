@@ -151,7 +151,7 @@ pub(crate) fn switch_project_core(
     new_project: &str,
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     started_by_switch: &StartedBySwitch,
-    sync_host_services_fn: &dyn Fn(),
+    sync_host_services_fn: &dyn Fn(&str),
     recreate_fn: &dyn Fn(
         &str,
         &speedwave_runtime::api::runtime::LockedRuntime,
@@ -162,7 +162,7 @@ pub(crate) fn switch_project_core(
         result = SwitchResult::failed(format!("Runtime not ready: {e}"), None);
     } else if speedwave_runtime::api::runtime::project_stack_runs(rt, new_project) {
         log::info!("stack of '{new_project}' is running, leaving it as it is");
-        sync_host_services_fn();
+        sync_host_services_fn(new_project);
     } else {
         started_by_switch.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Err(e) = recreate_fn(new_project, rt) {
@@ -193,7 +193,7 @@ pub(crate) fn project_llm_is_unconfigured_in(
 
 pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
     crate::secret_store_cmd::ensure_ready_for_start()?;
-    crate::pii_ner_service::start_if_active_wants();
+    crate::pii_ner_service::ensure_for_start(project);
     crate::browser::sync_with_active_project();
     let user_config = config::load_user_config().map_err(|e| e.to_string())?;
     let project_dir = user_config
@@ -432,7 +432,7 @@ pub async fn add_project(
                     log::info!("'{proj}' has no LLM provider — skipping container start");
                     return Ok(());
                 }
-                sync_host_services();
+                sync_host_services_for_start(proj);
                 log::info!("starting containers for project={proj}");
                 setup_wizard::start_containers(proj).map_err(|e| {
                     log::error!("failed to start containers: {e:#}");
@@ -461,7 +461,6 @@ pub async fn add_project(
         log::warn!("clearing the chat sessions after adding the project did not finish: {je}");
     }
 
-    crate::pii_ner_service::stop_unless_active_wants();
     crate::browser::sync_with_active_project();
 
     let _ = app.emit(
@@ -471,8 +470,13 @@ pub async fn add_project(
     Ok(())
 }
 
-pub(crate) fn sync_host_services() {
-    crate::pii_ner_service::start_if_active_wants();
+pub(crate) fn sync_host_services(project: &str) {
+    crate::pii_ner_service::ensure_for_attach(project);
+    crate::browser::sync_with_active_project();
+}
+
+fn sync_host_services_for_start(project: &str) {
+    crate::pii_ner_service::ensure_for_start(project);
     crate::browser::sync_with_active_project();
 }
 
@@ -564,7 +568,7 @@ pub async fn start_containers(
         crate::secret_store_cmd::ensure_ready_for_start()?;
         ensure_images_ready()?;
         check_project(&project)?;
-        crate::pii_ner_service::sync_with_active_project();
+        crate::pii_ner_service::ensure_for_start(&project);
         crate::browser::sync_with_active_project();
         if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
             if let Some(p) = cfg.find_project(&project) {
@@ -1292,15 +1296,11 @@ pub fn update_security_policy(
     update: SecurityPolicyUpdate,
     project: Option<String>,
 ) -> Result<(), String> {
-    let saved = update_security_policy_in(
+    update_security_policy_in(
         speedwave_runtime::api::consts::data_dir(),
         &update,
         project.as_deref(),
-    );
-    if saved.is_ok() {
-        crate::pii_ner_service::stop_unless_active_wants();
-    }
-    saved
+    )
 }
 
 fn update_security_policy_in(
@@ -4885,7 +4885,7 @@ mod tests {
             project,
             rt,
             &StartedBySwitch::default(),
-            &|| {},
+            &|_| {},
             recreate_fn,
         )
     }
@@ -5282,18 +5282,16 @@ mod tests {
     fn switch_core_onto_a_running_stack_changes_nothing_and_syncs_host_services() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
         let started = StartedBySwitch::default();
-        let synced = std::sync::atomic::AtomicUsize::new(0);
+        let synced = std::sync::Mutex::new(Vec::<String>::new());
         let result = switch_project_core(
             "new",
             &rt,
             &started,
-            &|| {
-                synced.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            },
+            &|project| synced.lock().unwrap().push(project.to_string()),
             &recreate_must_not_run,
         );
         assert!(matches!(result, SwitchResult::Succeeded));
-        assert_eq!(synced.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(*synced.lock().unwrap(), ["new"]);
         assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
         assert!(handles.up_projects().is_empty());
         assert!(handles.down_projects().is_empty());
@@ -5305,7 +5303,7 @@ mod tests {
     fn switch_core_onto_a_stopped_stack_marks_it_as_started_by_the_switch() {
         let (rt, _handles) = stopped_stack().build();
         let started = StartedBySwitch::default();
-        let result = switch_project_core("new", &rt, &started, &|| {}, &ok_recreate);
+        let result = switch_project_core("new", &rt, &started, &|_| {}, &ok_recreate);
         assert!(matches!(result, SwitchResult::Succeeded));
         assert!(started.load(std::sync::atomic::Ordering::SeqCst));
     }

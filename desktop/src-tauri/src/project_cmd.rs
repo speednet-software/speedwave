@@ -121,7 +121,6 @@ pub(crate) async fn switch_project(
         log::warn!("clearing the chat sessions after the project switch did not finish: {je}");
     }
 
-    crate::pii_ner_service::stop_unless_active_wants();
     crate::browser::sync_with_active_project();
 
     let _ = app.emit(
@@ -201,7 +200,6 @@ pub(crate) fn rollback_and_emit_failed(
         Ok(())
     })
     .err();
-    crate::pii_ner_service::stop_unless_active_wants();
     crate::browser::sync_with_active_project();
 
     let mut parts = vec![error.to_string()];
