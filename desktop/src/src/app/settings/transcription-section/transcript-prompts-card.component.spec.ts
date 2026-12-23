@@ -163,7 +163,7 @@ describe('TranscriptPromptsCardComponent', () => {
       await open([retro]);
       await click('prompts-add');
       expect(q<HTMLButtonElement>('prompts-save').disabled).toBe(true);
-      expect(q('prompts-save-hint').textContent).toContain('Fill in the name and text to save');
+      expect(q('prompts-save-hint').textContent).toContain('Complete the open prompt to save');
       expect(q('prompt-name-error-1')).toBeNull();
       await click('prompt-done-1');
       expect(q('prompts-save-hint').textContent).toContain('Fix the highlighted fields to save');
@@ -182,6 +182,16 @@ describe('TranscriptPromptsCardComponent', () => {
       await type('prompt-name-1', ' weekly');
       await click('prompt-done-1');
       expect(q('prompt-row-1').textContent).toContain('Another prompt already has this name');
+    });
+
+    it('keeps Undo from restoring a prompt past the limit', async () => {
+      await open(Array.from({ length: 20 }, (_, i) => ({ name: `P${i}`, text: 't' })));
+      await click('prompt-delete-0');
+      await click('prompts-add');
+      expect(q<HTMLButtonElement>('prompt-undo-0').disabled).toBe(true);
+      q('prompt-undo-0').click();
+      await settle();
+      expect(q('prompt-row-0').textContent).toContain('Removed');
     });
 
     it('disables Add prompt at the limit', async () => {

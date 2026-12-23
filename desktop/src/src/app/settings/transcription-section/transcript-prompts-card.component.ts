@@ -34,7 +34,7 @@ interface DraftRow {
 
 const COUNTER_FROM_CHARS = 9000;
 const FIX_FIELDS_HINT = 'Fix the highlighted fields to save';
-const FILL_FIELDS_HINT = 'Fill in the name and text to save';
+const FILL_FIELDS_HINT = 'Complete the open prompt to save';
 const BUILT_IN_LANGUAGES: readonly { language: Language; label: string }[] = [
   { language: 'en', label: 'English' },
   { language: 'pl', label: 'Polish' },
@@ -108,6 +108,7 @@ const FIELD =
                   <button
                     type="button"
                     [class]="button"
+                    [disabled]="atLimit()"
                     [attr.data-testid]="'prompt-undo-' + i"
                     (click)="undoRemove(i)"
                   >
@@ -465,7 +466,7 @@ export class TranscriptPromptsCardComponent implements OnInit {
   }
 
   protected undoRemove(index: number): void {
-    this.updateRow(index, { removed: false });
+    if (!this.atLimit()) this.updateRow(index, { removed: false });
   }
 
   protected move(index: number, delta: -1 | 1): void {
