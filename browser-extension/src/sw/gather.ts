@@ -1,14 +1,14 @@
 import type { ActionTarget, Gathered, SelectOption } from "./action-target.ts";
 import { basisDigest } from "./basis.ts";
 import { classify, isFieldStep, type FormContext, type FormField, type TargetNode } from "./classify.ts";
-import { sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
+import { CdpFailure, cdpErrorCode, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { DocView } from "./doc-view.ts";
 import { elementOf, fieldKey } from "./elements.ts";
 import { focusedNodes, soleFocus } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { OpenDialog } from "./page-watch.ts";
 import { resolveHref, resolveLink } from "./links.ts";
-import type { FrameBox, NodeRef } from "./mask.ts";
+import { ownerInPlace, type FrameBox, type NodeRef } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
 import { worksFromScreenshot, type ActionArgs, type ErrorCode, type ScreenPoint } from "./protocol.ts";
 import { layoutMetrics, measureView, onSite, ownedFrame, placeOnView, showsOwner, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
@@ -77,6 +77,7 @@ const NAMING_ATTRIBUTES = ["id", "name", "class", "data-testid", "data-test-id",
 const MAX_TARGET_TEXT = 1_000;
 const MAX_NEARBY_TEXT = 1_000;
 const DOCUMENT_NODE = 9;
+const CDP_SERVER_ERROR = -32000;
 const EDITING_KEYS: ReadonlySet<string> = new Set(["Enter", "Backspace", "Delete"]);
 
 export async function gather(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {
@@ -223,6 +224,7 @@ async function nodeAt(
     if (child === undefined) {
       break;
     }
+    await checkOwnerInPlace(into, context);
     session = { tabId: context.tab.tabId, sessionId: child.sessionId };
     frameId = child.targetId;
     snapshot = await capture(session, context);
@@ -259,6 +261,21 @@ function underPoint(frame: ScreenFrame, snapshot: Snapshot, session: string | nu
   const at = findNode(snapshot, node);
   const owner = at !== null && ownsFrame(snapshot, at) ? { session, node } : null;
   return { at, owner, box: owner === null ? null : ownedFrame(frame, owner, point) };
+}
+
+async function checkOwnerInPlace(box: FrameBox, context: GatherContext): Promise<void> {
+  const target: CdpTarget = box.owner.session === null ? { tabId: context.tab.tabId } : { tabId: context.tab.tabId, sessionId: box.owner.session };
+  let model: unknown = null;
+  try {
+    model = await sendCommand(target, "DOM.getBoxModel", { backendNodeId: box.owner.node }, context.timeoutMs());
+  } catch (error) {
+    if (!(error instanceof CdpFailure) || cdpErrorCode(error) !== CDP_SERVER_ERROR) {
+      throw error;
+    }
+  }
+  if (!ownerInPlace(box, model)) {
+    throw new Refusal("SCREENSHOT_OUTDATED");
+  }
 }
 
 async function frameScroll(session: CdpTarget, context: GatherContext): Promise<Metrics> {

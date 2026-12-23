@@ -32,6 +32,7 @@ export interface FrameBox {
   frame: string;
   session: string | null;
   owner: NodeRef;
+  ownerQuad: readonly number[];
   origin: string | null;
   urlOrigin: string | null;
   content: Rect;
@@ -42,10 +43,8 @@ interface Layer {
   snapshot: unknown;
 }
 
-export interface FrameOwner {
+export interface FrameOwner extends NodeRef {
   frame: string;
-  session: string | null;
-  node: number;
   box: unknown;
 }
 
@@ -87,6 +86,7 @@ interface Placed {
   nodes: MaskedNode[];
   content: Edges | null;
   owner: NodeRef | null;
+  ownerQuad: number[];
 }
 
 export function maskRects(
@@ -114,7 +114,7 @@ export function maskRects(
 }
 
 export function openFrames(capture: Capture, viewport: Viewport): FrameBox[] {
-  return [...placeDocuments(capture, viewport).placed].flatMap(([doc, { content, owner }]) =>
+  return [...placeDocuments(capture, viewport).placed].flatMap(([doc, { content, owner, ownerQuad }]) =>
     content === null || owner === null
       ? []
       : [
@@ -122,6 +122,7 @@ export function openFrames(capture: Capture, viewport: Viewport): FrameBox[] {
             frame: doc.frame,
             session: doc.session,
             owner,
+            ownerQuad,
             origin: doc.origin,
             urlOrigin: doc.urlOrigin,
             content: {
@@ -133,6 +134,15 @@ export function openFrames(capture: Capture, viewport: Viewport): FrameBox[] {
           },
         ],
   );
+}
+
+export function sameNode(a: NodeRef, b: NodeRef): boolean {
+  return a.session === b.session && a.node === b.node;
+}
+
+export function ownerInPlace(box: FrameBox, model: unknown): boolean {
+  const quad = contentQuad(model);
+  return quad.length === box.ownerQuad.length && quad.every((value, i) => value === box.ownerQuad[i]);
 }
 
 export function shownOwners(capture: Capture): NodeRef[] {
@@ -184,7 +194,7 @@ function placeDocuments(capture: Capture, viewport: Viewport): { placed: Map<Doc
   if (main === undefined || main.session !== null || !main.root) {
     throw new Error("unexpected DOMSnapshot shape");
   }
-  const placed = new Map<Doc, Placed>([[main, { shift: { x: 0, y: 0 }, nodes: main.read(), content: null, owner: null }]]);
+  const placed = new Map<Doc, Placed>([[main, { shift: { x: 0, y: 0 }, nodes: main.read(), content: null, owner: null, ownerQuad: [] }]]);
   const views = new Map<string | null, Shift>([[null, { x: viewport.layoutX, y: viewport.layoutY }]]);
   const open = new Set<string>();
   for (let changed = true; changed; ) {
@@ -308,7 +318,10 @@ function placeFrame(doc: Doc, owner: FrameOwner, placed: Map<Doc, Placed>, views
   const content = moved(model.content, view);
   const origin = { x: content.left, y: content.top };
   const shift = { x: origin.x - doc.scroll.x, y: origin.y - doc.scroll.y };
-  return { placed: { shift, nodes, content, owner: { session: owner.session, node: owner.node } }, view: origin };
+  return {
+    placed: { shift, nodes, content, owner: { session: owner.session, node: owner.node }, ownerQuad: contentQuad(owner.box) },
+    view: origin,
+  };
 }
 
 function boxModel(value: unknown): { border: Edges; content: Edges; width: number; height: number } | null {
@@ -318,6 +331,10 @@ function boxModel(value: unknown): { border: Edges; content: Edges; width: numbe
   const width = numberField(model, "width");
   const height = numberField(model, "height");
   return border === null || content === null || width === null || height === null ? null : { border, content, width, height };
+}
+
+function contentQuad(box: unknown): number[] {
+  return numbers(field(field(box, "model"), "content"));
 }
 
 function alignedQuad(value: unknown): Edges | null {

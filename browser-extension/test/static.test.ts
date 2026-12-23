@@ -149,7 +149,7 @@ test("the DOM, accessibility, overlay and runtime domains are named only by the 
   const screenshot = files.find((f) => f.path === "src/sw/screenshot.ts")?.text ?? "";
   assert.deepEqual([...new Set(screenshot.match(/\bDOM\.[A-Za-z]+/g))], ["DOM.getFrameOwner", "DOM.getBoxModel"]);
   const geometryUsers = files.filter(({ text }) => /\bDOM\.(getFrameOwner|getBoxModel)\b/.test(text)).map((f) => f.path);
-  assert.deepEqual(geometryUsers.sort(), ["src/sw/debugger.ts", "src/sw/screenshot.ts"]);
+  assert.deepEqual(geometryUsers.sort(), ["src/sw/debugger.ts", "src/sw/gather.ts", "src/sw/screenshot.ts"]);
   const banned: [string, RegExp, readonly string[]][] = [
     ["pierce", /pierce/i, []],
     ["getDocument", /getDocument/, []],

@@ -2491,6 +2491,120 @@ test("a point on a frame owner the screenshot showed, outside the content of a f
   assert.deepEqual(inputs(), []);
 });
 
+test("a point over a frame whose owner moved in the page since the screenshot is SCREENSHOT_OUTDATED at the prepare and at the commit and sends no input", async () => {
+  const desktop = await framedSheet();
+  hitIn({ top: 50, S1: 7 });
+  await screenshot(desktop);
+  const shifted: CrossFrame = { ...SHEET_FRAME, box: [40, 14, 50, 30] };
+  crossFrames([shifted]);
+  assert.equal((await prepare(desktop, clickAt([50, 20]), "p1")).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  crossFrames([SHEET_FRAME]);
+  const report = await prepare(desktop, clickAt([50, 20]), "p2");
+  assert.equal(report.error, null);
+  crossFrames([shifted]);
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "SCREENSHOT_OUTDATED" });
+  crossFrames([SHEET_FRAME]);
+  await screenshot(desktop);
+  fake.cdpErrors.set("7:DOM.getBoxModel", { code: -32000, message: "Could not compute box model." });
+  assert.equal((await prepare(desktop, clickAt([50, 20]), "p3")).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point descends through a frame of another process into a frame that frame holds, matching each owner in its own session", async () => {
+  const cell = `${FRAME_SITE}/cell`;
+  const desktop = await screenPage(
+    [FRAME_SITE],
+    [
+      ["IFRAME", { $id: 40, $box: "40,10,50,30" }],
+      ["EMBED", { $id: 50, $box: "0,0,20,8" }],
+    ],
+  );
+  fake.frameTargets.set(7, [
+    { sessionId: "S1", targetId: "T-S1", type: "iframe", url: SHEET_FRAME.url, parent: null },
+    { sessionId: "S2", targetId: "T-S2", type: "iframe", url: cell, parent: "S1" },
+  ]);
+  for (const [session, url, body] of [
+    ["S1", SHEET_FRAME.url, [["IFRAME", { $id: 50, $box: "4,4,30,16" }]]],
+    ["S2", cell, [["CANVAS", { $id: 9, $box: "0,0,26,12" }]]],
+  ] as const) {
+    const snapshot = domSnapshot({ url, frameId: `T-${session}`, body: [...body] as DomNode[] }) as { documents: Record<string, unknown>[] };
+    Object.assign(snapshot.documents[0] ?? {}, { scrollOffsetX: 0, scrollOffsetY: 0 });
+    fake.sessionSnapshots.set(session, snapshot);
+  }
+  const owners: Record<string, [string, number, [number, number, number, number]]> = {
+    "T-S1": ["top", 40, [40, 10, 50, 30]],
+    "T-S2": ["S1", 50, [4, 4, 30, 16]],
+  };
+  fake.cdp.set("DOM.getFrameOwner", (call) => {
+    const owner = owners[String(call.params["frameId"])];
+    return owner !== undefined && owner[0] === (call.sessionId ?? "top") ? { backendNodeId: owner[1] } : {};
+  });
+  fake.cdp.set("DOM.getBoxModel", (call) => {
+    const owner = Object.values(owners).find(([session, node]) => session === (call.sessionId ?? "top") && node === call.params["backendNodeId"]);
+    const [l, t, w, h] = owner?.[2] ?? [0, 0, 0, 0];
+    return { model: { border: quad(l, t, w, h), content: quad(l + 2, t + 2, w - 4, h - 4), width: w, height: h } };
+  });
+  stage.ax[9] = { role: "generic", name: "Cell" };
+  await screenshot(desktop);
+  hitIn({ top: 40, S1: 50, S2: 9 });
+  const report = await prepare(desktop, clickAt([50, 20]), "p1");
+  assert.equal(report.error, null);
+  assert.equal(report.report?.frame_origin, FRAME_SITE);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => [c.sessionId ?? null, c.params["x"], c.params["y"]]),
+    [
+      [null, 50, 20],
+      ["S1", 8, 8],
+      ["S2", 2, 2],
+    ],
+  );
+  const from = fake.cdpCalls.length;
+  hitIn({ top: 50, S1: 50, S2: 9 });
+  assert.equal((await prepare(desktop, clickAt([50, 20]), "p2")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(
+    fake.cdpCalls.slice(from).filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point on the owner of a frame of the same process does not descend into it and is NOT_ACTIONABLE", async () => {
+  const desktop = await screenPage([SCREEN_SITE], [["IFRAME", { $id: 60, $box: "40,10,50,30" }]]);
+  const snapshot = domSnapshot(
+    { url: PAGE_URL, body: [["IFRAME", { $id: 60, $box: "40,10,50,30" }]] },
+    { url: `${SCREEN_SITE}/inner`, frameId: "F2", body: [["CANVAS", { $id: 61, $box: "42,12,46,26" }]] },
+  ) as { documents: Record<string, unknown>[] };
+  Object.assign(snapshot.documents[1] ?? {}, { scrollOffsetX: 0, scrollOffsetY: 0 });
+  fake.snapshots.set(7, snapshot);
+  fake.cdp.set("DOM.getFrameOwner", (call) => (call.sessionId === undefined && call.params["frameId"] === "F2" ? { backendNodeId: 60 } : {}));
+  fake.cdp.set("DOM.getBoxModel", () => ({ model: { border: quad(40, 10, 50, 30), content: quad(42, 12, 46, 26), width: 50, height: 30 } }));
+  await screenshot(desktop);
+  hitIn({ top: 60 });
+  assert.equal((await prepare(desktop, clickAt([50, 20]))).error, "NOT_ACTIONABLE");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point over a frame whose session is gone since the screenshot is SCREENSHOT_OUTDATED and sends no input", async () => {
+  const desktop = await framedSheet();
+  await screenshot(desktop);
+  fake.onEvent.fire({ tabId: 7 }, "Target.detachedFromTarget", { sessionId: "S1" });
+  hitIn({ top: 50, S1: 7 });
+  assert.equal((await prepare(desktop, clickAt([50, 20]))).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
 function keyLog(): unknown[] {
   return fake.cdpCalls
     .filter((c) => ["Input.dispatchKeyEvent", "Accessibility.getFullAXTree", "Page.getFrameTree"].includes(c.method))

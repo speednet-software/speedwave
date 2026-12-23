@@ -1,5 +1,5 @@
 import { sendCommand, type CdpTarget } from "./debugger.ts";
-import type { FrameBox, NodeRef, Rect, Viewport } from "./mask.ts";
+import { sameNode, type FrameBox, type NodeRef, type Rect, type Viewport } from "./mask.ts";
 import type { ScreenPoint } from "./protocol.ts";
 import { documentUrls } from "./snapshot.ts";
 import { mainDocumentOrigin } from "./text.ts";
@@ -89,13 +89,12 @@ export function pinched(metrics: Metrics): boolean {
 }
 
 export function ownedFrame(frame: ScreenFrame, owner: NodeRef, point: { x: number; y: number }): FrameBox | null {
-  const owns = (box: FrameBox): boolean =>
-    box.owner.session === owner.session && box.owner.node === owner.node && box.session !== owner.session && holds(box.content, point);
+  const owns = (box: FrameBox): boolean => sameNode(box.owner, owner) && box.session !== owner.session && holds(box.content, point);
   return frame.frames.find(owns) ?? null;
 }
 
 export function showsOwner(frame: ScreenFrame, owner: NodeRef): boolean {
-  return frame.owners.some((shown) => shown.session === owner.session && shown.node === owner.node);
+  return frame.owners.some((shown) => sameNode(shown, owner));
 }
 
 export function shotPage(snapshot: unknown, tree: unknown): ShotPage | null {
