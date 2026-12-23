@@ -64,7 +64,7 @@ const CONSENT_EXPIRED_HINT: &str =
 const CANCELLED_HINT: &str = "The action was dropped before it ran: another action on the tab, a change of the project's browser level or a Stop came first. Read the page again before you act.";
 const NOT_PREPARED_HINT: &str = "The browser no longer holds this prepared action: another action on the tab, a Stop or a restart of the Speedwave extension dropped it, so nothing was done. Call readPage again and repeat the action with a ref from the new text.";
 const PREPARE_EXPIRED_HINT: &str = "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.";
-const TARGET_CHANGED_HINT: &str = "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.";
+const TARGET_CHANGED_HINT: &str = "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text. For a coordinate, typing without ref or a key chord, the element under the point or the focused element changed: take a new screenshot, click the cell again and repeat the action.";
 const TARGET_OBSCURED_HINT: &str = "Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.";
 const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. For pressKey without ref it means no element has the focus, or a frame of the page changed while the focus was checked: call pressKey again with the ref of the field. For type without ref or a key chord it means not exactly one element has the focus, or the focus is outside a site that works from screenshots: click the cell or field first. For a coordinate it means the point lies on a part the screenshot paints black (a form field, an embedded frame or object) or outside a site that works from screenshots: call readPage and use the element's ref there, or take a new screenshot when the page changed since the last one and pick a point on the new image. Otherwise call readPage again and pick another element, or ask the user.";
 const DIALOG_OPEN_HINT: &str = "The page shows a dialog. Answer it with dialogRespond first.";
@@ -79,7 +79,7 @@ const CLICK_COUNT_HINT: &str = "Call click with clickCount 1 or 2.";
 const TEXT_HINT: &str = "Pass the text to type, at most 65536 characters. An empty text is accepted only with replace: true, which clears the field.";
 const REPLACE_HINT: &str = "Pass replace as true to replace the field's whole value, or leave it out to insert at the cursor.";
 const VALUES_HINT: &str = "Pass values, a list of the option texts to choose.";
-const KEY_HINT: &str = "Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.";
+const KEY_HINT: &str = "Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete, or, on a site that works from screenshots, one of the chords the pressKey description lists, such as Tab or Ctrl+B. Type letters and digits with the type tool; copy, cut, paste and other shortcuts are not available.";
 const WAIT_HINT: &str = "Call wait with exactly one of text (the text to wait for), navigation: true, or ms from 1 to 60000.";
 const DIALOG_HINT: &str =
     "Call dialogRespond with accept true or false; promptText, a string, only with accept: true.";
@@ -2133,7 +2133,7 @@ mod tests {
             ),
             (
                 ErrorCode::TargetChanged,
-                "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.",
+                "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text. For a coordinate, typing without ref or a key chord, the element under the point or the focused element changed: take a new screenshot, click the cell again and repeat the action.",
             ),
             (
                 ErrorCode::TargetObscured,
