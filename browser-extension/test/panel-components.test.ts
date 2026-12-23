@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { actionCard, offerCard, siteCard, stepCard, waitingSection, type CropPainter } from "../src/panel/components.ts";
+import { actionCard, offerCard, siteCard, stepCard, waitingSection } from "../src/panel/components.ts";
 import type { ActionArgs, ConsentAnswer } from "../src/sw/protocol.ts";
 import type { ActionRequest, ActionView, PointCrop, ShownCrop } from "../src/shared/types.ts";
 import { FakeElement, installFakeDocument } from "./support/fake-dom.ts";
@@ -57,7 +57,7 @@ function request(action: ActionArgs, view: Partial<ActionView> = {}, taskAllowed
 const painted: { canvas: FakeElement; crop: ShownCrop }[] = [];
 let paints = true;
 
-const painter: CropPainter = (canvas, crop) => {
+const painter = (canvas: HTMLCanvasElement, crop: ShownCrop): Promise<boolean> => {
   painted.push({ canvas: canvas as unknown as FakeElement, crop });
   return Promise.resolve(paints);
 };

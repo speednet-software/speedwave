@@ -50,7 +50,7 @@ interface CropRequest {
   revealed: readonly string[];
 }
 
-export interface Crop {
+interface Crop {
   jpeg: Uint8Array;
   width: number;
   height: number;

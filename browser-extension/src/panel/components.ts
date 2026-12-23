@@ -7,7 +7,7 @@ import type { ActionRequest, ActionView, PendingConsent, PointCrop, ScreenshotOf
 
 type Tone = "primary" | "secondary" | "ghost" | "danger";
 
-export type CropPainter = (canvas: HTMLCanvasElement, crop: ShownCrop) => Promise<boolean>;
+type CropPainter = (canvas: HTMLCanvasElement, crop: ShownCrop) => Promise<boolean>;
 
 interface Place {
   index: number;
