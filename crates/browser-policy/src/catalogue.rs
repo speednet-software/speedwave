@@ -490,8 +490,12 @@ impl Tool {
                      replace are refused. Where Enter goes after Tab depends on the app: Google Sheets \
                      returns to the column where the row started, Excel Online stays in the column of the \
                      last cell, so in Excel Online type one row per call and click the first cell of each \
-                     row first. Without ref, exactly one element of that site must have the \
-                     focus, otherwise the call fails with NOT_ACTIONABLE: click the cell first. The user \
+                     row first. Spreadsheet autocomplete can change what you type: Google Sheets \
+                     completes a value from the values already in the column (\"Test\" became \"Test \
+                     Long\") and the call still returns ok, so after typing into a column with similar \
+                     values take a screenshot and check the cell. Without ref, exactly one element of \
+                     that site must have the focus, otherwise the call fails with NOT_ACTIONABLE: click \
+                     the cell first. The user \
                      sees the whole text, and whether it replaces the value, before approving it. Returns \
                      tabRef, origin, length, the number of characters typed, and, with ref, lengthBefore \
                      and lengthAfter, the number of characters in the field before and after (null when \
@@ -574,7 +578,10 @@ impl Tool {
                      screenshots in Speedwave Desktop, key can also be one of these chords, spelled \
                      exactly so: {}. A chord goes to the element of that site that has the focus and \
                      takes no ref; repeat, 1 to {MAX_CHORD_REPEAT}, presses it that many times; Ctrl is \
-                     sent as Cmd on a Mac. Letters, digits, other shortcuts (copy, cut, paste, save, \
+                     sent as Cmd on a Mac. Excel Online on a Mac ignores Ctrl+Home and Ctrl+End sent as \
+                     Cmd and the call still returns ok: there, go to a cell through the Name Box instead \
+                     (type the address, such as A1, into it with its ref and replace: true, then press \
+                     Enter with that ref). Letters, digits, other shortcuts (copy, cut, paste, save, \
                      print, page zoom, anything with Alt) and editing commands are not available: type \
                      text with the type tool, and replace a field's value with type and replace: true. \
                      Returns tabRef, origin and target, the role and the name of the element that got the \
@@ -1362,6 +1369,19 @@ mod tests {
             "Google Sheets returns to the column where the row started",
             "Excel Online stays in the column of the last cell",
             "one row per call",
+            "Spreadsheet autocomplete can change what you type",
+            "take a screenshot and check the cell",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
+    fn press_key_sends_excel_online_on_a_mac_to_the_name_box_for_the_first_and_last_cell() {
+        let text = description(Tool::PressKey);
+        for part in [
+            "Excel Online on a Mac ignores Ctrl+Home and Ctrl+End",
+            "go to a cell through the Name Box",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
@@ -1379,6 +1399,8 @@ mod tests {
             "`type({ tabRef, text })`",
             "`repeat`",
             "`region`",
+            "autocomplete",
+            "Excel Online on a Mac ignores `Ctrl+Home` and `Ctrl+End`",
         ] {
             assert!(skill.contains(part), "{part}");
         }
