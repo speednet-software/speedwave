@@ -493,7 +493,8 @@ impl Tool {
                      row first. Spreadsheet autocomplete can change what you type: Google Sheets \
                      completes a value from the values already in the column (\"Test\" became \"Test \
                      Long\") and the call still returns ok, so after typing into a column with similar \
-                     values take a screenshot and check the cell. Without ref, exactly one element of \
+                     values take a screenshot, check the cell and tell the user when it changed. Without \
+                     ref, exactly one element of \
                      that site must have the focus, otherwise the call fails with NOT_ACTIONABLE: click \
                      the cell first. The user \
                      sees the whole text, and whether it replaces the value, before approving it. Returns \
@@ -1370,7 +1371,7 @@ mod tests {
             "Excel Online stays in the column of the last cell",
             "one row per call",
             "Spreadsheet autocomplete can change what you type",
-            "take a screenshot and check the cell",
+            "take a screenshot, check the cell and tell the user when it changed",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
