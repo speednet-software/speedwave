@@ -1179,8 +1179,8 @@ const SHOT_PAGE_INPUT = { x: 6, y: 6, width: 28, height: 18 };
 const SHOT_WHOLE_FRAME = { x: 36, y: 6, width: 58, height: 38 };
 const SHOT_FRAME_INPUT = { x: 43, y: 13, width: 18, height: 13 };
 
-async function frameShotSetup(level: "view" | "browse" | "act" = "act", denied: string[] = []): Promise<FakeDesktop> {
-  const desktop = level === "act" ? await actSession() : await browseSession({ level, sites: BROWSE.sites });
+async function frameShotSetup(level: "view" | "browse" | "act" = "act", denied: string[] = [], capabilities: string[] = []): Promise<FakeDesktop> {
+  const desktop = level === "act" ? await actSession(true, capabilities) : await browseSession({ level, sites: BROWSE.sites }, capabilities);
   const state = session();
   assert.ok(state !== null);
   fake.session.data.set("session", { ...state, denied });
@@ -1498,8 +1498,8 @@ test("a session tab that navigates to another origin leaves the session as an of
 
 const BROWSE = { level: "browse", sites: { mode: "list", rules: ["https://example.com", "*.example.org"] } } as const;
 
-async function browseSession(policy: SessionPolicy = BROWSE): Promise<FakeDesktop> {
-  const desktop = await pairedAndReady();
+async function browseSession(policy: SessionPolicy = BROWSE, capabilities: string[] = []): Promise<FakeDesktop> {
+  const desktop = await pairedAndReady({ capabilities });
   fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
   await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
   await waitFor(() => desktop.sessionRequests === 1);
@@ -3195,8 +3195,8 @@ test("scroll sends one mouse wheel of 80 % of the viewport at its centre and ans
   }
 });
 
-async function actSession(showActions = true): Promise<FakeDesktop> {
-  const desktop = await browseSession({ level: "act", sites: BROWSE.sites });
+async function actSession(showActions = true, capabilities: string[] = []): Promise<FakeDesktop> {
+  const desktop = await browseSession({ level: "act", sites: BROWSE.sites }, capabilities);
   desktop.send("session.pages", { sensitive_pages: [], show_actions: showActions }, { session: "s1" });
   await waitFor(() => session()?.sensitivePages !== null);
   return desktop;
@@ -3534,12 +3534,20 @@ test("a screenshot is scaled down to at most 1568 px on the long side and 1568 t
 });
 
 test("a screenshot lists the origins of the frames it shows unpainted", async () => {
-  const desktop = await frameShotSetup();
+  const desktop = await frameShotSetup("act", [], ["act.screenshots"]);
   assert.deepEqual(shotResult(await shoot(desktop))["frame_origins"], ["https://docs.example.org"]);
 });
 
+test("a Desktop that does not announce working from screenshots gets a screenshot without frame origins and stays linked", async () => {
+  const desktop = await frameShotSetup();
+  const shot = shotResult(await shoot(desktop));
+  assert.equal(shot["masked"], 2);
+  assert.ok(!("frame_origins" in shot));
+  assert.equal(status().state, "ready");
+});
+
 test("a screenshot lists no frame that it paints whole or that lies outside the viewport", async () => {
-  const declined = await frameShotSetup("act", ["https://docs.example.org"]);
+  const declined = await frameShotSetup("act", ["https://docs.example.org"], ["act.screenshots"]);
   assert.ok(!("frame_origins" in shotResult(await shoot(declined))));
   fake.session.data.set("session", { ...session(), denied: [] });
   fake.snapshots.set(7, frameShot("https://example.com/page", "MAIN", [["IFRAME", [40, 200, 50, 30], 50]]));
@@ -3718,5 +3726,28 @@ test("a capture that the browser's policy blocks gives SCREENSHOT_BLOCKED_BY_BRO
 test("a Desktop that does not announce working from screenshots gets CAPTURE_FAILED for a capture the browser's policy blocks", async () => {
   const desktop = await screenSession([], { capabilities: [] });
   assert.deepEqual(await blockedCapture(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.equal(status().state, "ready");
+});
+
+function pinchedMetrics(): unknown {
+  const viewport = { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 50 };
+  return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1.5, zoom: 1 } };
+}
+
+test("a pinch-zoomed page gets its screenshot while no site works from screenshots, and SCREENSHOT_OUTDATED once one does", async () => {
+  const desktop = await screenSession([]);
+  fake.cdp.set("Page.getLayoutMetrics", () => pinchedMetrics());
+  assert.equal(shotResult(await shoot(desktop))["width"], 100);
+  await sendPages(desktop, ["https://docs.example.org"]);
+  assert.deepEqual(await shoot(desktop), { result: null, error: "SCREENSHOT_OUTDATED" });
+  await sendPages(desktop, []);
+  shotResult(await shoot(desktop));
+});
+
+test("a Desktop that does not announce working from screenshots gets CAPTURE_FAILED for an outdated screenshot and stays linked", async () => {
+  const desktop = await screenSession(["https://example.com"], { capabilities: [] });
+  assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "CAPTURE_FAILED" });
+  fake.cdp.set("Page.getLayoutMetrics", () => pinchedMetrics());
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
   assert.equal(status().state, "ready");
 });

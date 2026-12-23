@@ -210,7 +210,7 @@ const SAVE_PAGE: DomNode[] = [
   ["BUTTON", { $id: 32 }, "Cancel"],
 ];
 
-async function savePage(options: { showActions?: boolean } = {}): Promise<FakeDesktop> {
+async function savePage(options: { showActions?: boolean; capabilities?: string[] } = {}): Promise<FakeDesktop> {
   const desktop = await actSession(options);
   page(...SAVE_PAGE);
   stage.ax = { 31: { role: "button", name: "Save changes" }, 32: { role: "button", name: "Cancel" } };
@@ -275,7 +275,7 @@ test("a commit without a prepare, with another digest or after the prepare expir
 });
 
 test("a committed action drops the coordinate frame of the tab's last screenshot", async () => {
-  const desktop = await savePage();
+  const desktop = await savePage({ capabilities: ["act.screenshots"] });
   const viewport = { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 50 };
   fake.cdp.set("Page.getLayoutMetrics", () => ({ cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, scale: 1, zoom: 1 } }));
   fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
@@ -2168,8 +2168,8 @@ function viewMetrics(pageX = 0, pageY = 0, scale = 1): unknown {
   return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale, zoom: 1 } };
 }
 
-async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCREEN_PAGE): Promise<FakeDesktop> {
-  const desktop = await actSession({ screenSites: sites });
+async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCREEN_PAGE, capabilities = ["act.screenshots"]): Promise<FakeDesktop> {
+  const desktop = await actSession({ screenSites: sites, capabilities });
   page(...body);
   stage.ax = { 21: { role: "textbox", name: "Name" }, 22: { role: "generic", name: "Grid" }, 23: { role: "button", name: "Save" } };
   fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
@@ -2291,6 +2291,19 @@ test("a point click maps the image pixel to the viewport in proportion, finds th
     { x: 54, y: 14, width: 12, height: 12, color: { r: 10, g: 102, b: 194, a: 0.9 }, outlineColor: { r: 10, g: 102, b: 194, a: 0.9 } },
   );
   assert.ok(!methods(from).some((m) => ["DOM.scrollIntoViewIfNeeded", "DOM.getContentQuads", "Overlay.highlightNode"].includes(m)));
+});
+
+test("a Desktop that does not announce working from screenshots gets CAPTURE_FAILED for an outdated point and an action result without the frame origin", async () => {
+  const desktop = await screenPage([SCREEN_SITE], SCREEN_PAGE, []);
+  hitAt(GRID);
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p0")).error, "CAPTURE_FAILED");
+  await screenshot(desktop);
+  const report = await prepare(desktop, clickAt([60, 20]), "p1");
+  assert.equal(report.error, null);
+  const done = await commit(desktop, report);
+  assert.equal(done["error"], null);
+  assert.ok(!("frame_origin" in (done["result"] as Record<string, unknown>)));
+  assert.equal(status().state, "ready");
 });
 
 test("a point click whose node, view or page changed between prepare and commit sends no input", async () => {

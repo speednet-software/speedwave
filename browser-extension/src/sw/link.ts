@@ -38,6 +38,7 @@ import {
   type Envelope,
   type ErrorCode,
   type FrameType,
+  type OpOutput,
   type OpResult,
   type SessionCloseReason,
 } from "./protocol.ts";
@@ -54,6 +55,10 @@ import type { LinkState } from "../shared/types.ts";
 
 export const NONCE_LENGTH = 32;
 export const DESKTOP_HELLO_TIMEOUT_MS = 35_000;
+const STAGE_TWO_ERRORS: Partial<Record<ErrorCode, ErrorCode>> = {
+  SCREENSHOT_OUTDATED: "CAPTURE_FAILED",
+  SCREENSHOT_BLOCKED_BY_BROWSER_POLICY: "CAPTURE_FAILED",
+};
 
 export interface Clock {
   setTimeout(run: () => void, ms: number): unknown;
@@ -642,7 +647,7 @@ export class Link {
       return;
     }
     const address = { re: call.id, session: call.session };
-    const result = this.knownToDesktop(await this.deps.handlers.onOpCall(call.session, body));
+    const result = await this.deps.handlers.onOpCall(call.session, body);
     try {
       await this.send("op.result", result, address);
     } catch (error) {
@@ -654,10 +659,6 @@ export class Link {
     }
   }
 
-  private knownToDesktop(result: OpResult): OpResult {
-    return result.error === "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY" && !this.announcesScreenshots ? failure("CAPTURE_FAILED") : result;
-  }
-
   private send<T extends FrameType>(
     type: T,
     body: Bodies[T],
@@ -667,7 +668,7 @@ export class Link {
       if (this.phase === "closed") {
         throw new LinkClosed();
       }
-      const envelope = await this.writer.write(type, body, {
+      const envelope = await this.writer.write(type, this.announcesScreenshots ? body : stageTwoBody(type, body), {
         id: `e${++this.nextId}`,
         re: options.re ?? null,
         session: options.session ?? null,
@@ -704,6 +705,33 @@ export class Link {
     await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, expiresAt: null, error: this.finalError ?? this.keptError });
     await this.deps.handlers.onClosed();
   }
+}
+
+function stageTwoBody<T extends FrameType>(type: T, body: Bodies[T]): Bodies[T] {
+  let shaped: unknown = body;
+  if (type === "op.result") {
+    const { result, error } = body as OpResult;
+    shaped = { result: result === null ? null : stageTwoOutput(result), error: stageTwoError(error) };
+  } else if (type === "op.prepared") {
+    const prepared = body as Bodies["op.prepared"];
+    shaped = { ...prepared, error: stageTwoError(prepared.error) };
+  }
+  return shaped as Bodies[T];
+}
+
+function stageTwoOutput(output: OpOutput): OpOutput {
+  const shaped = { ...output };
+  if ("image" in shaped) {
+    delete shaped.frame_origins;
+  }
+  if ("effect" in shaped) {
+    delete shaped.frame_origin;
+  }
+  return shaped;
+}
+
+function stageTwoError(error: ErrorCode | null): ErrorCode | null {
+  return error === null ? null : (STAGE_TWO_ERRORS[error] ?? error);
 }
 
 function base64urlDecodeStrict(text: string): Uint8Array {

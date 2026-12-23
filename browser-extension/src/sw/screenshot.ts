@@ -118,7 +118,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Shown> {
     checkRegion(heldFrame(session, tab.ref), region);
   }
   await bringForward(request, env);
-  const shot = await capture(tab.tabId, env);
+  const shot = await capture(tab.tabId, request.revealed, env);
   await checkShown(shot, tab.tabId, env);
   const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport, shot.page) ?? fail("SCREENSHOT_OUTDATED"), region);
   const image = await redact(env.canvas, shot, new Set(request.revealed), (size) => modelPlace(crop, shot.viewport, size));
@@ -154,7 +154,7 @@ function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: ScreenRegion):
 
 async function cropAround({ tab, frame, coordinate, revealed }: CropRequest, env: ShotEnv): Promise<Crop> {
   await bringForward({ tab, revealed }, env);
-  const shot = await capture(tab.tabId, env);
+  const shot = await capture(tab.tabId, revealed, env);
   await checkShown(shot, tab.tabId, env);
   const point = placeOnView(frame, { metrics: shot.viewport, page: shot.page }, coordinate) ?? fail("SCREENSHOT_OUTDATED");
   const view = cropRect(point, shot.viewport);
@@ -240,7 +240,7 @@ function fail(code: ErrorCode): never {
   throw new CaptureError(code);
 }
 
-async function capture(tabId: number, env: ShotEnv): Promise<Shot> {
+async function capture(tabId: number, revealed: readonly string[], env: ShotEnv): Promise<Shot> {
   const { frames, timeoutMs } = env;
   const tab: CdpTarget = { tabId };
   const run = async (method: Parameters<typeof sendCommand>[1], params: Record<string, unknown>): Promise<unknown> => {
@@ -265,7 +265,7 @@ async function capture(tabId: number, env: ShotEnv): Promise<Shot> {
     fail(captureFailure(error));
   }
   const before = await metrics();
-  if (pinched(before)) {
+  if (pinched(before) && revealed.length > 0) {
     fail("SCREENSHOT_OUTDATED");
   }
   const first = await round();
