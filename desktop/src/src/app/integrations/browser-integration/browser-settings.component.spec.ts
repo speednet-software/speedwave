@@ -46,7 +46,7 @@ const SCREEN_FACTS = [
   ['Where it goes', 'To the AI model, as part of the conversation.'],
   [
     'Before it clicks',
-    "It marks the spot and you allow it, once or for the task. The agent can't tell what a button does.",
+    "You see the spot on a crop and allow the click, once or for the task. The agent can't tell what a button does.",
   ],
 ];
 const EXCEL = 'https://euc-excel.officeapps.live.com';

@@ -144,7 +144,7 @@ const SCREENS_FACTS: readonly { term: string; text: string }[] = [
   { term: 'Where it goes', text: 'To the AI model, as part of the conversation.' },
   {
     term: 'Before it clicks',
-    text: "It marks the spot and you allow it, once or for the task. The agent can't tell what a button does.",
+    text: "You see the spot on a crop and allow the click, once or for the task. The agent can't tell what a button does.",
   },
 ];
 
