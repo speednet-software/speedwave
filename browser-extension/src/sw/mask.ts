@@ -22,6 +22,7 @@ export interface Viewport {
   layoutY: number;
   clientWidth: number;
   clientHeight: number;
+  pixelRatio: number;
 }
 
 export interface NodeRef {
@@ -191,7 +192,7 @@ function visibleArea(edges: Edges, viewport: Viewport): number {
 }
 
 function placeDocuments(capture: Capture, viewport: Viewport): { placed: Map<Doc, Placed>; open: Set<string> } {
-  const [main, ...docs] = documents(capture.layers);
+  const [main, ...docs] = documents(capture.layers, viewport.pixelRatio);
   if (main === undefined || main.session !== null || !main.root) {
     throw new Error("unexpected DOMSnapshot shape");
   }
@@ -216,13 +217,13 @@ function placeDocuments(capture: Capture, viewport: Viewport): { placed: Map<Doc
   return { placed, open };
 }
 
-function documents(layers: readonly Layer[]): Doc[] {
+function documents(layers: readonly Layer[], pixelRatio: number): Doc[] {
   const children = layers.filter((layer) => layer.session !== null);
   return [
-    ...layers.filter((layer) => layer.session === null).flatMap(layerDocs),
+    ...layers.filter((layer) => layer.session === null).flatMap((layer) => layerDocs(layer, pixelRatio)),
     ...children.flatMap((layer) => {
       try {
-        return layerDocs(layer);
+        return layerDocs(layer, pixelRatio);
       } catch {
         return [];
       }
@@ -230,7 +231,7 @@ function documents(layers: readonly Layer[]): Doc[] {
   ];
 }
 
-function layerDocs(layer: Layer): Doc[] {
+function layerDocs(layer: Layer, pixelRatio: number): Doc[] {
   const snapshot = asSnapshot(layer.snapshot);
   const { strings, documents } = snapshot;
   const origins = documentOrigins(snapshot);
@@ -243,13 +244,13 @@ function layerDocs(layer: Layer): Doc[] {
       frame: stringAt(strings, field(doc, "frameId")),
       origin: origins[index] ?? null,
       urlOrigin: ownOrigin(snapshot, index),
-      scroll: scrollX === null || scrollY === null ? null : { x: scrollX, y: scrollY },
-      read: () => maskedNodes(doc, strings),
+      scroll: scrollX === null || scrollY === null ? null : { x: scrollX / pixelRatio, y: scrollY / pixelRatio },
+      read: () => maskedNodes(doc, strings, pixelRatio),
     };
   });
 }
 
-function maskedNodes(doc: unknown, strings: string[]): MaskedNode[] {
+function maskedNodes(doc: unknown, strings: string[], pixelRatio: number): MaskedNode[] {
   const nodes = field(doc, "nodes");
   const nodeName = field(nodes, "nodeName");
   const backendIds = numbers(field(nodes, "backendNodeId"));
@@ -266,10 +267,7 @@ function maskedNodes(doc: unknown, strings: string[]): MaskedNode[] {
     if (name === undefined || !MASKED_ELEMENTS.has(name) || !Array.isArray(box)) {
       return;
     }
-    const [x, y, width, height] = box as unknown[];
-    if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number") {
-      throw new Error("unexpected layout bounds");
-    }
+    const [x, y, width, height] = cssBounds(box, pixelRatio);
     const known = byNode.get(node as number)?.edges;
     byNode.set(node as number, {
       name,
@@ -283,6 +281,14 @@ function maskedNodes(doc: unknown, strings: string[]): MaskedNode[] {
     });
   });
   return [...byNode.values()];
+}
+
+function cssBounds(box: unknown[], pixelRatio: number): [number, number, number, number] {
+  const [x, y, width, height, ...rest] = numbers(box).map((side) => side / pixelRatio);
+  if (x === undefined || y === undefined || width === undefined || height === undefined || rest.length > 0) {
+    throw new Error("unexpected layout bounds");
+  }
+  return [x, y, width, height];
 }
 
 function placeFrame(doc: Doc, owner: FrameOwner, placed: Map<Doc, Placed>, views: Map<string | null, Shift>): { placed: Placed; view: Shift } | null {

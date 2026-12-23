@@ -28,7 +28,7 @@ function snapshot(nodes: [string, Box[]][], extraDocument = false): unknown {
   return { strings, documents: extraDocument ? [main, other] : [main] };
 }
 
-const VIEW = { pageX: 0, pageY: 0, layoutX: 0, layoutY: 0, clientWidth: 400, clientHeight: 300 };
+const VIEW = { pageX: 0, pageY: 0, layoutX: 0, layoutY: 0, clientWidth: 400, clientHeight: 300, pixelRatio: 1 };
 const IMAGE = { width: 400, height: 300 };
 
 function tab(...snapshots: unknown[]): Capture[] {
@@ -164,6 +164,34 @@ test("a canvas is painted in the main document and in a frame with a known place
     { x: 6, y: 196, width: 58, height: 48 },
     { x: 98, y: 48, width: 108, height: 68 },
   ]);
+});
+
+function inDevicePixels(doc: Doc, ratio: number): Doc {
+  return {
+    ...doc,
+    scroll: doc.scroll === null || doc.scroll === undefined ? doc.scroll : [doc.scroll[0] * ratio, doc.scroll[1] * ratio],
+    nodes: doc.nodes.map(([name, [x, y, width, height], id]) => [name, [x * ratio, y * ratio, width * ratio, height * ratio], id]),
+  };
+}
+
+for (const ratio of [1.25, 2, 2.5]) {
+  test(`at a device pixel ratio of ${ratio} the snapshot's device pixels land on the same CSS place, in the page and in a placed frame`, () => {
+    const view = { ...VIEW, pixelRatio: ratio };
+    const page = frames(inDevicePixels({ frame: "MAIN", nodes: [["INPUT", [10, 10, 20, 10], 1], ["IFRAME", [100, 50, 200, 100], 50]] }, ratio));
+    const child = frames(inDevicePixels(CHILD, ratio));
+    const captures: Capture[] = [{ layers: [{ session: null, snapshot: page }, { session: "S1", snapshot: child }], owners: [OWNER] }];
+    assert.deepEqual(maskRects(captures, view, IMAGE), [PAGE_INPUT, { x: 108, y: 63, width: 38, height: 18 }]);
+    assert.deepEqual(maskRects(captures, view, { width: 400 * ratio, height: 300 * ratio }), [
+      { x: Math.floor(6 * ratio), y: Math.floor(6 * ratio), width: Math.ceil(34 * ratio) - Math.floor(6 * ratio), height: Math.ceil(24 * ratio) - Math.floor(6 * ratio) },
+      { x: Math.floor(108 * ratio), y: Math.floor(63 * ratio), width: Math.ceil(146 * ratio) - Math.floor(108 * ratio), height: Math.ceil(81 * ratio) - Math.floor(63 * ratio) },
+    ]);
+  });
+}
+
+test("at a device pixel ratio of 2 a password field the page scrolled to is painted where the screenshot shows it", () => {
+  const view = { ...VIEW, pageY: 500, layoutY: 500, pixelRatio: 2 };
+  const s = snapshot([["INPUT", [[200, 1200, 160, 40]]]]);
+  assert.deepEqual(maskRects(tab(s), view, IMAGE), [{ x: 96, y: 96, width: 88, height: 28 }]);
 });
 
 test("a frame without an owner, which the read rule did not let through, is painted whole and its fields are not looked at", () => {

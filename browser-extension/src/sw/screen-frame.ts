@@ -114,6 +114,8 @@ export function viewPoint(frame: ScreenFrame, x: number, y: number): { x: number
 export function layoutMetrics(value: unknown): Metrics | null {
   const viewport = field(value, "cssVisualViewport");
   const layout = field(value, "cssLayoutViewport");
+  const deviceWidth = numberField(field(value, "layoutViewport"), "clientWidth");
+  const layoutWidth = numberField(layout, "clientWidth");
   const pageX = numberField(viewport, "pageX");
   const pageY = numberField(viewport, "pageY");
   const layoutX = numberField(layout, "pageX");
@@ -122,9 +124,17 @@ export function layoutMetrics(value: unknown): Metrics | null {
   const clientHeight = numberField(viewport, "clientHeight");
   const scale = numberField(viewport, "scale");
   const complete =
-    pageX !== null && pageY !== null && layoutX !== null && layoutY !== null && clientWidth !== null && clientHeight !== null && scale !== null;
-  return complete && clientWidth > 0 && clientHeight > 0
-    ? { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom: numberField(viewport, "zoom"), scale }
+    pageX !== null &&
+    pageY !== null &&
+    layoutX !== null &&
+    layoutY !== null &&
+    clientWidth !== null &&
+    clientHeight !== null &&
+    scale !== null &&
+    deviceWidth !== null &&
+    layoutWidth !== null;
+  return complete && clientWidth > 0 && clientHeight > 0 && deviceWidth > 0 && layoutWidth > 0
+    ? { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom: numberField(viewport, "zoom"), scale, pixelRatio: deviceWidth / layoutWidth }
     : null;
 }
 
@@ -141,7 +151,8 @@ export function sameMetrics(a: Metrics, b: Metrics): boolean {
     a.clientWidth === b.clientWidth &&
     a.clientHeight === b.clientHeight &&
     a.zoom === b.zoom &&
-    a.scale === b.scale
+    a.scale === b.scale &&
+    a.pixelRatio === b.pixelRatio
   );
 }
 

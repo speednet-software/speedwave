@@ -1008,6 +1008,7 @@ function shotSnapshot(inputY: number, url = "https://example.com/page"): unknown
 
 function metrics(pageY = 0): unknown {
   return {
+    layoutViewport: { pageX: 0, pageY, clientWidth: 100, clientHeight: 50 },
     cssLayoutViewport: { pageX: 0, pageY, clientWidth: 100, clientHeight: 50 },
     cssVisualViewport: { offsetX: 0, offsetY: 0, pageX: 0, pageY, clientWidth: 100, clientHeight: 50, scale: 1, zoom: 1 },
   };
@@ -1148,7 +1149,7 @@ test("screenshot of a tab outside the session gives TAB_NOT_IN_SESSION without t
 
 type ShotNode = [string, [number, number, number, number], number];
 
-function frameShot(url: string, frameId: string, nodes: ShotNode[]): unknown {
+function frameShot(url: string, frameId: string, nodes: ShotNode[], [scrollX, scrollY] = [0, 0]): unknown {
   const strings = [url, frameId, "#document", ...nodes.map(([name]) => name)];
   return {
     strings,
@@ -1156,8 +1157,8 @@ function frameShot(url: string, frameId: string, nodes: ShotNode[]): unknown {
       {
         documentURL: 0,
         frameId: 1,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
+        scrollOffsetX: scrollX,
+        scrollOffsetY: scrollY,
         nodes: {
           parentIndex: [-1, ...nodes.map(() => 0)],
           nodeType: [9, ...nodes.map(() => 1)],
@@ -3424,8 +3425,10 @@ function canvasPage(url = "https://example.com/page"): unknown {
   return frameShot(url, "MAIN", [["INPUT", [10, 10, 20, 10], 1], ["CANVAS", [40, 10, 50, 30], 2]]);
 }
 
-function zoomedMetrics(zoom: number, pageX = 0, pageY = 0, clientWidth = 100, clientHeight = 50): unknown {
+function zoomedMetrics(zoom: number, pageX = 0, pageY = 0, clientWidth = 100, clientHeight = 50, deviceScale = 1): unknown {
+  const ratio = zoom * deviceScale;
   return {
+    layoutViewport: { pageX: pageX * ratio, pageY: pageY * ratio, clientWidth: Math.round(clientWidth * ratio), clientHeight: Math.round(clientHeight * ratio) },
     cssLayoutViewport: { pageX, pageY, clientWidth, clientHeight },
     cssVisualViewport: { offsetX: 0, offsetY: 0, pageX, pageY, clientWidth, clientHeight, scale: 1, zoom },
   };
@@ -3498,8 +3501,11 @@ for (const [zoom, scale] of [
 ] as const) {
   test(`at tab zoom ${zoom} and screen scale ${scale} the clip covers the visual viewport and the mask lands on the fields`, async () => {
     const desktop = await screenSession([]);
-    fake.cdp.set("Page.getLayoutMetrics", () => zoomedMetrics(zoom, 20, 40));
-    fake.cdp.set("DOMSnapshot.captureSnapshot", () => frameShot("https://example.com/page", "MAIN", [["INPUT", [30, 50, 20, 10], 1]]));
+    const ratio = zoom * scale;
+    fake.cdp.set("Page.getLayoutMetrics", () => zoomedMetrics(zoom, 20, 40, 100, 50, scale));
+    fake.cdp.set("DOMSnapshot.captureSnapshot", () =>
+      frameShot("https://example.com/page", "MAIN", [["INPUT", [30 * ratio, 50 * ratio, 20 * ratio, 10 * ratio], 1]], [20 * ratio, 40 * ratio]),
+    );
     canvas.width = Math.round(100 * zoom * scale);
     canvas.height = Math.round(50 * zoom * scale);
     shotResult(await shoot(desktop));
@@ -3516,6 +3522,16 @@ for (const [zoom, scale] of [
     ]);
   });
 }
+
+test("a screenshot whose layout metrics lack the device-pixel layout viewport is CAPTURE_FAILED and sends no image", async () => {
+  const desktop = await screenSession([]);
+  fake.cdp.set("Page.getLayoutMetrics", () => {
+    const { cssLayoutViewport, cssVisualViewport } = zoomedMetrics(1) as Record<string, unknown>;
+    return { cssLayoutViewport, cssVisualViewport };
+  });
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.deepEqual(canvas.painted, []);
+});
 
 test("a screenshot is scaled down to at most 1568 px on the long side and 1568 tiles of 28 px", async () => {
   const desktop = await screenSession([]);
@@ -3769,7 +3785,7 @@ test("a Desktop that does not announce working from screenshots gets CAPTURE_FAI
 
 function pinchedMetrics(): unknown {
   const viewport = { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 50 };
-  return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1.5, zoom: 1 } };
+  return { layoutViewport: viewport, cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1.5, zoom: 1 } };
 }
 
 test("a pinch-zoomed page gets its screenshot while its site does not work from screenshots, and SCREENSHOT_OUTDATED once it does", async () => {

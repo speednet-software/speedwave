@@ -277,7 +277,7 @@ test("a commit without a prepare, with another digest or after the prepare expir
 test("a committed action drops the coordinate frame of the tab's last screenshot", async () => {
   const desktop = await savePage({ capabilities: ["act.screenshots"] });
   const viewport = { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 50 };
-  fake.cdp.set("Page.getLayoutMetrics", () => ({ cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, scale: 1, zoom: 1 } }));
+  fake.cdp.set("Page.getLayoutMetrics", () => ({ layoutViewport: viewport, cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, scale: 1, zoom: 1 } }));
   fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
   const region = (): Promise<Record<string, unknown>> => result(desktop, desktop.call("s1", "screenshot", "t1", null, { region: [0, 0, 10, 10] }));
   assert.equal((await result(desktop, desktop.call("s1", "screenshot", "t1")))["error"], null);
@@ -2158,9 +2158,10 @@ const SCREEN_PAGE: DomNode[] = [
 ];
 const GRID = 22;
 
-function viewMetrics(pageX = 0, pageY = 0, scale = 1): unknown {
+function viewMetrics(pageX = 0, pageY = 0, scale = 1, ratio = 1): unknown {
   const viewport = { pageX, pageY, clientWidth: 100, clientHeight: 50 };
-  return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale, zoom: 1 } };
+  const device = { pageX: pageX * ratio, pageY: pageY * ratio, clientWidth: 100 * ratio, clientHeight: 50 * ratio };
+  return { layoutViewport: device, cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale, zoom: 1 } };
 }
 
 async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCREEN_PAGE, capabilities = ["act.screenshots"], showActions = true): Promise<FakeDesktop> {
@@ -2460,6 +2461,26 @@ test("a point over a frame of another process is resolved in the frame session t
       [null, "mouseReleased", 50, 20],
     ],
   );
+});
+
+test("at a device pixel ratio of 2 a point over a frame of another process resolves in the frame session as at a ratio of 1", async () => {
+  const desktop = await screenPage([FRAME_SITE], [["IFRAME", { $id: 50, $box: "80,20,100,60" }]]);
+  crossFrames([{ ...SHEET_FRAME, body: [["CANVAS", { $id: 7, $box: "0,0,92,52" }]] }]);
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  fake.cdp.set("Page.getLayoutMetrics", (call) => viewMetrics(0, call.sessionId === undefined ? 0 : 100, 1, 2));
+  hitIn({ top: 50, S1: 7 });
+  await screenshot(desktop);
+  const report = await prepare(desktop, clickAt([50, 20]));
+  assert.equal(report.error, null);
+  assert.equal(report.report?.frame_origin, FRAME_SITE);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => [c.sessionId ?? null, c.params["x"], c.params["y"]]),
+    [
+      [null, 50, 20],
+      ["S1", 8, 108],
+    ],
+  );
+  assert.equal((await commit(desktop, report))["error"], null);
 });
 
 test("a point over a frame owner that the screenshot did not show is SCREENSHOT_OUTDATED and sends no input", async () => {
@@ -2969,7 +2990,7 @@ test("a point action's consent window offers the task answer Desktop allows, sho
 
 function wideMetrics(pageY = 0): unknown {
   const viewport = { pageX: 0, pageY, clientWidth: 400, clientHeight: 300 };
-  return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1, zoom: 1 } };
+  return { layoutViewport: viewport, cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1, zoom: 1 } };
 }
 
 async function wideScreenPage(): Promise<FakeDesktop> {

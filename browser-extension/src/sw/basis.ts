@@ -76,11 +76,12 @@ function fieldBytes(field: FormField): Uint8Array {
 }
 
 function pointBytes({ x, y, metrics }: PointBasis): Uint8Array {
-  const { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom, scale } = metrics;
+  const { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom, scale, pixelRatio } = metrics;
   return concatBytes(
     lp(LABEL_POINT),
     ...[x, y, pageX, pageY, layoutX, layoutY, clientWidth, clientHeight].map((n) => lp(String(n))),
     lpField(zoom === null ? null : String(zoom)),
     lp(String(scale)),
+    lp(String(pixelRatio)),
   );
 }
