@@ -291,20 +291,10 @@ impl OrganizationLimits {
     pub fn locks(&self, stored: &BrowserSettings) -> SettingsLocks {
         SettingsLocks {
             relaxed: !self.relaxed && stored.consent != ConsentMode::Relaxed,
-            trusted_sites: stored
-                .allowlist
-                .iter()
-                .filter(|rule| !rule.trusted)
-                .filter(|rule| !self.trusted_sites || is_wildcard(&rule.site))
-                .map(|rule| rule.site.clone())
-                .collect(),
-            work_from_screenshots: stored
-                .allowlist
-                .iter()
-                .filter(|rule| !rule.work_from_screenshots)
-                .filter(|rule| !self.work_from_screenshots || is_wildcard(&rule.site))
-                .map(|rule| rule.site.clone())
-                .collect(),
+            trusted_sites: unflagged_sites(stored, self.trusted_sites, |rule| rule.trusted),
+            work_from_screenshots: unflagged_sites(stored, self.work_from_screenshots, |rule| {
+                rule.work_from_screenshots
+            }),
         }
     }
 
@@ -323,33 +313,14 @@ impl OrganizationLimits {
         {
             return Err(InvalidSettings::RelaxedLockedByOrganization);
         }
-        let trusted_before = |site: &str| {
-            stored
-                .allowlist
-                .iter()
-                .any(|rule| rule.trusted && rule.site == site)
-        };
-        if let Some(rule) = next
-            .allowlist
-            .iter()
-            .find(|rule| !self.trusted_sites && rule.trusted && !trusted_before(&rule.site))
-        {
-            return Err(InvalidSettings::TrustedLockedByOrganization(
-                rule.site.clone(),
-            ));
-        }
-        let flagged_before = |site: &str| {
-            stored
-                .allowlist
-                .iter()
-                .any(|rule| rule.work_from_screenshots && rule.site == site)
-        };
-        match next.allowlist.iter().find(|rule| {
-            !self.work_from_screenshots && rule.work_from_screenshots && !flagged_before(&rule.site)
-        }) {
-            Some(rule) => Err(InvalidSettings::ScreenshotsLockedByOrganization(
-                rule.site.clone(),
-            )),
+        let trusted = first_newly_flagged(stored, next, |rule| rule.trusted)
+            .filter(|_| !self.trusted_sites)
+            .map(InvalidSettings::TrustedLockedByOrganization);
+        let screenshots = first_newly_flagged(stored, next, |rule| rule.work_from_screenshots)
+            .filter(|_| !self.work_from_screenshots)
+            .map(InvalidSettings::ScreenshotsLockedByOrganization);
+        match trusted.or(screenshots) {
+            Some(locked) => Err(locked),
             None => Ok(()),
         }
     }
@@ -424,8 +395,39 @@ fn can_be_a_rule(origin: &Origin) -> bool {
     .is_ok()
 }
 
+fn unflagged_sites(
+    stored: &BrowserSettings,
+    allowed: bool,
+    flag: fn(&SiteRule) -> bool,
+) -> Vec<String> {
+    stored
+        .allowlist
+        .iter()
+        .filter(|rule| !flag(rule))
+        .filter(|rule| !allowed || is_wildcard(&rule.site))
+        .map(|rule| rule.site.clone())
+        .collect()
+}
+
 fn is_wildcard(site: &str) -> bool {
     Site::new(site).is_ok_and(|s| s.wildcard_domain().is_some())
+}
+
+fn first_newly_flagged(
+    stored: &BrowserSettings,
+    next: &BrowserSettings,
+    flag: fn(&SiteRule) -> bool,
+) -> Option<String> {
+    let flagged_before = |site: &str| {
+        stored
+            .allowlist
+            .iter()
+            .any(|rule| flag(rule) && rule.site == site)
+    };
+    next.allowlist
+        .iter()
+        .find(|rule| flag(rule) && !flagged_before(&rule.site))
+        .map(|rule| rule.site.clone())
 }
 
 pub(crate) fn is_start_address(url: &PageUrl) -> bool {

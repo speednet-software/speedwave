@@ -11,6 +11,8 @@ use crate::decide::{screenshot_access, ScreenshotAccess};
 
 pub(crate) const MAX_SENSITIVE_PAGES: usize = 100;
 
+type RuleConflict = fn(String) -> InvalidSettings;
+
 /// What the agent may do in the browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -383,33 +385,49 @@ fn address_origin(text: &str) -> Option<ShortenedSite> {
 }
 
 pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
-    let named = |make: fn(String) -> InvalidSettings| make(rule.site.clone());
-    let site = Site::new(rule.site.as_str()).map_err(|_| named(InvalidSettings::InvalidSite))?;
-    let host = match site.wildcard_domain() {
-        Some(domain) => {
-            if psl::domain_str(domain).is_none() {
-                return Err(named(InvalidSettings::PublicSuffix));
-            }
-            if rule.build_urls {
-                return Err(named(InvalidSettings::BuildUrlsOnWildcard));
-            }
-            if rule.trusted {
-                return Err(named(InvalidSettings::TrustedOnWildcard));
-            }
-            if rule.work_from_screenshots {
-                return Err(named(InvalidSettings::ScreenshotsOnWildcard));
-            }
-            format!("https://{domain}")
-        }
-        None if rule.trusted && rule.work_from_screenshots => {
-            return Err(named(InvalidSettings::ScreenshotsOnTrustedSite))
-        }
-        None => site.as_str().to_string(),
-    };
-    match Origin::new(host) {
-        Ok(origin) if !denied(&origin) => Ok(site),
-        _ => Err(named(InvalidSettings::DeniedSite)),
+    let site = Site::new(rule.site.as_str())
+        .map_err(|_| InvalidSettings::InvalidSite(rule.site.clone()))?;
+    match rule_conflict(rule, &site) {
+        Some(make) => Err(make(rule.site.clone())),
+        None => Ok(site),
     }
+}
+
+fn rule_conflict(rule: &SiteRule, site: &Site) -> Option<RuleConflict> {
+    let flags: Option<RuleConflict> = match site.wildcard_domain() {
+        Some(domain) => wildcard_conflict(rule, domain),
+        None if rule.trusted && rule.work_from_screenshots => {
+            Some(InvalidSettings::ScreenshotsOnTrustedSite)
+        }
+        None => None,
+    };
+    flags.or_else(|| denied_site(site).then_some(InvalidSettings::DeniedSite as RuleConflict))
+}
+
+fn wildcard_conflict(rule: &SiteRule, domain: &str) -> Option<RuleConflict> {
+    let conflicts: [(bool, RuleConflict); 4] = [
+        (
+            psl::domain_str(domain).is_none(),
+            InvalidSettings::PublicSuffix,
+        ),
+        (rule.build_urls, InvalidSettings::BuildUrlsOnWildcard),
+        (rule.trusted, InvalidSettings::TrustedOnWildcard),
+        (
+            rule.work_from_screenshots,
+            InvalidSettings::ScreenshotsOnWildcard,
+        ),
+    ];
+    conflicts
+        .into_iter()
+        .find_map(|(conflict, make)| conflict.then_some(make))
+}
+
+fn denied_site(site: &Site) -> bool {
+    let host = site.wildcard_domain().map_or_else(
+        || site.as_str().to_string(),
+        |domain| format!("https://{domain}"),
+    );
+    Origin::new(host).map_or(true, |origin| denied(&origin))
 }
 
 pub(crate) fn check_sensitive_pages(pages: &[SensitivePage]) -> Result<(), InvalidSettings> {

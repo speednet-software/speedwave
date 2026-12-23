@@ -458,7 +458,6 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
         ));
     };
     let tab = TabRef::new(text).ok();
-    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
     let Some(op) = tool.op() else {
         let Some(tab) = tab else {
             return Err(add_tab_denial(ErrorCode::TabNotInSession));
@@ -469,7 +468,7 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
     call.tab = tab;
     match tool {
         Tool::ReadPage => {
-            if let Some(received) = given("cursor") {
+            if let Some(received) = given(args, "cursor") {
                 call.cursor = Some(
                     received
                         .as_u64()
@@ -480,7 +479,11 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
                 );
             }
         }
-        Tool::Navigate => match (given("linkRef"), given("url"), given("history")) {
+        Tool::Navigate => match (
+            given(args, "linkRef"),
+            given(args, "url"),
+            given(args, "history"),
+        ) {
             (Some(link), None, None) => call.link = Some(link_ref("linkRef", link)?),
             (None, Some(url), None) => call.url = Some(page_url(url)?),
             (None, None, Some(step)) => {
@@ -513,22 +516,22 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
             }
         },
         Tool::OpenTab => {
-            let link = given("linkRef").ok_or_else(|| missing("linkRef", LINK_HINT))?;
+            let link = given(args, "linkRef").ok_or_else(|| missing("linkRef", LINK_HINT))?;
             call.link = Some(link_ref("linkRef", link)?);
         }
         Tool::Scroll => {
             let direction =
-                given("direction").ok_or_else(|| missing("direction", DIRECTION_HINT))?;
+                given(args, "direction").ok_or_else(|| missing("direction", DIRECTION_HINT))?;
             call.direction = Some(
                 direction
                     .as_str()
                     .and_then(ScrollDirection::from_wire)
                     .ok_or_else(|| invalid("direction", direction, None, DIRECTION_HINT))?,
             );
-            call.coordinate = given("coordinate").map(screen_point).transpose()?;
+            call.coordinate = given(args, "coordinate").map(screen_point).transpose()?;
         }
         Tool::Screenshot => {
-            call.region = given("region").map(screen_region).transpose()?;
+            call.region = given(args, "region").map(screen_region).transpose()?;
         }
         _ => {}
     }
@@ -536,31 +539,30 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
 }
 
 fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
-    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
-    if let Some(received) = given("commands") {
+    if let Some(received) = given(args, "commands") {
         return Err(invalid("commands", received, None, COMMANDS_HINT));
     }
-    let point = tool == Tool::Click && given("coordinate").is_some();
-    if let Some(received) = given("modifiers").filter(|_| !point) {
+    let point = tool == Tool::Click && given(args, "coordinate").is_some();
+    if let Some(received) = given(args, "modifiers").filter(|_| !point) {
         return Err(invalid("modifiers", received, None, MODIFIERS_HINT));
     }
     let element = || -> Result<LinkRef, Decision> {
-        let received = given("ref").ok_or_else(|| missing("ref", ELEMENT_HINT))?;
+        let received = given(args, "ref").ok_or_else(|| missing("ref", ELEMENT_HINT))?;
         link_ref("ref", received)
     };
     let action = match tool {
-        Tool::Click if given("coordinate").is_some() || given("ref").is_none() => {
+        Tool::Click if given(args, "coordinate").is_some() || given(args, "ref").is_none() => {
             click_point(args)?
         }
         Tool::Click => {
-            let button = match given("button") {
+            let button = match given(args, "button") {
                 None => MouseButton::Left,
                 Some(received) => received
                     .as_str()
                     .and_then(MouseButton::from_wire)
                     .ok_or_else(|| invalid("button", received, None, BUTTON_HINT))?,
             };
-            let click_count = match given("clickCount") {
+            let click_count = match given(args, "clickCount") {
                 None => 1,
                 Some(received) => received
                     .as_u64()
@@ -574,16 +576,16 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                 click_count,
             })
         }
-        Tool::Type if given("ref").is_none() => type_focus(args)?,
+        Tool::Type if given(args, "ref").is_none() => type_focus(args)?,
         Tool::Type => {
-            let replace = match given("replace") {
+            let replace = match given(args, "replace") {
                 None => false,
                 Some(received) => received
                     .as_bool()
                     .ok_or_else(|| invalid("replace", received, None, REPLACE_HINT))?,
             };
             let element = element()?;
-            let received = given("text").ok_or_else(|| missing("text", TEXT_HINT))?;
+            let received = given(args, "text").ok_or_else(|| missing("text", TEXT_HINT))?;
             let text = received
                 .as_str()
                 .map(str::to_string)
@@ -595,7 +597,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             })
         }
         Tool::Select => {
-            let received = given("values").ok_or_else(|| missing("values", VALUES_HINT))?;
+            let received = given(args, "values").ok_or_else(|| missing("values", VALUES_HINT))?;
             let values: Option<Vec<String>> = received
                 .as_array()
                 .filter(|values| !values.is_empty())
@@ -612,7 +614,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             })
         }
         Tool::PressKey => {
-            let received = given("key").ok_or_else(|| missing("key", KEY_HINT))?;
+            let received = given(args, "key").ok_or_else(|| missing("key", KEY_HINT))?;
             match received.as_str().and_then(Chord::from_wire) {
                 Some(chord) => press_chord(args, chord)?,
                 None => press_key(args, received)?,
@@ -622,7 +624,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             element: element()?,
         }),
         Tool::Wait => {
-            let ms = match given("ms") {
+            let ms = match given(args, "ms") {
                 None => None,
                 Some(received) => Some(
                     received
@@ -631,7 +633,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                         .ok_or_else(|| invalid("ms", received, None, WAIT_HINT))?,
                 ),
             };
-            let text = match given("text") {
+            let text = match given(args, "text") {
                 None => None,
                 Some(received) => Some(
                     received
@@ -640,7 +642,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                         .ok_or_else(|| invalid("text", received, None, WAIT_HINT))?,
                 ),
             };
-            let navigation = match given("navigation") {
+            let navigation = match given(args, "navigation") {
                 None => None,
                 Some(received) => Some(
                     received
@@ -656,11 +658,11 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             })
         }
         Tool::DialogRespond => {
-            let received = given("accept").ok_or_else(|| missing("accept", DIALOG_HINT))?;
+            let received = given(args, "accept").ok_or_else(|| missing("accept", DIALOG_HINT))?;
             let accept = received
                 .as_bool()
                 .ok_or_else(|| invalid("accept", received, None, DIALOG_HINT))?;
-            let prompt_text = match given("promptText") {
+            let prompt_text = match given(args, "promptText") {
                 None => None,
                 Some(received) => Some(
                     received
@@ -676,7 +678,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
         }
         Tool::Upload => {
             let element = element()?;
-            let received = given("files").ok_or_else(|| missing("files", FILES_HINT))?;
+            let received = given(args, "files").ok_or_else(|| missing("files", FILES_HINT))?;
             let texts = received
                 .as_array()
                 .filter(|files| (1..=MAX_UPLOAD_FILES).contains(&files.len()))
@@ -711,25 +713,29 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                 "prompt_text" => "promptText",
                 other => other,
             };
-            Err(invalid(param, given(param).unwrap_or(args), None, hint))
+            Err(invalid(
+                param,
+                given(args, param).unwrap_or(args),
+                None,
+                hint,
+            ))
         }
         Some(Inconsistency::Combination) => Err(invalid("arguments", args, None, hint)),
     }
 }
 
 fn click_point(args: &Value) -> Result<ActionArgs, Decision> {
-    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
-    let Some(received) = given("coordinate") else {
+    let Some(received) = given(args, "coordinate") else {
         return Err(missing("ref", CLICK_TARGET_HINT));
     };
-    if given("ref").is_some() {
+    if given(args, "ref").is_some() {
         return Err(invalid("coordinate", received, None, CLICK_TARGET_HINT));
     }
-    let coordinate = screen_point(received)?;
-    if let Some(button) = given("button").filter(|b| b.as_str() != Some("left")) {
+    if let Some(button) = given(args, "button").filter(|b| b.as_str() != Some("left")) {
         return Err(invalid("button", button, None, POINT_BUTTON_HINT));
     }
-    let click_count = match given("clickCount") {
+    let coordinate = screen_point(received)?;
+    let click_count = match given(args, "clickCount") {
         None => 1,
         Some(received) => received
             .as_u64()
@@ -737,7 +743,7 @@ fn click_point(args: &Value) -> Result<ActionArgs, Decision> {
             .and_then(|n| u8::try_from(n).ok())
             .ok_or_else(|| invalid("clickCount", received, None, CLICK_COUNT_HINT))?,
     };
-    let modifiers = match given("modifiers") {
+    let modifiers = match given(args, "modifiers") {
         None => Vec::new(),
         Some(received) => modifiers(received)?,
     };
@@ -760,11 +766,10 @@ fn modifiers(received: &Value) -> Result<Vec<Modifier>, Decision> {
 }
 
 fn type_focus(args: &Value) -> Result<ActionArgs, Decision> {
-    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
-    if let Some(received) = given("replace").filter(|r| r.as_bool() != Some(false)) {
+    if let Some(received) = given(args, "replace").filter(|r| r.as_bool() != Some(false)) {
         return Err(invalid("replace", received, None, FOCUS_REPLACE_HINT));
     }
-    let received = given("text").ok_or_else(|| missing("text", TEXT_HINT))?;
+    let received = given(args, "text").ok_or_else(|| missing("text", TEXT_HINT))?;
     let text = received
         .as_str()
         .map(str::to_string)
@@ -772,27 +777,11 @@ fn type_focus(args: &Value) -> Result<ActionArgs, Decision> {
     Ok(ActionArgs::TypeFocus(TypeFocusArgs { text }))
 }
 
-fn press_key(args: &Value, received: &Value) -> Result<ActionArgs, Decision> {
-    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
-    if let Some(repeat) = given("repeat") {
-        return Err(invalid("repeat", repeat, None, REPEAT_HINT));
-    }
-    let key = received
-        .as_str()
-        .and_then(Key::from_wire)
-        .ok_or_else(|| invalid("key", received, None, KEY_HINT))?;
-    let element = given("ref")
-        .map(|received| link_ref("ref", received))
-        .transpose()?;
-    Ok(ActionArgs::PressKey(PressKeyArgs { key, element }))
-}
-
 fn press_chord(args: &Value, chord: Chord) -> Result<ActionArgs, Decision> {
-    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
-    if let Some(received) = given("ref") {
+    if let Some(received) = given(args, "ref") {
         return Err(invalid("ref", received, None, CHORD_REF_HINT));
     }
-    let repeat = match given("repeat") {
+    let repeat = match given(args, "repeat") {
         None => 1,
         Some(received) => received
             .as_u64()
@@ -803,6 +792,24 @@ fn press_chord(args: &Value, chord: Chord) -> Result<ActionArgs, Decision> {
         key: chord,
         repeat,
     }))
+}
+
+fn press_key(args: &Value, received: &Value) -> Result<ActionArgs, Decision> {
+    if let Some(repeat) = given(args, "repeat") {
+        return Err(invalid("repeat", repeat, None, REPEAT_HINT));
+    }
+    let key = received
+        .as_str()
+        .and_then(Key::from_wire)
+        .ok_or_else(|| invalid("key", received, None, KEY_HINT))?;
+    let element = given(args, "ref")
+        .map(|received| link_ref("ref", received))
+        .transpose()?;
+    Ok(ActionArgs::PressKey(PressKeyArgs { key, element }))
+}
+
+fn given<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
+    args.get(name).filter(|v| !v.is_null())
 }
 
 fn screen_point(received: &Value) -> Result<[u16; 2], Decision> {
