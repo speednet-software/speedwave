@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   MAX_TRANSCRIPT_PROMPTS,
-  TRANSCRIPT_PROMPT_NAME_MAX_CHARS,
   TRANSCRIPT_PROMPT_TEXT_MAX_CHARS,
   builtInPrompt,
   composeTranscriptPrompt,
@@ -111,7 +110,7 @@ describe('promptErrors', () => {
   });
 
   it('counts characters after trimming', () => {
-    const name = 'n'.repeat(TRANSCRIPT_PROMPT_NAME_MAX_CHARS);
+    const name = 'n'.repeat(60);
     const text = 't'.repeat(TRANSCRIPT_PROMPT_TEXT_MAX_CHARS);
     expect(promptErrors([{ name: ` ${name} `, text: ` ${text} ` }])).toEqual([{}]);
     expect(promptErrors([{ name: name + 'n', text: text + 't' }])).toEqual([

@@ -57,6 +57,14 @@ describe('TranscriptPromptsService', () => {
     expect(svc.prompts()).toEqual([weekly]);
   });
 
+  it('asks which prompt to use only when there are two or more', async () => {
+    expect(svc.asksWhich()).toBe(false);
+    await svc.save([weekly]);
+    expect(svc.asksWhich()).toBe(false);
+    await svc.save([weekly, retro]);
+    expect(svc.asksWhich()).toBe(true);
+  });
+
   it('composes the built-in prompt in the recording language when the list is empty', () => {
     expect(svc.compose(makeTranscriptSession({ language: 'en' }))).toBe(svc.builtInText('en'));
     expect(svc.compose(makeTranscriptSession({ language: 'pl' }))).toBe(svc.builtInText('pl'));

@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 
 import type { Language, TranscriptPrompt, TranscriptSession } from '../models/transcript';
 import {
@@ -15,6 +15,7 @@ export class TranscriptPromptsService {
   private readonly promptsSignal = signal<readonly TranscriptPrompt[]>([]);
 
   readonly prompts = this.promptsSignal.asReadonly();
+  readonly asksWhich = computed(() => this.promptsSignal().length >= 2);
 
   /** Reads the saved list from the backend. */
   async refresh(): Promise<void> {

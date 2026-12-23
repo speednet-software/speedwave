@@ -3,7 +3,7 @@ import { effectiveSegments } from '../models/transcript';
 import { speakersOf, uniqueSpeakerNames } from './speaker-names';
 
 export const MAX_TRANSCRIPT_PROMPTS = 20;
-export const TRANSCRIPT_PROMPT_NAME_MAX_CHARS = 60;
+const TRANSCRIPT_PROMPT_NAME_MAX_CHARS = 60;
 export const TRANSCRIPT_PROMPT_TEXT_MAX_CHARS = 10000;
 export const TRANSCRIPT_PROMPTS_FRAGMENT = 'section-transcription-prompts';
 
@@ -55,6 +55,7 @@ const NAMED_SPEAKERS_PROMPT: Record<Language, NamedSpeakersText> = {
   },
 };
 
+/** The error messages of one draft prompt, by field. */
 export interface PromptErrors {
   name?: string;
   text?: string;
