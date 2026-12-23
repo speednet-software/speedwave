@@ -8,6 +8,7 @@ import { field, numberField, stringField } from "./unknown.ts";
 
 export interface Metrics extends Viewport {
   zoom: number | null;
+  scale: number;
 }
 
 export interface ShotPage {
@@ -92,6 +93,14 @@ export function placePoint(frame: ScreenFrame, [x, y]: ScreenPoint): PlacedPoint
   };
 }
 
+export function onSite(point: PlacedPoint, sites: readonly string[]): boolean {
+  return !point.masked && point.documentOrigin !== null && sites.includes(point.documentOrigin);
+}
+
+export function pinched(metrics: Metrics): boolean {
+  return metrics.scale !== 1;
+}
+
 export function processRoots(frame: ScreenFrame, point: { x: number; y: number }): FrameBox[] {
   const outer = new Map<string, FrameBox>();
   for (const box of frame.frames) {
@@ -126,9 +135,11 @@ export function layoutMetrics(value: unknown): Metrics | null {
   const layoutY = numberField(layout, "pageY");
   const clientWidth = numberField(viewport, "clientWidth");
   const clientHeight = numberField(viewport, "clientHeight");
-  const complete = pageX !== null && pageY !== null && layoutX !== null && layoutY !== null && clientWidth !== null && clientHeight !== null;
+  const scale = numberField(viewport, "scale");
+  const complete =
+    pageX !== null && pageY !== null && layoutX !== null && layoutY !== null && clientWidth !== null && clientHeight !== null && scale !== null;
   return complete && clientWidth > 0 && clientHeight > 0
-    ? { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom: numberField(viewport, "zoom") }
+    ? { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom: numberField(viewport, "zoom"), scale }
     : null;
 }
 
@@ -144,7 +155,8 @@ export function sameMetrics(a: Metrics, b: Metrics): boolean {
     a.layoutY === b.layoutY &&
     a.clientWidth === b.clientWidth &&
     a.clientHeight === b.clientHeight &&
-    a.zoom === b.zoom
+    a.zoom === b.zoom &&
+    a.scale === b.scale
   );
 }
 

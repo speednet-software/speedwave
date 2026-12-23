@@ -11,6 +11,7 @@ import {
   currentFrame,
   heldFrame,
   layoutMetrics,
+  pinched,
   rememberFrame,
   sameMetrics,
   samePage,
@@ -209,6 +210,9 @@ async function capture(tabId: number, env: ShotEnv): Promise<Shot> {
     fail(captureFailure(error));
   }
   const before = await metrics();
+  if (pinched(before)) {
+    fail("SCREENSHOT_OUTDATED");
+  }
   const first = await round();
   const shot = await run("Page.captureScreenshot", {
     format: "png",

@@ -443,12 +443,15 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     if let Some(off_list) = receivers.iter().find(|origin| !check.policy.allows(origin)) {
         return off_list_requirement(check, off_list);
     }
-    if let Some(step) = report.user_step {
+    let screen_blocked = check.prepare.action.works_from_screenshot()
+        && !check.policy.works_from_screenshots_on(&report.frame_origin);
+    if let Some(step) = report
+        .user_step
+        .filter(|step| !screen_blocked || is_field_step(report.kind, *step))
+    {
         return Requirement::UserStep(step);
     }
-    if check.prepare.action.works_from_screenshot()
-        && !check.policy.works_from_screenshots_on(&report.frame_origin)
-    {
+    if screen_blocked {
         return Requirement::Refuse(ErrorCode::ActionBlockedByPolicy);
     }
     let built = match built_address(check) {
@@ -512,6 +515,14 @@ fn off_list_requirement(check: &ActionCheck<'_>, origin: &Origin) -> Requirement
     } else {
         Requirement::Refuse(ErrorCode::OriginNotAllowed)
     }
+}
+
+fn is_field_step(kind: ActionKind, step: UserStep) -> bool {
+    kind == ActionKind::Input
+        && matches!(
+            step,
+            UserStep::Password | UserStep::OneTimeCode | UserStep::Payment
+        )
 }
 
 fn built_address(check: &ActionCheck<'_>) -> Result<Option<Origin>, ErrorCode> {
@@ -999,6 +1010,37 @@ mod tests {
             case.decide("t1", &screen_actions()[1], &step),
             ActionVerdict::UserStep(UserStep::Password)
         );
+    }
+
+    #[test]
+    fn a_step_that_is_not_a_field_under_a_screen_action_outside_a_screen_site_is_refused() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        for (n, (kind, step)) in (1..).zip([
+            (ActionKind::Submit, UserStep::Payment),
+            (ActionKind::Submit, UserStep::Grant),
+            (ActionKind::Interact, UserStep::Captcha),
+            (ActionKind::Input, UserStep::Captcha),
+        ]) {
+            let report = PreparedReport {
+                user_step: Some(step),
+                ..report(kind, JIRA, n)
+            };
+            assert_eq!(
+                case.decide("t1", &screen_actions()[0], &report),
+                ActionVerdict::Refuse(ErrorCode::ActionBlockedByPolicy),
+                "{kind:?} {step:?}"
+            );
+        }
+        for (n, step) in (10..).zip([UserStep::OneTimeCode, UserStep::Payment]) {
+            let report = PreparedReport {
+                user_step: Some(step),
+                ..report(ActionKind::Input, JIRA, n)
+            };
+            assert_eq!(
+                case.decide("t1", &screen_actions()[1], &report),
+                ActionVerdict::UserStep(step)
+            );
+        }
     }
 
     #[test]

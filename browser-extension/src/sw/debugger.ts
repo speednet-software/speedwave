@@ -1,8 +1,9 @@
-import { isChordEvent, onMac } from "./chords.ts";
+import { isChordEvent, onMac, SHIFT_MODIFIER } from "./chords.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
 import { DIALOG_KINDS, hasControlCharacter, type DialogKind, type Level } from "./protocol.ts";
-import { getSession, screenshotSites } from "./state.ts";
+import { getSession } from "./state.ts";
 import { field, numberField, stringField } from "./unknown.ts";
+import { screenshotSites } from "./verdict.ts";
 
 export const CDP_PROTOCOL_VERSION = "1.3";
 export const VIEW_CDP_METHODS = [
@@ -68,7 +69,6 @@ const MOUSE_EVENTS = new Set(["mouseMoved", "mousePressed", "mouseReleased"]);
 const KEY_EVENTS = new Set(["keyDown", "keyUp", "rawKeyDown"]);
 const isolatedWorlds = new Set<string>();
 const TAB_KEY_CODE = 9;
-const SHIFT_MODIFIER = 8;
 export const ISOLATED_WORLD = "speedwave";
 export const SELECT_OPTIONS = `function (values) {
   const wanted = new Set(values);
@@ -248,7 +248,7 @@ function checkParams(method: CdpMethod, params: Record<string, unknown>, screenW
       if (params["type"] !== "mouseWheel" && !MOUSE_EVENTS.has(String(params["type"]))) {
         refuse("takes only mouseWheel, mouseMoved, mousePressed and mouseReleased");
       }
-      if (!mouseModifiers(params, screenWork)) {
+      if (!allowsMouseModifiers(params, screenWork)) {
         refuse("takes no modifiers but shift on a pointer event of a session that works from screenshots");
       }
       return;
@@ -298,7 +298,7 @@ function checkParams(method: CdpMethod, params: Record<string, unknown>, screenW
   }
 }
 
-function mouseModifiers(params: Record<string, unknown>, screenWork: boolean): boolean {
+function allowsMouseModifiers(params: Record<string, unknown>, screenWork: boolean): boolean {
   const modifiers = params["modifiers"] ?? 0;
   return modifiers === 0 || (screenWork && modifiers === SHIFT_MODIFIER && params["type"] !== "mouseWheel");
 }

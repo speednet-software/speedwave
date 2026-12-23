@@ -10,11 +10,11 @@ import type { NavigationEnv } from "./navigation.ts";
 import { failure, type Bodies, type ErrorCode, type Op, type OpResult, type TabInfo } from "./protocol.ts";
 import { protectedPage } from "./pages.ts";
 import { readPage } from "./read-page.ts";
-import { forgetFrame, heldFrame, measureView, placePoint, shows, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
+import { forgetFrame, heldFrame, measureView, onSite, pinched, placePoint, shows, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
-import { getSession, screenshotSites } from "./state.ts";
-import { targetVerdict } from "./verdict.ts";
+import { getSession } from "./state.ts";
+import { screenshotSites, targetVerdict } from "./verdict.ts";
 import { opDescription } from "../shared/descriptions.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
@@ -143,11 +143,11 @@ async function wheelPoint({ session, tab, body, frame }: TabCall, deadline: Dead
   try {
     const target = { tabId: tab.tabId };
     const view = await measureView(target, await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, deadline.left()), deadline.left());
-    placed = (view !== null && shows(frame, view) ? placePoint(frame, body.coordinate) : null) ?? "SCREENSHOT_OUTDATED";
+    placed = (view !== null && !pinched(view.metrics) && shows(frame, view) ? placePoint(frame, body.coordinate) : null) ?? "SCREENSHOT_OUTDATED";
   } catch (error) {
     placed = error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE";
   }
-  const shown = typeof placed === "string" || (!placed.masked && placed.documentOrigin !== null && sites.includes(placed.documentOrigin));
+  const shown = typeof placed === "string" || onSite(placed, sites);
   return shown ? placed : "NOT_ACTIONABLE";
 }
 

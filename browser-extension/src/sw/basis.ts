@@ -22,7 +22,7 @@ interface BasisInput {
   destinationOrigin: string | null;
   target: TargetNode | null;
   form: FormContext | null;
-  point?: PointBasis;
+  point: PointBasis | null;
 }
 
 export function basisDigest(input: BasisInput): Promise<Uint8Array> {
@@ -35,7 +35,7 @@ export function basisDigest(input: BasisInput): Promise<Uint8Array> {
     lpField(input.destinationOrigin),
     targetBytes(input.target),
     formBytes(input.form),
-    ...(input.point === undefined ? [] : [pointBytes(input.point)]),
+    ...(input.point === null ? [] : [pointBytes(input.point)]),
   );
 }
 
@@ -76,10 +76,11 @@ function fieldBytes(field: FormField): Uint8Array {
 }
 
 function pointBytes({ x, y, metrics }: PointBasis): Uint8Array {
-  const { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom } = metrics;
+  const { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom, scale } = metrics;
   return concatBytes(
     lp(LABEL_POINT),
     ...[x, y, pageX, pageY, layoutX, layoutY, clientWidth, clientHeight].map((n) => lp(String(n))),
     lpField(zoom === null ? null : String(zoom)),
+    lp(String(scale)),
   );
 }

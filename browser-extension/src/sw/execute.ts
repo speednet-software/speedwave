@@ -1,5 +1,5 @@
 import { goTo, type BrowseContext } from "./browse.ts";
-import { chordEvent, onMac } from "./chords.ts";
+import { chordEvent, keyCap, onMac, SHIFT_MODIFIER } from "./chords.ts";
 import type { Deadline } from "./deadline.ts";
 import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
 import { holdsText } from "./classify.ts";
@@ -29,6 +29,8 @@ import { redactSecrets } from "./secrets.ts";
 import { actionFailure, confirmRead, describeTab, event, notify, refusal, serialized } from "./session.ts";
 import { mainLoader } from "./screen-frame.ts";
 import { getSession } from "./state.ts";
+import { screenshotSites } from "./verdict.ts";
+import { asSnapshot, documentOrigins, numbers } from "./snapshot.ts";
 import { childCaptures } from "./read-page.ts";
 import { extractPage } from "./text.ts";
 import { field, numberField, stringField } from "./unknown.ts";
@@ -115,22 +117,7 @@ const HIGHLIGHT = { r: 10, g: 102, b: 194, a: 0.25 };
 const OUTLINE = { r: 10, g: 102, b: 194, a: 0.9 };
 const MARKER_SIZE = 12;
 const NO_DETAIL: Detail = { selected: null, target: null, length_before: null, length_after: null, frame_origin: null };
-const SHIFT_MODIFIER = 8;
 const FALLBACK_ROLE = "generic";
-const KEY_CODES: Record<Key, { code: string; keyCode: number }> = {
-  ArrowUp: { code: "ArrowUp", keyCode: 38 },
-  ArrowDown: { code: "ArrowDown", keyCode: 40 },
-  ArrowLeft: { code: "ArrowLeft", keyCode: 37 },
-  ArrowRight: { code: "ArrowRight", keyCode: 39 },
-  Escape: { code: "Escape", keyCode: 27 },
-  PageUp: { code: "PageUp", keyCode: 33 },
-  PageDown: { code: "PageDown", keyCode: 34 },
-  Home: { code: "Home", keyCode: 36 },
-  End: { code: "End", keyCode: 35 },
-  Enter: { code: "Enter", keyCode: 13 },
-  Backspace: { code: "Backspace", keyCode: 8 },
-  Delete: { code: "Delete", keyCode: 46 },
-};
 
 export async function execute(run: Execution): Promise<OpResult> {
   const { action } = run;
@@ -605,7 +592,7 @@ async function onlyFocusForKey(run: Execution, target: ActionTarget | null): Pro
 }
 
 async function sendKey(input: Input, key: Key): Promise<void> {
-  const { code, keyCode } = KEY_CODES[key];
+  const { code, keyCode } = keyCap(key);
   const down =
     key === "Enter"
       ? { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text: "\r", unmodifiedText: "\r" }
@@ -644,7 +631,7 @@ async function typeFocus(run: Execution, input: Input, gathered: Gathered, text:
   const loader = await pageLoader(run);
   const mac = onMac(navigator.userAgent);
   for (const character of text) {
-    await checkAlive(run, loader);
+    await checkAlive(run, loader, gathered.frameOrigin);
     if (character === "\n" || character === "\t") {
       await (character === "\n" ? sendKey(input, "Enter") : sendChord(input, "Tab", mac));
       await checkFocus(run, target);
@@ -661,10 +648,27 @@ async function pressChord(run: Execution, input: Input, gathered: Gathered, args
   const loader = await pageLoader(run);
   const mac = onMac(navigator.userAgent);
   for (let time = 0; time < args.repeat; time++) {
-    await checkAlive(run, loader);
+    await checkAlive(run, loader, await focusedOrigin(run));
     await sendChord(input, args.key, mac);
   }
+  await checkAlive(run, loader, await focusedOrigin(run));
   return screenDetail(gathered);
+}
+
+async function focusedOrigin(run: Execution): Promise<string> {
+  const { hits, droppedFrame } = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
+  const [hit] = hits;
+  const origin = droppedFrame || hits.length !== 1 || hit === undefined ? null : await nodeOrigin(hit, run.browse.deadline);
+  if (origin === null) {
+    throw new Stop("TARGET_CHANGED");
+  }
+  return origin;
+}
+
+async function nodeOrigin(hit: FocusHit, deadline: Deadline): Promise<string | null> {
+  const snapshot = asSnapshot(await sendCommand(hit.session, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, deadline.left()));
+  const doc = snapshot.documents.findIndex((d) => numbers(field(field(d, "nodes"), "backendNodeId")).includes(hit.node));
+  return documentOrigins(snapshot)[doc] ?? null;
 }
 
 async function sendChord(input: Input, chord: Chord, mac: boolean): Promise<void> {
@@ -677,10 +681,11 @@ async function pageLoader(run: Execution): Promise<string | null> {
   return mainLoader(await sendCommand({ tabId: run.tab.tabId }, "Page.getFrameTree", {}, run.browse.deadline.left()));
 }
 
-async function checkAlive(run: Execution, loader: string | null): Promise<void> {
+async function checkAlive(run: Execution, loader: string | null, origin: string): Promise<void> {
   const session = await serialized(getSession);
   const gone = session?.id !== run.sessionId || !session.tabs.some((t) => t.ref === run.tab.ref);
-  const refused = gone ? "TAB_NOT_IN_SESSION" : refusal(session, run.tab.ref);
+  const unflagged = gone || screenshotSites(session).includes(origin) ? null : "ACTION_BLOCKED_BY_POLICY";
+  const refused = gone ? "TAB_NOT_IN_SESSION" : (refusal(session, run.tab.ref) ?? unflagged);
   if (refused !== null) {
     throw new Stop(refused);
   }

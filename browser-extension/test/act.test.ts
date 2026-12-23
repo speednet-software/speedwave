@@ -277,7 +277,7 @@ test("a commit without a prepare, with another digest or after the prepare expir
 test("a committed action drops the coordinate frame of the tab's last screenshot", async () => {
   const desktop = await savePage();
   const viewport = { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 50 };
-  fake.cdp.set("Page.getLayoutMetrics", () => ({ cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, zoom: 1 } }));
+  fake.cdp.set("Page.getLayoutMetrics", () => ({ cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, scale: 1, zoom: 1 } }));
   fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
   const region = (): Promise<Record<string, unknown>> => result(desktop, desktop.call("s1", "screenshot", "t1", null, { region: [0, 0, 10, 10] }));
   assert.equal((await result(desktop, desktop.call("s1", "screenshot", "t1")))["error"], null);
@@ -2162,9 +2162,9 @@ const SCREEN_PAGE: DomNode[] = [
 ];
 const GRID = 22;
 
-function viewMetrics(pageX = 0, pageY = 0): unknown {
+function viewMetrics(pageX = 0, pageY = 0, scale = 1): unknown {
   const viewport = { pageX, pageY, clientWidth: 100, clientHeight: 50 };
-  return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1, zoom: 1 } };
+  return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale, zoom: 1 } };
 }
 
 async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCREEN_PAGE): Promise<FakeDesktop> {
@@ -2210,6 +2210,23 @@ test("a point click without a screenshot of the tab, outside its image or after 
   fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L2" } } });
   assert.equal((await prepare(desktop, clickAt([60, 20]), "p4")).error, "SCREENSHOT_OUTDATED");
   assert.deepEqual(inputs(), []);
+});
+
+test("a page zoomed in by pinch takes no screenshot and acts at no point", async () => {
+  const desktop = await screenPage();
+  hitAt(GRID);
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(0, 0, 1.5));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "SCREENSHOT_OUTDATED" });
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  await screenshot(desktop);
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(0, 0, 1.5));
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p1")).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down", coordinate: [60, 20] })), {
+    result: null,
+    error: "SCREENSHOT_OUTDATED",
+  });
+  assert.deepEqual(inputs(), []);
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent").length, 0);
 });
 
 test("a point on a painted part of the screenshot or in a document of a site that does not work from screenshots is NOT_ACTIONABLE", async () => {
@@ -2318,6 +2335,25 @@ test("a password field under the point or holding the focus is the person's step
   assert.equal(under.report?.user_step, "password", JSON.stringify(under));
   stage.focused = 21;
   assert.equal((await prepare(desktop, { type_focus: { text: "x" } }, "p2")).report?.user_step, "password");
+});
+
+test("outside a site that works from screenshots only a password, code or card field stays the person's step; a pay button is NOT_ACTIONABLE", async () => {
+  const desktop = await screenPage(
+    ["https://docs.example.org"],
+    [
+      ["INPUT", { $id: 21, type: "password", "aria-label": "Password", $box: "10,10,20,10" }],
+      ["BUTTON", { $id: 23, $box: "0,40,30,10" }, "Pay now"],
+    ],
+  );
+  stage.ax[23] = { role: "button", name: "Pay now" };
+  stage.focused = 21;
+  assert.equal((await prepare(desktop, { type_focus: { text: "x" } }, "p1")).report?.user_step, "password");
+  await screenshot(desktop);
+  hitAt(23);
+  assert.equal((await prepare(desktop, clickAt([10, 45]), "p2")).error, "NOT_ACTIONABLE");
+  stage.focused = 23;
+  assert.equal((await prepare(desktop, { press_chord: { key: "Shift+Enter", repeat: 1 } }, "p3")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
 });
 
 test("a point over a frame of another process is resolved in the frame session through the owner's content box", async () => {
@@ -2471,6 +2507,76 @@ test("a chord goes to the focused node as one key with its modifiers as often as
   }
   assert.deepEqual(inputs().at(-1)?.params, { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 12 });
 });
+
+test("a repeated chord stops with no further key when the focus leaves the documents of sites that work from screenshots", async () => {
+  const frameSite = "https://docs.example.org";
+  const desktop = await screenPage([frameSite], [["IFRAME", { $id: 50, $box: "40,10,50,30" }], ...SCREEN_PAGE]);
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: `${frameSite}/sheet`, parent: null }]);
+  fake.sessionSnapshots.set("S1", domSnapshot({ url: `${frameSite}/sheet`, frameId: "T-S1", body: [["CANVAS", { $id: 7 }]] }));
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  let focus: { session: string | undefined; node: number } = { session: "S1", node: 7 };
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId === focus.session
+      ? { nodes: [{ backendDOMNodeId: focus.node, role: { value: "generic" }, properties: [{ name: "focused", value: { value: true } }] }] }
+      : { nodes: [] },
+  );
+  let tabs = 0;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp" && ++tabs === 2) {
+      focus = { session: undefined, node: 23 };
+    }
+    return {};
+  });
+  const report = await prepare(desktop, { press_chord: { key: "Tab", repeat: 5 } });
+  assert.equal(report.error, null);
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.deepEqual(
+    inputs().map((c) => `${String(c.params["type"])} ${String(c.params["key"])}`),
+    ["rawKeyDown Tab", "keyUp Tab", "rawKeyDown Tab", "keyUp Tab"],
+  );
+});
+
+test("a chord series follows the focus to another node of a document of a site that works from screenshots and checks it at the end", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp") {
+      stage.focused = stage.focused === GRID ? 21 : GRID;
+    }
+    return {};
+  });
+  const report = await prepare(desktop, { press_chord: { key: "Tab", repeat: 2 } });
+  const from = keyLog().length;
+  assert.equal((await commit(desktop, report))["error"], null);
+  const focus = "Accessibility.getFullAXTree";
+  assert.deepEqual(
+    keyLog()
+      .slice(from)
+      .filter((entry) => entry !== "Page.getFrameTree"),
+    [focus, focus, "rawKeyDown Tab", "keyUp Tab", focus, "rawKeyDown Tab", "keyUp Tab", focus],
+  );
+});
+
+for (const [name, action] of [
+  ["a chord series", { press_chord: { key: "Shift+ArrowDown", repeat: 4 } }],
+  ["typing without a ref", { type_focus: { text: "abcd" } }],
+] as const) {
+  test(`${name} stops before the next key when the site's flag is removed while it runs`, async () => {
+    const desktop = await screenPage();
+    stage.focused = GRID;
+    let sent = 0;
+    fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+      if (call.params["type"] === "keyUp" && ++sent === 1) {
+        fake.session.data.set("session", { ...session(), screenshotSites: [] });
+      }
+      return {};
+    });
+    const report = await prepare(desktop, action);
+    assert.equal(report.error, null);
+    assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+    assert.equal(inputs().length, 2);
+  });
+}
 
 test("scroll with a coordinate turns the wheel at that point of the last screenshot and drops it", async () => {
   const desktop = await screenPage();

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   classify,
+  isFieldStep,
   type Classification,
   type FormContext,
   type FormField,
@@ -661,4 +662,20 @@ test("a chord is an interaction, Shift+Enter is judged as Enter", () => {
   const box = node("Reply", { role: "textbox", tag: "textarea" });
   assert.deepEqual(classify(input({ action: { press_chord: { key: "Ctrl+B", repeat: 1 } }, target: box })), EXPECTED.interact);
   assert.deepEqual(classify(input({ action: { press_chord: { key: "Shift+Enter", repeat: 1 } }, target: box })), EXPECTED.submit);
+});
+
+test("only a password, code or card field step is a field step", () => {
+  for (const userStep of ["password", "one_time_code", "payment"] as const) {
+    assert.equal(isFieldStep({ kind: "input", userStep }), true, userStep);
+  }
+  for (const classification of [
+    { kind: "submit", userStep: "payment" },
+    { kind: "submit", userStep: "grant" },
+    { kind: "interact", userStep: "captcha" },
+    { kind: "input", userStep: "captcha" },
+    { kind: "input", userStep: "sensitive_page" },
+    { kind: "input", userStep: null },
+  ] as const) {
+    assert.equal(isFieldStep(classification), false, JSON.stringify(classification));
+  }
 });

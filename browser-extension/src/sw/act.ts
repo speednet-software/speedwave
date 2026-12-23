@@ -15,8 +15,8 @@ import type { PageWatch } from "./page-watch.ts";
 import { failure, worksFromScreenshot, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
 import { forgetFrame, heldFrame, type ScreenFrame } from "./screen-frame.ts";
 import { actionFailure, confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
-import { getSession, screenshotSites } from "./state.ts";
-import { targetVerdict } from "./verdict.ts";
+import { getSession } from "./state.ts";
+import { screenshotSites, targetVerdict } from "./verdict.ts";
 import { actionDescription } from "../shared/descriptions.ts";
 import type { ActionRequest, ActionView, SessionState, SessionTab } from "../shared/types.ts";
 

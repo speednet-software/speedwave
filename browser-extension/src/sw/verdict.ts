@@ -26,6 +26,10 @@ export function targetVerdict(
   return { refusal: "CONSENT_PENDING", consent: { origin, address } };
 }
 
+export function screenshotSites(session: SessionState | null): readonly string[] {
+  return session?.level === "act" && session.showActions ? session.screenshotSites : [];
+}
+
 function refused(refusal: ErrorCode | null): Verdict {
   return { refusal, consent: null };
 }

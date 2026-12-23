@@ -56,12 +56,17 @@ const CONSENT_PATH = /oauth|authori[sz]e|consent/i;
 const DESTRUCTIVE_ATTRIBUTE = /delete|remove|destroy|trash|discard/i;
 const CARD_DIGITS = /\d(?:[ -]?\d){12,18}/g;
 const TEXT_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel", "number", "password"]);
+const FIELD_STEPS: ReadonlySet<UserStep> = new Set<UserStep>(["password", "one_time_code", "payment"]);
 const HEAVIER_THAN_INPUT: ReadonlySet<ActionKind> = new Set<ActionKind>(["submit", "delete"]);
 
 export function classify(input: ClassifyInput): Classification {
   const judged = judge(input);
   const step = pageStep(input);
   return step === null ? judged : { kind: judged.kind, userStep: step };
+}
+
+export function isFieldStep(classification: Classification): boolean {
+  return classification.kind === "input" && classification.userStep !== null && FIELD_STEPS.has(classification.userStep);
 }
 
 function judge(input: ClassifyInput): Classification {

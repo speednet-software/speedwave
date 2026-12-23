@@ -1,6 +1,6 @@
 import type { ActionTarget, Gathered, SelectOption } from "./action-target.ts";
 import { basisDigest } from "./basis.ts";
-import { classify, type FormContext, type FormField, type TargetNode } from "./classify.ts";
+import { classify, isFieldStep, type FormContext, type FormField, type TargetNode } from "./classify.ts";
 import { sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { DocView } from "./doc-view.ts";
 import { elementOf, fieldKey } from "./elements.ts";
@@ -10,7 +10,7 @@ import type { OpenDialog } from "./page-watch.ts";
 import { resolveHref, resolveLink } from "./links.ts";
 import { webOrigin } from "./origin.ts";
 import { worksFromScreenshot, type ActionArgs, type ErrorCode, type ScreenPoint } from "./protocol.ts";
-import { layoutMetrics, measureView, placePoint, processRoots, shows, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
+import { layoutMetrics, measureView, onSite, pinched, placePoint, processRoots, shows, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { actionFailure } from "./session.ts";
 import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
@@ -155,7 +155,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     dialogMessage: null,
     sensitivePages: context.sensitivePages,
   });
-  if (worksFromScreenshot(action) && classification.userStep === null && !onScreenSite(located, hit, context)) {
+  if (worksFromScreenshot(action) && !isFieldStep(classification) && !onScreenSite(located, hit, context)) {
     throw new Refusal("NOT_ACTIONABLE");
   }
   const basis = await basisDigest({
@@ -165,7 +165,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     destinationOrigin,
     target: located?.node ?? null,
     form: located?.form ?? null,
-    ...(hit === null ? {} : { point: { x: hit.point.x, y: hit.point.y, metrics: hit.metrics } }),
+    point: hit === null ? null : { x: hit.point.x, y: hit.point.y, metrics: hit.metrics },
   });
   return {
     classification,
@@ -188,7 +188,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
 async function locatePoint(coordinate: ScreenPoint, page: Snapshot, topOrigin: string, context: GatherContext, passwords: string[]): Promise<PointHit> {
   const frame = context.screen.frame;
   const view = frame === null ? null : await measureView({ tabId: context.tab.tabId }, page, context.timeoutMs());
-  const point = frame === null || view === null || !shows(frame, view) ? null : placePoint(frame, coordinate);
+  const point = frame === null || view === null || pinched(view.metrics) || !shows(frame, view) ? null : placePoint(frame, coordinate);
   if (frame === null || view === null || point === null) {
     throw new Refusal("SCREENSHOT_OUTDATED");
   }
@@ -276,7 +276,7 @@ async function onlyFocused(page: Snapshot, topOrigin: string, context: GatherCon
 function onScreenSite(located: Located | null, hit: PointHit | null, context: GatherContext): boolean {
   const sites = context.screen.sites;
   const own = located === null ? null : webOrigin(located.frameUrl);
-  const shown = hit === null || (!hit.point.masked && hit.point.documentOrigin !== null && sites.includes(hit.point.documentOrigin));
+  const shown = hit === null || onSite(hit.point, sites);
   return own !== null && sites.includes(own) && shown;
 }
 
@@ -301,7 +301,7 @@ async function pageAction(action: ActionArgs, context: GatherContext): Promise<G
     dialogMessage: context.dialog?.message ?? null,
     sensitivePages: context.sensitivePages,
   });
-  const basis = await basisDigest({ classification, topOrigin, frameOrigin: topOrigin, destinationOrigin: null, target: null, form: null });
+  const basis = await basisDigest({ classification, topOrigin, frameOrigin: topOrigin, destinationOrigin: null, target: null, form: null, point: null });
   return {
     classification,
     topOrigin,

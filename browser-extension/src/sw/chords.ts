@@ -1,4 +1,4 @@
-import { CHORDS, type Chord } from "./protocol.ts";
+import { CHORDS, type Chord, type Key } from "./protocol.ts";
 
 interface KeyEvent {
   key: string;
@@ -14,13 +14,15 @@ interface KeyCap {
   keyCode: number;
 }
 
+type KeyName = Key | "Tab" | "A" | "F2" | "Z" | "Y" | "B" | "I" | "U" | "5";
+
+export const SHIFT_MODIFIER = 8;
 const CTRL = 2;
 const META = 4;
-const SHIFT = 8;
 const MAC = /\bMacintosh\b/;
 const ENTER_TEXT = "\r";
 
-const KEY_CAPS: Record<string, KeyCap> = {
+const KEY_CAPS: Record<KeyName, KeyCap> = {
   Tab: { key: "Tab", code: "Tab", keyCode: 9 },
   Enter: { key: "Enter", code: "Enter", keyCode: 13 },
   Home: { key: "Home", code: "Home", keyCode: 36 },
@@ -29,6 +31,11 @@ const KEY_CAPS: Record<string, KeyCap> = {
   ArrowDown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
   ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
   ArrowRight: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
+  Escape: { key: "Escape", code: "Escape", keyCode: 27 },
+  PageUp: { key: "PageUp", code: "PageUp", keyCode: 33 },
+  PageDown: { key: "PageDown", code: "PageDown", keyCode: 34 },
+  Backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
+  Delete: { key: "Delete", code: "Delete", keyCode: 46 },
   A: { key: "a", code: "KeyA", keyCode: 65 },
   F2: { key: "F2", code: "F2", keyCode: 113 },
   Z: { key: "z", code: "KeyZ", keyCode: 90 },
@@ -38,16 +45,21 @@ const KEY_CAPS: Record<string, KeyCap> = {
   U: { key: "u", code: "KeyU", keyCode: 85 },
   "5": { key: "%", code: "Digit5", keyCode: 53 },
 };
+const CAPS_BY_NAME: ReadonlyMap<string, KeyCap> = new Map(Object.entries(KEY_CAPS));
 
 export function chordEvent(chord: Chord, mac: boolean): KeyEvent {
   const parts = chord.split("+");
-  const cap = KEY_CAPS[parts.at(-1) ?? ""];
+  const cap = CAPS_BY_NAME.get(parts.at(-1) ?? "");
   if (cap === undefined) {
     throw new Error("chord without a key");
   }
-  const modifiers = parts.slice(0, -1).reduce((sum, part) => sum | (part === "Shift" ? SHIFT : mac ? META : CTRL), 0);
+  const modifiers = parts.slice(0, -1).reduce((sum, part) => sum | (part === "Shift" ? SHIFT_MODIFIER : mac ? META : CTRL), 0);
   const event: KeyEvent = { key: cap.key, code: cap.code, windowsVirtualKeyCode: cap.keyCode, modifiers };
   return cap.key === "Enter" ? { ...event, text: ENTER_TEXT } : event;
+}
+
+export function keyCap(key: Key): KeyCap {
+  return KEY_CAPS[key];
 }
 
 export function isChordEvent(params: Record<string, unknown>, mac: boolean): boolean {

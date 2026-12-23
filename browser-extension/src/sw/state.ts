@@ -24,10 +24,6 @@ export async function getSession(): Promise<SessionState | null> {
   return readSession<SessionState | null>(SESSION_KEYS.session, null);
 }
 
-export function screenshotSites(session: SessionState | null): readonly string[] {
-  return session?.level === "act" && session.showActions ? session.screenshotSites : [];
-}
-
 export async function setSession(session: SessionState | null): Promise<void> {
   if (session === null) {
     await chrome.storage.session.remove(SESSION_KEYS.session);

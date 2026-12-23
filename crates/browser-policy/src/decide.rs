@@ -29,7 +29,7 @@ const PROJECT_NOT_ACTIVE_HINT: &str = "This project detects personal data with a
 const CURSOR_HINT: &str = "Call readPage without cursor for the first part, then with the cursor the previous result returned.";
 const SCREENSHOT_DISABLED_HINT: &str = "Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.";
 const SCREENSHOT_PII_HINT: &str = "Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.";
-const SCREENSHOT_OUTDATED_HINT: &str = "The region or coordinate is not inside the last screenshot of the tab, or the tab has no current screenshot: the page scrolled, resized, zoomed or loaded again, or an action or the agent's own scroll ran since it was taken. Take a new screenshot and use pixels of the new image.";
+const SCREENSHOT_OUTDATED_HINT: &str = "The region or coordinate is not inside the last screenshot of the tab, or the tab has no current screenshot: the page scrolled, resized, zoomed or loaded again, or an action or the agent's own scroll ran since it was taken. Take a new screenshot and use pixels of the new image. A page the user zoomed in with a pinch or a touchpad gesture takes no screenshot and acts at no point: ask the user to zoom it back out, then take a new screenshot.";
 const SCREENSHOT_BROWSER_POLICY_HINT: &str = "A policy of this Chrome, set by the organization (screenshots turned off or a data loss prevention rule), blocks screenshots of this tab. Read the page with readPage; screenshots are not available in this browser.";
 const TAB_NOT_VISIBLE_HINT: &str = "The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.";
 const LINK_HINT: &str =
@@ -66,7 +66,7 @@ const NOT_PREPARED_HINT: &str = "The browser no longer holds this prepared actio
 const PREPARE_EXPIRED_HINT: &str = "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.";
 const TARGET_CHANGED_HINT: &str = "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.";
 const TARGET_OBSCURED_HINT: &str = "Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.";
-const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. For pressKey without ref it means no element has the focus, or a frame of the page changed while the focus was checked: call pressKey again with the ref of the field. For type without ref or a key chord it means not exactly one element has the focus, or the focus is outside a site that works from screenshots: click the cell or field first. For a coordinate it means the point lies on a part the screenshot paints black (a form field, an embedded frame or object) or outside a site that works from screenshots: use the element's ref from readPage there. Otherwise call readPage again and pick another element, or ask the user.";
+const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. For pressKey without ref it means no element has the focus, or a frame of the page changed while the focus was checked: call pressKey again with the ref of the field. For type without ref or a key chord it means not exactly one element has the focus, or the focus is outside a site that works from screenshots: click the cell or field first. For a coordinate it means the point lies on a part the screenshot paints black (a form field, an embedded frame or object) or outside a site that works from screenshots: call readPage and use the element's ref there, or take a new screenshot when the page changed since the last one and pick a point on the new image. Otherwise call readPage again and pick another element, or ask the user.";
 const DIALOG_OPEN_HINT: &str = "The page shows a dialog. Answer it with dialogRespond first.";
 const ACTION_BLOCKED_HINT: &str =
     "Speedwave does not let the agent take this action. Ask the user to do it.";
@@ -3193,6 +3193,15 @@ mod tests {
         ] {
             assert_eq!(failure(code).message, text, "{code:?}");
         }
+    }
+
+    #[test]
+    fn a_refused_point_teaches_a_new_screenshot_and_a_pinch_zoom_teaches_zooming_out() {
+        let outdated = failure(ErrorCode::ScreenshotOutdated).message;
+        assert!(outdated.contains("ask the user to zoom it back out, then take a new screenshot"));
+        let not_actionable = failure(ErrorCode::NotActionable).message;
+        assert!(not_actionable
+            .contains("call readPage and use the element's ref there, or take a new screenshot"));
     }
 
     #[test]
