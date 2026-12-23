@@ -973,7 +973,7 @@ export class ChatSessionStore {
   readonly agentPanelExpanded = signal(false);
   private readonly _subagentRuns = signal<AgentRuns>(NO_AGENT_RUNS);
   private readonly _workflowRuns = signal<WorkflowRuns>(NO_WORKFLOW_RUNS);
-  /** Per-tab staged image attachments (SPEED-785) — a paste/drop resolves into this instance regardless of which tab's composer is active when it finishes. */
+  /** Per-tab staged image attachments — a paste/drop resolves into this instance regardless of which tab's composer is active when it finishes. */
   readonly composerAttachments = new ComposerAttachments();
   private readonly _stagedTranscript = signal<StagedTranscript | null>(null);
   readonly stagedTranscript: Signal<StagedTranscript | null> = this._stagedTranscript.asReadonly();

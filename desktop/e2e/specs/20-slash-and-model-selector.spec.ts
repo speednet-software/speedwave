@@ -388,7 +388,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     }
   });
 
-  describe('Anthropic model + effort persistence (SPEED-535)', function () {
+  describe('Anthropic model + effort persistence', function () {
     before(async function () {
       this.timeout(600_000);
       if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
@@ -456,7 +456,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
       await browser.keys('Escape');
     });
 
-    it('(b) a composer pick is tab-scoped and writes the settings.json pin: it wires the switch, rides the tab respawn as --model, and sets the project default for new tabs (SPEED-388)', async function () {
+    it('(b) a composer pick is tab-scoped and writes the settings.json pin: it wires the switch, rides the tab respawn as --model, and sets the project default for new tabs', async function () {
       this.timeout(360_000);
       const catalog = await anthropicCatalog();
       const haiku = requireCatalogEntry(catalog, HAIKU_MODEL);

@@ -425,7 +425,7 @@ describe('ChatComponent', () => {
       ).toBeTruthy();
     });
 
-    it('a mount-time tab-draft restore does not clobber a staged transcript prompt (SPEED-557)', async () => {
+    it('a mount-time tab-draft restore does not clobber a staged transcript prompt', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -778,7 +778,7 @@ describe('ChatComponent', () => {
     });
   });
 
-  describe('chat view presence (SPEED-914)', () => {
+  describe('chat view presence', () => {
     it('tells the chat state the view is open from construction until it is destroyed', () => {
       const setOpen = vi.spyOn(chatState, 'setChatViewOpen');
       fixture.destroy();
@@ -2109,7 +2109,7 @@ describe('ChatComponent', () => {
     });
   });
 
-  describe('per-tab composer draft and scroll restore (SPEED-388 phase 3)', () => {
+  describe('per-tab composer draft and scroll restore', () => {
     function scrollEl(): HTMLDivElement {
       return fixture.nativeElement.querySelector(
         '[data-testid="chat-message-list"]'
@@ -2148,7 +2148,7 @@ describe('ChatComponent', () => {
       expect(el.scrollTop).toBe(250);
     });
 
-    it('persists the draft and plan mode across the component being destroyed and recreated (nav-rail switch, SPEED-557)', async () => {
+    it('persists the draft and plan mode across the component being destroyed and recreated (nav-rail switch)', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2178,7 +2178,7 @@ describe('ChatComponent', () => {
       fixture2.destroy();
     });
 
-    it('applies a tab switch synchronously, with no window where a fast send could reach the wrong tab (SPEED-557)', async () => {
+    it('applies a tab switch synchronously, with no window where a fast send could reach the wrong tab', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2200,7 +2200,7 @@ describe('ChatComponent', () => {
       expect(composer.text.value).toBe('alpha');
     });
 
-    it('ngOnDestroy does not clobber the stored draft when the composer is not rendered (SPEED-557)', async () => {
+    it('ngOnDestroy does not clobber the stored draft when the composer is not rendered', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2225,7 +2225,7 @@ describe('ChatComponent', () => {
       expect(store.composerDraft()).toBe('saved before auth hiccup');
     });
 
-    it("keeps each tab's draft independent across a destroy/recreate round trip (SPEED-557)", async () => {
+    it("keeps each tab's draft independent across a destroy/recreate round trip", async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2378,7 +2378,7 @@ describe('ChatComponent', () => {
       expect(composer.text.value).toBe('typing');
     });
 
-    it('an attachment staged in one tab is not visible in another, and survives the round trip (SPEED-785)', async () => {
+    it('an attachment staged in one tab is not visible in another, and survives the round trip', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2410,7 +2410,7 @@ describe('ChatComponent', () => {
       expect(composer.attachmentDraft().records()[0].previewUrl).toBe('blob:a');
     });
 
-    it('closing a tab with a staged attachment revokes its preview URL (SPEED-785)', async () => {
+    it('closing a tab with a staged attachment revokes its preview URL', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2436,7 +2436,7 @@ describe('ChatComponent', () => {
     });
   });
 
-  describe('session-ended banner (SPEED-388 phase 3)', () => {
+  describe('session-ended banner', () => {
     const banner = () => fixture.debugElement.query(By.css('[data-testid="session-ended-banner"]'));
     const resumeBtn = () =>
       fixture.debugElement.query(By.css('[data-testid="session-ended-resume"]'));
