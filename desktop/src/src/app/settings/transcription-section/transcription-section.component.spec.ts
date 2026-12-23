@@ -5,6 +5,7 @@ import { provideRouter } from '@angular/router';
 import { TranscriptionSectionComponent } from './transcription-section.component';
 import { TauriService } from '../../services/tauri.service';
 import { TranscriptionService } from '../../services/transcription.service';
+import { TranscriptPromptsService } from '../../services/transcript-prompts.service';
 import type {
   DownloadProgress,
   MicPermissionStatus,
@@ -105,6 +106,14 @@ describe('TranscriptionSectionComponent', () => {
       providers: [
         { provide: TranscriptionService, useValue: svc },
         {
+          provide: TranscriptPromptsService,
+          useValue: {
+            prompts: signal([]),
+            refresh: vi.fn(async () => undefined),
+            builtInText: () => '',
+          },
+        },
+        {
           provide: TauriService,
           useValue: {
             invoke: vi.fn(async (cmd: string) => (cmd === 'get_platform' ? platform : undefined)),
@@ -138,6 +147,14 @@ describe('TranscriptionSectionComponent', () => {
       fixture = TestBed.createComponent(TranscriptionSectionComponent);
       component = fixture.componentInstance;
       expect(component.liveTranscript()).toBe(true);
+    });
+  });
+
+  describe('prompts card', () => {
+    it('sits in the section under the anchor Manage prompts links to', async () => {
+      await component.ngOnInit();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#section-transcription-prompts')).not.toBeNull();
     });
   });
 

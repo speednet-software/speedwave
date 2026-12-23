@@ -15,6 +15,7 @@ import { TranscriptionService } from '../../services/transcription.service';
 import type { MicPermissionStatus, RecommendedModelEntry } from '../../models/transcript';
 import { formatBytes } from '../../shared/format-bytes';
 import { ToggleComponent } from '../../shared/toggle.component';
+import { TranscriptPromptsCardComponent } from './transcript-prompts-card.component';
 
 /** One row of the model card: a model this host needs, with the copy that explains why. */
 interface ModelRow {
@@ -40,12 +41,12 @@ const SPEAKER_COST_TEXT = {
 /**
  * Settings → Meeting transcription (ADR-056), written for someone who does not know what a model
  * is: one status line (ready, or the one download that makes it ready), the live-text choice, the
- * optional speaker attribution after Stop (ADR-098), permissions, and the disk the recordings
+ * optional speaker attribution after Stop (ADR-098), the chat prompts, permissions, and the disk the recordings
  * take. Model names, acceleration and removing models sit in a collapsed Technical details.
  */
 @Component({
   selector: 'app-transcription-section',
-  imports: [ToggleComponent],
+  imports: [ToggleComponent, TranscriptPromptsCardComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -206,6 +207,8 @@ const SPEAKER_COST_TEXT = {
           </ul>
         </details>
       </div>
+
+      <app-transcript-prompts-card />
 
       @if (isMacos()) {
         <div
