@@ -12558,10 +12558,14 @@ mod tests {
         let ended = StreamChunk::Error {
             content: "credit balance is too low".into(),
             turn_ended: true,
+            kind: None,
+            response_ids: Vec::new(),
         };
         let mid_turn = StreamChunk::Error {
             content: "transient".into(),
             turn_ended: false,
+            kind: None,
+            response_ids: Vec::new(),
         };
         let text = StreamChunk::Text {
             content: "hi".into(),
