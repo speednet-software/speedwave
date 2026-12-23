@@ -4822,7 +4822,7 @@ pub(super) mod tests {
         let call = a.call("type", json!({"tabRef": "t1", "ref": "e40", "text": "x"}));
         let request = tokio::time::timeout(Duration::from_secs(5), a.requests.recv())
             .await
-            .expect("typing asks for consent")
+            .unwrap()
             .unwrap();
         a.answer(&request, ConsentAnswer::Deny);
         assert_eq!(text(&call.await.unwrap()), refusal(ErrorCode::UserDenied));
