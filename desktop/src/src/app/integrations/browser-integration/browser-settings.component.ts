@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  computed,
   effect,
   inject,
   input,
@@ -11,6 +12,7 @@ import {
 import { Router } from '@angular/router';
 
 import { TauriService } from '../../services/tauri.service';
+import { BrowserScreenshotsRequestService } from '../../services/browser-screenshots-request.service';
 import { browserSettings, setBrowserSettings } from '../../services/tauri-commands.generated';
 import {
   BrowserConsentMode,
@@ -31,6 +33,8 @@ import { ToggleComponent } from '../../shared/toggle.component';
 import { IntegrationAccessComponent } from '../../shared/integration-access/integration-access.component';
 
 type LevelState = 'on' | 'saved' | 'not on yet';
+
+type ScreensCondition = 'level' | 'show_actions' | 'screenshot';
 
 /** Whether a browser is paired with Desktop, and whether one of them is connected now. */
 export type BrowserLink = 'unpaired' | 'offline' | 'connected';
@@ -121,6 +125,54 @@ const BUILD_URLS_WILDCARD_RULE =
 
 const TRUSTED_WILDCARD_RULE = 'The agent can act without asking only on an exact site address.';
 
+const TRUSTED_SCREENS_RULE =
+  'The agent asks before every change on a site where it works from screenshots.';
+
+const OTHER_SITE = 'other';
+
+const SCREENS_FACTS: readonly { term: string; text: string }[] = [
+  {
+    term: 'What it captures',
+    text: 'The page you see in one tab. Not other tabs, apps or your desktop.',
+  },
+  { term: 'When', text: 'When the agent asks for one. It does not record the tab.' },
+  {
+    term: 'What is hidden',
+    text: 'Form fields, passwords and parts from sites you have not allowed are black. The rest is visible, confidential data too.',
+  },
+  { term: 'Where it goes', text: 'To the AI model, as part of the conversation.' },
+  {
+    term: 'Before it clicks',
+    text: "It marks the spot and you allow it, once or for the task. The agent can't tell what a button does.",
+  },
+];
+
+const SCREENS_CONDITIONS: readonly {
+  id: ScreensCondition;
+  text: string;
+  fix: string;
+  met: (settings: BrowserSettings) => boolean;
+}[] = [
+  {
+    id: 'level',
+    text: 'Needs Browse and act',
+    fix: 'Change level',
+    met: (settings) => settings.level === 'act',
+  },
+  {
+    id: 'show_actions',
+    text: 'Needs "Show what the agent does"',
+    fix: 'Turn on',
+    met: (settings) => settings.show_actions,
+  },
+  {
+    id: 'screenshot',
+    text: 'Needs "Screenshots of added tabs"',
+    fix: 'Turn on',
+    met: (settings) => settings.screenshot,
+  },
+];
+
 const NOT_COVERED: readonly string[] = [
   'A page can contain text written to mislead the agent.',
   'What the agent reads becomes part of the conversation with the model. Other tools (web fetch, commands, other integrations) can send it elsewhere. No browser level blocks that.',
@@ -134,6 +186,8 @@ const NOT_COVERED: readonly string[] = [
   'An approval for a site until the end of a task also covers other conversations of this project during that time.',
   'With "Show what the agent does" off, the agent acts in tabs you are not looking at.',
   'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
+  'On a site where the agent works from screenshots, text in the picture can mislead the agent like text on a page.',
+  'A screenshot also shows confidential data visible on the page. It goes to the model as a picture, without the masking of tokens and keys.',
 ];
 
 /** Browser settings of one project. */
@@ -169,6 +223,12 @@ const NOT_COVERED: readonly string[] = [
           }}</span>
           @if (current.settings.screenshot) {
             <span class="pill">screenshots</span>
+          }
+          @if (screensOn()) {
+            <span class="pill amber" data-testid="browser-summary-screens">
+              <app-icon name="screen" class="h-[11px] w-[11px]" />
+              works from screenshots on {{ siteCount(screensSites().length) }}
+            </span>
           }
           @if (summaryReason(); as reason) {
             <span class="browser-lock" data-testid="browser-summary-reason">
@@ -586,13 +646,25 @@ const NOT_COVERED: readonly string[] = [
                           <tr [attr.data-testid]="'browser-site-row-' + rule.site">
                             <td>
                               <div class="browser-site">
-                                <span class="browser-site-fav">{{ siteLetter(rule) }}</span>
+                                <span class="browser-site-fav">{{ siteLetter(rule.site) }}</span>
                                 <span class="browser-site-addr"
-                                  ><span class="browser-site-scheme">{{ siteScheme(rule) }}</span
-                                  >{{ siteHost(rule) }}</span
+                                  ><span class="browser-site-scheme">{{
+                                    siteScheme(rule.site)
+                                  }}</span
+                                  >{{ siteHost(rule.site) }}</span
                                 >
                                 @if (wildcard) {
                                   <span class="pill">all subdomains</span>
+                                }
+                                @if (rule.work_from_screenshots) {
+                                  <span
+                                    class="browser-badge-screen"
+                                    title="The agent works from screenshots on this site"
+                                    [attr.data-testid]="'browser-site-screens-' + rule.site"
+                                  >
+                                    <app-icon name="screen" class="h-2.5 w-2.5" />
+                                    from screenshots
+                                  </span>
                                 }
                               </div>
                             </td>
@@ -620,6 +692,9 @@ const NOT_COVERED: readonly string[] = [
                                     [ariaLabel]="'Acts without asking on ' + rule.site"
                                     [checked]="rule.trusted"
                                     [disabled]="busy() || trustedLocked(rule)"
+                                    [disabledTitle]="
+                                      rule.work_from_screenshots ? trustedScreensRule : ''
+                                    "
                                     (changed)="onTrusted(rule, $event)"
                                   />
                                   @if (wildcard) {
@@ -658,6 +733,185 @@ const NOT_COVERED: readonly string[] = [
                       }
                     </tbody>
                   </table>
+                </div>
+              }
+            </div>
+
+            @let screensLockReason = screensLock();
+            @let flagged = screensSites();
+            <div class="browser-sc" [class.on]="screensOn()" data-testid="browser-screens">
+              <div class="browser-sc-head">
+                <app-icon name="screen" class="browser-sc-icon h-4 w-4" />
+                <div class="browser-sc-title" data-testid="browser-screens-title">
+                  Work from screenshots
+                  @if (screensLockReason) {
+                    <span class="browser-lock" data-testid="browser-screens-lock">
+                      <app-icon name="lock" class="h-3 w-3" />
+                      {{ screensLockReason }}
+                    </span>
+                  } @else if (flagged.length === 0) {
+                    <span class="pill">off</span>
+                  } @else if (screensMissing().length === 0) {
+                    <span class="pill amber">on for {{ siteCount(flagged.length) }}</span>
+                  } @else {
+                    <span class="pill amber">not on yet</span>
+                  }
+                </div>
+                <div>
+                  @if (!screensLockReason) {
+                    @if (screensOpen()) {
+                      <button
+                        type="button"
+                        class="browser-btn browser-btn-ghost"
+                        data-testid="browser-screens-cancel"
+                        (click)="closeScreens()"
+                      >
+                        Cancel
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="browser-btn"
+                        data-testid="browser-screens-setup"
+                        [disabled]="busy()"
+                        (click)="openScreens()"
+                      >
+                        Set up
+                      </button>
+                    }
+                  }
+                </div>
+                <p class="browser-sc-desc" data-testid="browser-screens-desc">
+                  For apps like Excel Online. The agent looks at a picture of the tab and clicks in
+                  it.
+                </p>
+              </div>
+              @if (!screensLockReason && (flagged.length > 0 || screensOpen())) {
+                <div class="browser-sc-body">
+                  @if (screensMissing().length > 0) {
+                    <ul class="browser-checklist" data-testid="browser-screens-conditions">
+                      @for (condition of screensMissing(); track condition.id) {
+                        <li>
+                          <app-icon name="alert-triangle" class="h-3.5 w-3.5 text-[var(--amber)]" />
+                          <span>{{ condition.text }}</span>
+                          <button
+                            type="button"
+                            class="browser-btn"
+                            [disabled]="busy()"
+                            [attr.data-testid]="'browser-screens-fix-' + condition.id"
+                            (click)="fixScreens(condition.id)"
+                          >
+                            {{ condition.fix }}
+                          </button>
+                        </li>
+                      }
+                    </ul>
+                  }
+                  @if (flagged.length > 0) {
+                    <div class="browser-sc-sites">
+                      @for (site of flagged; track site) {
+                        <div
+                          class="browser-sc-site"
+                          [attr.data-testid]="'browser-screens-on-' + site"
+                        >
+                          <span class="browser-site-fav">{{ siteLetter(site) }}</span>
+                          <span class="browser-site-addr min-w-0 flex-1">{{ siteHost(site) }}</span>
+                          <button
+                            type="button"
+                            class="browser-btn"
+                            [disabled]="busy()"
+                            [attr.data-testid]="'browser-screens-off-' + site"
+                            (click)="turnScreensOff(site)"
+                          >
+                            Turn off
+                          </button>
+                        </div>
+                      }
+                    </div>
+                    @if (!screensOpen()) {
+                      <details class="browser-sc-more" data-testid="browser-screens-more">
+                        <summary>How the screenshots work</summary>
+                        <dl class="browser-facts">
+                          @for (fact of screensFacts; track fact.term) {
+                            <dt>{{ fact.term }}</dt>
+                            <dd>{{ fact.text }}</dd>
+                          }
+                        </dl>
+                      </details>
+                    }
+                  }
+                  @if (screensOpen()) {
+                    <dl class="browser-facts" data-testid="browser-screens-facts">
+                      @for (fact of screensFacts; track fact.term) {
+                        <dt>{{ fact.term }}</dt>
+                        <dd>{{ fact.text }}</dd>
+                      }
+                    </dl>
+                    <div>
+                      <div class="browser-sc-add">
+                        @if (screensRequested(); as requested) {
+                          <input
+                            type="text"
+                            class="browser-input browser-sc-site-field"
+                            aria-label="Site"
+                            readonly
+                            data-testid="browser-screens-requested"
+                            [value]="requested"
+                          />
+                        } @else {
+                          <select
+                            class="browser-input browser-sc-site-field"
+                            aria-label="Site"
+                            data-testid="browser-screens-site"
+                            (change)="onScreensPick($event)"
+                          >
+                            @for (option of screensOptions(); track option.site) {
+                              <option
+                                [value]="option.site"
+                                [disabled]="option.reason !== ''"
+                                [selected]="option.site === screensPick()"
+                              >
+                                {{ siteHost(option.site)
+                                }}{{ option.reason === '' ? '' : ' (' + option.reason + ')' }}
+                              </option>
+                            }
+                            <option [value]="otherSite" [selected]="screensPick() === otherSite">
+                              Other site…
+                            </option>
+                          </select>
+                          @if (screensPick() === otherSite) {
+                            <input
+                              type="text"
+                              class="browser-input"
+                              placeholder="https://example.com"
+                              aria-label="Site address"
+                              data-testid="browser-screens-other"
+                              [value]="screensOther()"
+                              [disabled]="busy()"
+                              (input)="onScreensOther($event)"
+                              (keydown.enter)="turnScreensOn()"
+                            />
+                          }
+                        }
+                        <button
+                          type="button"
+                          class="browser-btn browser-btn-primary"
+                          data-testid="browser-screens-turn-on"
+                          [disabled]="
+                            busy() || screensMissing().length > 0 || screensTarget() === ''
+                          "
+                          (click)="turnScreensOn()"
+                        >
+                          Turn on for this site
+                        </button>
+                      </div>
+                      @if (screensAdds()) {
+                        <p class="browser-sc-note" data-testid="browser-screens-adds">
+                          Also adds this site to your list.
+                        </p>
+                      }
+                    </div>
+                  }
                 </div>
               }
             </div>
@@ -839,9 +1093,20 @@ export class BrowserSettingsComponent {
   protected readonly scrollThreshold = SCROLL_THRESHOLD;
   protected readonly buildUrlsWildcardRule = BUILD_URLS_WILDCARD_RULE;
   protected readonly trustedWildcardRule = TRUSTED_WILDCARD_RULE;
+  protected readonly trustedScreensRule = TRUSTED_SCREENS_RULE;
+  protected readonly screensFacts = SCREENS_FACTS;
+  protected readonly otherSite = OTHER_SITE;
+  protected readonly screensOpen = signal(false);
+  protected readonly screensPick = signal('');
+  protected readonly screensOther = signal('');
 
   private readonly tauri = inject(TauriService);
   private readonly router = inject(Router);
+  private readonly screensRequests = inject(BrowserScreenshotsRequestService);
+  protected readonly screensRequested = computed(() => {
+    const request = this.screensRequests.request();
+    return request !== null && request.project === this.project() ? request.origin : null;
+  });
   private undoTimer: ReturnType<typeof setTimeout> | undefined;
   private shownLink: BrowserLink | null = null;
 
@@ -856,8 +1121,16 @@ export class BrowserSettingsComponent {
         this.pageDraft.set('');
         this.actPrompt.set(null);
         this.filter.set('');
+        this.screensOpen.set(false);
+        this.screensOther.set('');
         this.clearRemoved();
         if (project) void this.load(project);
+      });
+    });
+    effect(() => {
+      const requested = this.screensRequested();
+      untracked(() => {
+        if (requested !== null) this.openScreens();
       });
     });
     effect(() => {
@@ -1007,16 +1280,16 @@ export class BrowserSettingsComponent {
     return needle ? rows.filter((row) => row.rule.site.toLowerCase().includes(needle)) : rows;
   }
 
-  protected siteLetter(rule: BrowserSiteRule): string {
-    return this.siteHost(rule).replace(/^\*\./, '').charAt(0);
+  protected siteLetter(site: string): string {
+    return this.siteHost(site).replace(/^\*\./, '').charAt(0);
   }
 
-  protected siteHost(rule: BrowserSiteRule): string {
-    return rule.site.slice(this.siteScheme(rule).length);
+  protected siteHost(site: string): string {
+    return site.slice(this.siteScheme(site).length);
   }
 
-  protected siteScheme(rule: BrowserSiteRule): string {
-    return /^https?:\/\//.exec(rule.site)?.[0] ?? '';
+  protected siteScheme(site: string): string {
+    return /^https?:\/\//.exec(site)?.[0] ?? '';
   }
 
   protected onFilter(event: Event): void {
@@ -1093,7 +1366,7 @@ export class BrowserSettingsComponent {
   }
 
   protected trustedLocked(rule: BrowserSiteRule): boolean {
-    return !!this.view()?.locks.trusted_sites.includes(rule.site);
+    return !!rule.work_from_screenshots || !!this.view()?.locks.trusted_sites.includes(rule.site);
   }
 
   protected async onShowActions(event: Event): Promise<void> {
@@ -1124,6 +1397,130 @@ export class BrowserSettingsComponent {
 
   protected async onScreenshot(event: Event): Promise<void> {
     await this.saveWith({ screenshot: (event.target as HTMLInputElement).checked });
+  }
+
+  protected screensLock(): string | null {
+    const current = this.view();
+    let reason: string | null = null;
+    if (
+      current &&
+      (!current.organization.work_from_screenshots || current.organization.max_level !== 'act')
+    ) {
+      reason = 'Turned off by your organization';
+    } else if (current?.pii_policy_active) {
+      reason = 'Off while the PII policy is on';
+    } else if (current && current.read_only !== null) {
+      reason = 'Off while read-only is on';
+    }
+    return reason;
+  }
+
+  protected screensSites(): string[] {
+    return (this.view()?.settings.allowlist ?? [])
+      .filter((rule) => rule.work_from_screenshots)
+      .map((rule) => rule.site);
+  }
+
+  protected screensMissing(): readonly { id: ScreensCondition; text: string; fix: string }[] {
+    const current = this.view();
+    return current
+      ? SCREENS_CONDITIONS.filter((condition) => !condition.met(current.settings))
+      : [];
+  }
+
+  protected screensOn(): boolean {
+    return (
+      this.screensLock() === null &&
+      this.screensSites().length > 0 &&
+      this.screensMissing().length === 0
+    );
+  }
+
+  protected siteCount(count: number): string {
+    return count === 1 ? '1 site' : `${count} sites`;
+  }
+
+  protected screensOptions(): { site: string; reason: string }[] {
+    const current = this.view();
+    const locked = current?.locks.work_from_screenshots ?? [];
+    return (current?.settings.allowlist ?? [])
+      .filter((rule) => !rule.work_from_screenshots)
+      .map((rule) => ({
+        site: rule.site,
+        reason: locked.includes(rule.site)
+          ? 'exact sites only'
+          : rule.trusted
+            ? 'acts without asking'
+            : '',
+      }));
+  }
+
+  protected screensTarget(): string {
+    const pick = this.screensPick();
+    return this.screensRequested() ?? (pick === OTHER_SITE ? this.screensOther().trim() : pick);
+  }
+
+  protected screensAdds(): boolean {
+    const target = this.screensTarget();
+    return (
+      target !== '' && !(this.view()?.settings.allowlist ?? []).some((rule) => rule.site === target)
+    );
+  }
+
+  protected openScreens(): void {
+    const first = this.screensOptions().find((option) => option.reason === '');
+    this.screensPick.set(first?.site ?? OTHER_SITE);
+    this.screensOther.set('');
+    this.screensOpen.set(true);
+  }
+
+  protected closeScreens(): void {
+    this.screensOpen.set(false);
+    this.screensOther.set('');
+    if (this.screensRequested() !== null) this.screensRequests.dismiss();
+  }
+
+  protected onScreensPick(event: Event): void {
+    this.screensPick.set((event.target as HTMLSelectElement).value);
+  }
+
+  protected onScreensOther(event: Event): void {
+    this.screensOther.set((event.target as HTMLInputElement).value);
+  }
+
+  protected async fixScreens(condition: ScreensCondition): Promise<void> {
+    if (condition === 'level') {
+      this.onLevel('act');
+    } else {
+      await this.saveWith({ [condition]: true });
+    }
+  }
+
+  protected async turnScreensOn(): Promise<void> {
+    const site = this.screensTarget();
+    const current = this.view();
+    if (!site || !current || this.screensMissing().length > 0) return;
+    const listed = current.settings.allowlist.some((rule) => rule.site === site);
+    const allowlist = listed
+      ? current.settings.allowlist.map((rule) =>
+          rule.site === site ? { ...rule, work_from_screenshots: true } : rule
+        )
+      : [
+          ...current.settings.allowlist,
+          { site, build_urls: false, trusted: false, work_from_screenshots: true },
+        ];
+    const saved = await this.saveWith({ allowlist });
+    if (saved) this.closeScreens();
+  }
+
+  protected async turnScreensOff(site: string): Promise<void> {
+    const current = this.view();
+    if (!current) return;
+    await this.saveWith({
+      allowlist: current.settings.allowlist.map((rule) =>
+        rule.site === site ? { ...rule, work_from_screenshots: false } : rule
+      ),
+    });
   }
 
   protected async saveWith(change: Partial<BrowserSettings>): Promise<boolean> {

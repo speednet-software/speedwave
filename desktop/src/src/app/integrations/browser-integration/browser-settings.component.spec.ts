@@ -12,6 +12,7 @@ import type {
   BrowserSettings,
   BrowserSettingsView,
   BrowserShortenedSite,
+  BrowserSiteRule,
 } from '../../models/browser';
 
 const NOT_COVERED = [
@@ -27,7 +28,23 @@ const NOT_COVERED = [
   'An approval for a site until the end of a task also covers other conversations of this project during that time.',
   'With "Show what the agent does" off, the agent acts in tabs you are not looking at.',
   'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
+  'On a site where the agent works from screenshots, text in the picture can mislead the agent like text on a page.',
+  'A screenshot also shows confidential data visible on the page. It goes to the model as a picture, without the masking of tokens and keys.',
 ];
+const SCREEN_FACTS = [
+  ['What it captures', 'The page you see in one tab. Not other tabs, apps or your desktop.'],
+  ['When', 'When the agent asks for one. It does not record the tab.'],
+  [
+    'What is hidden',
+    'Form fields, passwords and parts from sites you have not allowed are black. The rest is visible, confidential data too.',
+  ],
+  ['Where it goes', 'To the AI model, as part of the conversation.'],
+  [
+    'Before it clicks',
+    "It marks the spot and you allow it, once or for the task. The agent can't tell what a button does.",
+  ],
+];
+const EXCEL = 'https://euc-excel.officeapps.live.com';
 const NOT_COVERED_CLOSING =
   "To reduce the risk: add only the sites the project needs, use a separate browser profile without your personal accounts, and keep other integrations read-only while the agent works with sensitive pages. On a Mac managed by your organization, Microsoft Single Sign On can sign a separate browser profile in to your work account. Use the agent on a client's systems only where the client's AI rules allow it.";
 const FORBIDDEN_WORDS = /\b(safe|secure|protects?)\b/i;
@@ -72,6 +89,7 @@ describe('BrowserSettingsComponent', () => {
   let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
   let saveError: string | null;
   let shorten: { from: string; to: BrowserShortenedSite } | null;
+  let tauri: MockTauriService;
 
   async function settle(): Promise<void> {
     await fixture.whenStable();
@@ -108,7 +126,7 @@ describe('BrowserSettingsComponent', () => {
     calls = [];
     saveError = null;
     shorten = null;
-    const tauri = new MockTauriService();
+    tauri = new MockTauriService();
     tauri.invokeHandler = async (cmd, args) => {
       calls.push({ cmd, args });
       switch (cmd) {
@@ -429,7 +447,7 @@ describe('BrowserSettingsComponent', () => {
     expect(field.tagName).toBe('DETAILS');
     expect(field.open).toBe(false);
     expect(field.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'What these settings do not protect against 12'
+      'What these settings do not protect against 14'
     );
     expect(el('browser-not-covered-count')?.textContent?.trim()).toBe(`${NOT_COVERED.length}`);
     const items = Array.from(field.querySelectorAll('li')).map((li) =>
@@ -1387,6 +1405,300 @@ describe('BrowserSettingsComponent', () => {
     remove.click();
     await settle();
     expect(saved().at(-1)?.sensitive_pages).toEqual([]);
+  });
+
+  function rule(site: string, flags: Partial<BrowserSiteRule> = {}): BrowserSiteRule {
+    return { site, build_urls: false, trusted: false, work_from_screenshots: false, ...flags };
+  }
+
+  function ready(overrides: Partial<BrowserSettings> = {}): BrowserSettings {
+    return settings({
+      level: 'act',
+      screenshot: true,
+      show_actions: true,
+      allowlist: [
+        rule('https://speednetpl-my.sharepoint.com'),
+        rule('https://gitlab.example.com', { trusted: true }),
+        rule('*.atlassian.net'),
+      ],
+      ...overrides,
+    });
+  }
+
+  function text(id: string): string {
+    return el(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  }
+
+  async function click(id: string): Promise<void> {
+    (el(id) as HTMLButtonElement).click();
+    await settle();
+  }
+
+  async function choose(value: string): Promise<void> {
+    const select = el('browser-screens-site') as HTMLSelectElement;
+    select.value = value;
+    select.dispatchEvent(new Event('change'));
+    await settle();
+  }
+
+  async function type(id: string, value: string): Promise<void> {
+    const input = el(id) as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    await settle();
+  }
+
+  it('shows Work from screenshots collapsed below the site table', async () => {
+    current = view({ settings: ready() });
+    await render();
+    const block = el('browser-screens') as HTMLElement;
+    expect(el('browser-sites')?.contains(block)).toBe(true);
+    expect(
+      el('browser-sites-table')!.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(text('browser-screens-title')).toBe('Work from screenshots off');
+    expect(text('browser-screens-desc')).toBe(
+      'For apps like Excel Online. The agent looks at a picture of the tab and clicks in it.'
+    );
+    expect(text('browser-screens-setup')).toBe('Set up');
+    expect(el('browser-screens-facts')).toBeNull();
+    expect(el('browser-screens-site')).toBeNull();
+  });
+
+  it('lists the five facts above the site choice after Set up', async () => {
+    current = view({ settings: ready() });
+    await render();
+    await click('browser-screens-setup');
+    const facts = el('browser-screens-facts') as HTMLElement;
+    expect(facts.tagName).toBe('DL');
+    const pairs = Array.from(facts.querySelectorAll('dt')).map((dt) => [
+      dt.textContent?.trim(),
+      dt.nextElementSibling?.textContent?.trim(),
+    ]);
+    expect(pairs).toEqual(SCREEN_FACTS);
+    expect(
+      facts.compareDocumentPosition(el('browser-screens-site')!) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(text('browser-screens-turn-on')).toBe('Turn on for this site');
+    expect(el('browser-screens-conditions')).toBeNull();
+    await click('browser-screens-cancel');
+    expect(el('browser-screens-facts')).toBeNull();
+  });
+
+  it('offers exact sites from the list and says why the others cannot work from screenshots', async () => {
+    current = view({
+      settings: ready(),
+      locks: { relaxed: false, trusted_sites: [], work_from_screenshots: ['*.atlassian.net'] },
+    });
+    await render();
+    await click('browser-screens-setup');
+    const options = Array.from((el('browser-screens-site') as HTMLSelectElement).options).map(
+      (o) => [o.value, o.textContent?.trim(), o.disabled]
+    );
+    expect(options).toEqual([
+      ['https://speednetpl-my.sharepoint.com', 'speednetpl-my.sharepoint.com', false],
+      ['https://gitlab.example.com', 'gitlab.example.com (acts without asking)', true],
+      ['*.atlassian.net', '*.atlassian.net (exact sites only)', true],
+      ['other', 'Other site…', false],
+    ]);
+    expect((el('browser-screens-site') as HTMLSelectElement).value).toBe(
+      'https://speednetpl-my.sharepoint.com'
+    );
+    expect(el('browser-screens-adds')).toBeNull();
+  });
+
+  it('turns a listed site on and shows it with Turn off, the marker and the summary pill', async () => {
+    current = view({ settings: ready() });
+    await render();
+    await click('browser-screens-setup');
+    await click('browser-screens-turn-on');
+    expect(saved().at(-1)?.allowlist).toEqual([
+      rule('https://speednetpl-my.sharepoint.com', { work_from_screenshots: true }),
+      rule('https://gitlab.example.com', { trusted: true }),
+      rule('*.atlassian.net'),
+    ]);
+    expect(el('browser-screens-facts')).toBeNull();
+    expect(text('browser-screens-title')).toBe('Work from screenshots on for 1 site');
+    const site = el('browser-screens-on-https://speednetpl-my.sharepoint.com') as HTMLElement;
+    expect(site.querySelector('.browser-site-addr')?.textContent?.trim()).toBe(
+      'speednetpl-my.sharepoint.com'
+    );
+    expect(text('browser-screens-off-https://speednetpl-my.sharepoint.com')).toBe('Turn off');
+    const more = el('browser-screens-more') as HTMLDetailsElement;
+    expect(more.tagName).toBe('DETAILS');
+    expect(more.open).toBe(false);
+    expect(more.querySelector('summary')?.textContent?.trim()).toBe('How the screenshots work');
+    expect(more.querySelectorAll('dt')).toHaveLength(5);
+    expect(text('browser-site-screens-https://speednetpl-my.sharepoint.com')).toBe(
+      'from screenshots'
+    );
+    expect(el('browser-site-screens-https://gitlab.example.com')).toBeNull();
+    expect(text('browser-summary-screens')).toBe('works from screenshots on 1 site');
+
+    await click('browser-screens-off-https://speednetpl-my.sharepoint.com');
+    expect(saved().at(-1)?.allowlist[0]).toEqual(rule('https://speednetpl-my.sharepoint.com'));
+    expect(text('browser-screens-title')).toBe('Work from screenshots off');
+    expect(el('browser-summary-screens')).toBeNull();
+  });
+
+  it('counts several sites in the summary pill', async () => {
+    current = view({
+      settings: ready({
+        allowlist: [
+          rule('https://a.example', { work_from_screenshots: true }),
+          rule('https://b.example', { work_from_screenshots: true }),
+        ],
+      }),
+    });
+    await render();
+    expect(text('browser-summary-screens')).toBe('works from screenshots on 2 sites');
+    expect(text('browser-screens-title')).toBe('Work from screenshots on for 2 sites');
+  });
+
+  it('adds another site with the flag and its other switches off', async () => {
+    current = view({ settings: ready() });
+    await render();
+    await click('browser-screens-setup');
+    await choose('other');
+    expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(true);
+    await type('browser-screens-other', `${EXCEL}/x/_layouts/xlviewerinternal.aspx`);
+    expect(text('browser-screens-adds')).toBe('Also adds this site to your list.');
+    shorten = {
+      from: `${EXCEL}/x/_layouts/xlviewerinternal.aspx`,
+      to: { site: EXCEL, path_dropped: true },
+    };
+    await click('browser-screens-turn-on');
+    expect(saved().at(-1)?.allowlist.at(-1)).toEqual(
+      rule(`${EXCEL}/x/_layouts/xlviewerinternal.aspx`, { work_from_screenshots: true })
+    );
+    expect(text('browser-site-saved-as')).toContain(`Saved as ${EXCEL}.`);
+    expect(el(`browser-screens-on-${EXCEL}`)).not.toBeNull();
+  });
+
+  it('keeps the choice open and shows the error when the site cannot work from screenshots', async () => {
+    current = view({ settings: ready() });
+    await render();
+    await click('browser-screens-setup');
+    await choose('other');
+    await type('browser-screens-other', '*.officeapps.live.com');
+    saveError = '"*.officeapps.live.com" is a wildcard.';
+    await click('browser-screens-turn-on');
+    expect(text('browser-settings-error')).toBe('"*.officeapps.live.com" is a wildcard.');
+  });
+
+  it('shows only the missing conditions, each with its fix', async () => {
+    current = view({
+      settings: ready({ level: 'browse', show_actions: false, screenshot: false }),
+    });
+    await render();
+    await click('browser-screens-setup');
+    const rows = Array.from(el('browser-screens-conditions')?.querySelectorAll('li') ?? []).map(
+      (li) => li.textContent?.replace(/\s+/g, ' ').trim()
+    );
+    expect(rows).toEqual([
+      'Needs Browse and act Change level',
+      'Needs "Show what the agent does" Turn on',
+      'Needs "Screenshots of added tabs" Turn on',
+    ]);
+    expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(true);
+
+    await click('browser-screens-fix-show_actions');
+    expect(saved().at(-1)?.show_actions).toBe(true);
+    await click('browser-screens-fix-screenshot');
+    expect(saved().at(-1)?.screenshot).toBe(true);
+    await click('browser-screens-fix-level');
+    expect(el('browser-act-prompt')).not.toBeNull();
+    expect(saved().at(-1)?.level).toBe('browse');
+    await click('browser-act-turn-on');
+    expect(saved().at(-1)?.level).toBe('act');
+    expect(el('browser-screens-conditions')).toBeNull();
+    expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('keeps a flagged site listed with the conditions it still needs', async () => {
+    current = view({
+      settings: ready({
+        screenshot: false,
+        allowlist: [rule(EXCEL, { work_from_screenshots: true })],
+      }),
+    });
+    await render();
+    expect(text('browser-screens-title')).toBe('Work from screenshots not on yet');
+    expect(el(`browser-screens-on-${EXCEL}`)).not.toBeNull();
+    expect(text('browser-screens-conditions')).toBe('Needs "Screenshots of added tabs" Turn on');
+    expect(el('browser-summary-screens')).toBeNull();
+  });
+
+  it.each([
+    [
+      'the organization does not allow it',
+      { organization: { ...view().organization, work_from_screenshots: false } },
+      'Turned off by your organization',
+    ],
+    [
+      'the organization caps the level below acting',
+      { organization: { ...view().organization, max_level: 'browse' as const } },
+      'Turned off by your organization',
+    ],
+    ['a PII policy applies', { pii_policy_active: true }, 'Off while the PII policy is on'],
+    ['read-only is on', { read_only: 'project' as const }, 'Off while read-only is on'],
+  ])('locks the block with the reason when %s', async (_, overrides, reason) => {
+    current = view({
+      settings: ready({ allowlist: [rule(EXCEL, { work_from_screenshots: true })] }),
+      ...overrides,
+    });
+    await render();
+    expect(text('browser-screens-lock')).toBe(reason);
+    expect(el('browser-screens-lock')?.querySelector('svg')).not.toBeNull();
+    expect(el('browser-screens-setup')).toBeNull();
+    expect(el(`browser-screens-on-${EXCEL}`)).toBeNull();
+    expect(el('browser-summary-screens')).toBeNull();
+  });
+
+  it('does not let a site that works from screenshots act without asking', async () => {
+    current = view({
+      settings: ready({ allowlist: [rule(EXCEL, { work_from_screenshots: true })] }),
+    });
+    await render();
+    const toggle = el(`browser-site-trusted-${EXCEL}`) as HTMLInputElement;
+    expect(toggle.disabled).toBe(true);
+    expect(toggle.closest('[title]')?.getAttribute('title')).toBe(
+      'The agent asks before every change on a site where it works from screenshots.'
+    );
+  });
+
+  it('opens Set up with the site the Chrome panel asked for and changes nothing', async () => {
+    current = view({ settings: ready() });
+    await render();
+    tauri.dispatchEvent('browser_screenshots_request', { project: 'other', origin: EXCEL });
+    await settle();
+    expect(el('browser-screens-facts')).toBeNull();
+
+    tauri.dispatchEvent('browser_screenshots_request', { project: 'demo', origin: EXCEL });
+    await settle();
+    expect(el('browser-screens-facts')).not.toBeNull();
+    const field = el('browser-screens-requested') as HTMLInputElement;
+    expect(field.value).toBe(EXCEL);
+    expect(field.readOnly).toBe(true);
+    expect(el('browser-screens-site')).toBeNull();
+    expect(text('browser-screens-adds')).toBe('Also adds this site to your list.');
+    expect(saved()).toEqual([]);
+
+    await click('browser-screens-turn-on');
+    expect(saved().at(-1)?.allowlist.at(-1)).toEqual(rule(EXCEL, { work_from_screenshots: true }));
+    expect(el('browser-screens-requested')).toBeNull();
+  });
+
+  it('forgets the panel request on Cancel', async () => {
+    current = view({ settings: ready() });
+    await render();
+    tauri.dispatchEvent('browser_screenshots_request', { project: 'demo', origin: EXCEL });
+    await settle();
+    await click('browser-screens-cancel');
+    expect(el('browser-screens-facts')).toBeNull();
+    await click('browser-screens-setup');
+    expect(el('browser-screens-requested')).toBeNull();
+    expect(el('browser-screens-site')).not.toBeNull();
   });
 
   it('uses no word that promises protection', async () => {
