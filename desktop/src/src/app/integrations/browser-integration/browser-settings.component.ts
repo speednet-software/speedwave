@@ -188,6 +188,10 @@ const NOT_COVERED: readonly string[] = [
   'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
   'On a site where the agent works from screenshots, text in the picture can mislead the agent like text on a page.',
   'A screenshot also shows confidential data visible on the page. It goes to the model as a picture, without the masking of tokens and keys.',
+  'A site that works from screenshots can redraw its canvas between your approval and the click. Speedwave cannot detect that, so the click lands on what is drawn then.',
+  'After an approval until the end of the task, a point the agent misjudges on a site that works from screenshots clicks another cell without asking you.',
+  'In a project without a PII policy, a sheet with personal data or secrets reaches the model as a picture.',
+  'A password box that a site draws on its canvas is not hidden on the screenshot.',
 ];
 
 /** Browser settings of one project. */

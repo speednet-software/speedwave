@@ -30,6 +30,10 @@ const NOT_COVERED = [
   'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
   'On a site where the agent works from screenshots, text in the picture can mislead the agent like text on a page.',
   'A screenshot also shows confidential data visible on the page. It goes to the model as a picture, without the masking of tokens and keys.',
+  'A site that works from screenshots can redraw its canvas between your approval and the click. Speedwave cannot detect that, so the click lands on what is drawn then.',
+  'After an approval until the end of the task, a point the agent misjudges on a site that works from screenshots clicks another cell without asking you.',
+  'In a project without a PII policy, a sheet with personal data or secrets reaches the model as a picture.',
+  'A password box that a site draws on its canvas is not hidden on the screenshot.',
 ];
 const SCREEN_FACTS = [
   ['What it captures', 'The page you see in one tab. Not other tabs, apps or your desktop.'],
@@ -447,7 +451,7 @@ describe('BrowserSettingsComponent', () => {
     expect(field.tagName).toBe('DETAILS');
     expect(field.open).toBe(false);
     expect(field.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'What these settings do not protect against 14'
+      'What these settings do not protect against 18'
     );
     expect(el('browser-not-covered-count')?.textContent?.trim()).toBe(`${NOT_COVERED.length}`);
     const items = Array.from(field.querySelectorAll('li')).map((li) =>
