@@ -14,7 +14,7 @@ import { forgetFrame, heldFrame, measureView, onSite, placeOnView, type PlacedPo
 import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
-import { screenshotSites, targetVerdict } from "./verdict.ts";
+import { framesAllowedBy, screenshotSites } from "./verdict.ts";
 import { opDescription } from "../shared/descriptions.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
@@ -198,8 +198,4 @@ async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | u
     return "TAB_UNAVAILABLE";
   }
   return confirmRead(session.id, tab.ref, live.origin, env, prompt);
-}
-
-function framesAllowedBy(session: SessionState): (origin: string) => boolean {
-  return (origin) => targetVerdict(session, origin, null).refusal === null;
 }

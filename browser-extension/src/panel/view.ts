@@ -1,7 +1,7 @@
 import { hostOf } from "../sw/origin.ts";
-import type { ConsentAnswer, ConsentMode, Level, SitesMode, UserStep } from "../sw/protocol.ts";
+import type { ConsentAnswer, ConsentMode, ErrorCode, Level, SitesMode, UserStep } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
-import { byAction, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
+import { byAction, chordText, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
 import type { ActionView, HistoryOutcome, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
 
 export type AgentState = "paused" | "waiting" | "step" | "working" | "idle";
@@ -140,9 +140,12 @@ const REQUEST_COPY: PerAction<RequestCopy> = {
   upload: (args, view) => named(view, `upload ${plural(args.files.length, "file")} to`, "an unnamed field"),
   navigate: (args) => ({ verb: navigateVerb(args.url, args.history), name: null }),
   close_tab: () => ({ verb: "close the tab", name: null }),
-  click_point: (args, view) => named(view, clickVerb(view, "left", args.click_count), "a point of the page"),
+  click_point: (args) => ({ verb: pointClick(args.click_count, args.modifiers.length > 0), name: null }),
   type_focus: (args, view) => named(view, typeVerb(args.text, false), "the focused field"),
-  press_chord: (args, view) => (view.name === "" ? { verb: `press ${args.key}`, name: null } : { verb: `press ${args.key} in`, name: view.name }),
+  press_chord: (args, view) => {
+    const verb = `press ${chordText(args.key, args.repeat)}`;
+    return view.name === "" ? { verb, name: null } : { verb: `${verb} in`, name: view.name };
+  },
 };
 
 export type OutcomeTone = "ok" | "no" | "you" | "wait" | "fail";
@@ -244,6 +247,9 @@ const ERROR_TEXT: Record<string, string> = {
   TAB_UNAVAILABLE: "This tab cannot be added. Reload it and try again.",
   TIMEOUT: "Speedwave Desktop did not answer in time. Try again.",
 };
+
+const OUTDATED_CROP = "The page changed since the agent's screenshot. Deny, and the agent can take a new one.";
+const MISSING_CROP = "The marked place cannot be shown here. Deny, and the agent can try again.";
 
 export const FLASH_MS = 4000;
 
@@ -357,6 +363,10 @@ export function siteFlash(allow: boolean): string {
   return allow ? "Site allowed." : "Site denied for this session.";
 }
 
+export function cropNotice(code: ErrorCode | null): string {
+  return code === "SCREENSHOT_OUTDATED" ? OUTDATED_CROP : MISSING_CROP;
+}
+
 export function stepReason(step: UserStep): string {
   return STEP_REASON[step];
 }
@@ -412,6 +422,11 @@ function navigateVerb(url: string | null, history: string | null): string {
     return `go ${history} to this address`;
   }
   return url === null ? "follow a link to this address" : "open this address";
+}
+
+function pointClick(clicks: number, shift: boolean): string {
+  const verb = `${shift ? "shift-" : ""}${clicks > 1 ? "double-click" : "click"} the marked place`;
+  return `${verb.charAt(0).toUpperCase()}${verb.slice(1)}`;
 }
 
 function named(view: ActionView, verb: string, unnamed: string): RequestCopy {

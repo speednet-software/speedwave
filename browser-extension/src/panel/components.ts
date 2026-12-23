@@ -1,11 +1,13 @@
 import { icon, type IconName } from "./icons.ts";
-import { consentCopy, fileName, originParts, requestCopy, sizeText, stepReason } from "./view.ts";
+import { consentCopy, cropNotice, fileName, originParts, requestCopy, sizeText, stepReason } from "./view.ts";
 import type { ConsentAnswer } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
 import { byAction, lengthText, type PerAction } from "../shared/descriptions.ts";
-import type { ActionRequest, ActionView, PendingConsent, UserStepNote } from "../shared/types.ts";
+import type { ActionRequest, ActionView, PendingConsent, PointCrop, ShownCrop, UserStepNote } from "../shared/types.ts";
 
 type Tone = "primary" | "secondary" | "ghost" | "danger";
+
+export type CropPainter = (canvas: HTMLCanvasElement, crop: ShownCrop) => Promise<boolean>;
 
 interface Place {
   index: number;
@@ -34,7 +36,7 @@ const DETAILS: PerAction<HTMLElement[]> = {
   ],
   navigate: (_args, view) => (view.address === null ? [] : framed("Address:", view.address)),
   close_tab: (_args, view) => [context([["Page", oneLine("dd", view.pageTitle)]])],
-  click_point: (_args, view) => pageContext(view),
+  click_point: (_args, view) => [context([["Under the dot", oneLine("dd", view.name === "" ? "Unnamed element" : view.name)]]), ...pageContext(view)],
   type_focus: (args) => framed(`Text to type, ${lengthText(charCount(args.text))}:`, args.text),
   press_chord: (_args, view) => pageContext(view),
 };
@@ -104,8 +106,9 @@ export function actionCard(
   place: Place,
   ready: boolean,
   onAnswer: (answer: ConsentAnswer) => unknown,
+  paint: CropPainter,
 ): HTMLElement {
-  const { view } = request;
+  const { view, crop } = request;
   const copy = requestCopy(view);
   const card = el("div", undefined, "card");
   card.append(requestHead(el("p", "The agent asks to", "request-label"), place));
@@ -116,7 +119,12 @@ export function actionCard(
     name.title = copy.name;
     action.append(name);
   }
-  card.append(action, where(view.topOrigin, projectLabel));
+  const allows: HTMLButtonElement[] = [];
+  card.append(action);
+  if (crop !== null) {
+    card.append(...cropBlock(crop, view.name, paint, () => allows.forEach((b) => (b.disabled = true))));
+  }
+  card.append(where(view.topOrigin, projectLabel));
   if (view.frameOrigin !== view.topOrigin) {
     card.append(alsoWhere("In a frame of: ", view.frameOrigin));
   }
@@ -124,12 +132,14 @@ export function actionCard(
     card.append(alsoWhere("Goes to: ", view.destinationOrigin));
   }
   card.append(...details(view));
-  const decision = el("div", undefined, "decision");
-  decision.append(button("Allow once", ready, "primary", () => onAnswer("once")));
-  if (request.taskAllowed) {
-    decision.append(button("Allow on this site until the task ends", ready, "secondary", () => onAnswer("task")));
+  if (crop === null || !("error" in crop)) {
+    allows.push(button("Allow once", ready, "primary", () => onAnswer("once")));
   }
-  decision.append(button("Deny", true, "secondary", () => onAnswer("deny")));
+  if (allows.length > 0 && request.taskAllowed) {
+    allows.push(button("Allow on this site until the task ends", ready, "secondary", () => onAnswer("task")));
+  }
+  const decision = el("div", undefined, "decision");
+  decision.append(...allows, button("Deny", true, "secondary", () => onAnswer("deny")));
   card.append(decision);
   return card;
 }
@@ -168,6 +178,35 @@ export function stepCard(note: UserStepNote, tabTitle: string): HTMLElement {
 
 function stepSentence(note: UserStepNote): (HTMLElement | string)[] {
   return [el("strong", `This step is yours: ${stepReason(note.step)}.`), STEP_FOLLOW_UP];
+}
+
+function cropBlock(crop: PointCrop, name: string, paint: CropPainter, unshown: () => void): HTMLElement[] {
+  const holder = el("div", undefined, "crop-holder");
+  const blocks = [holder];
+  if ("error" in crop) {
+    holder.append(el("p", cropNotice(crop.error), "crop-note"));
+  } else {
+    holder.append(cropCanvas(crop, name, paint, () => {
+      holder.replaceChildren(el("p", cropNotice(null), "crop-note"));
+      unshown();
+    }));
+    blocks.push(el("p", "Is the dot in the right place?", "crop-check"));
+  }
+  return blocks;
+}
+
+function cropCanvas(crop: ShownCrop, name: string, paint: CropPainter, unpainted: () => void): HTMLCanvasElement {
+  const canvas = el("canvas", undefined, "crop");
+  canvas.width = crop.width;
+  canvas.height = crop.height;
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", name === "" ? "Screenshot crop with the click point" : `Screenshot crop with the click point on ${name}`);
+  void paint(canvas, crop).then((painted) => {
+    if (!painted) {
+      unpainted();
+    }
+  });
+  return canvas;
 }
 
 function requestHead(first: HTMLElement, place: Place): HTMLElement {

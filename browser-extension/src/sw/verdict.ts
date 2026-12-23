@@ -26,6 +26,10 @@ export function targetVerdict(
   return { refusal: "CONSENT_PENDING", consent: { origin, address } };
 }
 
+export function framesAllowedBy(session: Pick<SessionState, "denied" | "sites" | "allowedAddresses">): (origin: string) => boolean {
+  return (origin) => targetVerdict(session, origin, null).refusal === null;
+}
+
 export function screenshotSites(session: SessionState | null): readonly string[] {
   return session?.level === "act" && session.showActions ? session.screenshotSites : [];
 }

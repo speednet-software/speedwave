@@ -516,6 +516,29 @@ p {
   color: var(--ink);
 }
 
+.crop-holder {
+  margin: 0 0 6px;
+}
+
+.crop {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+.crop-check,
+.crop-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.crop-note {
+  color: var(--amber);
+}
+
 .context {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);

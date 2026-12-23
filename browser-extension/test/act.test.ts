@@ -3,7 +3,7 @@ import { inspect } from "node:util";
 import { afterEach, beforeEach, test } from "node:test";
 import { commitAction } from "../src/sw/act.ts";
 import { actionDigest } from "../src/sw/action-digest.ts";
-import { base64urlDecode } from "../src/sw/bytes.ts";
+import { base64urlDecode, base64urlEncode } from "../src/sw/bytes.ts";
 import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
 import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_CONTENTS, SELECT_OPTIONS, TEXT_FINGERPRINT, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
@@ -13,7 +13,7 @@ import { serialized } from "../src/sw/session.ts";
 import type { Bodies } from "../src/sw/protocol.ts";
 import type { ActState, LinkStatus, SessionState } from "../src/shared/types.ts";
 import { domSnapshot, type DomNode } from "./support/dom.ts";
-import { RecordingCanvas } from "./support/fake-canvas.ts";
+import { FAKE_JPEG, RecordingCanvas } from "./support/fake-canvas.ts";
 import { installFakeChrome, MemoryKeyStore, waitFor, type CdpCall, type FakeChrome } from "./support/fake-chrome.ts";
 import { FakeDesktop } from "./support/fake-desktop.ts";
 
@@ -1857,6 +1857,7 @@ test("a consent request shows the extension's own prepared action in the panel, 
         row: "Comment",
         fields: [{ name: "Comment", length: 5 }],
       },
+      crop: null,
     },
   );
   assert.equal(fake.badge, "?");
@@ -2732,4 +2733,79 @@ test("a point action's consent window offers the task answer Desktop allows, sho
   await waitFor(() => desktop.answers.length === 1);
   assert.deepEqual(desktop.answers, [{ session: "s1", consent_id: "k1", action_digest: digest, answer: "once" }]);
   assert.equal((await commit(desktop, report))["error"], null);
+});
+
+function wideMetrics(pageY = 0): unknown {
+  const viewport = { pageX: 0, pageY, clientWidth: 400, clientHeight: 300 };
+  return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1, zoom: 1 } };
+}
+
+async function wideScreenPage(): Promise<FakeDesktop> {
+  const desktop = await screenPage();
+  canvas.width = 800;
+  canvas.height = 600;
+  fake.cdp.set("Page.getLayoutMetrics", () => wideMetrics());
+  await screenshot(desktop);
+  hitAt(GRID);
+  return desktop;
+}
+
+function captures(): number {
+  return fake.cdpCalls.filter((c) => c.method === "Page.captureScreenshot").length;
+}
+
+test("a point action's consent window carries a fresh masked crop around the point, enlarged 2.5 times, with the dot where the click lands", async () => {
+  const desktop = await wideScreenPage();
+  const report = await prepare(desktop, clickAt([600, 40]));
+  const before = captures();
+  canvas.events.length = 0;
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  assert.equal(captures(), before + 1);
+  assert.deepEqual(actState().requests[0]?.crop, { image: base64urlEncode(FAKE_JPEG), width: 320, height: 200, dot: { x: 160, y: 50 } });
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 472, y: 0, width: 256, height: 160 }, to: { width: 320, height: 200 } });
+  assert.deepEqual(canvas.events, ["decode", "paint", "encode"]);
+  assert.ok((canvas.painted.at(-1) ?? []).some((rect) => rect.x <= 20 && rect.y <= 20), "the input stays painted");
+});
+
+test("a crop near the edge of the view stays inside it and moves the dot instead", async () => {
+  const desktop = await wideScreenPage();
+  const report = await prepare(desktop, clickAt([790, 590]));
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  assert.deepEqual(actState().requests[0]?.crop, { image: base64urlEncode(FAKE_JPEG), width: 320, height: 200, dot: { x: 307.5, y: 187.5 } });
+  assert.deepEqual(canvas.encoded.at(-1)?.from, { x: 544, y: 440, width: 256, height: 160 });
+});
+
+test("a view that changed since the screenshot gives no crop and the window takes only Deny", async () => {
+  const desktop = await wideScreenPage();
+  const report = await prepare(desktop, clickAt([600, 40]));
+  fake.cdp.set("Page.getLayoutMetrics", () => wideMetrics(30));
+  const encoded = canvas.encoded.length;
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  assert.deepEqual(actState().requests[0]?.crop, { error: "SCREENSHOT_OUTDATED" });
+  assert.equal(canvas.encoded.length, encoded);
+  const digest = report.report?.action_digest ?? "";
+  for (const answer of ["once", "task"] as const) {
+    await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer }), /cannot show the marked place/);
+  }
+  assert.deepEqual(desktop.answers, []);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "deny" }), { ok: true, detail: "deny" });
+});
+
+test("typing to the focus and a chord ask without a crop and take no screenshot for the window", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  const before = captures();
+  const typed = await prepare(desktop, { type_focus: { text: "Jan\tKowalski" } }, "p1");
+  const chord = await prepare(desktop, { press_chord: { key: "Ctrl+B", repeat: 3 } }, "p2");
+  askConsent(desktop, typed, "k1");
+  askConsent(desktop, chord, "k2");
+  await waitFor(() => actState().requests.length === 2);
+  assert.deepEqual(
+    actState().requests.map((r) => r.crop),
+    [null, null],
+  );
+  assert.equal(captures(), before);
 });

@@ -100,6 +100,15 @@ export interface ActionView {
   fields: FieldLength[];
 }
 
+export interface ShownCrop {
+  image: string;
+  width: number;
+  height: number;
+  dot: { x: number; y: number };
+}
+
+export type PointCrop = ShownCrop | { error: ErrorCode };
+
 export interface ActionRequest {
   consentId: string;
   session: string;
@@ -108,6 +117,7 @@ export interface ActionRequest {
   digest: string;
   taskAllowed: boolean;
   view: ActionView;
+  crop: PointCrop | null;
 }
 
 export interface UserStepNote {

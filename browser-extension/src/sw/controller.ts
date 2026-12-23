@@ -128,6 +128,8 @@ export function createController(deps: ControllerDeps): Controller {
     navigation,
     watch,
     env,
+    canvas: deps.canvas,
+    timeoutMs: deps.cdpTimeoutMs,
     answer: async (session, body) => {
       if (link === null || !link.isReady) {
         throw new Error("Not connected to Speedwave Desktop.");

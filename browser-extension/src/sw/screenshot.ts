@@ -5,13 +5,14 @@ import { FrameScope } from "./frame-scope.ts";
 import { adFrames, adFramesIn, frameTrees, type FrameSessions } from "./frame-sessions.ts";
 import { maskRects, openFrames, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
-import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenRegion, type ScreenshotResult } from "./protocol.ts";
+import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenPoint, type ScreenRegion, type ScreenshotResult } from "./protocol.ts";
 import { childCaptures } from "./read-page.ts";
 import {
   currentFrame,
   heldFrame,
   layoutMetrics,
   pinched,
+  placeOnView,
   rememberFrame,
   sameMetrics,
   samePage,
@@ -32,12 +33,28 @@ const MAX_IMAGE_TILES = 1568;
 const TILE_SIDE = 28;
 const SHRINK_STEP = 0.99;
 const BLOCKED_BY_POLICY = /restricted by policy/i;
+const CROP_VIEW: Size = { width: 128, height: 80 };
+const CROP_ZOOM = 2.5;
 
 interface ShotRequest {
   session: string;
   tab: SessionTab;
   region: ScreenRegion | null;
   revealed: readonly string[];
+}
+
+interface CropRequest {
+  tab: SessionTab;
+  frame: ScreenFrame;
+  coordinate: ScreenPoint;
+  revealed: readonly string[];
+}
+
+export interface Crop {
+  jpeg: Uint8Array;
+  width: number;
+  height: number;
+  dot: { x: number; y: number };
 }
 
 interface ShotEnv {
@@ -80,6 +97,16 @@ export async function screenshot(request: ShotRequest, env: ShotEnv): Promise<Op
   return outcome;
 }
 
+export async function pointCrop(request: CropRequest, env: ShotEnv): Promise<Crop | ErrorCode> {
+  let outcome: Crop | ErrorCode;
+  try {
+    outcome = await cropAround(request, env);
+  } catch (error) {
+    outcome = error instanceof CaptureError ? error.code : "INTERNAL";
+  }
+  return outcome;
+}
+
 async function shotResult(request: ShotRequest, env: ShotEnv): Promise<ScreenshotResult> {
   const { session, tab, region } = request;
   if (region !== null) {
@@ -89,7 +116,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Screensho
   const shot = await capture(tab.tabId, env);
   await checkShown(shot, tab.tabId, env);
   const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport, shot.page) ?? fail("SCREENSHOT_OUTDATED"), region);
-  const image = await redact(env.canvas, shot, new Set(request.revealed), crop);
+  const image = await redact(env.canvas, shot, new Set(request.revealed), (size) => modelPlace(crop, shot.viewport, size));
   if (region === null && shot.page.loader !== null) {
     rememberFrame(session, tab.ref, {
       width: image.width,
@@ -118,7 +145,28 @@ function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: ScreenRegion):
   }
 }
 
-async function bringForward({ tab, revealed }: ShotRequest, env: ShotEnv): Promise<void> {
+async function cropAround({ tab, frame, coordinate, revealed }: CropRequest, env: ShotEnv): Promise<Crop> {
+  await bringForward({ tab, revealed }, env);
+  const shot = await capture(tab.tabId, env);
+  await checkShown(shot, tab.tabId, env);
+  const point = placeOnView(frame, { metrics: shot.viewport, page: shot.page }, coordinate) ?? fail("SCREENSHOT_OUTDATED");
+  const view = cropRect(point, shot.viewport);
+  const to = { width: Math.round(view.width * CROP_ZOOM), height: Math.round(view.height * CROP_ZOOM) };
+  const image = await redact(env.canvas, shot, new Set(revealed), (size) => ({ from: imageRect(view, shot.viewport, size), to }));
+  return { jpeg: image.jpeg, width: to.width, height: to.height, dot: { x: (point.x - view.x) * CROP_ZOOM, y: (point.y - view.y) * CROP_ZOOM } };
+}
+
+function cropRect(point: { x: number; y: number }, viewport: Metrics): Rect {
+  const width = Math.min(CROP_VIEW.width, viewport.clientWidth);
+  const height = Math.min(CROP_VIEW.height, viewport.clientHeight);
+  return { x: within(point.x - width / 2, viewport.clientWidth - width), y: within(point.y - height / 2, viewport.clientHeight - height), width, height };
+}
+
+function within(value: number, max: number): number {
+  return Math.min(Math.max(0, value), max);
+}
+
+async function bringForward({ tab, revealed }: Pick<ShotRequest, "tab" | "revealed">, env: ShotEnv): Promise<void> {
   if (await visible(tab.tabId)) {
     return;
   }
@@ -328,7 +376,7 @@ function viewRect(frame: ScreenFrame, [x0, y0, x1, y1]: ScreenRegion): Rect {
   return { x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y };
 }
 
-async function redact(canvas: CanvasPort, shot: Shot, revealed: ReadonlySet<string>, region: Rect | null) {
+async function redact(canvas: CanvasPort, shot: Shot, revealed: ReadonlySet<string>, place: (image: Size) => { from: Rect; to: Size }) {
   try {
     const image = await canvas.decode(shot.png);
     const rects = maskRects(
@@ -338,8 +386,7 @@ async function redact(canvas: CanvasPort, shot: Shot, revealed: ReadonlySet<stri
       revealed,
     );
     image.paint(rects);
-    const from = region === null ? { x: 0, y: 0, width: image.width, height: image.height } : imageRect(region, shot.viewport, image);
-    const to = modelSize(from, region !== null);
+    const { from, to } = place(image);
     const jpeg = await image.encodeJpeg(JPEG_QUALITY, from, to);
     if (!isJpeg(jpeg)) {
       return fail("REDACTION_FAILED");
@@ -348,6 +395,11 @@ async function redact(canvas: CanvasPort, shot: Shot, revealed: ReadonlySet<stri
   } catch {
     return fail("REDACTION_FAILED");
   }
+}
+
+function modelPlace(region: Rect | null, viewport: Metrics, image: Size): { from: Rect; to: Size } {
+  const from = region === null ? { x: 0, y: 0, width: image.width, height: image.height } : imageRect(region, viewport, image);
+  return { from, to: modelSize(from, region !== null) };
 }
 
 function imageRect(view: Rect, viewport: Metrics, image: Size): Rect {

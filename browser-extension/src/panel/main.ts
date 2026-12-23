@@ -2,6 +2,7 @@ import { activity, type NowRow } from "./activity.ts";
 import { actionCard, button, el, siteCard, stepCard, waitingSection } from "./components.ts";
 import { connectionProblem, dock, expiryText, noSession, pairingCode, pairingSteps, statusStrip, tabsSection, topBar, type Message } from "./layout.ts";
 import { agentState, answerFlash, connectionLabel, errorText, FLASH_MS, linkText, sessionPills, siteFlash, stopText } from "./view.ts";
+import { paintCrop } from "./crop.ts";
 import { icon } from "./icons.ts";
 import { actionDescription } from "../shared/descriptions.ts";
 import { SESSION_KEYS, type ActionView, type ActState, type LinkStatus, type PanelRequest, type PanelResponse, type SessionState } from "../shared/types.ts";
@@ -188,8 +189,13 @@ function alertSections(session: SessionState, act: ActState, ready: boolean, err
   const [request] = requests;
   const [site] = session.consents;
   if (request !== undefined) {
-    const card = actionCard(request, session.projectLabel, place, ready, (answer) =>
-      run({ cmd: "answer", consentId: request.consentId, digest: request.digest, answer }, answerFlash(answer)),
+    const card = actionCard(
+      request,
+      session.projectLabel,
+      place,
+      ready,
+      (answer) => run({ cmd: "answer", consentId: request.consentId, digest: request.digest, answer }, answerFlash(answer)),
+      paintCrop,
     );
     sections.push(waitingSection(card, total));
   } else if (site !== undefined) {
