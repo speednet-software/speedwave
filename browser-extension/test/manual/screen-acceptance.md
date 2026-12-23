@@ -2,7 +2,7 @@
 
 The manual part of the acceptance of stage 2.5 ("Work from screenshots", ADR-128): Excel Online and Google Sheets in a real Chrome, and every measurement that the automatic spike in headless Chromium could not take or that the implementation left to this script. CI has no Chromium job for the extension, so nothing here runs in CI. Run every section on the branch before the pull request merges, on macOS and on Windows where a step says so.
 
-Use fictitious data only: no client data, no personal data, no real names, amounts or identifiers. The Google test sheet is shared with everyone who has its link; write nothing into it but the data of this script, and clear it at the end.
+Use fictitious data only: no client data, no personal data, no real names, amounts or identifiers. The Google test sheet is shared with nobody (setup step 6); write nothing into either sheet but the data of this script, and clear both at the end.
 
 ## Where results go
 
@@ -22,7 +22,7 @@ Copy the table of the section "Results" at the end into a comment on the issue o
 | 8. No input event without a matching prepare | `test/act.test.ts` (fake Desktop of `test/support/fake-desktop.ts`) | none |
 | 9. The setting in Desktop described and marked | `browser-settings.component.spec.ts` | Step F2 |
 | 10. Older Desktop or extension | `crates/browser-policy/src/policy.rs`, `test/protocol-fixtures.test.ts`, `test/flow.test.ts` | none |
-| 11. Excel Online and Google Sheets with fictitious data and a formula summary | none | Scenarios E1 and G1 and the measurements M1 to M14 |
+| 11. Excel Online and Google Sheets with fictitious data and a formula summary | none | Scenarios E1 and G1 and the measurements M1 to M15 |
 
 ## Setup
 
@@ -94,12 +94,14 @@ Fictitious data for E1, G1, M4 and M7, ten rows of four columns (40 values) with
   When the command answers that the debugger is not attached, end the session in the panel first and run `await chrome.debugger.attach({ tabId: tab.id }, "1.3").catch((e) => e.message)` before it, then `await chrome.debugger.detach({ tabId: tab.id })`. Remove the policy afterwards (`reg delete HKLM\SOFTWARE\Policies\Google\Chrome /v DisableScreenshots /f`, or remove the profile or the key) and check `chrome://policy` again.
 - **M13, a window covered by another window on macOS (spike measurement 10).** Cover the Chrome window with another app's window without minimising Chrome, and ask the agent (from Desktop on another display, or with Desktop in front) for a screenshot of the Excel tab. Record whether the image shows the current sheet, an old one, or the call fails with `TAB_NOT_VISIBLE`.
 - **M14, a flagged tab that is not in front.** Put another tab in front of the Excel tab in the same window and ask the agent for a screenshot. Expect the Excel tab to come to the front, which switches your active tab, and the screenshot to show the sheet. Record it.
+- **M15, the owner of Excel's cross-process frame.** The grid of Excel Online is in a frame of `https://euc-excel.officeapps.live.com` that Chrome runs in another process. The screenshot keeps the frame's owner element by the `backendNodeId` of `DOM.getFrameOwner`, and a click at a point finds the element under the point with `DOM.getNodeForLocation`; the click goes through only when both give the same `backendNodeId` for that owner. If they differ, every click at a point in the frame returns `SCREENSHOT_OUTDATED`. On macOS and Windows ask the agent for a screenshot of the Excel tab and then for a click at a point on a cell of the grid. Expect the result `ok` and the Name Box to show that cell. Record `SCREENSHOT_OUTDATED` when it comes: the Desktop log line of that call names the code (`result=SCREENSHOT_OUTDATED`), and the service worker console of the extension (`chrome://extensions`, "service worker") may show a line `browser action failed method=<CDP method> code=<code>`; copy both into the notes.
 
 ## C1: consents with the crop (criterion 5)
 
+- Before any click at a point, ask the agent to type into the Name Box (an element action) and answer "Allow on this site until the task ends". Then ask for a click at a point on a cell: expect the window with the crop again, because a task consent for element actions does not cover actions from a screenshot. Deny it.
 - Ask for a click at a point on a cell. Expect a window in the panel with a crop of the screen around the point, enlarged, a ring where the click lands, "Is the dot in the right place?", and the name of the element under the dot; check that the ring is on the cell you meant. "Allow once" runs one click; the next click at a point asks again.
 - Switch the consent mode to "Relaxed": a click at a point, typing without `ref` and a chord still ask.
-- "Allow on this site until the task ends": the next clicks at a point, typing and chords on that site run without a window for up to 15 minutes. Then ask the agent to read another site and type into the sheet: expect a window again (the flow rule).
+- "Allow on this site until the task ends" on a click at a point: the next clicks at a point, typing without `ref` and chords on that site run without a window for up to 15 minutes. Then ask the agent to read another site and type into the sheet: expect a window again (the flow rule).
 - Password field under the point: serve `browser-extension/test/manual/act-pages` on `http://localhost:8000` as in `act-acceptance.md` (setup step 4), add that site to the project and turn Work from screenshots on for it. Open `password-switch.html`, type a dummy value yourself (never a real password), and ask for a screenshot and then a click at a point on the black password field: expect `USER_STEP` and no consent window. Turn the flag off and remove the site afterwards.
 - Scroll the sheet yourself while the consent window is open, then allow: expect `SCREENSHOT_OUTDATED` or a window with no crop and only "Deny".
 
@@ -132,5 +134,6 @@ Fictitious data for E1, G1, M4 and M7, ten rows of four columns (40 values) with
 | M12 | macOS, Windows | | code and Chrome's text | |
 | M13 | macOS | | | |
 | M14 | | | | |
+| M15 | macOS, Windows | | `ok` or the code | |
 | C1 | | | | |
 | F1 to F3 | | | | |
