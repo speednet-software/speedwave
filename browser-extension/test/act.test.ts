@@ -2394,6 +2394,18 @@ test("a point over a frame of another process is resolved in the frame session t
   );
 });
 
+test("a point over a frame owner that the screenshot did not show is SCREENSHOT_OUTDATED and sends no input", async () => {
+  const desktop = await screenPage();
+  for (const owner of ["IFRAME", "FRAME", "OBJECT", "EMBED"]) {
+    page(...SCREEN_PAGE);
+    await screenshot(desktop);
+    page(["CANVAS", { $id: GRID, $box: "40,10,50,30" }], [owner, { $id: 50, $box: "50,10,30,20" }]);
+    hitAt(50);
+    assert.equal((await prepare(desktop, clickAt([60, 20]), `p-${owner}`)).error, "SCREENSHOT_OUTDATED", owner);
+    assert.deepEqual(inputs(), [], owner);
+  }
+});
+
 function keyLog(): unknown[] {
   return fake.cdpCalls
     .filter((c) => ["Input.dispatchKeyEvent", "Accessibility.getFullAXTree", "Page.getFrameTree"].includes(c.method))

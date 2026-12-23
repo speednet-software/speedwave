@@ -220,7 +220,8 @@ async function nodeAt(
     snapshot = await capture(session, context);
     node = await nodeUnder(session, point, box.content, await frameScroll(session, context), context);
   }
-  if (findNode(snapshot, node) === null) {
+  const at = findNode(snapshot, node);
+  if (at === null || ownsFrame(snapshot, at)) {
     throw new Refusal("SCREENSHOT_OUTDATED");
   }
   return describe(snapshot, session, frameId, node, topOrigin, context, passwords);

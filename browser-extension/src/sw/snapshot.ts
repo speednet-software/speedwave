@@ -2,7 +2,7 @@ import { webOrigin } from "./origin.ts";
 import { field } from "./unknown.ts";
 
 const INHERITING_URL = /^about:(blank|srcdoc)([?#]|$)/;
-const FRAME_OWNERS = new Set(["IFRAME", "FRAME"]);
+const FRAME_OWNERS = new Set(["IFRAME", "FRAME", "OBJECT", "EMBED"]);
 
 export interface Snapshot {
   strings: string[];
