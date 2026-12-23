@@ -3628,6 +3628,13 @@ test("another document in the tab since the last screenshot drops its coordinate
   }
 });
 
+test("a screenshot whose frame tree names no loader keeps no coordinate frame", async () => {
+  const desktop = await screenSession([]);
+  fake.frameTrees.set("7", { frameTree: { frame: { id: "main" } } });
+  shotResult(await shoot(desktop));
+  assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" });
+});
+
 test("the agent's own scroll drops the coordinate frame of the tab even when the metrics stay the same", async () => {
   const desktop = await screenSession([]);
   shotResult(await shoot(desktop));

@@ -5,7 +5,7 @@ import { FrameScope } from "./frame-scope.ts";
 import { adFrames, adFramesIn, frameTrees, type FrameSessions } from "./frame-sessions.ts";
 import { maskRects, openFrames, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
-import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenshotResult } from "./protocol.ts";
+import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenRegion, type ScreenshotResult } from "./protocol.ts";
 import { childCaptures } from "./read-page.ts";
 import {
   currentFrame,
@@ -31,12 +31,10 @@ const TILE_SIDE = 28;
 const SHRINK_STEP = 0.99;
 const BLOCKED_BY_POLICY = /restricted by policy/i;
 
-type Region = [number, number, number, number];
-
 interface ShotRequest {
   session: string;
   tab: SessionTab;
-  region: Region | null;
+  region: ScreenRegion | null;
   revealed: readonly string[];
 }
 
@@ -90,7 +88,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Screensho
   await checkShown(shot, tab.tabId, env);
   const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport, shot.page) ?? fail("SCREENSHOT_OUTDATED"), region);
   const image = await redact(env.canvas, shot, new Set(request.revealed), crop);
-  if (region === null) {
+  if (region === null && shot.page.loader !== null) {
     rememberFrame(session, tab.ref, { width: image.width, height: image.height, metrics: shot.viewport, page: shot.page, frames: steadyFrames(shot) });
   }
   const origins = visibleFrameOrigins(shot);
@@ -105,7 +103,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Screensho
   };
 }
 
-function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: Region): void {
+function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: ScreenRegion): void {
   if (frame === null || x1 > frame.width || y1 > frame.height || x0 >= x1 || y0 >= y1) {
     fail("SCREENSHOT_OUTDATED");
   }
@@ -132,7 +130,7 @@ async function flaggedPage(tab: SessionTab, revealed: readonly string[], env: Sh
   try {
     await env.frames.arm(tab.tabId, env.timeoutMs);
   } catch (error) {
-    fail(error instanceof CdpTimeout ? "TIMEOUT" : "CAPTURE_FAILED");
+    fail(captureFailure(error));
   }
   const children = env.frames.list(tab.tabId);
   const ads = await adFrames([{ tabId: tab.tabId }, ...children.map((child) => ({ tabId: tab.tabId, sessionId: child.sessionId }))], env.timeoutMs);
@@ -313,7 +311,7 @@ function pngBytes(value: unknown): Uint8Array {
   }
 }
 
-function viewRect(frame: ScreenFrame, [x0, y0, x1, y1]: Region): Rect {
+function viewRect(frame: ScreenFrame, [x0, y0, x1, y1]: ScreenRegion): Rect {
   const start = viewPoint(frame, x0, y0) ?? fail("SCREENSHOT_OUTDATED");
   const end = viewPoint(frame, x1, y1) ?? fail("SCREENSHOT_OUTDATED");
   return { x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y };

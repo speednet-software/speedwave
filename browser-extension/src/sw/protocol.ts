@@ -385,6 +385,9 @@ export interface UploadFile {
   bytes: number;
 }
 
+export type ScreenPoint = [number, number];
+export type ScreenRegion = [number, number, number, number];
+
 export type ActionArgs =
   | { click: { element: string; button: MouseButton; click_count: number } }
   | { type: { element: string; text: string; replace: boolean } }
@@ -396,7 +399,7 @@ export type ActionArgs =
   | { upload: { element: string; files: UploadFile[] } }
   | { navigate: { url: string | null; link: string | null; history: HistoryStep | null } }
   | { close_tab: Record<string, never> }
-  | { click_point: { coordinate: [number, number]; click_count: number; modifiers: Modifier[] } }
+  | { click_point: { coordinate: ScreenPoint; click_count: number; modifiers: Modifier[] } }
   | { type_focus: { text: string } }
   | { press_chord: { key: Chord; repeat: number } };
 
@@ -465,8 +468,8 @@ export interface Bodies {
     url: string | null;
     direction: ScrollDirection | null;
     new_site?: boolean;
-    coordinate?: [number, number];
-    region?: [number, number, number, number];
+    coordinate?: ScreenPoint;
+    region?: ScreenRegion;
   };
   "op.result": { result: OpOutput | null; error: ErrorCode | null };
   "op.prepare": { prepare_id: string; tab: string; action: ActionArgs; ttl_ms: number };
