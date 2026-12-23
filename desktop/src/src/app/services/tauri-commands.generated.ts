@@ -133,6 +133,8 @@ export type CommandName =
   | 'get_bundle_reconcile_state'
   | 'get_feature_flags'
   | 'set_feature_flag'
+  | 'get_transcript_prompts'
+  | 'set_transcript_prompts'
   | 'export_diagnostics'
   | 'get_integrations'
   | 'set_integration_enabled'
@@ -918,6 +920,20 @@ export function getFeatureFlags<T = unknown>(
 
 export function setFeatureFlag<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
   return tauri.invoke<T>('set_feature_flag', ...rest);
+}
+
+export function getTranscriptPrompts<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('get_transcript_prompts', ...rest);
+}
+
+export function setTranscriptPrompts<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('set_transcript_prompts', ...rest);
 }
 
 export function exportDiagnostics<T = unknown>(
