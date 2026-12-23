@@ -411,13 +411,12 @@ export class TranscriptPromptsCardComponent implements OnInit {
     inject(DestroyRef).onDestroy(unregister);
   }
 
-  /** Reads the saved list into the editor. */
+  /** Reads the saved list. */
   async ngOnInit(): Promise<void> {
     await this.load();
   }
 
-  /** Reads the saved list; a failed read keeps the editor closed so a Save cannot overwrite it. */
-  async load(): Promise<void> {
+  protected async load(): Promise<void> {
     try {
       await this.service.refresh();
       this.seed(this.service.prompts());
@@ -428,31 +427,6 @@ export class TranscriptPromptsCardComponent implements OnInit {
     }
   }
 
-  /**
-   * Saves the list; the backend's refusal is shown and rethrown, and the edits stay.
-   * @returns a promise that rejects when the list is invalid or the backend refuses it.
-   */
-  async save(): Promise<void> {
-    if (this.hasErrors()) {
-      this.rows.update((rows) => rows.map((row) => ({ ...row, touched: true })));
-      throw new Error(FIX_FIELDS_HINT);
-    }
-    this.saving.set(true);
-    this.saveError.set('');
-    try {
-      const prompts = this.livePrompts();
-      await this.service.save(prompts);
-      this.seed(prompts);
-      this.justSaved.set(true);
-    } catch (e: unknown) {
-      this.saveError.set(messageOf(e));
-      throw e;
-    } finally {
-      this.saving.set(false);
-    }
-  }
-
-  /** Save button handler; a failure is already on screen. */
   protected onSave(): void {
     this.save().catch(() => undefined);
   }
@@ -556,6 +530,26 @@ export class TranscriptPromptsCardComponent implements OnInit {
   protected errorsOf(row: DraftRow): PromptErrors {
     const shown = row.touched || this.expandedKey() !== row.key;
     return (shown && this.errorsByKey().get(row.key)) || {};
+  }
+
+  private async save(): Promise<void> {
+    if (this.hasErrors()) {
+      this.rows.update((rows) => rows.map((row) => ({ ...row, touched: true })));
+      throw new Error(FIX_FIELDS_HINT);
+    }
+    this.saving.set(true);
+    this.saveError.set('');
+    try {
+      const prompts = this.livePrompts();
+      await this.service.save(prompts);
+      this.seed(prompts);
+      this.justSaved.set(true);
+    } catch (e: unknown) {
+      this.saveError.set(messageOf(e));
+      throw e;
+    } finally {
+      this.saving.set(false);
+    }
   }
 
   private seed(prompts: readonly TranscriptPrompt[]): void {

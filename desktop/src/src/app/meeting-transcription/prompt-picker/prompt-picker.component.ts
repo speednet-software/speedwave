@@ -24,7 +24,7 @@ interface PromptPickerData {
 }
 
 /**
- * Asks which prompt a recording is attached with.
+ * Opens the prompt choice dialog.
  * @param dialog - the CDK dialog service.
  * @param data - the prompts to choose from and where the transcript goes.
  * @param trigger - the button that asked; it gets focus back when the dialog closes.
@@ -50,7 +50,6 @@ export function openPromptPicker(
   return firstValueFrom(ref.closed);
 }
 
-/** Dialog that lists the user's prompts with the full text of the active one. */
 @Component({
   selector: 'app-prompt-picker',
   changeDetection: ChangeDetectionStrategy.OnPush,

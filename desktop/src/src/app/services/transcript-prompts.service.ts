@@ -23,7 +23,7 @@ export class TranscriptPromptsService {
   }
 
   /**
-   * Replaces the saved list; a refusal by the backend rejects with its message and changes nothing.
+   * Replaces the saved list.
    * @param prompts - the whole list, in order.
    */
   async save(prompts: readonly TranscriptPrompt[]): Promise<void> {
@@ -40,7 +40,7 @@ export class TranscriptPromptsService {
   }
 
   /**
-   * The text for the composer: the chosen prompt, else the first own prompt, else the built-in one.
+   * The text for the composer.
    * @param session - the recording being attached.
    * @param choice - the prompt the user picked when there are several.
    */

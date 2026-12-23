@@ -1532,17 +1532,12 @@ export class LiveTranscriptComponent {
     }
   }
 
-  /** Opens the prompts card in Settings. */
-  managePrompts(): void {
+  protected managePrompts(): void {
     this.closeMenus();
     void this.router.navigate(['/settings'], { fragment: TRANSCRIPT_PROMPTS_FRAGMENT });
   }
 
-  /**
-   * Opens the chat menu and moves focus into it from the keyboard.
-   * @param event - the keydown on the chevron button.
-   */
-  onChatMenuButtonKeydown(event: KeyboardEvent): void {
+  protected onChatMenuButtonKeydown(event: KeyboardEvent): void {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       this.openMenu.set('chat');
@@ -1558,11 +1553,7 @@ export class LiveTranscriptComponent {
     }
   }
 
-  /**
-   * Moves focus between the menu items with the arrow keys, Home and End.
-   * @param event - the keydown inside the chat menu.
-   */
-  onChatMenuKeydown(event: KeyboardEvent): void {
+  protected onChatMenuKeydown(event: KeyboardEvent): void {
     const items = this.menuItems();
     const at = items.indexOf(document.activeElement as HTMLElement);
     const targets: Record<string, number> = {
