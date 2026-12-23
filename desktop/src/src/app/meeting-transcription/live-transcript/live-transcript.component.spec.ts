@@ -123,6 +123,7 @@ describe('LiveTranscriptComponent', () => {
   };
   let playback: FakePlayback;
   let prompts: WritableSignal<readonly TranscriptPrompt[]>;
+  let refreshPrompts: ReturnType<typeof vi.fn>;
   let chat: {
     hasConversation: WritableSignal<boolean>;
     isStreamingFromState: WritableSignal<boolean>;
@@ -159,6 +160,7 @@ describe('LiveTranscriptComponent', () => {
     };
     playback = new FakePlayback();
     prompts = signal<readonly TranscriptPrompt[]>([]);
+    refreshPrompts = vi.fn(async () => undefined);
     await TestBed.configureTestingModule({
       imports: [LiveTranscriptComponent],
       providers: [
@@ -170,7 +172,7 @@ describe('LiveTranscriptComponent', () => {
           useValue: {
             prompts,
             asksWhich: computed(() => prompts().length >= 2),
-            refresh: vi.fn(async () => undefined),
+            refresh: refreshPrompts,
           },
         },
         provideRouter([{ path: '**', children: [] }]),
@@ -1406,6 +1408,46 @@ describe('LiveTranscriptComponent', () => {
       expect(document.activeElement).toBe(q('chat-menu-btn'));
     });
 
+    it('stages once when the button is clicked twice before the list is read', async () => {
+      for (const saved of [[], [weekly]]) {
+        svc.stageForChat.mockClear();
+        prompts.set(saved);
+        ready();
+        q('send-to-chat-btn').click();
+        q('send-to-chat-btn').click();
+        await flush();
+        expect(svc.stageForChat).toHaveBeenCalledTimes(1);
+        fixture.nativeElement.remove();
+      }
+    });
+
+    it('reports a failed read of the list and stages nothing', async () => {
+      refreshPrompts.mockRejectedValueOnce(new Error('config.json: unreadable'));
+      const errors: string[] = [];
+      component.errorOccurred.subscribe((e) => errors.push(e));
+      prompts.set([weekly]);
+      ready();
+      q('send-to-chat-btn').click();
+      await flush();
+      expect(errors).toEqual(['config.json: unreadable']);
+      expect(svc.stageForChat).not.toHaveBeenCalled();
+      q('send-to-chat-btn').click();
+      await flush();
+      expect(svc.stageForChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('stages nothing when the attach became blocked while the dialog was open', async () => {
+      prompts.set([weekly, retro]);
+      ready();
+      q('send-to-chat-btn').click();
+      await flush();
+      chat.newChatBlockedReason.set(NEW_CHAT_TAB_LIMIT);
+      key(q('prompt-picker-list'), 'Enter');
+      await flush();
+      expect(svc.stageForChat).not.toHaveBeenCalled();
+      expect(navSpy).not.toHaveBeenCalled();
+    });
+
     it('opens no chat and stages nothing when the dialog is closed with Escape', async () => {
       prompts.set([weekly, retro]);
       ready();
@@ -1445,6 +1487,15 @@ describe('LiveTranscriptComponent', () => {
         key(q('chat-menu'), 'Home');
         expect(document.activeElement).toBe(items()[0]);
         key(q('chat-menu'), 'End');
+        expect(document.activeElement).toBe(items()[1]);
+      });
+
+      it('goes to the last item on ArrowUp when focus is on the menu itself', async () => {
+        ready();
+        q('chat-menu-btn').click();
+        fixture.detectChanges();
+        q('chat-menu').focus();
+        key(q('chat-menu'), 'ArrowUp');
         expect(document.activeElement).toBe(items()[1]);
       });
 

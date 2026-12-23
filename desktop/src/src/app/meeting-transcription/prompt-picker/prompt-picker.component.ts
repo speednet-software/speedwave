@@ -28,7 +28,7 @@ interface PromptPickerData {
  * @param dialog - the CDK dialog service.
  * @param data - the prompts to choose from and where the transcript goes.
  * @param trigger - the button that asked; it gets focus back when the dialog closes.
- * @returns the chosen prompt, or undefined when the user closed the dialog.
+ * @returns the chosen prompt.
  */
 export function openPromptPicker(
   dialog: Dialog,

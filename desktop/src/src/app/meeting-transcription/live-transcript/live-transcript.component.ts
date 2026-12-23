@@ -804,6 +804,7 @@ export class LiveTranscriptComponent {
   private readonly prompts = inject(TranscriptPromptsService);
   private readonly dialog = inject(Dialog);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private attaching = false;
   private readonly sendBtn = viewChild<ElementRef<HTMLElement>>('sendBtn');
   private readonly chatMenuBtn = viewChild<ElementRef<HTMLElement>>('chatMenuBtn');
 
@@ -1519,17 +1520,20 @@ export class LiveTranscriptComponent {
    */
   async stageForChat(target: SendTarget = 'new-chat'): Promise<void> {
     const s = this.session();
-    const blocked = target === 'new-chat' ? this.sendBlockedReason() : this.appendBlockedReason();
     this.closeMenus();
-    if (!s || blocked) return;
+    if (!s || this.attaching || this.blockedReason(target)) return;
+    this.attaching = true;
     try {
       await this.prompts.refresh();
       const asks = this.prompts.asksWhich();
       const choice = asks ? await this.askWhichPrompt(target) : undefined;
-      if (!asks || choice) await this.stage(s.id, target, choice);
+      if ((!asks || choice) && !this.blockedReason(target)) {
+        await this.stage(s.id, target, choice);
+      }
     } catch (e: unknown) {
       this.errorOccurred.emit(e instanceof Error ? e.message : String(e));
     }
+    this.attaching = false;
   }
 
   protected managePrompts(): void {
@@ -1558,7 +1562,7 @@ export class LiveTranscriptComponent {
     const at = items.indexOf(document.activeElement as HTMLElement);
     const targets: Record<string, number> = {
       ArrowDown: (at + 1) % items.length,
-      ArrowUp: (at - 1 + items.length) % items.length,
+      ArrowUp: (at <= 0 ? items.length : at) - 1,
       Home: 0,
       End: items.length - 1,
     };
@@ -1566,6 +1570,10 @@ export class LiveTranscriptComponent {
       event.preventDefault();
       items[targets[event.key]].focus();
     }
+  }
+
+  private blockedReason(target: SendTarget): string {
+    return target === 'new-chat' ? this.sendBlockedReason() : this.appendBlockedReason();
   }
 
   private async stage(
