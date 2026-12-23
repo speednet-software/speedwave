@@ -1,6 +1,7 @@
 import { base64urlEncode } from "./bytes.ts";
 import type { CanvasPort, Size } from "./canvas.ts";
 import { CdpFailure, CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
+import { emulateFocus } from "./focus-emulation.ts";
 import { FrameScope } from "./frame-scope.ts";
 import { adFrames, adFramesIn, frameTrees, type FrameSessions } from "./frame-sessions.ts";
 import { canvasSites, maskRects, openFrames, shownOwners, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
@@ -35,6 +36,7 @@ const SHRINK_STEP = 0.99;
 const BLOCKED_BY_POLICY = /restricted by policy/i;
 const CROP_VIEW: Size = { width: 128, height: 80 };
 const CROP_ZOOM = 2.5;
+const BACKGROUND_SETTLE_MS = 300;
 
 interface ShotRequest {
   session: string;
@@ -83,6 +85,11 @@ interface Shot {
   page: ShotPage;
 }
 
+interface Taken {
+  shot: Shot;
+  behind: boolean;
+}
+
 class CaptureError extends Error {
   readonly code: ErrorCode;
 
@@ -117,9 +124,8 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Shown> {
   if (region !== null) {
     checkRegion(heldFrame(session, tab.ref), region);
   }
-  await bringForward(request, env);
-  const shot = await capture(tab, request.revealed, env);
-  await checkShown(shot, tab.tabId, env);
+  const { shot, behind } = await inView(request, env);
+  await checkShown(shot, tab.tabId, behind, env);
   const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport, shot.page) ?? fail("SCREENSHOT_OUTDATED"), region);
   const image = await redact(env.canvas, shot, new Set(request.revealed), (size) => modelPlace(crop, shot.viewport, size));
   if (region === null && shot.page.loader !== null) {
@@ -153,9 +159,8 @@ function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: ScreenRegion):
 }
 
 async function cropAround({ tab, frame, coordinate, revealed }: CropRequest, env: ShotEnv): Promise<Crop> {
-  await bringForward({ tab, revealed }, env);
-  const shot = await capture(tab, revealed, env);
-  await checkShown(shot, tab.tabId, env);
+  const { shot, behind } = await inView({ tab, revealed }, env);
+  await checkShown(shot, tab.tabId, behind, env);
   const point = placeOnView(frame, { metrics: shot.viewport, page: shot.page }, coordinate) ?? fail("SCREENSHOT_OUTDATED");
   const view = cropRect(point, shot.viewport);
   const to = { width: Math.round(view.width * CROP_ZOOM), height: Math.round(view.height * CROP_ZOOM) };
@@ -173,20 +178,26 @@ function within(value: number, max: number): number {
   return Math.min(Math.max(0, value), max);
 }
 
-async function bringForward({ tab, revealed }: Pick<ShotRequest, "tab" | "revealed">, env: ShotEnv): Promise<void> {
+async function inView({ tab, revealed }: Pick<ShotRequest, "tab" | "revealed">, env: ShotEnv): Promise<Taken> {
+  let taken: Taken;
   if (await visible(tab.tabId)) {
-    return;
+    taken = { shot: await capture(tab, revealed, env), behind: false };
+  } else {
+    taken = { shot: await inBackground(tab, revealed, env), behind: true };
   }
+  return taken;
+}
+
+async function inBackground(tab: SessionTab, revealed: readonly string[], env: ShotEnv): Promise<Shot> {
   if (revealed.length === 0 || !(await flaggedPage(tab, revealed, env))) {
     fail("TAB_NOT_VISIBLE");
   }
+  const release = await emulateFocus(tab.tabId, env.timeoutMs).catch((error: unknown) => fail(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_NOT_VISIBLE"));
   try {
-    await sendCommand({ tabId: tab.tabId }, "Page.bringToFront", {}, env.timeoutMs);
-  } catch (error) {
-    fail(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_NOT_VISIBLE");
-  }
-  if (!(await visible(tab.tabId))) {
-    fail("TAB_NOT_VISIBLE");
+    await sleep(BACKGROUND_SETTLE_MS);
+    return await capture(tab, revealed, env);
+  } finally {
+    await release();
   }
 }
 
@@ -223,7 +234,7 @@ async function visible(tabId: number): Promise<boolean> {
   }
 }
 
-async function checkShown(shot: Shot, tabId: number, env: ShotEnv): Promise<void> {
+async function checkShown(shot: Shot, tabId: number, behind: boolean, env: ShotEnv): Promise<void> {
   const urls = shot.rounds.flatMap((round) => round.urls);
   if (urls.some((u) => u === null)) {
     fail("CAPTURE_FAILED");
@@ -231,13 +242,17 @@ async function checkShown(shot: Shot, tabId: number, env: ShotEnv): Promise<void
   if (urls.flatMap((u) => u ?? []).some(env.isProtected)) {
     fail("USER_STEP");
   }
-  if (!(await visible(tabId))) {
+  if (!behind && !(await visible(tabId))) {
     fail("TAB_NOT_VISIBLE");
   }
 }
 
 function fail(code: ErrorCode): never {
   throw new CaptureError(code);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function capture(tab: SessionTab, revealed: readonly string[], env: ShotEnv): Promise<Shot> {

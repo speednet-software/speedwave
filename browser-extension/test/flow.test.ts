@@ -3650,25 +3650,64 @@ test("the agent's own scroll drops the coordinate frame of the tab even when the
   assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" });
 });
 
-test("a screenshot of a page that works from screenshots brings an inactive tab to the front", async () => {
+function focusEmulation(): string[] {
+  return fake.cdpCalls.flatMap((c) => {
+    if (c.method === "Emulation.setFocusEmulationEnabled") {
+      return [`emulation ${String(c.params["enabled"])}`];
+    }
+    return c.method === "Page.captureScreenshot" || c.method === "Page.bringToFront" ? [c.method] : [];
+  });
+}
+
+test("a screenshot of an inactive tab of a page that works from screenshots is taken under focus emulation and leaves the person's active tab alone", async () => {
   const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
   const tab = fake.tabs.get(7);
   assert.ok(tab !== undefined);
   tab.active = false;
-  fake.cdp.set("Page.bringToFront", () => {
-    tab.active = true;
-    return {};
-  });
   shotResult(await shoot(desktop));
-  assert.deepEqual(
-    fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").map((c) => c.tabId),
-    [7],
-  );
-  shotResult(await shoot(desktop));
-  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").length, 1);
+  assert.deepEqual(focusEmulation(), ["emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(tab.active, false);
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").length, 0);
 });
 
-test("a screenshot of an inactive tab whose page does not work from screenshots stays TAB_NOT_VISIBLE without bringing it to the front", async () => {
+test("a screenshot of a page that works from screenshots in a minimised window is taken under focus emulation", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  fake.windows.set(1, { id: 1, state: "minimized" });
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(fake.windows.get(1)?.state, "minimized");
+});
+
+test("a screenshot of a tab in front takes no focus emulation", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["Page.captureScreenshot"]);
+});
+
+test("a background screenshot whose focus emulation cannot be turned on is TAB_NOT_VISIBLE and captures nothing", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdpErrors.set("7:Emulation.setFocusEmulationEnabled", { code: -32000, message: "gone" });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" });
+  assert.ok(!focusEmulation().includes("Page.captureScreenshot"));
+});
+
+test("a background screenshot whose capture fails still turns focus emulation off", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  fake.cdpErrors.set("7:Page.captureScreenshot", { code: -32000, message: "boom" });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.deepEqual(focusEmulation().at(-1), "emulation false");
+});
+
+test("a screenshot of an inactive tab whose page does not work from screenshots stays TAB_NOT_VISIBLE without focus emulation", async () => {
   const desktop = await screenSession([]);
   const tab = fake.tabs.get(7);
   assert.ok(tab !== undefined);
@@ -3677,25 +3716,22 @@ test("a screenshot of an inactive tab whose page does not work from screenshots 
     await sendPages(desktop, sites);
     assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" }, sites.join());
   }
-  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").length, 0);
+  assert.deepEqual(focusEmulation(), []);
 });
 
-test("a frame of a site that works from screenshots counts for bringing its tab to the front", async () => {
+test("a frame of a site that works from screenshots counts for a background screenshot of its tab", async () => {
   const desktop = await frameShotSetup();
   desktop.send("session.pages", { sensitive_pages: [], show_actions: true, work_from_screenshots: ["https://docs.example.org"] }, { session: "s1" });
   await waitFor(() => session()?.screenshotSites.length === 1);
   const tab = fake.tabs.get(7);
   assert.ok(tab !== undefined);
   tab.active = false;
-  fake.cdp.set("Page.bringToFront", () => {
-    tab.active = true;
-    return {};
-  });
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
   shotResult(await shoot(desktop));
-  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").length, 1);
+  assert.deepEqual(focusEmulation(), ["emulation true", "Page.captureScreenshot", "emulation false"]);
 });
 
-test("a frame of a site that works from screenshots that the read rule does not let through, or an ad frame, does not bring its tab to the front", async () => {
+test("a frame of a site that works from screenshots that the read rule does not let through, or an ad frame, does not count for a background screenshot of its tab", async () => {
   const desktop = await frameShotSetup("act", ["https://docs.example.org"]);
   await sendPages(desktop, ["https://docs.example.org"]);
   const tab = fake.tabs.get(7);
@@ -3705,7 +3741,7 @@ test("a frame of a site that works from screenshots that the read rule does not 
   fake.session.data.set("session", { ...session(), denied: [] });
   fake.frameTrees.set("S1", { frameTree: { frame: { id: "T-S1", adFrameStatus: { adFrameType: "root" } } } });
   assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" }, "ad");
-  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").length, 0);
+  assert.deepEqual(focusEmulation(), []);
 });
 
 async function blockedCapture(desktop: FakeDesktop): Promise<Record<string, unknown>> {

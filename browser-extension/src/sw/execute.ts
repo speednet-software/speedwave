@@ -4,6 +4,7 @@ import type { Deadline } from "./deadline.ts";
 import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
 import { holdsText } from "./classify.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
+import { emulateFocus } from "./focus-emulation.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes, soleFocus, type FocusHit } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
@@ -148,6 +149,7 @@ export async function execute(run: Execution): Promise<OpResult> {
   const emulated =
     !("close_tab" in action) && (!run.showActions || "type" in action || "select" in action || "press_key" in action || "type_focus" in action || "press_chord" in action);
   const input = new Input(tabTarget, deadline);
+  let release: (() => Promise<void>) | null = null;
   try {
     if (run.showActions && !("wait" in action) && !("close_tab" in action)) {
       await sendCommand(tabTarget, "Page.bringToFront", {}, deadline.left());
@@ -158,7 +160,7 @@ export async function execute(run: Execution): Promise<OpResult> {
       }
     }
     if (emulated) {
-      await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: true }, deadline.left());
+      release = await emulateFocus(run.tab.tabId, deadline.left());
     }
     const fresh = await run.check();
     if (typeof fresh === "string") {
@@ -174,9 +176,7 @@ export async function execute(run: Execution): Promise<OpResult> {
     }
     return failure(input.failureCode(await actionFailure(run.sessionId, run.tab, error)));
   } finally {
-    if (emulated) {
-      await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
-    }
+    await release?.();
   }
 }
 

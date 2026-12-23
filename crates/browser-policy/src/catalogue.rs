@@ -252,7 +252,7 @@ impl Tool {
                      canvas elements painted; images and SVG stay visible. On a site where the user turned \
                      on Work from screenshots in Speedwave Desktop, the canvas elements of that site's \
                      documents stay visible (form fields stay painted), and a tab of that site that is not \
-                     in front is brought to the front first. \
+                     in front is captured in the background, without changing the user's active tab. \
                      maskedAreas counts the painted areas. Returns tabRef, origin, width, height and \
                      maskedAreas, and the image as MCP image content. In code the call returns the \
                      content list (these fields as JSON text, then the image); return it to see the image. \
@@ -1337,7 +1337,8 @@ mod tests {
             "1568 pixels on its longer side",
             "1568 tiles",
             "region [x0, y0, x1, y1]",
-            "brought to the front",
+            "captured in the background",
+            "active tab",
             "form fields stay painted",
             "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY",
         ] {

@@ -5,9 +5,9 @@ import { base64urlEncode } from "./bytes.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { checkTarget } from "./consent.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
-import { sendCommand } from "./debugger.ts";
 import { closeDownloadWindow, openDownloadWindow } from "./downloads.ts";
 import { execute } from "./execute.ts";
+import { emulateFocus } from "./focus-emulation.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { gather, type GatherContext } from "./gather.ts";
@@ -308,16 +308,16 @@ async function gatherFocus(action: ActionArgs, context: GatherContext): Promise<
   if (!looksUpFocus(action)) {
     return gather(action, context);
   }
-  const tab = { tabId: context.tab.tabId };
+  let release: () => Promise<void>;
   try {
-    await sendCommand(tab, "Emulation.setFocusEmulationEnabled", { enabled: true }, context.timeoutMs());
+    release = await emulateFocus(context.tab.tabId, context.timeoutMs());
   } catch (error) {
     return actionFailure(context.sessionId, context.tab, error);
   }
   try {
     return await gather(action, context);
   } finally {
-    await sendCommand(tab, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+    await release();
   }
 }
 

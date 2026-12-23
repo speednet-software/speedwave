@@ -2979,6 +2979,22 @@ test("a point action's consent window carries a fresh masked crop around the poi
   assert.ok((canvas.painted.at(-1) ?? []).some((rect) => rect.x <= 20 && rect.y <= 20), "the input stays painted");
 });
 
+test("the crop of a point action on a tab behind another is taken under focus emulation without bringing the tab to the front", async () => {
+  const desktop = await wideScreenPage();
+  const report = await prepare(desktop, clickAt([600, 40]));
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  const from = fake.cdpCalls.length;
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  assert.deepEqual(actState().requests[0]?.crop, { image: base64urlEncode(FAKE_JPEG), width: 320, height: 200, dot: { x: 160, y: 50 } });
+  const calls = fake.cdpCalls.slice(from).flatMap((c) => (c.method === "Emulation.setFocusEmulationEnabled" ? [`emulation ${String(c.params["enabled"])}`] : c.method === "Page.captureScreenshot" || c.method === "Page.bringToFront" ? [c.method] : []));
+  assert.deepEqual(calls, ["emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(tab.active, false);
+});
+
 test("a crop near the edge of the view stays inside it and moves the dot instead", async () => {
   const desktop = await wideScreenPage();
   const report = await prepare(desktop, clickAt([790, 590]));
