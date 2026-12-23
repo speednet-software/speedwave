@@ -29,6 +29,9 @@ const DESCRIPTION: PerAction<string> = {
     return view.address === null ? "Opening a page" : `Opening ${hostOf(view.address)}`;
   },
   close_tab: () => "Closing the tab",
+  click_point: (_args, view) => `Clicking ${target(view, "a point of the page")}`,
+  type_focus: (args, view) => `Typing ${lengthText(charCount(args.text))} in ${target(view, "the focused field")}`,
+  press_chord: (args) => `Pressing ${args.key}`,
 };
 
 const OP_DESCRIPTION: Record<Op, (body: Bodies["op.call"]) => string> = {

@@ -132,6 +132,45 @@
             "close_tab"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Click at a point of the last screenshot.",
+          "properties": {
+            "click_point": {
+              "$ref": "#/$defs/ClickPointArgs"
+            }
+          },
+          "required": [
+            "click_point"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Typing into the focused element.",
+          "properties": {
+            "type_focus": {
+              "$ref": "#/$defs/TypeFocusArgs"
+            }
+          },
+          "required": [
+            "type_focus"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Key chord.",
+          "properties": {
+            "press_chord": {
+              "$ref": "#/$defs/PressChordArgs"
+            }
+          },
+          "required": [
+            "press_chord"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -174,6 +213,10 @@
         "effect": {
           "$ref": "#/$defs/ActionEffect",
           "description": "Effect."
+        },
+        "frame_origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Origin of the document at the point."
         },
         "length_after": {
           "description": "Length after.",
@@ -329,6 +372,36 @@
       ],
       "type": "string"
     },
+    "Chord": {
+      "enum": [
+        "Tab",
+        "Shift+Tab",
+        "Shift+Enter",
+        "Ctrl+Home",
+        "Ctrl+End",
+        "Ctrl+ArrowUp",
+        "Ctrl+ArrowDown",
+        "Ctrl+ArrowLeft",
+        "Ctrl+ArrowRight",
+        "Shift+ArrowUp",
+        "Shift+ArrowDown",
+        "Shift+ArrowLeft",
+        "Shift+ArrowRight",
+        "Ctrl+Shift+ArrowUp",
+        "Ctrl+Shift+ArrowDown",
+        "Ctrl+Shift+ArrowLeft",
+        "Ctrl+Shift+ArrowRight",
+        "Ctrl+A",
+        "F2",
+        "Ctrl+Z",
+        "Ctrl+Y",
+        "Ctrl+B",
+        "Ctrl+I",
+        "Ctrl+U",
+        "Ctrl+Shift+5"
+      ],
+      "type": "string"
+    },
     "ClickArgs": {
       "additionalProperties": false,
       "description": "Arguments of `click`.",
@@ -353,6 +426,45 @@
         "button",
         "click_count",
         "element"
+      ],
+      "type": "object"
+    },
+    "ClickPointArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `click_point`.",
+      "properties": {
+        "click_count": {
+          "description": "Number of clicks.",
+          "format": "uint8",
+          "maximum": 2,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "coordinate": {
+          "description": "Point of the last screenshot.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "modifiers": {
+          "description": "Modifiers held.",
+          "items": {
+            "$ref": "#/$defs/Modifier"
+          },
+          "maxItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "click_count",
+        "coordinate",
+        "modifiers"
       ],
       "type": "object"
     },
@@ -699,7 +811,8 @@
         "site.approved",
         "site.denied",
         "consent.pending",
-        "action.started"
+        "action.started",
+        "screenshots.request"
       ],
       "type": "string"
     },
@@ -990,6 +1103,12 @@
       ],
       "type": "object"
     },
+    "Modifier": {
+      "enum": [
+        "shift"
+      ],
+      "type": "string"
+    },
     "MouseButton": {
       "enum": [
         "left",
@@ -1058,6 +1177,18 @@
       "additionalProperties": false,
       "description": "Body of `op.call`.",
       "properties": {
+        "coordinate": {
+          "description": "Point of the last screenshot to scroll at.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
         "cursor": {
           "description": "Text offset of the page to read.",
           "format": "uint32",
@@ -1096,6 +1227,18 @@
         "op": {
           "$ref": "#/$defs/Op",
           "description": "Operation."
+        },
+        "region": {
+          "description": "Part of the last screenshot to enlarge.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
         },
         "tab": {
           "anyOf": [
@@ -1453,6 +1596,28 @@
       ],
       "type": "object"
     },
+    "PressChordArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `press_chord`.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/Chord",
+          "description": "Chord."
+        },
+        "repeat": {
+          "description": "Number of presses.",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "repeat"
+      ],
+      "type": "object"
+    },
     "PressKeyArgs": {
       "additionalProperties": false,
       "description": "Arguments of `press_key`.",
@@ -1566,6 +1731,14 @@
       "additionalProperties": false,
       "description": "Result of `screenshot`.",
       "properties": {
+        "frame_origins": {
+          "description": "Origins of the frames on the image.",
+          "items": {
+            "$ref": "#/$defs/Origin"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
         "height": {
           "description": "Height in pixels.",
           "format": "uint32",
@@ -1712,6 +1885,14 @@
         "show_actions": {
           "description": "Show-actions switch.",
           "type": "boolean"
+        },
+        "work_from_screenshots": {
+          "description": "Sites where the agent works from screenshots.",
+          "items": {
+            "$ref": "#/$defs/Origin"
+          },
+          "maxItems": 100,
+          "type": "array"
         }
       },
       "required": [
@@ -1910,6 +2091,22 @@
       "required": [
         "element",
         "replace",
+        "text"
+      ],
+      "type": "object"
+    },
+    "TypeFocusArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `type_focus`.",
+      "properties": {
+        "text": {
+          "description": "Text.",
+          "maxLength": 65536,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
         "text"
       ],
       "type": "object"

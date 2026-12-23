@@ -190,6 +190,9 @@ async function perform(run: Execution, gathered: Gathered, input: Input): Promis
     if ("select" in action) {
       return select(run, input, target, action.select.values, tracker);
     }
+    if (!("upload" in action)) {
+      throw new Stop("NOT_ACTIONABLE");
+    }
     return upload(
       target,
       action.upload.files.map((f) => f.path),

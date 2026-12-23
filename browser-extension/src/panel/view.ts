@@ -140,6 +140,9 @@ const REQUEST_COPY: PerAction<RequestCopy> = {
   upload: (args, view) => named(view, `upload ${plural(args.files.length, "file")} to`, "an unnamed field"),
   navigate: (args) => ({ verb: navigateVerb(args.url, args.history), name: null }),
   close_tab: () => ({ verb: "close the tab", name: null }),
+  click_point: (args, view) => named(view, clickVerb(view, "left", args.click_count), "a point of the page"),
+  type_focus: (args, view) => named(view, typeVerb(args.text, false), "the focused field"),
+  press_chord: (args, view) => (view.name === "" ? { verb: `press ${args.key}`, name: null } : { verb: `press ${args.key} in`, name: view.name }),
 };
 
 export type OutcomeTone = "ok" | "no" | "you" | "wait" | "fail";

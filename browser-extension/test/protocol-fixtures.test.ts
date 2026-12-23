@@ -25,11 +25,13 @@ import {
   ACTION_KINDS,
   ACTIONS,
   BROWSER_BRAND_PATTERN,
+  CHORDS,
   CONSENT_ANSWERS,
   DIALOG_KINDS,
   HISTORY_STEPS,
   KEYS,
   MAX_ACTION_TEXT_CHARS,
+  MAX_CHORD_REPEAT,
   MAX_HOST_PATH_CHARS,
   MAX_PREPARE_TTL_MS,
   MAX_OPTION_CHARS,
@@ -39,6 +41,7 @@ import {
   MAX_WAIT_TEXT_CHARS,
   MAX_UPLOAD_FILES,
   MAX_WAIT_MS,
+  MODIFIERS,
   MOUSE_BUTTONS,
   parseBody,
   USER_STEPS,
@@ -207,6 +210,8 @@ test("closed lists and patterns match the protocol schema", () => {
   assert.deepEqual([...CONSENT_ANSWERS], defs["ConsentAnswer"]?.enum);
   assert.deepEqual([...MOUSE_BUTTONS], defs["MouseButton"]?.enum);
   assert.deepEqual([...KEYS], defs["Key"]?.enum);
+  assert.deepEqual([...CHORDS], defs["Chord"]?.enum);
+  assert.deepEqual([...MODIFIERS], defs["Modifier"]?.enum);
   assert.deepEqual([...HISTORY_STEPS], defs["HistoryStep"]?.enum);
   assert.deepEqual([...ACTION_EFFECTS], defs["ActionEffect"]?.enum);
   assert.deepEqual([...DIALOG_KINDS], defs["DialogKind"]?.enum);
@@ -246,6 +251,10 @@ test("length limits match the protocol schema", () => {
   assert.equal(MAX_HOST_PATH_CHARS, defs["UploadFile"]?.properties?.["path"]?.maxLength);
   assert.equal(MAX_OPTIONS, defs["ActionOutput"]?.properties?.["selected"]?.maxItems);
   assert.equal(MAX_TARGET_NAME_CHARS, defs["KeyTarget"]?.properties?.["name"]?.maxLength);
+  assert.equal(MAX_CHORD_REPEAT, defs["PressChordArgs"]?.properties?.["repeat"]?.maximum);
+  assert.equal(MAX_ACTION_TEXT_CHARS, defs["TypeFocusArgs"]?.properties?.["text"]?.maxLength);
+  assert.equal(MAX_FRAME_ORIGINS, defs["ScreenshotOutput"]?.properties?.["frame_origins"]?.maxItems);
+  assert.equal(MAX_SITE_RULES, defs["SessionPagesBody"]?.properties?.["work_from_screenshots"]?.maxItems);
 });
 
 test("the action digest of every case of the protocol digest fixture reproduces", async () => {

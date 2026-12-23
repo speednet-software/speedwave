@@ -106,6 +106,12 @@ pub enum ActionName {
     Navigate,
     /// `close_tab`.
     CloseTab,
+    /// `click_point`.
+    ClickPoint,
+    /// `type_focus`.
+    TypeFocus,
+    /// `press_chord`.
+    PressChord,
 }
 
 /// Where the decision on an action came from.
@@ -299,6 +305,9 @@ impl ActionName {
             ActionArgs::Upload(_) => Self::Upload,
             ActionArgs::Navigate(_) => Self::Navigate,
             ActionArgs::CloseTab(_) => Self::CloseTab,
+            ActionArgs::ClickPoint(_) => Self::ClickPoint,
+            ActionArgs::TypeFocus(_) => Self::TypeFocus,
+            ActionArgs::PressChord(_) => Self::PressChord,
         }
     }
 }
@@ -309,6 +318,7 @@ impl ActionRecord {
         let count = |n: usize| Some(u32::try_from(n).unwrap_or(u32::MAX));
         match action {
             ActionArgs::Type(args) => (count(args.text.chars().count()), None, None),
+            ActionArgs::TypeFocus(args) => (count(args.text.chars().count()), None, None),
             ActionArgs::Upload(args) => (
                 None,
                 count(args.files.len()),
@@ -656,6 +666,34 @@ mod tests {
             ],
         });
         assert_eq!(ActionRecord::sizes(&upload), (None, Some(2), Some(15)));
+    }
+
+    #[test]
+    fn a_screen_action_is_journalled_under_its_own_name_and_typing_into_the_focus_by_its_length() {
+        use speedwave_browser_protocol::{Chord, ClickPointArgs, PressChordArgs, TypeFocusArgs};
+        let typed = ActionArgs::TypeFocus(TypeFocusArgs {
+            text: "Łódź\t12".into(),
+        });
+        assert_eq!(ActionRecord::sizes(&typed), (Some(7), None, None));
+        let named = [
+            ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate: [812, 433],
+                click_count: 1,
+                modifiers: vec![],
+            }),
+            typed,
+            ActionArgs::PressChord(PressChordArgs {
+                key: Chord::CtrlB,
+                repeat: 1,
+            }),
+        ]
+        .iter()
+        .map(|action| serde_json::to_string(&ActionName::of(action)).unwrap_or_default())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            named,
+            ["\"click_point\"", "\"type_focus\"", "\"press_chord\""]
+        );
     }
 
     #[test]

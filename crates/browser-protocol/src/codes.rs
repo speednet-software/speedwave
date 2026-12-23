@@ -207,6 +207,7 @@ wire_enum!(
         SiteDenied => "site.denied",
         ConsentPending => "consent.pending",
         ActionStarted => "action.started",
+        ScreenshotsRequest => "screenshots.request",
     }
 );
 
@@ -356,6 +357,44 @@ wire_enum!(
         Enter => "Enter",
         Backspace => "Backspace",
         Delete => "Delete",
+    }
+);
+
+wire_enum!(
+    /// Modifier of a click at a point.
+    Modifier {
+        Shift => "shift",
+    }
+);
+
+wire_enum!(
+    /// Key chord of the screenshot mode.
+    Chord {
+        Tab => "Tab",
+        ShiftTab => "Shift+Tab",
+        ShiftEnter => "Shift+Enter",
+        CtrlHome => "Ctrl+Home",
+        CtrlEnd => "Ctrl+End",
+        CtrlArrowUp => "Ctrl+ArrowUp",
+        CtrlArrowDown => "Ctrl+ArrowDown",
+        CtrlArrowLeft => "Ctrl+ArrowLeft",
+        CtrlArrowRight => "Ctrl+ArrowRight",
+        ShiftArrowUp => "Shift+ArrowUp",
+        ShiftArrowDown => "Shift+ArrowDown",
+        ShiftArrowLeft => "Shift+ArrowLeft",
+        ShiftArrowRight => "Shift+ArrowRight",
+        CtrlShiftArrowUp => "Ctrl+Shift+ArrowUp",
+        CtrlShiftArrowDown => "Ctrl+Shift+ArrowDown",
+        CtrlShiftArrowLeft => "Ctrl+Shift+ArrowLeft",
+        CtrlShiftArrowRight => "Ctrl+Shift+ArrowRight",
+        CtrlA => "Ctrl+A",
+        F2 => "F2",
+        CtrlZ => "Ctrl+Z",
+        CtrlY => "Ctrl+Y",
+        CtrlB => "Ctrl+B",
+        CtrlI => "Ctrl+I",
+        CtrlU => "Ctrl+U",
+        CtrlShift5 => "Ctrl+Shift+5",
     }
 );
 

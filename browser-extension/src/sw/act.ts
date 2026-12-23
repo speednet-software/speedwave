@@ -50,6 +50,9 @@ const committing = new Map<string, Promise<unknown>>();
 export async function prepareAction(sessionId: string, body: Bodies["op.prepare"], context: ActContext): Promise<Bodies["op.prepared"]> {
   const refused = (error: ErrorCode): Bodies["op.prepared"] => ({ prepare_id: body.prepare_id, report: null, error });
   dropExpired(context.navigation.now());
+  if ("click_point" in body.action || "type_focus" in body.action || "press_chord" in body.action) {
+    return refused("NOT_ACTIONABLE");
+  }
   const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);
   const live = await liveTab(sessionId, body.tab, context, deadline);
   if ("error" in live) {

@@ -528,6 +528,19 @@ test("an act session refuses to prepare before its first session.pages frame, an
   assert.equal((await prepare(desktop, CLICK_SAVE, "p3")).error, "STALE_REF");
 });
 
+test("an extension that does not work from screenshots refuses a point, focus or chord action without touching the page", async () => {
+  const desktop = await savePage();
+  const from = fake.cdpCalls.length;
+  for (const [id, action] of [
+    ["p1", { click_point: { coordinate: [10, 10], click_count: 1, modifiers: [] } }],
+    ["p2", { type_focus: { text: "Jan" } }],
+    ["p3", { press_chord: { key: "Ctrl+B", repeat: 1 } }],
+  ] as const) {
+    assert.equal((await prepare(desktop, action, id)).error, "NOT_ACTIONABLE");
+  }
+  assert.deepEqual(methods(from), []);
+});
+
 test("typing focuses the field, checks the focus and inserts the text; the agent never sees the field's value", async () => {
   const desktop = await actSession();
   page(["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 40, $value: "earlier draft" }]);

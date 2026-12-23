@@ -34,6 +34,9 @@ const DETAILS: PerAction<HTMLElement[]> = {
   ],
   navigate: (_args, view) => (view.address === null ? [] : framed("Address:", view.address)),
   close_tab: (_args, view) => [context([["Page", oneLine("dd", view.pageTitle)]])],
+  click_point: (_args, view) => pageContext(view),
+  type_focus: (args) => framed(`Text to type, ${lengthText(charCount(args.text))}:`, args.text),
+  press_chord: (_args, view) => pageContext(view),
 };
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {

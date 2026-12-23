@@ -110,6 +110,31 @@
       "action_digest": "kzQkYAC7hWqddiEFczNQsG5xLAdmp_wa-sD2dyzv5SQ",
       "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"close_tab\":{}},\"ttl_ms\":600000}",
       "name": "close_tab"
+    },
+    {
+      "action_digest": "qFPt1xgdIiV_grvG9P_CvRd-v4KiB00i-rXPONZqtr4",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"click_point\":{\"coordinate\":[812,433],\"click_count\":1,\"modifiers\":[]}},\"ttl_ms\":600000}",
+      "name": "click_point"
+    },
+    {
+      "action_digest": "xxj0pKjNCt_mRuU4jMVToZpRrMOu5LWna-C7g5_2Iyg",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"click_point\":{\"coordinate\":[0,1567],\"click_count\":2,\"modifiers\":[\"shift\"]}},\"ttl_ms\":600000}",
+      "name": "click_point double with shift"
+    },
+    {
+      "action_digest": "OdSo9nbuuOhSmXsHVZL-j7K5dalzVqvITfumM8VG3Zc",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"type_focus\":{\"text\":\"Jan\\tKowalski\\t1200\\nŁódź\"}},\"ttl_ms\":600000}",
+      "name": "type_focus"
+    },
+    {
+      "action_digest": "qtZWLPM99oHZCxIXwlGjcpbG3MHksjEa5vIEy2SwrvU",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"press_chord\":{\"key\":\"Ctrl+B\",\"repeat\":1}},\"ttl_ms\":600000}",
+      "name": "press_chord"
+    },
+    {
+      "action_digest": "6qsWf1ssnWk1HCwWSkVFTZgy2MnBMixc22qNUh27Oj4",
+      "body": "{\"prepare_id\":\"p1\",\"tab\":\"t1\",\"action\":{\"press_chord\":{\"key\":\"Ctrl+Shift+ArrowDown\",\"repeat\":100}},\"ttl_ms\":600000}",
+      "name": "press_chord repeated"
     }
   ],
   "session": "s1"

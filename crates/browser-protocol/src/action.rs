@@ -3,15 +3,18 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::body::{Digest, EmptyBody, OpPrepareBody};
-use crate::codes::{HistoryStep, Key, MouseButton};
+use crate::codes::{Chord, HistoryStep, Key, Modifier, MouseButton};
 use crate::consts::{
-    MAX_ACTION_TEXT_CHARS, MAX_HOST_PATH_CHARS, MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PREPARE_TTL_MS,
-    MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
+    MAX_ACTION_TEXT_CHARS, MAX_CHORD_REPEAT, MAX_HOST_PATH_CHARS, MAX_OPTIONS, MAX_OPTION_CHARS,
+    MAX_PREPARE_TTL_MS, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
 };
 use crate::frame::push_lp;
 use crate::wire::{nullable, LinkRef, PageUrl, SessionId};
 
 const ACTION_DIGEST_LABEL: &[u8] = b"speedwave-browser-action-v1";
+
+/// A point of the last screenshot of a tab, in its pixels.
+pub type ScreenPoint = [u16; 2];
 
 /// Action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -37,6 +40,12 @@ pub enum ActionArgs {
     Navigate(NavigateArgs),
     /// Tab close.
     CloseTab(EmptyBody),
+    /// Click at a point of the last screenshot.
+    ClickPoint(ClickPointArgs),
+    /// Typing into the focused element.
+    TypeFocus(TypeFocusArgs),
+    /// Key chord.
+    PressChord(PressChordArgs),
 }
 
 /// Arguments of `click`.
@@ -52,6 +61,20 @@ pub struct ClickArgs {
     pub click_count: u8,
 }
 
+/// Arguments of `click_point`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClickPointArgs {
+    /// Point of the last screenshot.
+    pub coordinate: ScreenPoint,
+    /// Number of clicks.
+    #[schemars(range(min = 1, max = 2))]
+    pub click_count: u8,
+    /// Modifiers held.
+    #[schemars(length(max = 1))]
+    pub modifiers: Vec<Modifier>,
+}
+
 /// Arguments of `type`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +86,15 @@ pub struct TypeArgs {
     pub text: String,
     /// Replace.
     pub replace: bool,
+}
+
+/// Arguments of `type_focus`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TypeFocusArgs {
+    /// Text.
+    #[schemars(length(min = 1, max = MAX_ACTION_TEXT_CHARS))]
+    pub text: String,
 }
 
 /// Arguments of `select`.
@@ -85,6 +117,17 @@ pub struct PressKeyArgs {
     /// Element.
     #[serde(deserialize_with = "nullable")]
     pub element: Option<LinkRef>,
+}
+
+/// Arguments of `press_chord`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PressChordArgs {
+    /// Chord.
+    pub key: Chord,
+    /// Number of presses.
+    #[schemars(range(min = 1, max = MAX_CHORD_REPEAT))]
+    pub repeat: u8,
 }
 
 /// Arguments of `hover`.
@@ -236,6 +279,22 @@ impl ActionArgs {
                 push_field(out, a.history.map(HistoryStep::as_str));
             }
             Self::CloseTab(_) => {}
+            Self::ClickPoint(a) => {
+                push_count(out, a.coordinate.len());
+                for axis in a.coordinate {
+                    push_lp(out, axis.to_string().as_bytes());
+                }
+                push_field(out, Some(&a.click_count.to_string()));
+                push_count(out, a.modifiers.len());
+                for modifier in &a.modifiers {
+                    push_lp(out, modifier.as_str().as_bytes());
+                }
+            }
+            Self::TypeFocus(a) => push_field(out, Some(&a.text)),
+            Self::PressChord(a) => {
+                push_field(out, Some(a.key.as_str()));
+                push_field(out, Some(&a.repeat.to_string()));
+            }
         }
     }
 
@@ -251,7 +310,18 @@ impl ActionArgs {
             Self::Upload(_) => "upload",
             Self::Navigate(_) => "navigate",
             Self::CloseTab(_) => "close_tab",
+            Self::ClickPoint(_) => "click_point",
+            Self::TypeFocus(_) => "type_focus",
+            Self::PressChord(_) => "press_chord",
         }
+    }
+
+    /// Whether the action targets a point or the focus of a screenshot's page.
+    pub fn works_from_screenshot(&self) -> bool {
+        matches!(
+            self,
+            Self::ClickPoint(_) | Self::TypeFocus(_) | Self::PressChord(_)
+        )
     }
 
     /// First argument fault against the protocol's limits.
@@ -296,6 +366,13 @@ impl ActionArgs {
                 + usize::from(a.history.is_some())
                 != 1)
                 .then_some(Inconsistency::Combination),
+            Self::ClickPoint(a) => field("click_count", (1..=2).contains(&a.click_count))
+                .or_else(|| field("modifiers", a.modifiers.len() <= 1)),
+            Self::TypeFocus(a) => field(
+                "text",
+                !a.text.is_empty() && fits(&a.text, MAX_ACTION_TEXT_CHARS),
+            ),
+            Self::PressChord(a) => field("repeat", (1..=MAX_CHORD_REPEAT).contains(&a.repeat)),
         }
     }
 }
@@ -659,6 +736,238 @@ mod tests {
         assert!(typing("x", false));
         assert!(typing(&"ż".repeat(MAX_ACTION_TEXT_CHARS), true));
         assert!(!typing(&"ż".repeat(MAX_ACTION_TEXT_CHARS + 1), true));
+    }
+
+    fn round_trip(text: &str) -> ActionArgs {
+        let parsed: ActionArgs =
+            serde_json::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(serde_json::to_string(&parsed).unwrap_or_default(), text);
+        parsed
+    }
+
+    #[test]
+    fn a_point_click_typing_into_the_focus_and_a_chord_keep_their_wire_shape() {
+        let click = round_trip(
+            r#"{"click_point":{"coordinate":[812,433],"click_count":2,"modifiers":["shift"]}}"#,
+        );
+        assert_eq!(
+            click,
+            ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate: [812, 433],
+                click_count: 2,
+                modifiers: vec![Modifier::Shift],
+            })
+        );
+        round_trip(r#"{"click_point":{"coordinate":[0,0],"click_count":1,"modifiers":[]}}"#);
+        round_trip(r#"{"type_focus":{"text":"Jan\tKowalski\t1200\n"}}"#);
+        round_trip(r#"{"press_chord":{"key":"Ctrl+B","repeat":1}}"#);
+        round_trip(r#"{"press_chord":{"key":"Ctrl+Shift+ArrowDown","repeat":100}}"#);
+    }
+
+    #[test]
+    fn the_chords_are_the_closed_list_and_nothing_else_parses() {
+        let chords: Vec<&str> = Chord::ALL.iter().map(|c| c.as_str()).collect();
+        assert_eq!(
+            chords,
+            [
+                "Tab",
+                "Shift+Tab",
+                "Shift+Enter",
+                "Ctrl+Home",
+                "Ctrl+End",
+                "Ctrl+ArrowUp",
+                "Ctrl+ArrowDown",
+                "Ctrl+ArrowLeft",
+                "Ctrl+ArrowRight",
+                "Shift+ArrowUp",
+                "Shift+ArrowDown",
+                "Shift+ArrowLeft",
+                "Shift+ArrowRight",
+                "Ctrl+Shift+ArrowUp",
+                "Ctrl+Shift+ArrowDown",
+                "Ctrl+Shift+ArrowLeft",
+                "Ctrl+Shift+ArrowRight",
+                "Ctrl+A",
+                "F2",
+                "Ctrl+Z",
+                "Ctrl+Y",
+                "Ctrl+B",
+                "Ctrl+I",
+                "Ctrl+U",
+                "Ctrl+Shift+5",
+            ]
+        );
+        for refused in [
+            "Ctrl+V",
+            "Ctrl+C",
+            "Ctrl+X",
+            "Ctrl+S",
+            "Ctrl+P",
+            "Ctrl+W",
+            "Ctrl+L",
+            "Ctrl+T",
+            "Ctrl+N",
+            "Ctrl+Plus",
+            "Ctrl+Minus",
+            "Ctrl+0",
+            "Alt+F4",
+            "Alt+ArrowLeft",
+            "Meta+B",
+            "Cmd+B",
+            "ctrl+b",
+            "Ctrl+b",
+            "Enter",
+            "a",
+        ] {
+            assert_eq!(Chord::from_wire(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_point_target_never_parses_with_an_element_a_button_or_another_modifier() {
+        for bad in [
+            r#"{"click_point":{"element":"e1","coordinate":[1,2],"click_count":1,"modifiers":[]}}"#,
+            r#"{"click_point":{"click_count":1,"modifiers":[]}}"#,
+            r#"{"click_point":{"coordinate":[1,2],"click_count":1,"modifiers":[],"button":"left"}}"#,
+            r#"{"click_point":{"coordinate":[1,2],"click_count":1,"modifiers":[],"button":"right"}}"#,
+            r#"{"click_point":{"coordinate":[1,2],"click_count":1,"modifiers":["ctrl"]}}"#,
+            r#"{"click_point":{"coordinate":[1,2],"click_count":1,"modifiers":["alt"]}}"#,
+            r#"{"click_point":{"coordinate":[1,2],"click_count":1,"modifiers":["Shift"]}}"#,
+            r#"{"click_point":{"coordinate":[1,2],"click_count":1}}"#,
+            r#"{"click_point":{"coordinate":[1.5,2],"click_count":1,"modifiers":[]}}"#,
+            r#"{"click_point":{"coordinate":[-1,2],"click_count":1,"modifiers":[]}}"#,
+            r#"{"click_point":{"coordinate":[1,2,3],"click_count":1,"modifiers":[]}}"#,
+            r#"{"click_point":{"coordinate":[1],"click_count":1,"modifiers":[]}}"#,
+            r#"{"click_point":{"coordinate":null,"click_count":1,"modifiers":[]}}"#,
+            r#"{"click_point":{"coordinate":[65536,2],"click_count":1,"modifiers":[]}}"#,
+            r#"{"type_focus":{"element":"e1","text":"x"}}"#,
+            r#"{"type_focus":{"text":"x","replace":false}}"#,
+            r#"{"press_chord":{"key":"Ctrl+V","repeat":1}}"#,
+            r#"{"press_chord":{"key":"Ctrl+B","repeat":1,"commands":["bold"]}}"#,
+            r#"{"press_chord":{"key":"Ctrl+B","repeat":1,"element":null}}"#,
+            r#"{"press_chord":{"key":"Ctrl+B"}}"#,
+            r#"{"press_chord":{"key":"Ctrl+B","repeat":-1}}"#,
+        ] {
+            assert!(serde_json::from_str::<ActionArgs>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_screen_action_takes_its_arguments_only_within_their_limits() {
+        let click = |click_count, modifiers: Vec<Modifier>| {
+            ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate: [812, 433],
+                click_count,
+                modifiers,
+            })
+            .inconsistency()
+        };
+        assert_eq!(click(1, vec![]), None);
+        assert_eq!(click(2, vec![Modifier::Shift]), None);
+        assert_eq!(click(0, vec![]), Some(Inconsistency::Field("click_count")));
+        assert_eq!(click(3, vec![]), Some(Inconsistency::Field("click_count")));
+        assert_eq!(
+            click(1, vec![Modifier::Shift, Modifier::Shift]),
+            Some(Inconsistency::Field("modifiers"))
+        );
+        let chord = |repeat| {
+            ActionArgs::PressChord(PressChordArgs {
+                key: Chord::CtrlB,
+                repeat,
+            })
+            .inconsistency()
+        };
+        assert_eq!(chord(1), None);
+        assert_eq!(chord(MAX_CHORD_REPEAT), None);
+        assert_eq!(chord(0), Some(Inconsistency::Field("repeat")));
+        assert_eq!(
+            chord(MAX_CHORD_REPEAT + 1),
+            Some(Inconsistency::Field("repeat"))
+        );
+        let typing = |text: &str| ActionArgs::TypeFocus(TypeFocusArgs { text: text.into() });
+        assert_eq!(typing("Jan\tKowalski\n").inconsistency(), None);
+        assert_eq!(
+            typing(&"ż".repeat(MAX_ACTION_TEXT_CHARS)).inconsistency(),
+            None
+        );
+        assert_eq!(
+            typing("").inconsistency(),
+            Some(Inconsistency::Field("text"))
+        );
+        assert_eq!(
+            typing(&"ż".repeat(MAX_ACTION_TEXT_CHARS + 1)).inconsistency(),
+            Some(Inconsistency::Field("text"))
+        );
+    }
+
+    #[test]
+    fn the_digest_binds_the_point_the_modifiers_the_chord_and_its_repeat() {
+        let click = |coordinate, modifiers: Vec<Modifier>| {
+            digest_text(&prepare(ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate,
+                click_count: 1,
+                modifiers,
+            })))
+        };
+        let chord = |key, repeat| {
+            digest_text(&prepare(ActionArgs::PressChord(PressChordArgs {
+                key,
+                repeat,
+            })))
+        };
+        let all = [
+            click([812, 433], vec![]),
+            click([433, 812], vec![]),
+            click([812, 433], vec![Modifier::Shift]),
+            chord(Chord::CtrlB, 1),
+            chord(Chord::CtrlB, 2),
+            chord(Chord::CtrlI, 1),
+            digest_text(&prepare(ActionArgs::TypeFocus(TypeFocusArgs {
+                text: "test".into(),
+            }))),
+            digest_text(&prepare(ActionArgs::Type(TypeArgs {
+                element: element(),
+                text: "test".into(),
+                replace: false,
+            }))),
+        ];
+        let unique: std::collections::BTreeSet<&String> = all.iter().collect();
+        assert_eq!(unique.len(), all.len());
+    }
+
+    #[test]
+    fn only_the_point_focus_and_chord_actions_work_from_a_screenshot() {
+        for screen in [
+            ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate: [1, 1],
+                click_count: 1,
+                modifiers: vec![],
+            }),
+            ActionArgs::TypeFocus(TypeFocusArgs { text: "x".into() }),
+            ActionArgs::PressChord(PressChordArgs {
+                key: Chord::Tab,
+                repeat: 1,
+            }),
+        ] {
+            assert!(screen.works_from_screenshot(), "{screen:?}");
+        }
+        for element_action in [
+            ActionArgs::Click(ClickArgs {
+                element: element(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+            ActionArgs::PressKey(PressKeyArgs {
+                key: Key::Enter,
+                element: None,
+            }),
+            ActionArgs::CloseTab(EmptyBody {}),
+        ] {
+            assert!(
+                !element_action.works_from_screenshot(),
+                "{element_action:?}"
+            );
+        }
     }
 
     #[test]

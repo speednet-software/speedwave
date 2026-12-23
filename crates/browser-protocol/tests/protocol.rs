@@ -17,8 +17,9 @@ use speedwave_browser_protocol::{
     ListTabsOutput, Nonce, Op, OpCallBody, OpCancelBody, OpOutput, OpResultBody, Origin, PageUrl,
     PairTranscript, PairingId, PrepareId, PublicKey, ReadPageOutput, ScreenshotOutput,
     ScrollDirection, SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody,
-    SessionPolicyBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame, TabInfo, TabOutput,
-    TabRef, WaitOutput, FIXED_DENYLIST, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
+    SessionPagesBody, SessionPolicyBody, Site, SitesMode, SitesPolicy, SkipReason, SkippedFrame,
+    TabInfo, TabOutput, TabRef, WaitOutput, FIXED_DENYLIST, MAX_PAGE_TEXT_CHARS, MAX_SITE_RULES,
+    MAX_SKIPPED_FRAMES,
 };
 
 fn fixture(name: &str) -> Value {
@@ -290,6 +291,8 @@ fn a_full_handshake_authenticates_both_directions() {
                 url: None,
                 direction: None,
                 new_site: false,
+                coordinate: None,
+                region: None,
             }),
         };
         let text = desktop_out
@@ -350,6 +353,8 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
             url: None,
             direction: None,
             new_site: false,
+            coordinate: None,
+            region: None,
         }),
     );
     assert_eq!(
@@ -545,6 +550,8 @@ fn a_cursor_travels_only_with_read_page() {
             url: None,
             direction: None,
             new_site: false,
+            coordinate: None,
+            region: None,
         })
     };
     let to_ext = Direction::DesktopToExtension;
@@ -667,6 +674,7 @@ fn each_output_sample_reads_as_its_own_variant_only() {
             width: 8,
             height: 8,
             masked: 0,
+            frame_origins: vec![Origin::new("https://frame.example").unwrap()],
         })
         .unwrap(),
         serde_json::to_value(TabOutput {
@@ -684,6 +692,7 @@ fn each_output_sample_reads_as_its_own_variant_only() {
             target: None,
             length_before: None,
             length_after: None,
+            frame_origin: None,
         })
         .unwrap(),
         serde_json::to_value(WaitOutput {
@@ -743,6 +752,8 @@ fn each_browse_op_carries_exactly_its_own_arguments() {
             url,
             direction,
             new_site: false,
+            coordinate: None,
+            region: None,
         })
     };
     let to_ext = Direction::DesktopToExtension;
@@ -786,6 +797,8 @@ fn new_site_is_left_out_when_false_and_marks_only_a_navigate_to_a_url() {
         url,
         direction: None,
         new_site,
+        coordinate: None,
+        region: None,
     };
     let url = || Some(PageUrl::new("https://new.example/a?q=1").unwrap());
     let plain = serde_json::to_string(&navigate(None, url(), false)).unwrap();
@@ -908,4 +921,209 @@ fn the_sites_fixture_is_what_the_policy_decides() {
             assert_eq!(case["allowed"], false, "{case}");
         }
     }
+}
+
+fn screen_call(op: Op, coordinate: Option<[u16; 2]>, region: Option<[u16; 4]>) -> OpCallBody {
+    OpCallBody {
+        op,
+        tab: Some(tab()),
+        cursor: None,
+        link: None,
+        url: None,
+        direction: (op == Op::Scroll).then_some(ScrollDirection::Down),
+        new_site: false,
+        coordinate,
+        region,
+    }
+}
+
+#[test]
+fn a_scroll_point_and_a_screenshot_region_are_left_out_when_absent() {
+    for op in [Op::Scroll, Op::Screenshot] {
+        let text = serde_json::to_string(&screen_call(op, None, None)).unwrap();
+        assert!(!text.contains("coordinate"), "{text}");
+        assert!(!text.contains("region"), "{text}");
+    }
+    let scroll = screen_call(Op::Scroll, Some([812, 433]), None);
+    let text = serde_json::to_string(&scroll).unwrap();
+    assert!(text.ends_with(",\"coordinate\":[812,433]}"), "{text}");
+    assert_eq!(serde_json::from_str::<OpCallBody>(&text).unwrap(), scroll);
+    let shot = screen_call(Op::Screenshot, None, Some([700, 380, 920, 480]));
+    let text = serde_json::to_string(&shot).unwrap();
+    assert!(text.ends_with(",\"region\":[700,380,920,480]}"), "{text}");
+    assert_eq!(serde_json::from_str::<OpCallBody>(&text).unwrap(), shot);
+    for null in ["coordinate", "region"] {
+        let text = format!(
+            "{{\"op\":\"scroll\",\"tab\":\"t1\",\"cursor\":null,\"link\":null,\"url\":null,\"direction\":\"down\",\"{null}\":null}}"
+        );
+        assert!(serde_json::from_str::<OpCallBody>(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_point_travels_only_with_scroll_and_a_region_only_with_screenshot_from_its_corner() {
+    let to_ext = Direction::DesktopToExtension;
+    for body in [
+        screen_call(Op::Scroll, Some([0, 0]), None),
+        screen_call(Op::Scroll, Some([u16::MAX, u16::MAX]), None),
+        screen_call(Op::Screenshot, None, Some([0, 0, 1, 1])),
+        screen_call(Op::Screenshot, None, Some([700, 380, 920, 480])),
+    ] {
+        assert!(accepted(&Body::OpCall(body.clone()), to_ext), "{body:?}");
+    }
+    for body in [
+        screen_call(Op::Screenshot, Some([1, 1]), None),
+        screen_call(Op::ReadPage, Some([1, 1]), None),
+        screen_call(Op::Scroll, None, Some([0, 0, 1, 1])),
+        screen_call(Op::ReadPage, None, Some([0, 0, 1, 1])),
+        screen_call(Op::Screenshot, None, Some([920, 380, 700, 480])),
+        screen_call(Op::Screenshot, None, Some([700, 380, 700, 480])),
+        screen_call(Op::Screenshot, None, Some([700, 480, 920, 380])),
+        screen_call(Op::Screenshot, None, Some([700, 380, 920, 380])),
+    ] {
+        assert!(!accepted(&Body::OpCall(body.clone()), to_ext), "{body:?}");
+    }
+}
+
+fn shot(frame_origins: Vec<Origin>) -> OpResultBody {
+    OpResultBody {
+        result: Some(OpOutput::Screenshot(ScreenshotOutput {
+            tab: tab(),
+            origin: origin(),
+            image: JpegImage::new("_9j_2w").unwrap(),
+            width: 8,
+            height: 8,
+            masked: 0,
+            frame_origins,
+        })),
+        error: None,
+    }
+}
+
+#[test]
+fn the_frame_origins_of_a_screenshot_are_left_out_when_empty_and_stop_at_the_limit() {
+    let to_desktop = Direction::ExtensionToDesktop;
+    let text = serde_json::to_string(&shot(Vec::new())).unwrap();
+    assert!(!text.contains("frame_origins"), "{text}");
+    let frame = || Origin::new("https://euc-excel.officeapps.live.com").unwrap();
+    let with = shot(vec![frame()]);
+    let text = serde_json::to_string(&with).unwrap();
+    assert!(
+        text.contains(",\"frame_origins\":[\"https://euc-excel.officeapps.live.com\"]"),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<OpResultBody>(&text).unwrap(), with);
+    assert!(accepted(
+        &Body::OpResult(shot(vec![frame(); 64])),
+        to_desktop
+    ));
+    assert!(!accepted(
+        &Body::OpResult(shot(vec![frame(); 65])),
+        to_desktop
+    ));
+}
+
+#[test]
+fn an_action_result_names_the_frame_of_its_point_only_when_it_has_one() {
+    let action = |frame_origin: Option<Origin>| ActionOutput {
+        tab: tab(),
+        origin: origin(),
+        effect: ActionEffect::None,
+        selected: None,
+        dialog: None,
+        target: None,
+        length_before: None,
+        length_after: None,
+        frame_origin,
+    };
+    let text = serde_json::to_string(&action(None)).unwrap();
+    assert!(!text.contains("frame_origin"), "{text}");
+    let pointed = action(Some(
+        Origin::new("https://euc-excel.officeapps.live.com").unwrap(),
+    ));
+    let text = serde_json::to_string(&pointed).unwrap();
+    assert!(
+        text.ends_with(",\"frame_origin\":\"https://euc-excel.officeapps.live.com\"}"),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ActionOutput>(&text).unwrap(),
+        pointed
+    );
+    let null = text.replace("\"https://euc-excel.officeapps.live.com\"}", "null}");
+    assert!(
+        serde_json::from_str::<ActionOutput>(&null).is_err(),
+        "{null}"
+    );
+}
+
+#[test]
+fn the_sites_that_work_from_screenshots_are_left_out_when_empty_and_stop_at_the_rule_limit() {
+    let to_ext = Direction::DesktopToExtension;
+    let pages = |n: usize| SessionPagesBody {
+        sensitive_pages: Vec::new(),
+        show_actions: true,
+        work_from_screenshots: (0..n)
+            .map(|i| Origin::new(format!("https://s{i}.example")).unwrap())
+            .collect(),
+    };
+    let text = serde_json::to_string(&pages(0)).unwrap();
+    assert_eq!(text, "{\"sensitive_pages\":[],\"show_actions\":true}");
+    let text = serde_json::to_string(&pages(1)).unwrap();
+    assert_eq!(
+        text,
+        "{\"sensitive_pages\":[],\"show_actions\":true,\"work_from_screenshots\":[\"https://s0.example\"]}"
+    );
+    assert_eq!(
+        serde_json::from_str::<SessionPagesBody>(&text).unwrap(),
+        pages(1)
+    );
+    let sent = |n| {
+        FrameSender::new(to_ext)
+            .send(
+                FrameId::new("a").unwrap(),
+                None,
+                Some(SessionId::new("s1").unwrap()),
+                &Body::SessionPages(pages(n)),
+            )
+            .is_ok()
+    };
+    assert!(sent(MAX_SITE_RULES));
+    assert!(!sent(MAX_SITE_RULES + 1));
+}
+
+#[test]
+fn a_request_to_work_from_screenshots_names_an_origin_and_nothing_else() {
+    let event = |tab: Option<TabRef>, origin: Option<Origin>, title: Option<String>| {
+        Body::Event(EventBody {
+            kind: EventKind::ScreenshotsRequest,
+            tab,
+            origin,
+            title,
+            blocker: None,
+        })
+    };
+    let to_desktop = Direction::ExtensionToDesktop;
+    assert_eq!(
+        EventKind::from_wire("screenshots.request"),
+        Some(EventKind::ScreenshotsRequest)
+    );
+    assert!(accepted(&event(None, Some(origin()), None), to_desktop));
+    assert!(!accepted(
+        &event(Some(tab()), Some(origin()), None),
+        to_desktop
+    ));
+    assert!(!accepted(&event(None, None, None), to_desktop));
+    assert!(!accepted(
+        &event(None, Some(origin()), Some("Excel".into())),
+        to_desktop
+    ));
+    let blocked = Body::Event(EventBody {
+        kind: EventKind::ScreenshotsRequest,
+        tab: None,
+        origin: Some(origin()),
+        title: None,
+        blocker: Some(ExtensionId::new("nngceckbapebfimnlniiiahkandclblb").unwrap()),
+    });
+    assert!(!accepted(&blocked, to_desktop));
 }
