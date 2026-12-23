@@ -196,6 +196,24 @@ setup() {
 }
 
 
+@test "missing browser extension ZIP fails with the expected name" {
+  export FIXTURE_ASSETS_JSON="$FIXTURES/assets-missing-extension-zip.json"
+  export FIXTURE_LATEST_JSON="$FIXTURES/latest-happy.json"
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"missing release asset: speedwave-browser-extension-v0.8.1.zip"* ]]
+}
+
+@test "beta browser extension ZIP is found under the name GitHub stores for '+'" {
+  export VERSION=0.21.0+115
+  export TAG_NAME=v0.21.0+115
+  export FIXTURE_ASSETS_JSON="$FIXTURES/assets-beta-dotted.json"
+  export FIXTURE_LATEST_JSON="$FIXTURES/latest-beta.json"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Verified 3 unsigned"* ]]
+}
+
 @test "missing macOS Apple Silicon sig fails with exact sig name" {
   export FIXTURE_ASSETS_JSON="$FIXTURES/assets-missing-macos-sig.json"
   export FIXTURE_LATEST_JSON="$FIXTURES/latest-happy.json"

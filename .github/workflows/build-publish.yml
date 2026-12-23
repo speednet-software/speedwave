@@ -298,8 +298,54 @@ jobs:
         shell: bash
         run: scripts/ci-clean-cargo-target.sh "$CARGO_TARGET_DIR" Cargo.toml desktop/src-tauri/Cargo.toml
 
+  publish-extension:
+    needs: draft
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Setup toolchain (Node + npm cache)
+        uses: ./.github/actions/setup-toolchain
+        with:
+          node-cache-dependency-path: browser-extension/package-lock.json
+
+      - name: Install the extension's dependencies
+        working-directory: browser-extension
+        run: npm ci --ignore-scripts
+
+      - name: Build the extension with the release version
+        working-directory: browser-extension
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node build.mjs --version "$VERSION"
+
+      - name: Pack the dev build
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP_PATH="$PWD/speedwave-browser-extension-v${VERSION}.zip"
+          cd browser-extension/dist/dev
+          zip -X "$ZIP_PATH" manifest.json
+          zip -X -r "$ZIP_PATH" . -x manifest.json
+          echo "ZIP_PATH=$ZIP_PATH" >> "$GITHUB_ENV"
+
+      - name: Upload the extension to the release
+        env:
+          GH_TOKEN: ${{ secrets.GH_AUTOMATION_PAT }}
+          TAG_NAME: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: gh release upload "$TAG_NAME" "$ZIP_PATH" --repo "$REPO" --clobber
+
   publish:
-    needs: [draft, publish-tauri]
+    needs: [draft, publish-tauri, publish-extension]
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -331,7 +377,7 @@ jobs:
           echo "Release published successfully"
 
   delete-draft-on-failure:
-    needs: [draft, publish-tauri, publish]
+    needs: [draft, publish-tauri, publish-extension, publish]
     if: failure()
     runs-on: ubuntu-latest
     timeout-minutes: 5

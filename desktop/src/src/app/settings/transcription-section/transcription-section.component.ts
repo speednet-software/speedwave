@@ -15,6 +15,7 @@ import { TranscriptionService } from '../../services/transcription.service';
 import type { MicPermissionStatus, RecommendedModelEntry } from '../../models/transcript';
 import { formatBytes } from '../../shared/format-bytes';
 import { ToggleComponent } from '../../shared/toggle.component';
+import { TranscriptPromptsCardComponent } from './transcript-prompts-card.component';
 
 /** One row of the model card: a model this host needs, with the copy that explains why. */
 interface ModelRow {
@@ -45,7 +46,7 @@ const SPEAKER_COST_TEXT = {
  */
 @Component({
   selector: 'app-transcription-section',
-  imports: [ToggleComponent],
+  imports: [ToggleComponent, TranscriptPromptsCardComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -206,6 +207,8 @@ const SPEAKER_COST_TEXT = {
           </ul>
         </details>
       </div>
+
+      <app-transcript-prompts-card />
 
       @if (isMacos()) {
         <div

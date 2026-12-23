@@ -1,5 +1,8 @@
 use crate::defaults;
 use crate::git_allowlist::GitForgeService;
+use crate::transcript_prompts::{
+    validated as validated_transcript_prompts, TranscriptPrompt, TranscriptPromptsError,
+};
 use serde::{Deserialize, Serialize};
 use speedwave_access_policy::AccessMode;
 use speedwave_browser_policy::BrowserSettings;
@@ -871,6 +874,8 @@ pub struct UiPrefsConfig {
     notifications: Option<NotificationPrefsConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keep_awake: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transcript_prompts: Option<Vec<TranscriptPrompt>>,
 }
 
 #[derive(Deserialize)]
@@ -883,6 +888,8 @@ struct UiPrefsWire {
     notifications: Option<NotificationPrefsConfig>,
     #[serde(default)]
     keep_awake: Option<bool>,
+    #[serde(default)]
+    transcript_prompts: Option<Vec<TranscriptPrompt>>,
 }
 
 impl From<UiPrefsWire> for UiPrefsConfig {
@@ -891,6 +898,7 @@ impl From<UiPrefsWire> for UiPrefsConfig {
             features: crate::feature_flags::migrate_legacy_beta(wire.features, wire.beta_enabled),
             notifications: wire.notifications,
             keep_awake: wire.keep_awake,
+            transcript_prompts: wire.transcript_prompts,
         }
     }
 }
@@ -1774,6 +1782,26 @@ impl SpeedwaveUserConfig {
     /// Stores the keep-awake switch explicitly.
     pub fn set_keep_awake(&mut self, enabled: bool) {
         self.ui.get_or_insert_with(Default::default).keep_awake = Some(enabled);
+    }
+
+    /// The saved transcript prompts.
+    pub fn transcript_prompts(&self) -> Vec<TranscriptPrompt> {
+        self.ui
+            .as_ref()
+            .and_then(|u| u.transcript_prompts.clone())
+            .unwrap_or_default()
+    }
+
+    /// Replaces the transcript prompts.
+    pub fn set_transcript_prompts(
+        &mut self,
+        prompts: Vec<TranscriptPrompt>,
+    ) -> Result<(), TranscriptPromptsError> {
+        let prompts = validated_transcript_prompts(prompts)?;
+        self.ui
+            .get_or_insert_with(Default::default)
+            .transcript_prompts = Some(prompts);
+        Ok(())
     }
 }
 
@@ -3047,6 +3075,112 @@ mod tests {
             serde_json::from_str(r#"{"projects":[],"ui":{"features":{"office":true}}}"#)
                 .expect("parse");
         assert!(parsed.ui.and_then(|u| u.notifications).is_none());
+    }
+
+    fn prompt(name: &str, text: &str) -> TranscriptPrompt {
+        TranscriptPrompt {
+            name: name.to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn transcript_prompts_read_empty_when_the_field_is_absent() {
+        assert!(SpeedwaveUserConfig::default()
+            .transcript_prompts()
+            .is_empty());
+        let no_ui: SpeedwaveUserConfig = serde_json::from_str(r#"{"projects":[]}"#).expect("parse");
+        assert!(no_ui.transcript_prompts().is_empty());
+        let other_ui: SpeedwaveUserConfig =
+            serde_json::from_str(r#"{"projects":[],"ui":{"keep_awake":false}}"#).expect("parse");
+        assert!(other_ui.transcript_prompts().is_empty());
+    }
+
+    #[test]
+    fn transcript_prompts_round_trip_through_serde_under_ui() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_keep_awake(false);
+        cfg.set_transcript_prompts(vec![prompt("Daily note", "Write a note"), prompt("B", "c")])
+            .expect("valid");
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(
+            value["ui"]["transcript_prompts"],
+            serde_json::json!([
+                {"name": "Daily note", "text": "Write a note"},
+                {"name": "B", "text": "c"}
+            ])
+        );
+        let back: SpeedwaveUserConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.transcript_prompts(), cfg.transcript_prompts());
+        assert!(!back.keep_awake_enabled());
+    }
+
+    #[test]
+    fn a_rejected_transcript_prompt_list_leaves_the_saved_one_in_place() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_transcript_prompts(vec![prompt("kept", "text")])
+            .expect("valid");
+        let before = serde_json::to_string(&cfg).expect("serialize");
+        let result = cfg.set_transcript_prompts(vec![prompt("a", "t"), prompt("A ", "t")]);
+        assert_eq!(result, Err(TranscriptPromptsError::DuplicateName(1)));
+        assert_eq!(serde_json::to_string(&cfg).expect("serialize"), before);
+    }
+
+    #[test]
+    fn whitespace_padding_of_a_transcript_prompt_is_not_stored() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_transcript_prompts(vec![prompt(" Daily ", "\n text \n")])
+            .expect("valid");
+        assert_eq!(cfg.transcript_prompts(), vec![prompt("Daily", "text")]);
+    }
+
+    #[test]
+    fn a_rejected_list_does_not_create_the_ui_block() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        assert!(cfg.set_transcript_prompts(vec![prompt("", "t")]).is_err());
+        assert!(cfg.ui.is_none());
+    }
+
+    #[test]
+    fn an_empty_transcript_prompt_list_is_stored_and_reads_empty() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_transcript_prompts(vec![prompt("a", "t")])
+            .expect("valid");
+        cfg.set_transcript_prompts(Vec::new()).expect("valid");
+        assert!(cfg.transcript_prompts().is_empty());
+    }
+
+    #[test]
+    fn an_existing_config_without_the_field_serializes_without_the_key() {
+        let cfg: SpeedwaveUserConfig =
+            serde_json::from_str(r#"{"projects":[],"ui":{"keep_awake":false}}"#).expect("parse");
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(!json.contains("transcript_prompts"), "{json}");
+        assert!(json.contains(r#""keep_awake":false"#), "{json}");
+    }
+
+    #[test]
+    fn ui_prefs_debug_output_carries_no_transcript_prompt_content() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_transcript_prompts(vec![prompt("SENTINEL-997-name", "SENTINEL-997-text")])
+            .expect("valid");
+        assert!(!format!("{cfg:?}").contains("SENTINEL-997"));
+    }
+
+    #[test]
+    fn repo_config_has_no_ui_block_for_transcript_prompts() {
+        let repo_json = r#"{
+            "claude": null,
+            "integrations": null,
+            "ui": { "transcript_prompts": [{"name": "n", "text": "t"}] }
+        }"#;
+        let parsed: ProjectRepoConfig = serde_json::from_str(repo_json).expect("repo parse");
+        let json_back = serde_json::to_string(&parsed).expect("repo reserialize");
+        assert!(
+            !json_back.contains("transcript_prompts"),
+            "repo config must not surface transcript prompts; got {json_back}"
+        );
     }
 
     #[test]
