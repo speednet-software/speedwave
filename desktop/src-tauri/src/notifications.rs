@@ -18,6 +18,8 @@ pub(crate) const ACTIVATED_EVENT: &str = "notification_activated";
 
 const SESSION_EVENT: &str = "chat_session_event";
 
+const BROWSER_SCREENSHOTS_REQUEST_EVENT: &str = "browser_screenshots_request";
+
 const MAX_TRACKED_NOTIFICATIONS: usize = 64;
 
 #[cfg(any(windows, test))]
@@ -52,6 +54,12 @@ pub enum NotificationPermission {
 pub struct NotificationSettings {
     pub prefs: NotificationPrefs,
     pub permission: NotificationPermission,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct BrowserScreenshotsRequest {
+    project: String,
+    origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -134,6 +142,22 @@ pub(crate) fn notify_browser_consent(project: &str) {
         return;
     };
     let (title, body) = browser_consent_content(project);
+    tauri::async_runtime::spawn_blocking(move || deliver_plain(&app, &title, &body));
+}
+
+pub(crate) fn notify_browser_screenshots_request(project: &str, origin: &str) {
+    let Some(app) = ACTIVATION_APP.get().cloned() else {
+        log::debug!("browser screenshots request skipped: the app is not set up");
+        return;
+    };
+    let request = BrowserScreenshotsRequest {
+        project: project.to_string(),
+        origin: origin.to_string(),
+    };
+    if let Err(e) = app.emit(BROWSER_SCREENSHOTS_REQUEST_EVENT, &request) {
+        log::warn!("failed to emit {BROWSER_SCREENSHOTS_REQUEST_EVENT}: {e}");
+    }
+    let (title, body) = browser_screenshots_request_content(project);
     tauri::async_runtime::spawn_blocking(move || deliver_plain(&app, &title, &body));
 }
 
@@ -345,6 +369,15 @@ fn browser_consent_content(project: &str) -> (String, String) {
     (
         project.to_string(),
         format!("Agent in project {project} is waiting for your approval in Chrome."),
+    )
+}
+
+fn browser_screenshots_request_content(project: &str) -> (String, String) {
+    (
+        project.to_string(),
+        format!(
+            "Chrome asks to work from screenshots in project {project}. Set it up in Speedwave, Browser."
+        ),
     )
 }
 
@@ -621,6 +654,34 @@ mod tests {
         assert_eq!(
             body,
             "Agent in project acme is waiting for your approval in Chrome."
+        );
+    }
+
+    #[test]
+    fn the_screenshots_request_notice_names_the_project_and_nothing_of_the_page() {
+        let (title, body) = browser_screenshots_request_content("acme");
+        assert_eq!(title, "acme");
+        assert_eq!(
+            body,
+            "Chrome asks to work from screenshots in project acme. Set it up in Speedwave, Browser."
+        );
+    }
+
+    #[test]
+    fn the_screenshots_request_event_matches_its_ts_mirror() {
+        let src = include_str!("../../src/src/app/models/browser.ts");
+        assert!(
+            src.contains(&format!(
+                "export const BROWSER_SCREENSHOTS_REQUEST_EVENT = '{BROWSER_SCREENSHOTS_REQUEST_EVENT}';"
+            )),
+            "models/browser.ts must name the {BROWSER_SCREENSHOTS_REQUEST_EVENT} event"
+        );
+        assert_eq!(
+            crate::ts_mirror::rust_fields(&BrowserScreenshotsRequest {
+                project: "acme".into(),
+                origin: "https://a.example".into(),
+            }),
+            crate::ts_mirror::ts_interface_fields(src, "BrowserScreenshotsRequest")
         );
     }
 

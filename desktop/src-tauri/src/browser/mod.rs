@@ -141,6 +141,12 @@ impl BrowserService {
                 policy_of: policy_of(data_dir, managed_config::load_managed_config),
                 approve_site: approve_site(data_dir),
                 consent_waiting: Arc::new(crate::notifications::notify_browser_consent),
+                screenshots_requested: Arc::new(|project: &str, origin: &Origin| {
+                    crate::notifications::notify_browser_screenshots_request(
+                        project,
+                        origin.as_str(),
+                    );
+                }),
                 stage_upload: stage_upload(data_dir),
                 call_time: CALL_TIME,
             },

@@ -41,6 +41,14 @@ export interface BrowserStatus {
 
 export const MAX_SITE_RULES = 100;
 
+export const BROWSER_SCREENSHOTS_REQUEST_EVENT = 'browser_screenshots_request';
+
+/** A request from the browser panel to work from screenshots on a site. */
+export interface BrowserScreenshotsRequest {
+  project: string;
+  origin: string;
+}
+
 /** What the agent may do in the browser. */
 export type BrowserLevel = 'view' | 'browse' | 'act';
 

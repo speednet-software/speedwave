@@ -53,6 +53,8 @@ pub(super) type ApproveSite = Arc<dyn Fn(&str, &Origin) -> bool + Send + Sync>;
 
 pub(super) type ConsentWaiting = Arc<dyn Fn(&str) + Send + Sync>;
 
+pub(super) type ScreenshotsRequested = Arc<dyn Fn(&str, &Origin) + Send + Sync>;
+
 pub(super) type StageUpload = Arc<
     dyn Fn(&str, &[ProjectFile]) -> Result<Vec<StagedUpload>, (UploadRefusal, String)>
         + Send
@@ -186,6 +188,7 @@ pub(super) struct Hooks {
     pub(super) policy_of: PolicyOf,
     pub(super) approve_site: ApproveSite,
     pub(super) consent_waiting: ConsentWaiting,
+    pub(super) screenshots_requested: ScreenshotsRequested,
     pub(super) stage_upload: StageUpload,
     pub(super) call_time: CallTime,
 }
@@ -196,6 +199,7 @@ pub(super) struct Channel {
     policy_of: PolicyOf,
     approve_site: ApproveSite,
     consent_waiting: ConsentWaiting,
+    screenshots_requested: ScreenshotsRequested,
     stage_upload: StageUpload,
     call_time: CallTime,
     uploads: PathBuf,
@@ -221,6 +225,7 @@ impl Channel {
             policy_of: hooks.policy_of,
             approve_site: hooks.approve_site,
             consent_waiting: hooks.consent_waiting,
+            screenshots_requested: hooks.screenshots_requested,
             stage_upload: hooks.stage_upload,
             call_time: hooks.call_time,
             uploads: upload::uploads_root(&browser_dir),
@@ -650,7 +655,7 @@ impl Channel {
             self.site_approved(pairing, session, origin);
             return;
         }
-        let record = {
+        let (project, record, requested) = {
             let mut state = self.lock();
             let Some(open) = state
                 .sessions
@@ -664,6 +669,10 @@ impl Channel {
                 return;
             };
             let project = open.session.project().to_string();
+            let requested = match (event.kind, &event.origin) {
+                (EventKind::ScreenshotsRequest, Some(origin)) => Some(origin.clone()),
+                _ => None,
+            };
             let held = |open: &OpenSession, tab: &TabRef| open.session.tab(tab).is_some();
             let recorded = match (event.kind, event.tab, event.origin) {
                 (EventKind::TabAdded, Some(tab), Some(origin)) => {
@@ -715,10 +724,13 @@ impl Channel {
                 }
                 _ => None,
             };
-            recorded.map(|event| (project, event))
+            (project, recorded, requested)
         };
         self.answers.notify_waiters();
-        if let Some((project, event)) = record {
+        if let Some(origin) = requested {
+            (self.screenshots_requested)(&project, &origin);
+        }
+        if let Some(event) = record {
             self.journal_project(&project, event);
         }
     }
@@ -1932,6 +1944,7 @@ pub(super) mod tests {
                 policy_of: Arc::new(|_: &str| ProjectPolicy::default()),
                 approve_site: Arc::new(|_: &str, _: &Origin| false),
                 consent_waiting: Arc::new(|_: &str| {}),
+                screenshots_requested: Arc::new(|_: &str, _: &Origin| {}),
                 stage_upload: no_uploads(),
                 call_time: CALL_TIME,
             },
@@ -3098,6 +3111,7 @@ pub(super) mod tests {
         channel: Arc<Channel>,
         policy: Shared<ProjectPolicy>,
         approvals: Shared<Vec<(String, String)>>,
+        requests: Shared<Vec<(String, String)>>,
         waits: Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -3113,9 +3127,11 @@ pub(super) mod tests {
     ) -> Browsing {
         let policy = Arc::new(StdMutex::new(start));
         let approvals = Arc::new(StdMutex::new(Vec::new()));
+        let requests = Arc::new(StdMutex::new(Vec::new()));
         let waits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let read = Arc::clone(&policy);
         let seen = Arc::clone(&approvals);
+        let requested = Arc::clone(&requests);
         let counter = Arc::clone(&waits);
         let channel = channel_with(
             tmp,
@@ -3131,6 +3147,12 @@ pub(super) mod tests {
                 consent_waiting: Arc::new(move |_: &str| {
                     counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }),
+                screenshots_requested: Arc::new(move |project: &str, origin: &Origin| {
+                    requested
+                        .lock()
+                        .unwrap()
+                        .push((project.to_string(), origin.as_str().to_string()));
+                }),
                 stage_upload: no_uploads(),
                 call_time,
             },
@@ -3139,6 +3161,7 @@ pub(super) mod tests {
             channel,
             policy,
             approvals,
+            requests,
             waits,
         }
     }
@@ -3769,6 +3792,75 @@ pub(super) mod tests {
         assert_eq!(audit(tmp.path(), "demo"), journal_before);
     }
 
+    #[test]
+    fn a_request_to_work_from_screenshots_reaches_desktop_with_its_project_and_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), screenshots_policy(), true);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(
+            pairing(1),
+            1,
+            tx,
+            Announced {
+                level: Level::Act,
+                screenshots: true,
+            },
+            &[],
+        );
+        let session = b.channel.request_session(&pairing(1), "demo").unwrap().id;
+        drain(&mut rx);
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            screenshots_request(Some("https://euc-excel.officeapps.live.com")),
+        );
+        assert_eq!(
+            *b.requests.lock().unwrap(),
+            [(
+                "demo".to_string(),
+                "https://euc-excel.officeapps.live.com".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_request_to_work_from_screenshots_outside_the_open_session_or_without_an_origin_is_dropped()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), screenshots_policy(), true);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(
+            pairing(1),
+            1,
+            tx,
+            Announced {
+                level: Level::Act,
+                screenshots: true,
+            },
+            &[],
+        );
+        b.channel.event(
+            &pairing(1),
+            None,
+            screenshots_request(Some("https://euc-excel.officeapps.live.com")),
+        );
+        let session = b.channel.request_session(&pairing(1), "demo").unwrap().id;
+        drain(&mut rx);
+        b.channel
+            .event(&pairing(1), Some(&session), screenshots_request(None));
+        assert!(b.requests.lock().unwrap().is_empty());
+    }
+
+    fn screenshots_request(origin: Option<&str>) -> EventBody {
+        EventBody {
+            kind: EventKind::ScreenshotsRequest,
+            tab: None,
+            origin: origin.map(|o| Origin::new(o).unwrap()),
+            title: None,
+            blocker: None,
+        }
+    }
+
     fn site_approval(origin: &str) -> EventBody {
         EventBody {
             kind: EventKind::SiteApproved,
@@ -4160,6 +4252,7 @@ pub(super) mod tests {
                 consent_waiting: Arc::new(move |_: &str| {
                     counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }),
+                screenshots_requested: Arc::new(|_: &str, _: &Origin| {}),
                 stage_upload: Arc::new(move |_: &str, files: &[ProjectFile]| {
                     let mut seen = staging.lock().unwrap();
                     files
