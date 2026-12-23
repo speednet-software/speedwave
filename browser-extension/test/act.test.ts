@@ -271,6 +271,18 @@ test("a commit without a prepare, with another digest or after the prepare expir
   assert.ok(!methods(from).some((m) => m.startsWith("Overlay.") || m === "Page.bringToFront"));
 });
 
+test("a committed action drops the coordinate frame of the tab's last screenshot", async () => {
+  const desktop = await savePage();
+  const viewport = { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 50 };
+  fake.cdp.set("Page.getLayoutMetrics", () => ({ cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, zoom: 1 } }));
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
+  const region = (): Promise<Record<string, unknown>> => result(desktop, desktop.call("s1", "screenshot", "t1", null, { region: [0, 0, 10, 10] }));
+  assert.equal((await result(desktop, desktop.call("s1", "screenshot", "t1")))["error"], null);
+  assert.equal((await region())["error"], null);
+  assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], null);
+  assert.deepEqual(await region(), { result: null, error: "SCREENSHOT_OUTDATED" });
+});
+
 test("a click goes as press and release at the measured point, checked on the target before each, with the tab in front and the target outlined", async () => {
   const desktop = await savePage();
   const report = await prepare(desktop, CLICK_SAVE);

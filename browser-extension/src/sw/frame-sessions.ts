@@ -84,9 +84,14 @@ export class FrameSessions {
 }
 
 export async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Promise<Set<string>> {
-  const trees = await Promise.all(
-    targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)),
-  );
+  return adFramesIn(await frameTrees(targets, timeoutMs));
+}
+
+export function frameTrees(targets: CdpTarget[], timeoutMs: number | undefined): Promise<unknown[]> {
+  return Promise.all(targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)));
+}
+
+export function adFramesIn(trees: unknown[]): Set<string> {
   return new Set(trees.flatMap(adFrameIds));
 }
 

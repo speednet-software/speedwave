@@ -3612,6 +3612,22 @@ test("a change of the layout metrics since the last screenshot drops its coordin
   shotResult(await shoot(desktop, [0, 0, 10, 10]));
 });
 
+test("another document in the tab since the last screenshot drops its coordinate frame even when the metrics stay the same", async () => {
+  const desktop = await screenSession([]);
+  for (const [name, change, undo] of [
+    ["address", () => fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage("https://example.com/other")), () => fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage())],
+    ["origin", () => fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage("https://docs.example.org/page")), () => fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage())],
+    ["loader", () => fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L2" } } }), () => fake.frameTrees.delete("7")],
+  ] as const) {
+    shotResult(await shoot(desktop));
+    shotResult(await shoot(desktop, [0, 0, 10, 10]));
+    change();
+    assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" }, name);
+    undo();
+    assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" }, `${name} undone`);
+  }
+});
+
 test("the agent's own scroll drops the coordinate frame of the tab even when the metrics stay the same", async () => {
   const desktop = await screenSession([]);
   shotResult(await shoot(desktop));

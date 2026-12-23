@@ -2,7 +2,7 @@ import { base64urlEncode } from "./bytes.ts";
 import type { CanvasPort, Size } from "./canvas.ts";
 import { CdpFailure, CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { FrameScope } from "./frame-scope.ts";
-import { adFrames, type FrameSessions } from "./frame-sessions.ts";
+import { adFrames, adFramesIn, frameTrees, type FrameSessions } from "./frame-sessions.ts";
 import { maskRects, openFrames, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
 import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenshotResult } from "./protocol.ts";
@@ -13,9 +13,11 @@ import {
   layoutMetrics,
   rememberFrame,
   sameMetrics,
+  samePage,
   viewPoint,
   type Metrics,
   type ScreenFrame,
+  type ShotPage,
 } from "./screen-frame.ts";
 import { asSnapshot, documentOrigins, documentUrls, stringAt, type Snapshot } from "./snapshot.ts";
 import { mainDocumentOrigin } from "./text.ts";
@@ -49,14 +51,14 @@ interface ShotEnv {
 interface Round {
   capture: Capture;
   urls: (string[] | null)[];
-  origin: string;
+  page: ShotPage;
 }
 
 interface Shot {
   viewport: Metrics;
   rounds: Round[];
   png: Uint8Array;
-  origin: string;
+  page: ShotPage;
 }
 
 class CaptureError extends Error {
@@ -86,15 +88,15 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Screensho
   await bringForward(request, env);
   const shot = await capture(tab.tabId, env);
   await checkShown(shot, tab.tabId, env);
-  const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport) ?? fail("SCREENSHOT_OUTDATED"), region);
+  const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport, shot.page) ?? fail("SCREENSHOT_OUTDATED"), region);
   const image = await redact(env.canvas, shot, new Set(request.revealed), crop);
   if (region === null) {
-    rememberFrame(session, tab.ref, { width: image.width, height: image.height, metrics: shot.viewport, frames: steadyFrames(shot) });
+    rememberFrame(session, tab.ref, { width: image.width, height: image.height, metrics: shot.viewport, page: shot.page, frames: steadyFrames(shot) });
   }
   const origins = visibleFrameOrigins(shot);
   return {
     tab: tab.ref,
-    origin: shot.origin,
+    origin: shot.page.origin,
     image: base64urlEncode(image.jpeg),
     width: image.width,
     height: image.height,
@@ -210,10 +212,10 @@ async function capture(tabId: number, env: ShotEnv): Promise<Shot> {
   });
   const second = await round();
   const after = await metrics();
-  if (!sameMetrics(before, after) || first.origin !== second.origin) {
+  if (!sameMetrics(before, after) || !samePage(first.page, second.page)) {
     fail("CAPTURE_FAILED");
   }
-  return { viewport: before, rounds: [first, second], png: pngBytes(shot), origin: first.origin };
+  return { viewport: before, rounds: [first, second], png: pngBytes(shot), page: first.page };
 }
 
 function captureFailure(error: unknown): ErrorCode {
@@ -242,26 +244,28 @@ async function captureFrames(tabId: number, snapshot: unknown, origin: string, e
     ...children.flatMap((c) => (c.target === null ? [] : [{ session: c.target.sessionId ?? null, parent: c.parent, snapshot: c.capture.snapshot }])),
   ];
   const targets = children.flatMap((c) => (c.target === null ? [] : [c.target]));
-  const owners = await frameOwners(tabId, layers, targets, origin, env);
+  const trees = await frameTrees([{ tabId }, ...targets], timeoutMs);
+  const owners = await frameOwners(tabId, layers, adFramesIn(trees), origin, env);
   const urls = [
     ...layers.map((layer) => documentUrls(layer.snapshot)),
     ...children.flatMap((c) => (c.capture.url === null ? [] : [[c.capture.url]])),
   ];
+  const loader = stringField(field(field(trees[0], "frameTree"), "frame"), "loaderId");
   return {
     capture: { layers, owners },
     urls,
-    origin,
+    page: { origin, url: urls[0]?.[0] ?? "", loader },
   };
 }
 
 async function frameOwners(
   tabId: number,
   layers: { session: string | null; parent: string | null; snapshot: unknown }[],
-  targets: CdpTarget[],
+  ads: ReadonlySet<string>,
   origin: string,
   env: ShotEnv,
 ): Promise<FrameOwner[]> {
-  const scope = new FrameScope(origin, await adFrames([{ tabId }, ...targets], env.timeoutMs), env.allowsFrame);
+  const scope = new FrameScope(origin, ads, env.allowsFrame);
   const asks = layers.flatMap((layer, at) => {
     let parsed: Snapshot;
     try {
@@ -392,6 +396,6 @@ function visibleFrameOrigins(shot: Shot): string[] {
   const origins = shot.rounds
     .flatMap((round) => openFrames(round.capture, shot.viewport))
     .filter((box) => overlaps(box.content, view))
-    .flatMap((box) => (box.origin === null || box.origin === shot.origin ? [] : [box.origin]));
+    .flatMap((box) => (box.origin === null || box.origin === shot.page.origin ? [] : [box.origin]));
   return [...new Set(origins)].slice(0, MAX_FRAME_ORIGINS);
 }

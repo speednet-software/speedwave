@@ -5,10 +5,17 @@ export interface Metrics extends Viewport {
   zoom: number | null;
 }
 
+export interface ShotPage {
+  origin: string;
+  url: string;
+  loader: string | null;
+}
+
 export interface ScreenFrame {
   width: number;
   height: number;
   metrics: Metrics;
+  page: ShotPage;
   frames: readonly FrameBox[];
 }
 
@@ -25,9 +32,9 @@ export function heldFrame(session: string, tab: string): ScreenFrame | null {
   return held?.session === session ? (held.tabs.get(tab) ?? null) : null;
 }
 
-export function currentFrame(session: string, tab: string, metrics: Metrics): ScreenFrame | null {
+export function currentFrame(session: string, tab: string, metrics: Metrics, page: ShotPage): ScreenFrame | null {
   const frame = heldFrame(session, tab);
-  const valid = frame !== null && sameMetrics(frame.metrics, metrics);
+  const valid = frame !== null && sameMetrics(frame.metrics, metrics) && samePage(frame.page, page);
   if (frame !== null && !valid) {
     forgetFrame(session, tab);
   }
@@ -62,6 +69,10 @@ export function layoutMetrics(value: unknown): Metrics | null {
   return complete && clientWidth > 0 && clientHeight > 0
     ? { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom: numberField(viewport, "zoom") }
     : null;
+}
+
+export function samePage(a: ShotPage, b: ShotPage): boolean {
+  return a.origin === b.origin && a.url === b.url && a.loader === b.loader;
 }
 
 export function sameMetrics(a: Metrics, b: Metrics): boolean {

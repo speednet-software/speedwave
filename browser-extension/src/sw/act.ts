@@ -13,6 +13,7 @@ import { gather, type GatherContext } from "./gather.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import type { PageWatch } from "./page-watch.ts";
 import { failure, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
+import { forgetFrame } from "./screen-frame.ts";
 import { actionFailure, confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
@@ -114,6 +115,7 @@ export function commitAction(sessionId: string, body: Bodies["op.commit"], conte
     if (entry === undefined || entry.digest !== body.action_digest) {
       return failure("NOT_PREPARED");
     }
+    forgetFrame(entry.session, entry.tab);
     const result = context.navigation.now() > entry.expiresAt ? failure("PREPARE_EXPIRED") : await trackOp(() => commitPrepared(entry, context));
     await addHistory({
       session: entry.session,
