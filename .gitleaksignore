@@ -61,3 +61,16 @@ ae5171ae3406364542043f30d5d9443f7b242759:browser-extension/protocol/fixtures/cry
 ae5171ae3406364542043f30d5d9443f7b242759:browser-extension/protocol/fixtures/crypto-v1.json:generic-api-key:50
 c8f8aaded1dd5a52240bee623af9d848b378ea8f:browser-extension/test/secrets.test.ts:private-key:42
 browser-extension/test/secrets.test.ts:private-key:50
+
+e40cd0fd3ef5ec9f9b98948dc5ecb8e75667c0f1:browser-extension/test/panel-act-view.test.ts:generic-api-key:184
+e26102a36aa1a60dffab91b23b7925baed000e99:browser-extension/test/act.test.ts:generic-api-key:2465
+2d596a71c9b68a8d570f4e6d0805957c1cc33682:browser-extension/test/act.test.ts:generic-api-key:2561
+5725f9b81c47aa0dd0708e619a16a9f815846917:browser-extension/test/act.test.ts:generic-api-key:2624
+5725f9b81c47aa0dd0708e619a16a9f815846917:browser-extension/test/act.test.ts:generic-api-key:2651
+d873e5f7200a8f3e7d4566df58a5bd8bbc0475f5:crates/browser-protocol/src/action.rs:generic-api-key:764
+browser-extension/test/panel-act-view.test.ts:generic-api-key:184
+browser-extension/test/act.test.ts:generic-api-key:2726
+browser-extension/test/act.test.ts:generic-api-key:2848
+browser-extension/test/act.test.ts:generic-api-key:2875
+browser-extension/test/act.test.ts:generic-api-key:2885
+crates/browser-protocol/src/action.rs:generic-api-key:763
