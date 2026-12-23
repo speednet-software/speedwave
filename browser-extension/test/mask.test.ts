@@ -262,3 +262,16 @@ test("a password field in a document that works from screenshots stays painted",
   const page = frames({ url: "https://sheet.example/", frame: "MAIN", nodes: [["INPUT", [10, 10, 20, 10], 1], ["CANVAS", [0, 100, 100, 50], 2]] });
   assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [] }], VIEW, IMAGE, SHEET), [PAGE_INPUT]);
 });
+
+test("a canvas in an about:blank or about:srcdoc frame of a page that works from screenshots stays painted", () => {
+  for (const url of ["about:blank", "about:srcdoc"]) {
+    const page = frames(
+      { url: "https://sheet.example/", frame: "MAIN", nodes: [["CANVAS", [10, 200, 50, 40], 2], ["IFRAME", [100, 50, 200, 100], 50]] },
+      { frame: "F1", url, scroll: [0, 0], nodes: [["CANVAS", [0, 0, 100, 60], 9]] },
+    ) as { documents: { nodes: Record<string, unknown> }[] };
+    const main = page.documents[0];
+    assert.ok(main !== undefined);
+    main.nodes["contentDocumentIndex"] = { index: [2], value: [1] };
+    assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [OWNER] }], VIEW, IMAGE, SHEET), [{ x: 98, y: 48, width: 108, height: 68 }], url);
+  }
+});

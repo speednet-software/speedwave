@@ -1,3 +1,4 @@
+import { webOrigin } from "./origin.ts";
 import { asSnapshot, documentOrigins, numbers, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
@@ -69,6 +70,7 @@ interface Doc {
   root: boolean;
   frame: string;
   origin: string | null;
+  urlOrigin: string | null;
   scroll: Shift | null;
   read: () => MaskedNode[];
 }
@@ -127,7 +129,7 @@ function maskedEdges(capture: Capture, viewport: Viewport, revealed: ReadonlySet
   const { placed, open } = placeDocuments(capture, viewport);
   const edges: Edges[] = [];
   for (const [doc, { shift, nodes }] of placed) {
-    const canvasShown = doc.origin !== null && revealed.has(doc.origin);
+    const canvasShown = doc.urlOrigin !== null && revealed.has(doc.urlOrigin);
     for (const node of nodes) {
       const shown = (node.name === "CANVAS" && canvasShown) || (FRAME_ELEMENTS.has(node.name) && open.has(`${doc.session ?? ""}:${node.backendId}`));
       if (!shown) {
@@ -190,6 +192,7 @@ function layerDocs(layer: Layer): Doc[] {
       root: index === 0,
       frame: stringAt(strings, field(doc, "frameId")),
       origin: origins[index] ?? null,
+      urlOrigin: webOrigin(stringAt(strings, field(doc, "documentURL"))),
       scroll: scrollX === null || scrollY === null ? null : { x: scrollX, y: scrollY },
       read: () => maskedNodes(doc, strings),
     };
