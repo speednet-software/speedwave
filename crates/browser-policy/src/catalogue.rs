@@ -261,7 +261,8 @@ impl Tool {
                      is a pixel of this image. region [x0, y0, x1, y1], pixels of the last screenshot of \
                      the tab, returns that part enlarged, for small text; the last full screenshot stays \
                      the one coordinates refer to. \
-                     Works only for the active tab of a Chrome window that is not minimised. Screenshots \
+                     Works only for the active tab of a Chrome window that is not minimised, except on a \
+                     site that works from screenshots. Screenshots \
                      are off unless the project turns them on, and stay off while the project has a PII \
                      policy. SCREENSHOT_BLOCKED_BY_BROWSER_POLICY means the browser's own policy forbids \
                      screenshots: read the page with readPage. To read the text of a page, use readPage. \
@@ -978,7 +979,7 @@ mod tests {
             "JPEG",
             "Form fields, canvas elements and embedded frames are painted",
             "except a frame readPage reads, which stays visible",
-            "active tab of a Chrome window that is not minimised",
+            "active tab of a Chrome window that is not minimised, except on a site that works from screenshots",
             "off unless the project turns them on",
             "PII policy",
             "use readPage",
@@ -1338,7 +1339,7 @@ mod tests {
             "1568 tiles",
             "region [x0, y0, x1, y1]",
             "captured in the background",
-            "active tab",
+            "without changing the user's active tab",
             "form fields stay painted",
             "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY",
         ] {
