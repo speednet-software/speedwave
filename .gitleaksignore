@@ -69,8 +69,8 @@ e26102a36aa1a60dffab91b23b7925baed000e99:browser-extension/test/act.test.ts:gene
 5725f9b81c47aa0dd0708e619a16a9f815846917:browser-extension/test/act.test.ts:generic-api-key:2651
 d873e5f7200a8f3e7d4566df58a5bd8bbc0475f5:crates/browser-protocol/src/action.rs:generic-api-key:764
 browser-extension/test/panel-act-view.test.ts:generic-api-key:184
-browser-extension/test/act.test.ts:generic-api-key:2726
-browser-extension/test/act.test.ts:generic-api-key:2848
-browser-extension/test/act.test.ts:generic-api-key:2875
-browser-extension/test/act.test.ts:generic-api-key:2885
+browser-extension/test/act.test.ts:generic-api-key:2817
+browser-extension/test/act.test.ts:generic-api-key:2939
+browser-extension/test/act.test.ts:generic-api-key:2966
+browser-extension/test/act.test.ts:generic-api-key:2976
 crates/browser-protocol/src/action.rs:generic-api-key:763

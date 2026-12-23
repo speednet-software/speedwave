@@ -3731,6 +3731,21 @@ test("a session where no site works from screenshots does not ask the page wheth
   assert.ok(!fake.cdpCalls.some((c) => c.method === "Runtime.callFunctionOn" || c.method === "Page.createIsolatedWorld"));
 });
 
+test("a background screenshot of a page that left the flagged site during the pause is TAB_NOT_VISIBLE and sends no image", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", (call) => {
+    if (call.params["enabled"] === true) {
+      fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage("https://docs.example.org/page"));
+    }
+    return {};
+  });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" });
+  assert.deepEqual(canvas.painted, []);
+});
+
 test("a background screenshot waits a second under focus emulation before it captures", async () => {
   const desktop = await screenSession(["https://example.com"]);
   let on = 0;

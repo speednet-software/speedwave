@@ -10,6 +10,7 @@ import {
   sendCommand,
   TEXT_FINGERPRINT,
   VIEW_CDP_METHODS,
+  VISIBILITY_STATE,
   type CdpEvent,
   type CdpMethod,
 } from "../src/sw/debugger.ts";
@@ -216,13 +217,20 @@ test("act methods reach CDP only with the parameters the extension's tools use",
 test("each of the extension's world functions reaches CDP on a resolved node, a changed copy of one does not", async () => {
   storeSession("act");
   fake.cdp.set("Runtime.callFunctionOn", () => ({}));
-  for (const functionDeclaration of [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS]) {
+  for (const functionDeclaration of [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS, VISIBILITY_STATE]) {
     await sendCommand({ tabId: 7 }, "Runtime.callFunctionOn", { functionDeclaration, objectId: "o1", arguments: [] });
   }
   await assert.rejects(
     sendCommand({ tabId: 7 }, "Runtime.callFunctionOn", { functionDeclaration: SELECT_CONTENTS.replace("return;", "return 1;"), objectId: "o1" }),
   );
-  assert.equal(fake.cdpCalls.length, 3);
+  assert.equal(fake.cdpCalls.length, 4);
+});
+
+test("VISIBILITY_STATE gives the visibility of the document it runs on, or of an element's document", () => {
+  const run = new Function(`return ${VISIBILITY_STATE}`)() as (this: unknown) => unknown;
+  const hidden = { ownerDocument: null, visibilityState: "hidden" };
+  assert.equal(run.call(hidden), "hidden");
+  assert.equal(run.call({ ownerDocument: { visibilityState: "visible" } }), "visible");
 });
 
 test("SELECT_CONTENTS selects a native field's whole value or the contents of the editing host it runs on, throws on any other node, focuses nothing and returns nothing", () => {

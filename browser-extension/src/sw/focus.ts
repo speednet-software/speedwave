@@ -15,7 +15,7 @@ interface FocusLookup {
 }
 
 export async function focusedNodes(tabId: number, frames: FrameSessions, timeoutMs: () => number): Promise<FocusLookup> {
-  const sessions: { session: CdpTarget; frame: string | null; frameUrl: string | null }[] = [
+  const sessions: Omit<FocusHit, "node">[] = [
     { session: { tabId }, frame: null, frameUrl: null },
     ...frames.list(tabId).map((child) => ({ session: { tabId, sessionId: child.sessionId }, frame: child.targetId, frameUrl: child.url })),
   ];

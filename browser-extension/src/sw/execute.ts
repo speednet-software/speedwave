@@ -8,7 +8,7 @@ import { emulateFocus } from "./focus-emulation.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes, soleFocus, type FocusHit } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
-import { callInWorld as inWorld, WorldRefusal } from "./world.ts";
+import { callInWorld, WorldRefusal } from "./world.ts";
 import { selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
@@ -419,7 +419,7 @@ async function typeText(run: Execution, input: Input, target: ActionTarget, args
   const before = await fieldValue(target, deadline);
   const took = native ? null : await insertionCheck(target, before, replace ? text : null, deadline);
   if (replace) {
-    await callInWorld(target, SELECT_CONTENTS, null, deadline);
+    await callOnTarget(target, SELECT_CONTENTS, null, deadline);
   }
   if (replace && text === "") {
     await sendKey(input, "Delete");
@@ -508,16 +508,16 @@ async function axNode(target: ActionTarget, deadline: Deadline): Promise<unknown
 }
 
 async function textFingerprint(target: ActionTarget, deadline: Deadline): Promise<string> {
-  const fingerprint = await callInWorld(target, TEXT_FINGERPRINT, null, deadline);
+  const fingerprint = await callOnTarget(target, TEXT_FINGERPRINT, null, deadline);
   if (typeof fingerprint !== "string") {
     throw new Stop("NOT_ACTIONABLE");
   }
   return fingerprint;
 }
 
-async function callInWorld(target: ActionTarget, functionDeclaration: string, argument: string[] | null, deadline: Deadline): Promise<unknown> {
+async function callOnTarget(target: ActionTarget, functionDeclaration: string, argument: string[] | null, deadline: Deadline): Promise<unknown> {
   try {
-    return await inWorld({ session: target.session, frameId: target.frameId, node: target.node }, functionDeclaration, argument, () => deadline.left());
+    return await callInWorld({ session: target.session, frameId: target.frameId, node: target.node }, functionDeclaration, argument, () => deadline.left());
   } catch (error) {
     throw error instanceof WorldRefusal ? new Stop("NOT_ACTIONABLE") : error;
   }
@@ -561,7 +561,7 @@ function sameSet(selected: string[] | null, wanted: string[]): boolean {
 }
 
 async function selectInWorld(target: ActionTarget, values: string[], deadline: Deadline): Promise<void> {
-  if ((await callInWorld(target, SELECT_OPTIONS, values, deadline)) !== true) {
+  if ((await callOnTarget(target, SELECT_OPTIONS, values, deadline)) !== true) {
     throw new Stop("NOT_ACTIONABLE");
   }
 }

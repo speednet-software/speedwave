@@ -101,7 +101,7 @@ export const SELECT_CONTENTS = `function () {
   selection.addRange(range);
 }`;
 export const VISIBILITY_STATE = `function () {
-  return this.ownerDocument.visibilityState;
+  return (this.ownerDocument ?? this).visibilityState;
 }`;
 const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS, VISIBILITY_STATE];
 export const CDP_COMMAND_TIMEOUT_MS = 20_000;

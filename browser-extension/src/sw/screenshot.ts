@@ -260,26 +260,34 @@ async function checkShown({ shot, behind }: Taken, { tab, revealed }: Pick<ShotR
   if (urls.flatMap((u) => u ?? []).some(env.isProtected)) {
     fail("USER_STEP");
   }
+  if (behind && !flaggedShot(shot, revealed)) {
+    fail("TAB_NOT_VISIBLE");
+  }
   if (!behind && !(await visible(tab.tabId))) {
     retry("TAB_NOT_VISIBLE", "again");
   }
-  if (!behind && revealed.length > 0 && !(await documentVisible(shot, tab.tabId, env.timeoutMs)) && (await flaggedPage(tab, revealed, env))) {
+  if (!behind && flaggedShot(shot, revealed) && !(await documentVisible(shot, tab.tabId, env.timeoutMs))) {
     retry("TAB_NOT_VISIBLE", "behind");
   }
 }
 
+function flaggedShot(shot: Shot, revealed: readonly string[]): boolean {
+  const frames = shot.rounds.flatMap((round) => openFrames(round.capture, shot.viewport));
+  return [shot.page.origin, ...frames.map((box) => box.urlOrigin)].some((origin) => origin !== null && revealed.includes(origin));
+}
+
 async function documentVisible(shot: Shot, tabId: number, timeoutMs: number | undefined): Promise<boolean> {
-  let state: unknown = null;
-  try {
-    const main = asSnapshot(shot.rounds[0]?.capture.layers[0]?.snapshot);
-    const doc = main.documents[0];
-    const node = numbers(field(field(doc, "nodes"), "backendNodeId"))[0];
-    const frameId = stringAt(main.strings, field(doc, "frameId"));
-    state = node === undefined || frameId === "" ? null : await callInWorld({ session: { tabId }, frameId, node }, VISIBILITY_STATE, null, () => timeoutMs);
-  } catch {
-    state = null;
-  }
+  const main = mainDocument(shot);
+  const state = main === null ? null : await callInWorld({ session: { tabId }, ...main }, VISIBILITY_STATE, null, () => timeoutMs).catch(() => null);
   return state === "visible";
+}
+
+function mainDocument(shot: Shot): { frameId: string; node: number } | null {
+  const snapshot = asSnapshot(shot.rounds[0]?.capture.layers[0]?.snapshot);
+  const doc = snapshot.documents[0];
+  const node = numbers(field(field(doc, "nodes"), "backendNodeId"))[0];
+  const frameId = stringAt(snapshot.strings, field(doc, "frameId"));
+  return node === undefined || frameId === "" ? null : { frameId, node };
 }
 
 function fail(code: ErrorCode): never {
