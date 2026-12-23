@@ -3,9 +3,9 @@ import type { CanvasPort, Size } from "./canvas.ts";
 import { CdpFailure, CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { FrameScope } from "./frame-scope.ts";
 import { adFrames, type FrameSessions } from "./frame-sessions.ts";
-import { maskRects, openFrames, type Capture, type FrameOwner, type Rect } from "./mask.ts";
+import { maskRects, openFrames, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
-import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult } from "./protocol.ts";
+import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenshotResult } from "./protocol.ts";
 import { childCaptures } from "./read-page.ts";
 import {
   currentFrame,
@@ -14,7 +14,6 @@ import {
   rememberFrame,
   sameMetrics,
   viewPoint,
-  type FrameBox,
   type Metrics,
   type ScreenFrame,
 } from "./screen-frame.ts";
@@ -70,52 +69,44 @@ class CaptureError extends Error {
 }
 
 export async function screenshot(request: ShotRequest, env: ShotEnv): Promise<OpResult> {
-  const { session, tab, region } = request;
+  let outcome: OpResult;
   try {
-    const earlier = region === null ? null : framedRegion(heldFrame(session, tab.ref), region);
-    await bringForward(request, env);
-    const shot = await capture(tab.tabId, env);
-    const urls = shot.rounds.flatMap((round) => round.urls);
-    if (urls.some((u) => u === null)) {
-      return fail("CAPTURE_FAILED");
-    }
-    if (urls.flatMap((u) => u ?? []).some(env.isProtected)) {
-      return fail("USER_STEP");
-    }
-    if (!(await visible(tab.tabId))) {
-      return fail("TAB_NOT_VISIBLE");
-    }
-    const frame = earlier === null ? null : currentFrame(session, tab.ref, shot.viewport);
-    if (earlier !== null && frame === null) {
-      return fail("SCREENSHOT_OUTDATED");
-    }
-    const image = await redact(env.canvas, shot, new Set(request.revealed), frame === null || region === null ? null : viewRect(frame, region));
-    if (region === null) {
-      rememberFrame(session, tab.ref, { width: image.width, height: image.height, metrics: shot.viewport, frames: steadyFrames(shot) });
-    }
-    const origins = visibleFrameOrigins(shot);
-    return {
-      result: {
-        tab: tab.ref,
-        origin: shot.origin,
-        image: base64urlEncode(image.jpeg),
-        width: image.width,
-        height: image.height,
-        masked: image.masked,
-        ...(origins.length === 0 ? {} : { frame_origins: origins }),
-      },
-      error: null,
-    };
+    outcome = { result: await shotResult(request, env), error: null };
   } catch (error) {
-    return failure(error instanceof CaptureError ? error.code : "INTERNAL");
+    outcome = failure(error instanceof CaptureError ? error.code : "INTERNAL");
   }
+  return outcome;
 }
 
-function framedRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: Region): ScreenFrame {
-  if (frame === null || x1 > frame.width || y1 > frame.height || x0 >= x1 || y0 >= y1) {
-    return fail("SCREENSHOT_OUTDATED");
+async function shotResult(request: ShotRequest, env: ShotEnv): Promise<ScreenshotResult> {
+  const { session, tab, region } = request;
+  if (region !== null) {
+    checkRegion(heldFrame(session, tab.ref), region);
   }
-  return frame;
+  await bringForward(request, env);
+  const shot = await capture(tab.tabId, env);
+  await checkShown(shot, tab.tabId, env);
+  const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport) ?? fail("SCREENSHOT_OUTDATED"), region);
+  const image = await redact(env.canvas, shot, new Set(request.revealed), crop);
+  if (region === null) {
+    rememberFrame(session, tab.ref, { width: image.width, height: image.height, metrics: shot.viewport, frames: steadyFrames(shot) });
+  }
+  const origins = visibleFrameOrigins(shot);
+  return {
+    tab: tab.ref,
+    origin: shot.origin,
+    image: base64urlEncode(image.jpeg),
+    width: image.width,
+    height: image.height,
+    masked: image.masked,
+    ...(origins.length === 0 ? {} : { frame_origins: origins }),
+  };
+}
+
+function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: Region): void {
+  if (frame === null || x1 > frame.width || y1 > frame.height || x0 >= x1 || y0 >= y1) {
+    fail("SCREENSHOT_OUTDATED");
+  }
 }
 
 async function bringForward({ tab, revealed }: ShotRequest, env: ShotEnv): Promise<void> {
@@ -155,6 +146,19 @@ async function visible(tabId: number): Promise<boolean> {
     return window.state !== "minimized";
   } catch {
     return false;
+  }
+}
+
+async function checkShown(shot: Shot, tabId: number, env: ShotEnv): Promise<void> {
+  const urls = shot.rounds.flatMap((round) => round.urls);
+  if (urls.some((u) => u === null)) {
+    fail("CAPTURE_FAILED");
+  }
+  if (urls.flatMap((u) => u ?? []).some(env.isProtected)) {
+    fail("USER_STEP");
+  }
+  if (!(await visible(tabId))) {
+    fail("TAB_NOT_VISIBLE");
   }
 }
 

@@ -1,15 +1,8 @@
-import type { Rect, Viewport } from "./mask.ts";
+import type { FrameBox, Viewport } from "./mask.ts";
 import { field, numberField } from "./unknown.ts";
 
 export interface Metrics extends Viewport {
   zoom: number | null;
-}
-
-export interface FrameBox {
-  frame: string;
-  session: string | null;
-  origin: string | null;
-  content: Rect;
 }
 
 export interface ScreenFrame {

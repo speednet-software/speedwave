@@ -1,4 +1,3 @@
-import type { FrameBox } from "./screen-frame.ts";
 import { asSnapshot, documentOrigins, numbers, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
@@ -21,6 +20,13 @@ export interface Viewport {
   layoutY: number;
   clientWidth: number;
   clientHeight: number;
+}
+
+export interface FrameBox {
+  frame: string;
+  session: string | null;
+  origin: string | null;
+  content: Rect;
 }
 
 interface Layer {
