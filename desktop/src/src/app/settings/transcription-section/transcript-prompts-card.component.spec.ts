@@ -152,6 +152,23 @@ describe('TranscriptPromptsCardComponent', () => {
       expect(q('prompts-save-hint').textContent).toContain('Fix the highlighted fields');
     });
 
+    it('gives the hint only while an error is on screen', async () => {
+      await open([retro]);
+      await click('prompts-add');
+      expect(q<HTMLButtonElement>('prompts-save').disabled).toBe(true);
+      expect(q('prompts-save-hint')).toBeNull();
+      expect(q('prompt-name-error-1')).toBeNull();
+      await click('prompt-done-1');
+      expect(q('prompts-save-hint')).not.toBeNull();
+      expect(q('prompt-row-1').textContent).toContain('Name is required');
+    });
+
+    it('counts code points in the character counter, after trimming', async () => {
+      await open([{ name: 'n', text: '\u{1F600}'.repeat(9000) + '   ' }]);
+      await click('prompt-edit-0');
+      expect(el.textContent).toContain('9000 / 10,000');
+    });
+
     it('flags a repeated name', async () => {
       await open([weekly, retro]);
       await click('prompt-edit-1');
@@ -167,8 +184,25 @@ describe('TranscriptPromptsCardComponent', () => {
     });
   });
 
+  describe('when the saved list cannot be read', () => {
+    it('shows the error with no editor and no Save, and Retry reads it again', async () => {
+      svc.refresh.mockRejectedValueOnce('config.json: unreadable');
+      await open([weekly]);
+      expect(q('prompts-load-error').textContent).toContain('config.json: unreadable');
+      expect(q('prompts-save')).toBeNull();
+      expect(q('prompts-add')).toBeNull();
+      expect(q('prompt-row-0')).toBeNull();
+      await click('prompts-retry');
+      expect(q('prompts-load-error')).toBeNull();
+      expect(q('prompt-row-0').textContent).toContain('Weekly');
+    });
+  });
+
   describe('saving', () => {
-    it('adds a prompt, saves the list exactly as typed and shows it as saved', async () => {
+    it('adds a prompt, saves the list and shows what the backend stored', async () => {
+      svc.save.mockImplementation(async (prompts: readonly TranscriptPrompt[]) =>
+        saved.set(prompts.map((p) => ({ name: p.name.trim(), text: p.text.trim() })))
+      );
       await open([weekly]);
       await click('prompts-add');
       await type('prompt-name-1', ' Retro ');
@@ -181,6 +215,8 @@ describe('TranscriptPromptsCardComponent', () => {
       ]);
       expect(q('prompts-unsaved')).toBeNull();
       expect(q('prompts-saved')).not.toBeNull();
+      await click('prompt-edit-1');
+      expect(q<HTMLInputElement>('prompt-name-1').value).toBe('Retro');
     });
 
     it('shows the error Rust returns and keeps the edits', async () => {

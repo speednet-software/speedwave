@@ -1253,7 +1253,10 @@ describe('TranscriptionService', () => {
      * @param language - session language the snapshot reports.
      */
     function transcriptHandler(language: 'pl' | 'en') {
-      return async (cmd: string) => {
+      let prompts: unknown = [];
+      return async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'set_transcript_prompts') prompts = args?.['prompts'];
+        if (cmd === 'get_transcript_prompts') return prompts;
         if (cmd === 'get_transcript') return snapshot({ language });
         if (cmd === 'get_transcript_markdown') return '# Meeting transcript';
         return undefined;
@@ -1283,7 +1286,8 @@ describe('TranscriptionService', () => {
     });
 
     it('stages the text of the only own prompt instead of the built-in one', async () => {
-      await TestBed.inject(TranscriptPromptsService).save([{ name: 'Weekly', text: 'Own text.' }]);
+      const weekly = { name: 'Weekly', text: 'Own text.' };
+      await TestBed.inject(TranscriptPromptsService).save([weekly]);
       await svc.stageForChat('sess-1');
       expect(mockChat.tab('tab-1').composerPromptDraft()).toBe('Own text.');
     });

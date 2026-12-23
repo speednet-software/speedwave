@@ -55,7 +55,7 @@ const NAMED_SPEAKERS_PROMPT: Record<Language, NamedSpeakersText> = {
   },
 };
 
-/** The error messages of one draft prompt, by field. */
+/** The errors of one draft prompt. */
 export interface PromptErrors {
   name?: string;
   text?: string;
@@ -70,8 +70,7 @@ export function builtInPrompt(language: Language): string {
 }
 
 /**
- * The text that goes into the composer: the chosen prompt, else the built-in one, plus the
- * speaker-labels sentence when the recording has speakers.
+ * The composer text for a recording.
  * @param session - the recording being attached.
  * @param prompt - the prompt the user chose, or null for the built-in one.
  */
@@ -84,14 +83,14 @@ export function composeTranscriptPrompt(
 }
 
 /**
- * Early feedback for a draft list; Rust validates again on save and is the authority.
+ * Early feedback for a draft list.
  * @param prompts - the drafts, in list order.
- * @returns the error messages of each draft, an empty object for a valid one.
+ * @returns the error messages of each draft.
  */
 export function promptErrors(prompts: readonly TranscriptPrompt[]): PromptErrors[] {
   const seen = new Set<string>();
   return prompts.map((prompt) => {
-    const key = prompt.name.trim().toLowerCase();
+    const key = trimmedText(prompt.name).toLowerCase();
     const errors: PromptErrors = {
       ...nameError(prompt.name, seen.has(key)),
       ...textError(prompt.text),
@@ -101,8 +100,20 @@ export function promptErrors(prompts: readonly TranscriptPrompt[]): PromptErrors
   });
 }
 
+/**
+ * The backend's character count of a text.
+ * @param text - a prompt name or text.
+ */
+export function trimmedLength(text: string): number {
+  return [...trimmedText(text)].length;
+}
+
+function trimmedText(text: string): string {
+  return text.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '');
+}
+
 function nameError(name: string, repeated: boolean): Pick<PromptErrors, 'name'> {
-  const length = name.trim().length;
+  const length = trimmedLength(name);
   let message: string | undefined;
   if (length === 0) message = 'Name is required';
   else if (length > TRANSCRIPT_PROMPT_NAME_MAX_CHARS)
@@ -112,11 +123,11 @@ function nameError(name: string, repeated: boolean): Pick<PromptErrors, 'name'> 
 }
 
 function textError(text: string): Pick<PromptErrors, 'text'> {
-  const length = text.trim().length;
+  const length = trimmedLength(text);
   let message: string | undefined;
   if (length === 0) message = 'Prompt text is required';
   else if (length > TRANSCRIPT_PROMPT_TEXT_MAX_CHARS)
-    message = 'Prompt text can have up to 10,000 characters';
+    message = `Prompt text can have up to ${TRANSCRIPT_PROMPT_TEXT_MAX_CHARS.toLocaleString('en-US')} characters`;
   return message === undefined ? {} : { text: message };
 }
 

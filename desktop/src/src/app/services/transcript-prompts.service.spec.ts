@@ -41,10 +41,24 @@ describe('TranscriptPromptsService', () => {
     expect(svc.prompts()).toEqual([weekly, retro]);
   });
 
-  it('saves the list as given and serves it to the next compose without a re-read', async () => {
+  it('saves the list and serves it to the next compose', async () => {
     await svc.save([weekly, retro]);
-    expect(calls).toEqual([{ cmd: 'set_transcript_prompts', args: { prompts: [weekly, retro] } }]);
+    expect(calls[0]).toEqual({ cmd: 'set_transcript_prompts', args: { prompts: [weekly, retro] } });
     expect(svc.prompts()).toEqual([weekly, retro]);
+  });
+
+  it('serves what the backend stored, which is the list trimmed', async () => {
+    tauri.invokeHandler = async (cmd, args) => {
+      if (cmd === 'set_transcript_prompts') {
+        stored = (args as { prompts: TranscriptPrompt[] }).prompts.map((p) => ({
+          name: p.name.trim(),
+          text: p.text.trim(),
+        }));
+      }
+      return cmd === 'get_transcript_prompts' ? stored : undefined;
+    };
+    await svc.save([{ name: ' Weekly ', text: ' Summarise the week. \n' }]);
+    expect(svc.prompts()).toEqual([weekly]);
   });
 
   it('keeps the previous list and rethrows the backend error when a save fails', async () => {

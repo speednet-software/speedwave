@@ -14,7 +14,7 @@ export const IMPORT_FORMATS_LABEL = 'WAV, MP3, M4A, MP4, FLAC or OGG';
 /** Longest name a user can give a speaker, or themselves (Rust `SPEAKER_NAME_MAX_CHARS`). */
 export const SPEAKER_NAME_MAX_CHARS = 40;
 
-/** One chat prompt the user saved for a transcript (Rust `TranscriptPrompt`). */
+/** A saved chat prompt. */
 export interface TranscriptPrompt {
   name: string;
   text: string;

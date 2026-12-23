@@ -8,7 +8,7 @@ import {
 import { TauriService } from './tauri.service';
 import { getTranscriptPrompts, setTranscriptPrompts } from './tauri-commands.generated';
 
-/** The user's chat prompts for a transcript, and the text each recording gets from them. */
+/** The user's chat prompts. */
 @Injectable({ providedIn: 'root' })
 export class TranscriptPromptsService {
   private readonly tauri = inject(TauriService);
@@ -17,7 +17,7 @@ export class TranscriptPromptsService {
   readonly prompts = this.promptsSignal.asReadonly();
   readonly asksWhich = computed(() => this.promptsSignal().length >= 2);
 
-  /** Reads the saved list from the backend. */
+  /** Reads the saved list. */
   async refresh(): Promise<void> {
     this.promptsSignal.set(await getTranscriptPrompts<TranscriptPrompt[]>(this.tauri));
   }
@@ -28,7 +28,7 @@ export class TranscriptPromptsService {
    */
   async save(prompts: readonly TranscriptPrompt[]): Promise<void> {
     await setTranscriptPrompts<void>(this.tauri, { prompts });
-    this.promptsSignal.set(prompts);
+    await this.refresh();
   }
 
   /**

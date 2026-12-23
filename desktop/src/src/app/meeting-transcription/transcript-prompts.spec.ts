@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-  MAX_TRANSCRIPT_PROMPTS,
   TRANSCRIPT_PROMPT_TEXT_MAX_CHARS,
   builtInPrompt,
   composeTranscriptPrompt,
   promptErrors,
+  trimmedLength,
 } from './transcript-prompts';
 import { makeTranscriptSession } from '../testing/transcript-session';
 import type { Segment, TranscriptPrompt } from '../models/transcript';
@@ -121,14 +121,33 @@ describe('promptErrors', () => {
     ]);
   });
 
+  it('counts characters like the backend: code points, after trimming the same padding', () => {
+    const emoji = '\u{1F600}';
+    expect(promptErrors([{ name: emoji.repeat(60), text: emoji.repeat(10000) }])).toEqual([{}]);
+    expect(promptErrors([{ name: emoji.repeat(61), text: emoji.repeat(10001) }])).toEqual([
+      {
+        name: 'Name can have up to 60 characters',
+        text: 'Prompt text can have up to 10,000 characters',
+      },
+    ]);
+    expect(promptErrors([{ name: '\u0085n\u0085', text: '\ufefft\ufeff' }])).toEqual([{}]);
+    expect(promptErrors([{ name: '\ufeff', text: '\u0085' }])[0]).toEqual({
+      name: 'Name is required',
+      text: 'Prompt text is required',
+    });
+  });
+
   it('flags a repeated name on the later prompt, ignoring case and edge whitespace', () => {
     expect(promptErrors([ok('Daily'), ok(' daily ')])).toEqual([
       {},
       { name: 'Another prompt already has this name' },
     ]);
   });
+});
 
-  it('limits the list to MAX_TRANSCRIPT_PROMPTS', () => {
-    expect(MAX_TRANSCRIPT_PROMPTS).toBe(20);
+describe('trimmedLength', () => {
+  it('counts code points of the trimmed text', () => {
+    expect(trimmedLength('  \u{1F600}a \n')).toBe(2);
+    expect(trimmedLength('')).toBe(0);
   });
 });

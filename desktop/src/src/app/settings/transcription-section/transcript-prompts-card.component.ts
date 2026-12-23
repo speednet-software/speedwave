@@ -17,6 +17,7 @@ import {
   TRANSCRIPT_PROMPTS_FRAGMENT,
   TRANSCRIPT_PROMPT_TEXT_MAX_CHARS,
   promptErrors,
+  trimmedLength,
   type PromptErrors,
 } from '../../meeting-transcription/transcript-prompts';
 import { TranscriptPromptsService } from '../../services/transcript-prompts.service';
@@ -41,7 +42,7 @@ const BUTTON =
 const FIELD =
   'w-full rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1 text-[12px] text-[var(--ink)]';
 
-/** Settings card where the user keeps the chat prompts that Attach pastes after a recording. */
+/** Settings card for the chat prompts. */
 @Component({
   selector: 'app-transcript-prompts-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -226,9 +227,9 @@ const FIELD =
                         (input)="setText(i, $event)"
                         (blur)="touch(i)"
                       ></textarea>
-                      @if (row.text.length >= counterFrom) {
+                      @if (textLength(row) >= counterFrom) {
                         <p class="mt-1 text-[11px] text-[var(--ink-mute)]">
-                          {{ row.text.length }} / {{ textMax }}
+                          {{ textLength(row) }} / {{ textMax }}
                         </p>
                       }
                       @if (errorsOf(row).text; as message) {
@@ -308,7 +309,7 @@ const FIELD =
             <span class="mr-auto text-[11px] text-[var(--red)]" data-testid="prompts-save-error">{{
               failure
             }}</span>
-          } @else if (isDirty() && hasErrors()) {
+          } @else if (isDirty() && hasVisibleErrors()) {
             <span
               class="mr-auto text-[11px] text-[var(--ink-mute)]"
               data-testid="prompts-save-hint"
@@ -381,8 +382,21 @@ export class TranscriptPromptsCardComponent implements OnInit {
     return new Map(this.liveRows().map((row, i) => [row.key, errors[i]]));
   });
 
+  private readonly visibleErrors = computed(() => {
+    const expanded = this.expandedKey();
+    const shown = new Map<number, PromptErrors>();
+    this.liveRows().forEach((row) => {
+      if (row.touched || expanded !== row.key)
+        shown.set(row.key, this.errorsByKey().get(row.key) ?? {});
+    });
+    return shown;
+  });
+
   protected readonly hasErrors = computed(() =>
     [...this.errorsByKey().values()].some((e) => e.name || e.text)
+  );
+  protected readonly hasVisibleErrors = computed(() =>
+    [...this.visibleErrors().values()].some((e) => e.name || e.text)
   );
   protected readonly isDirty = computed(
     () => JSON.stringify(this.livePrompts()) !== JSON.stringify(this.baseline())
@@ -401,7 +415,6 @@ export class TranscriptPromptsCardComponent implements OnInit {
     return text;
   });
 
-  /** Registers the card's unsaved edits with the Settings leave guard. */
   constructor() {
     const unregister = inject(SettingsDirtyService).register({
       name: 'Meeting transcription prompts',
@@ -515,6 +528,10 @@ export class TranscriptPromptsCardComponent implements OnInit {
     return text.trim().split('\n')[0];
   }
 
+  protected textLength(row: DraftRow): number {
+    return trimmedLength(row.text);
+  }
+
   protected label(row: DraftRow): string {
     return row.name.trim() || 'Untitled';
   }
@@ -528,8 +545,7 @@ export class TranscriptPromptsCardComponent implements OnInit {
   }
 
   protected errorsOf(row: DraftRow): PromptErrors {
-    const shown = row.touched || this.expandedKey() !== row.key;
-    return (shown && this.errorsByKey().get(row.key)) || {};
+    return this.visibleErrors().get(row.key) ?? {};
   }
 
   private async save(): Promise<void> {
@@ -542,7 +558,7 @@ export class TranscriptPromptsCardComponent implements OnInit {
     try {
       const prompts = this.livePrompts();
       await this.service.save(prompts);
-      this.seed(prompts);
+      this.seed(this.service.prompts());
       this.justSaved.set(true);
     } catch (e: unknown) {
       this.saveError.set(messageOf(e));
