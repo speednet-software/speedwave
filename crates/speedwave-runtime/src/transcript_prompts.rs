@@ -234,6 +234,38 @@ mod tests {
     }
 
     #[test]
+    fn transcript_prompt_limits_and_fields_match_ts_mirror() {
+        let limits = include_str!(
+            "../../../desktop/src/src/app/meeting-transcription/transcript-prompts.ts"
+        );
+        let model = include_str!("../../../desktop/src/src/app/models/transcript.ts");
+        for expected in [
+            format!("MAX_TRANSCRIPT_PROMPTS = {MAX_PROMPTS};"),
+            format!("TRANSCRIPT_PROMPT_NAME_MAX_CHARS = {};", NAME_CHARS.end()),
+            format!("TRANSCRIPT_PROMPT_TEXT_MAX_CHARS = {};", TEXT_CHARS.end()),
+        ] {
+            assert!(
+                limits.contains(&expected),
+                "transcript-prompts.ts must have `{expected}`"
+            );
+        }
+        let json = serde_json::to_value(prompt("n", "t")).unwrap();
+        let fields: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(fields, ["name", "text"]);
+        assert!(
+            model.contains(
+                "export interface TranscriptPrompt {\n  name: string;\n  text: string;\n}"
+            ),
+            "models/transcript.ts must mirror TranscriptPrompt with name and text"
+        );
+    }
+
+    #[test]
     fn a_byte_order_mark_counts_as_padding() {
         assert_eq!(
             validate(&[prompt("\u{feff}", "t")]),
