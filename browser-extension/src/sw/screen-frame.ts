@@ -1,5 +1,5 @@
 import { sendCommand, type CdpTarget } from "./debugger.ts";
-import type { FrameBox, Rect, Viewport } from "./mask.ts";
+import type { FrameBox, NodeRef, Rect, Viewport } from "./mask.ts";
 import type { ScreenPoint } from "./protocol.ts";
 import { documentUrls } from "./snapshot.ts";
 import { mainDocumentOrigin } from "./text.ts";
@@ -22,6 +22,7 @@ export interface ScreenFrame {
   metrics: Metrics;
   page: ShotPage;
   frames: readonly FrameBox[];
+  owners: readonly NodeRef[];
   masked: readonly Rect[];
 }
 
@@ -87,15 +88,14 @@ export function pinched(metrics: Metrics): boolean {
   return metrics.scale !== 1;
 }
 
-export function processRoots(frame: ScreenFrame, point: { x: number; y: number }): FrameBox[] {
-  const outer = new Map<string, FrameBox>();
-  for (const box of frame.frames) {
-    const known = box.session === null ? undefined : outer.get(box.session);
-    if (box.session !== null && holds(box.content, point) && (known === undefined || area(box.content) > area(known.content))) {
-      outer.set(box.session, box);
-    }
-  }
-  return [...outer.values()].sort((a, b) => area(b.content) - area(a.content));
+export function ownedFrame(frame: ScreenFrame, owner: NodeRef, point: { x: number; y: number }): FrameBox | null {
+  const owns = (box: FrameBox): boolean =>
+    box.owner.session === owner.session && box.owner.node === owner.node && box.session !== owner.session && holds(box.content, point);
+  return frame.frames.find(owns) ?? null;
+}
+
+export function showsOwner(frame: ScreenFrame, owner: NodeRef): boolean {
+  return frame.owners.some((shown) => shown.session === owner.session && shown.node === owner.node);
 }
 
 export function shotPage(snapshot: unknown, tree: unknown): ShotPage | null {

@@ -1,4 +1,4 @@
-import { asSnapshot, documentOrigins, numbers, ownOrigin, stringAt } from "./snapshot.ts";
+import { asSnapshot, documentOrigins, frameOwnerIds, numbers, ownOrigin, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
 const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "CANVAS", "IFRAME", "FRAME", "OBJECT", "EMBED"]);
@@ -23,9 +23,15 @@ export interface Viewport {
   clientHeight: number;
 }
 
+export interface NodeRef {
+  session: string | null;
+  node: number;
+}
+
 export interface FrameBox {
   frame: string;
   session: string | null;
+  owner: NodeRef;
   origin: string | null;
   urlOrigin: string | null;
   content: Rect;
@@ -80,6 +86,7 @@ interface Placed {
   shift: Shift;
   nodes: MaskedNode[];
   content: Edges | null;
+  owner: NodeRef | null;
 }
 
 export function maskRects(
@@ -107,13 +114,14 @@ export function maskRects(
 }
 
 export function openFrames(capture: Capture, viewport: Viewport): FrameBox[] {
-  return [...placeDocuments(capture, viewport).placed].flatMap(([doc, { content }]) =>
-    content === null
+  return [...placeDocuments(capture, viewport).placed].flatMap(([doc, { content, owner }]) =>
+    content === null || owner === null
       ? []
       : [
           {
             frame: doc.frame,
             session: doc.session,
+            owner,
             origin: doc.origin,
             urlOrigin: doc.urlOrigin,
             content: {
@@ -125,6 +133,16 @@ export function openFrames(capture: Capture, viewport: Viewport): FrameBox[] {
           },
         ],
   );
+}
+
+export function shownOwners(capture: Capture): NodeRef[] {
+  return capture.layers.flatMap((layer) => {
+    try {
+      return frameOwnerIds(asSnapshot(layer.snapshot)).map((node) => ({ session: layer.session, node }));
+    } catch {
+      return [];
+    }
+  });
 }
 
 export function canvasSites(capture: Capture, viewport: Viewport, revealed: ReadonlySet<string>): string[] {
@@ -166,7 +184,7 @@ function placeDocuments(capture: Capture, viewport: Viewport): { placed: Map<Doc
   if (main === undefined || main.session !== null || !main.root) {
     throw new Error("unexpected DOMSnapshot shape");
   }
-  const placed = new Map<Doc, Placed>([[main, { shift: { x: 0, y: 0 }, nodes: main.read(), content: null }]]);
+  const placed = new Map<Doc, Placed>([[main, { shift: { x: 0, y: 0 }, nodes: main.read(), content: null, owner: null }]]);
   const views = new Map<string | null, Shift>([[null, { x: viewport.layoutX, y: viewport.layoutY }]]);
   const open = new Set<string>();
   for (let changed = true; changed; ) {
@@ -289,7 +307,8 @@ function placeFrame(doc: Doc, owner: FrameOwner, placed: Map<Doc, Placed>, views
   }
   const content = moved(model.content, view);
   const origin = { x: content.left, y: content.top };
-  return { placed: { shift: { x: origin.x - doc.scroll.x, y: origin.y - doc.scroll.y }, nodes, content }, view: origin };
+  const shift = { x: origin.x - doc.scroll.x, y: origin.y - doc.scroll.y };
+  return { placed: { shift, nodes, content, owner: { session: owner.session, node: owner.node } }, view: origin };
 }
 
 function boxModel(value: unknown): { border: Edges; content: Edges; width: number; height: number } | null {

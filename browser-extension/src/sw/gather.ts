@@ -8,11 +8,12 @@ import { focusedNodes, soleFocus } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { OpenDialog } from "./page-watch.ts";
 import { resolveHref, resolveLink } from "./links.ts";
+import type { FrameBox, NodeRef } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
 import { worksFromScreenshot, type ActionArgs, type ErrorCode, type ScreenPoint } from "./protocol.ts";
-import { layoutMetrics, measureView, onSite, placeOnView, processRoots, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
+import { layoutMetrics, measureView, onSite, ownedFrame, placeOnView, showsOwner, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { actionFailure } from "./session.ts";
-import { asSnapshot, documentOrigins, findNode, numbers, ownOrigin, ownsFrame, rare, stringAt, type Snapshot } from "./snapshot.ts";
+import { asSnapshot, documentOrigins, findNode, numbers, ownOrigin, ownsFrame, rare, stringAt, type NodeAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 import { charCount } from "../shared/chars.ts";
 import type { SessionTab } from "../shared/types.ts";
@@ -44,6 +45,12 @@ interface PointHit {
   located: Located;
   point: PlacedPoint;
   metrics: Metrics;
+}
+
+interface UnderPoint {
+  at: NodeAt | null;
+  owner: NodeRef | null;
+  box: FrameBox | null;
 }
 
 interface AxFacts {
@@ -209,20 +216,22 @@ async function nodeAt(
   let snapshot = page;
   let frameId: string | null = null;
   let node = await nodeUnder(session, point, { x: 0, y: 0 }, metrics, context);
-  for (const box of processRoots(frame, point)) {
-    const child = context.frames.list(context.tab.tabId).find((c) => c.sessionId === box.session);
-    const at = findNode(snapshot, node);
-    if (at === null || !ownsFrame(snapshot, at) || child === undefined) {
+  let found = underPoint(frame, snapshot, null, node, point);
+  for (let steps = 0; found.box !== null && steps < frame.frames.length; steps++) {
+    const into = found.box;
+    const child = context.frames.list(context.tab.tabId).find((c) => c.sessionId === into.session);
+    if (child === undefined) {
       break;
     }
     session = { tabId: context.tab.tabId, sessionId: child.sessionId };
     frameId = child.targetId;
     snapshot = await capture(session, context);
-    node = await nodeUnder(session, point, box.content, await frameScroll(session, context), context);
+    node = await nodeUnder(session, point, into.content, await frameScroll(session, context), context);
+    found = underPoint(frame, snapshot, child.sessionId, node, point);
   }
-  const at = findNode(snapshot, node);
-  if (at === null || ownsFrame(snapshot, at)) {
-    throw new Refusal("SCREENSHOT_OUTDATED");
+  const { at, owner, box } = found;
+  if (at === null || owner !== null) {
+    throw new Refusal(owner !== null && box === null && showsOwner(frame, owner) ? "NOT_ACTIONABLE" : "SCREENSHOT_OUTDATED");
   }
   return describe(snapshot, session, frameId, node, topOrigin, context, passwords);
 }
@@ -244,6 +253,12 @@ async function nodeUnder(session: CdpTarget, point: PlacedPoint, origin: { x: nu
     throw new Refusal("NOT_ACTIONABLE");
   }
   return node;
+}
+
+function underPoint(frame: ScreenFrame, snapshot: Snapshot, session: string | null, node: number, point: PlacedPoint): UnderPoint {
+  const at = findNode(snapshot, node);
+  const owner = at !== null && ownsFrame(snapshot, at) ? { session, node } : null;
+  return { at, owner, box: owner === null ? null : ownedFrame(frame, owner, point) };
 }
 
 async function frameScroll(session: CdpTarget, context: GatherContext): Promise<Metrics> {

@@ -2,14 +2,14 @@ import { webOrigin } from "./origin.ts";
 import { field } from "./unknown.ts";
 
 const INHERITING_URL = /^about:(blank|srcdoc)([?#]|$)/;
-const FRAME_OWNERS = new Set(["IFRAME", "FRAME", "OBJECT", "EMBED"]);
+const FRAME_OWNERS = new Set(["IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"]);
 
 export interface Snapshot {
   strings: string[];
   documents: unknown[];
 }
 
-interface NodeAt {
+export interface NodeAt {
   doc: number;
   index: number;
 }
@@ -89,6 +89,14 @@ export function findNode(snapshot: Snapshot, node: number): NodeAt | null {
 export function ownsFrame(snapshot: Snapshot, at: NodeAt): boolean {
   const names = numbers(field(field(snapshot.documents[at.doc], "nodes"), "nodeName"));
   return FRAME_OWNERS.has(stringAt(snapshot.strings, names[at.index]).toUpperCase());
+}
+
+export function frameOwnerIds(snapshot: Snapshot): number[] {
+  return snapshot.documents.flatMap((doc) => {
+    const names = numbers(field(field(doc, "nodes"), "nodeName"));
+    const ids = backendIds(doc);
+    return names.flatMap((name, index) => (FRAME_OWNERS.has(stringAt(snapshot.strings, name).toUpperCase()) ? [ids[index] ?? -1] : []));
+  });
 }
 
 export function rare(doc: unknown, key: string): Map<number, number> {

@@ -2357,26 +2357,59 @@ test("outside a site that works from screenshots only a password, code or card f
   assert.deepEqual(inputs(), []);
 });
 
-test("a point over a frame of another process is resolved in the frame session through the owner's content box", async () => {
-  const frameSite = "https://docs.example.org";
-  const desktop = await screenPage([frameSite], [["IFRAME", { $id: 50, $box: "40,10,50,30" }]]);
-  const child = domSnapshot({ url: `${frameSite}/sheet`, frameId: "T-S1", body: [["CANVAS", { $id: 7, $box: "0,0,46,26" }]] }) as {
-    documents: Record<string, unknown>[];
-  };
-  Object.assign(child.documents[0] ?? {}, { scrollOffsetX: 0, scrollOffsetY: 0 });
-  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: `${frameSite}/sheet`, parent: null }]);
-  fake.sessionSnapshots.set("S1", child);
-  fake.cdp.set("DOM.getFrameOwner", (call) => (call.sessionId === undefined && call.params["frameId"] === "T-S1" ? { backendNodeId: 50 } : {}));
-  const quad = (l: number, t: number, w: number, h: number): number[] => [l, t, l + w, t, l + w, t + h, l, t + h];
-  fake.cdp.set("DOM.getBoxModel", () => ({ model: { border: quad(40, 10, 50, 30), content: quad(42, 12, 46, 26), width: 50, height: 30 } }));
-  fake.cdp.set("Page.getLayoutMetrics", (call) => viewMetrics(0, call.sessionId === undefined ? 0 : 100));
-  stage.ax[7] = { role: "generic", name: "Sheet" };
+interface CrossFrame {
+  session: string;
+  owner: number;
+  box: [number, number, number, number];
+  url: string;
+  body: DomNode[];
+}
+
+const quad = (l: number, t: number, w: number, h: number): number[] => [l, t, l + w, t, l + w, t + h, l, t + h];
+
+function crossFrames(frames: CrossFrame[]): void {
+  fake.frameTargets.set(
+    7,
+    frames.map((f) => ({ sessionId: f.session, targetId: `T-${f.session}`, type: "iframe", url: f.url, parent: null })),
+  );
+  for (const f of frames) {
+    const child = domSnapshot({ url: f.url, frameId: `T-${f.session}`, body: f.body }) as { documents: Record<string, unknown>[] };
+    Object.assign(child.documents[0] ?? {}, { scrollOffsetX: 0, scrollOffsetY: 0 });
+    fake.sessionSnapshots.set(f.session, child);
+  }
+  fake.cdp.set("DOM.getFrameOwner", (call) => {
+    const f = frames.find((c) => `T-${c.session}` === call.params["frameId"]);
+    return call.sessionId === undefined && f !== undefined ? { backendNodeId: f.owner } : {};
+  });
+  fake.cdp.set("DOM.getBoxModel", (call) => {
+    const [l, t, w, h] = frames.find((c) => c.owner === call.params["backendNodeId"])?.box ?? [0, 0, 0, 0];
+    return { model: { border: quad(l, t, w, h), content: quad(l + 2, t + 2, w - 4, h - 4), width: w, height: h } };
+  });
+}
+
+function hitIn(nodes: Record<string, number>): void {
   stage.hit = null;
-  fake.cdp.set("DOM.getNodeForLocation", (call) => ({ backendNodeId: call.sessionId === undefined ? 50 : 7, frameId: "main" }));
+  fake.cdp.set("DOM.getNodeForLocation", (call) => ({ backendNodeId: nodes[call.sessionId ?? "top"] ?? -1, frameId: "main" }));
+}
+
+const FRAME_SITE = "https://docs.example.org";
+const SHEET_FRAME: CrossFrame = { session: "S1", owner: 50, box: [40, 10, 50, 30], url: `${FRAME_SITE}/sheet`, body: [["CANVAS", { $id: 7, $box: "0,0,46,26" }]] };
+
+async function framedSheet(): Promise<FakeDesktop> {
+  const desktop = await screenPage([FRAME_SITE], [["IFRAME", { $id: 50, $box: "40,10,50,30" }]]);
+  crossFrames([SHEET_FRAME]);
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  return desktop;
+}
+
+test("a point over a frame of another process is resolved in the frame session through the owner's content box", async () => {
+  const desktop = await framedSheet();
+  fake.cdp.set("Page.getLayoutMetrics", (call) => viewMetrics(0, call.sessionId === undefined ? 0 : 100));
+  hitIn({ top: 50, S1: 7 });
   await screenshot(desktop);
   const report = await prepare(desktop, clickAt([50, 20]));
   assert.equal(report.error, null);
-  assert.equal(report.report?.frame_origin, frameSite);
+  assert.equal(report.report?.frame_origin, FRAME_SITE);
   assert.deepEqual(
     fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => [c.sessionId ?? null, c.params["x"], c.params["y"]]),
     [
@@ -2397,7 +2430,7 @@ test("a point over a frame of another process is resolved in the frame session t
 
 test("a point over a frame owner that the screenshot did not show is SCREENSHOT_OUTDATED and sends no input", async () => {
   const desktop = await screenPage();
-  for (const owner of ["IFRAME", "FRAME", "OBJECT", "EMBED"]) {
+  for (const owner of ["IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"]) {
     page(...SCREEN_PAGE);
     await screenshot(desktop);
     page(["CANVAS", { $id: GRID, $box: "40,10,50,30" }], [owner, { $id: 50, $box: "50,10,30,20" }]);
@@ -2405,6 +2438,57 @@ test("a point over a frame owner that the screenshot did not show is SCREENSHOT_
     assert.equal((await prepare(desktop, clickAt([60, 20]), `p-${owner}`)).error, "SCREENSHOT_OUTDATED", owner);
     assert.deepEqual(inputs(), [], owner);
   }
+});
+
+test("a frame of another process laid after the screenshot over a frame it showed is SCREENSHOT_OUTDATED and sends no input", async () => {
+  const desktop = await framedSheet();
+  await screenshot(desktop);
+  page(["IFRAME", { $id: 50, $box: "40,10,50,30" }], ["IFRAME", { $id: 60, $box: "40,10,50,30" }]);
+  hitIn({ top: 60, S1: 7 });
+  assert.equal((await prepare(desktop, clickAt([50, 20]))).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point descends into the frame whose owner it hits, not into a larger frame of a flagged site under it", async () => {
+  const panel: CrossFrame = { session: "S2", owner: 51, box: [50, 12, 30, 20], url: `${SCREEN_SITE}/panel`, body: [["BUTTON", { $id: 8, $box: "0,0,26,16" }, "Pay"]] };
+  const corner: CrossFrame = { session: "S3", owner: 52, box: [55, 12, 12, 12], url: `${FRAME_SITE}/corner`, body: [["CANVAS", { $id: 9, $box: "0,0,8,8" }]] };
+  const desktop = await screenPage(
+    [FRAME_SITE],
+    [
+      ["IFRAME", { $id: 50, $box: "40,10,50,30" }],
+      ["IFRAME", { $id: 52, $box: "55,12,12,12" }],
+      ["IFRAME", { $id: 51, $box: "50,12,30,20" }],
+    ],
+  );
+  crossFrames([SHEET_FRAME, panel, corner]);
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  stage.ax[8] = { role: "button", name: "Pay" };
+  await screenshot(desktop);
+  hitIn({ top: 51, S1: 7, S2: 8, S3: 9 });
+  assert.equal((await prepare(desktop, clickAt([60, 20]))).error, "NOT_ACTIONABLE");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null, "S2"],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point on a frame owner the screenshot showed, outside the content of a frame it placed, is NOT_ACTIONABLE and sends no input", async () => {
+  const desktop = await framedSheet();
+  await screenshot(desktop);
+  hitIn({ top: 50, S1: 7 });
+  assert.equal((await prepare(desktop, clickAt([40, 20]), "p-border")).error, "NOT_ACTIONABLE");
+  for (const owner of ["IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"]) {
+    page(...SCREEN_PAGE, [owner, { $id: 60, $box: "0,25,30,10" }]);
+    await screenshot(desktop);
+    hitIn({ top: 60 });
+    assert.equal((await prepare(desktop, clickAt([10, 30]), `p-${owner}`)).error, "NOT_ACTIONABLE", owner);
+  }
+  assert.deepEqual(inputs(), []);
 });
 
 function keyLog(): unknown[] {

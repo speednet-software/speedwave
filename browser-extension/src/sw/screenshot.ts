@@ -3,7 +3,7 @@ import type { CanvasPort, Size } from "./canvas.ts";
 import { CdpFailure, CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { FrameScope } from "./frame-scope.ts";
 import { adFrames, adFramesIn, frameTrees, type FrameSessions } from "./frame-sessions.ts";
-import { canvasSites, maskRects, openFrames, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
+import { canvasSites, maskRects, openFrames, shownOwners, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
 import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenPoint, type ScreenRegion, type ScreenshotResult } from "./protocol.ts";
 import { childCaptures } from "./read-page.ts";
@@ -129,6 +129,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Shown> {
       metrics: shot.viewport,
       page: shot.page,
       frames: steadyFrames(shot),
+      owners: shot.rounds.flatMap((round) => shownOwners(round.capture)),
       masked: viewMasks(shot, request.revealed),
     });
   }
