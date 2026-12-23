@@ -24,6 +24,8 @@ const REATTACH_CAP_MS = 30_000;
 const REATTACH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, REATTACH_CAP_MS] as const;
 
 const MAX_TAB_LINKS = 10_000;
+const ORIGIN_REREADS = 5;
+const ORIGIN_REREAD_MS = 100;
 
 const PROJECT_CHANGED = "The project changed. Check the project shown and add the tab again.";
 
@@ -724,10 +726,11 @@ async function liveTab(tabId: number): Promise<chrome.tabs.Tab | null> {
 async function checkOrigin(
   session: SessionState,
   tab: SessionTab,
-  origin: string | null,
+  read: string | null,
   env: SessionEnv,
   prompt: boolean,
 ): Promise<ErrorCode | null> {
+  const origin = await settledOrigin(tab.tabId, read, env);
   if (origin === null || (origin !== tab.origin && !keeps(session, origin))) {
     await offerBack(session, tab, origin, env);
     return "TAB_NOT_IN_SESSION";
@@ -747,6 +750,18 @@ async function checkOrigin(
   }
   await hold(session, tab, origin, prompt ? consent : null);
   return refusal;
+}
+
+async function settledOrigin(tabId: number, read: string | null, env: SessionEnv): Promise<string | null> {
+  let origin = read;
+  for (let tries = 0; origin === null && tries < ORIGIN_REREADS; tries++) {
+    await new Promise((resolve) => env.clock.setTimeout(() => resolve(undefined), ORIGIN_REREAD_MS));
+    origin = await describeTab(tabId).then(
+      (summary) => summary.origin,
+      () => null,
+    );
+  }
+  return origin;
 }
 
 function keeps(session: SessionState, origin: string): boolean {

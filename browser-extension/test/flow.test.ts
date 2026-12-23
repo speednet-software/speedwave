@@ -1956,6 +1956,45 @@ test("a same-origin navigation keeps the tab and a navigation to a page without 
   assert.deepEqual(session()?.offered, [{ tabId: 7, origin: null }]);
 });
 
+function targetInfoReads(): number {
+  return fake.cdpCalls.filter((c) => c.method === "Target.getTargetInfo" && c.sessionId === undefined && c.tabId === 7).length;
+}
+
+test("a navigation during which Chrome reports an empty address keeps the tab once the address is back", async () => {
+  const desktop = await sessionWithTabs();
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "";
+  setTimeout(() => {
+    tab.url = "https://example.com/next";
+  }, 150);
+  const before = targetInfoReads();
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => targetInfoReads() > before + 1);
+  await serialized(async () => undefined);
+  assert.equal(desktop.events.length, 2);
+  assert.deepEqual(session()?.tabs.map((t) => [t.tabId, t.origin]), [
+    [7, "https://example.com"],
+    [8, "https://docs.example.org"],
+  ]);
+  assert.deepEqual(session()?.offered, []);
+});
+
+test("an address that stays empty past the re-reads takes the tab out of the session as offered", async () => {
+  const desktop = await sessionWithTabs();
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "";
+  const before = targetInfoReads();
+  const started = Date.now();
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.ok(Date.now() - started < 1_500, `the departure took ${Date.now() - started} ms`);
+  assert.ok(targetInfoReads() - before > 2, String(targetInfoReads() - before));
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
+  assert.deepEqual(session()?.offered, [{ tabId: 7, origin: null }]);
+});
+
 test("session.open and session.policy set the level and sites of the open session only", async () => {
   const desktop = await pairedAndReady();
   desktop.openSession("s1", "speedwave", null, { level: "browse", sites: { mode: "list", rules: ["https://example.com"] } });
