@@ -111,6 +111,7 @@ mod tests {
                         site: (*site).into(),
                         build_urls: false,
                         trusted: false,
+                        work_from_screenshots: false,
                     })
                     .collect(),
                 ..BrowserSettings::default()

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use speedwave_browser_protocol::{
     denied, ConsentMode as WireConsent, ErrorCode, Level, Origin, PageUrl, SessionPagesBody, Site,
-    SitesMode, SitesPolicy, CAPABILITY_LEVEL_ACT, CAPABILITY_LEVEL_BROWSE,
-    MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES,
+    SitesMode, SitesPolicy, CAPABILITY_ACT_SCREENSHOTS, CAPABILITY_LEVEL_ACT,
+    CAPABILITY_LEVEL_BROWSE, MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES,
 };
 use url::Url;
 
@@ -25,6 +25,7 @@ pub struct ProjectPolicy {
     trusted: Vec<Site>,
     sensitive_pages: Vec<SensitivePage>,
     show_actions: bool,
+    screenshot_sites: Vec<Site>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub struct SettingsLocks {
     pub relaxed: bool,
     /// Sites that cannot be marked trusted.
     pub trusted_sites: Vec<String>,
+    /// Sites that cannot be turned to working from screenshots.
+    pub work_from_screenshots: Vec<String>,
 }
 
 /// What the organization allows at most.
@@ -53,6 +56,8 @@ pub struct OrganizationLimits {
     pub trusted_sites: bool,
     /// Sensitive pages added to every project.
     pub sensitive_pages: Vec<SensitivePage>,
+    /// Working from screenshots allowed.
+    pub work_from_screenshots: bool,
 }
 
 impl Default for OrganizationLimits {
@@ -62,6 +67,7 @@ impl Default for OrganizationLimits {
             relaxed: true,
             trusted_sites: true,
             sensitive_pages: Vec::new(),
+            work_from_screenshots: true,
         }
     }
 }
@@ -73,6 +79,7 @@ struct PolicyFile {
     relaxed: Option<bool>,
     trusted_sites: Option<bool>,
     sensitive_pages: Option<Vec<SensitivePage>>,
+    work_from_screenshots: Option<bool>,
 }
 
 impl Default for ProjectPolicy {
@@ -94,6 +101,7 @@ impl ProjectPolicy {
         let mut rules = Vec::new();
         let mut build_urls = Vec::new();
         let mut trusted = Vec::new();
+        let mut screenshot_sites = Vec::new();
         for rule in &settings.allowlist {
             if rules.len() == MAX_SITE_RULES {
                 break;
@@ -110,10 +118,17 @@ impl ProjectPolicy {
             if rule.trusted {
                 trusted.push(site.clone());
             }
+            if rule.work_from_screenshots {
+                screenshot_sites.push(site.clone());
+            }
             rules.push(site);
         }
+        let level = effective_level(settings.level, read_only);
+        if level != BrowserLevel::Act || !settings.show_actions || !settings.screenshot {
+            screenshot_sites.clear();
+        }
         Self {
-            level: effective_level(settings.level, read_only),
+            level,
             read_only,
             sites: SitesPolicy {
                 mode: settings.sites,
@@ -129,6 +144,7 @@ impl ProjectPolicy {
                 .cloned()
                 .collect(),
             show_actions: settings.show_actions,
+            screenshot_sites,
         }
     }
 
@@ -140,6 +156,9 @@ impl ProjectPolicy {
         }
         if !limits.trusted_sites {
             self.trusted.clear();
+        }
+        if !limits.work_from_screenshots || self.level != BrowserLevel::Act {
+            self.screenshot_sites.clear();
         }
         for page in &limits.sensitive_pages {
             if self.sensitive_pages.len() == MAX_POLICY_SENSITIVE_PAGES {
@@ -198,6 +217,10 @@ impl ProjectPolicy {
         self.show_actions
     }
 
+    pub(crate) fn works_from_screenshots(&self) -> bool {
+        !self.screenshot_sites.is_empty()
+    }
+
     pub(crate) fn url_target(&self, url: &PageUrl) -> Result<UrlTarget, ErrorCode> {
         let parsed = Url::parse(url.as_str()).map_err(|_| ErrorCode::UrlNotFromPage)?;
         let origin = Origin::new(parsed.origin().ascii_serialization())
@@ -226,8 +249,8 @@ impl ProjectPolicy {
         self.sites.mode == SitesMode::Ask && can_be_a_rule(origin)
     }
 
-    /// The sensitive pages the extension gets.
-    pub fn session_pages(&self) -> SessionPagesBody {
+    /// The `session.pages` body for an extension that may work from screenshots or not.
+    pub fn session_pages(&self, screenshots_capable: bool) -> SessionPagesBody {
         SessionPagesBody {
             sensitive_pages: self
                 .sensitive_pages
@@ -235,6 +258,12 @@ impl ProjectPolicy {
                 .map(|page| page.pattern().clone())
                 .collect(),
             show_actions: self.show_actions,
+            work_from_screenshots: self
+                .screenshot_sites
+                .iter()
+                .filter(|_| screenshots_capable)
+                .filter_map(|site| Origin::new(site.as_str()).ok())
+                .collect(),
         }
     }
 
@@ -266,11 +295,14 @@ impl OrganizationLimits {
                 .allowlist
                 .iter()
                 .filter(|rule| !rule.trusted)
-                .filter(|rule| {
-                    !self.trusted_sites
-                        || Site::new(rule.site.as_str())
-                            .is_ok_and(|s| s.wildcard_domain().is_some())
-                })
+                .filter(|rule| !self.trusted_sites || is_wildcard(&rule.site))
+                .map(|rule| rule.site.clone())
+                .collect(),
+            work_from_screenshots: stored
+                .allowlist
+                .iter()
+                .filter(|rule| !rule.work_from_screenshots)
+                .filter(|rule| !self.work_from_screenshots || is_wildcard(&rule.site))
                 .map(|rule| rule.site.clone())
                 .collect(),
         }
@@ -297,12 +329,25 @@ impl OrganizationLimits {
                 .iter()
                 .any(|rule| rule.trusted && rule.site == site)
         };
-        match next
+        if let Some(rule) = next
             .allowlist
             .iter()
             .find(|rule| !self.trusted_sites && rule.trusted && !trusted_before(&rule.site))
         {
-            Some(rule) => Err(InvalidSettings::TrustedLockedByOrganization(
+            return Err(InvalidSettings::TrustedLockedByOrganization(
+                rule.site.clone(),
+            ));
+        }
+        let flagged_before = |site: &str| {
+            stored
+                .allowlist
+                .iter()
+                .any(|rule| rule.work_from_screenshots && rule.site == site)
+        };
+        match next.allowlist.iter().find(|rule| {
+            !self.work_from_screenshots && rule.work_from_screenshots && !flagged_before(&rule.site)
+        }) {
+            Some(rule) => Err(InvalidSettings::ScreenshotsLockedByOrganization(
                 rule.site.clone(),
             )),
             None => Ok(()),
@@ -332,6 +377,13 @@ impl PolicyFile {
                     .into(),
             );
         }
+        if self.work_from_screenshots == Some(true) {
+            return Err(
+                "work_from_screenshots can only be false, omit it to leave working from \
+                 screenshots to the project"
+                    .into(),
+            );
+        }
         let sensitive_pages = self.sensitive_pages.unwrap_or_default();
         check_sensitive_pages(&sensitive_pages).map_err(|e| e.to_string())?;
         Ok(OrganizationLimits {
@@ -339,6 +391,7 @@ impl PolicyFile {
             relaxed: self.relaxed.is_none(),
             trusted_sites: self.trusted_sites.is_none(),
             sensitive_pages,
+            work_from_screenshots: self.work_from_screenshots.is_none(),
         })
     }
 }
@@ -355,13 +408,24 @@ pub fn announced_level(capabilities: &[String]) -> Level {
     }
 }
 
+/// Whether an extension announced in `ext.hello` that it works from screenshots.
+pub fn announced_screenshots(capabilities: &[String]) -> bool {
+    announced_level(capabilities) == Level::Act
+        && capabilities.iter().any(|c| c == CAPABILITY_ACT_SCREENSHOTS)
+}
+
 fn can_be_a_rule(origin: &Origin) -> bool {
     check_rule(&SiteRule {
         site: origin.as_str().to_string(),
         build_urls: false,
         trusted: false,
+        work_from_screenshots: false,
     })
     .is_ok()
+}
+
+fn is_wildcard(site: &str) -> bool {
+    Site::new(site).is_ok_and(|s| s.wildcard_domain().is_some())
 }
 
 pub(crate) fn is_start_address(url: &PageUrl) -> bool {
@@ -391,6 +455,7 @@ mod tests {
                     site: (*site).into(),
                     build_urls: *build_urls,
                     trusted: false,
+                    work_from_screenshots: false,
                 })
                 .collect(),
             screenshot: false,
@@ -408,6 +473,7 @@ mod tests {
                     site: (*site).into(),
                     build_urls: false,
                     trusted: trusted.contains(site),
+                    work_from_screenshots: false,
                 })
                 .collect(),
             consent,
@@ -482,6 +548,7 @@ mod tests {
             site: "*.example.org".into(),
             build_urls: false,
             trusted: false,
+            work_from_screenshots: false,
         });
         let open = OrganizationLimits::default().locks(&stored);
         assert!(!open.relaxed);
@@ -540,6 +607,7 @@ mod tests {
                 page("*.bank.example/admin/*"),
                 page("jira.example.com/secure/admin/*"),
             ],
+            work_from_screenshots: true,
         };
         let limited = ProjectPolicy::new(&stored, false).limited(&limits);
         assert_eq!(limited.level(), BrowserLevel::Browse);
@@ -564,14 +632,14 @@ mod tests {
     #[test]
     fn the_session_pages_carry_the_show_actions_switch() {
         let shown = ProjectPolicy::new(&act(ConsentMode::Careful, &[], &[]), false);
-        assert!(shown.session_pages().show_actions);
+        assert!(shown.session_pages(false).show_actions);
         let hidden = BrowserSettings {
             show_actions: false,
             ..act(ConsentMode::Careful, &[], &[])
         };
         assert!(
             !ProjectPolicy::new(&hidden, false)
-                .session_pages()
+                .session_pages(false)
                 .show_actions
         );
     }
@@ -593,7 +661,7 @@ mod tests {
         };
         let policy = ProjectPolicy::new(&stored, false).limited(&limits);
         assert_eq!(policy.sensitive_pages().len(), 200);
-        let wire = policy.session_pages();
+        let wire = policy.session_pages(false);
         assert_eq!(wire.sensitive_pages.len(), MAX_SESSION_SENSITIVE_PAGES);
         assert_eq!(wire.sensitive_pages[0].as_str(), "p0.example/admin");
         assert_eq!(
@@ -622,6 +690,7 @@ mod tests {
                 relaxed: false,
                 trusted_sites: false,
                 sensitive_pages: vec![page("*.bank.example/admin/*")],
+                work_from_screenshots: true,
             })
         );
         assert_eq!(
@@ -661,6 +730,7 @@ mod tests {
             relaxed: false,
             trusted_sites: false,
             sensitive_pages: vec![page("*.bank.example/admin/*")],
+            work_from_screenshots: false,
         }
     }
 
@@ -730,6 +800,212 @@ mod tests {
         assert_eq!(policy.level(), BrowserLevel::Browse);
         assert_eq!(policy.consent(), ConsentMode::Careful);
         assert!(!policy.trusts(&origin("https://jira.example.com")));
+    }
+
+    const EXCEL: &str = "https://euc-excel.officeapps.live.com";
+
+    fn screenshots_on(site: &str) -> BrowserSettings {
+        let mut settings = BrowserSettings {
+            screenshot: true,
+            ..act(ConsentMode::Careful, &[], &[])
+        };
+        settings.allowlist.push(SiteRule {
+            site: site.into(),
+            build_urls: false,
+            trusted: false,
+            work_from_screenshots: true,
+        });
+        settings
+    }
+
+    fn sent_sites(policy: &ProjectPolicy, capable: bool) -> Vec<String> {
+        policy
+            .session_pages(capable)
+            .work_from_screenshots
+            .iter()
+            .map(|o| o.as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_flagged_site_works_from_screenshots_at_act_with_shown_actions_and_screenshots_on() {
+        let policy = ProjectPolicy::new(&screenshots_on(EXCEL), false)
+            .limited(&OrganizationLimits::default());
+        assert!(policy.works_from_screenshots());
+        assert_eq!(sent_sites(&policy, true), [EXCEL]);
+    }
+
+    #[test]
+    fn each_missing_condition_turns_working_from_screenshots_off() {
+        let flagged = screenshots_on(EXCEL);
+        let off = |settings: BrowserSettings, read_only: bool, limits: OrganizationLimits| {
+            ProjectPolicy::new(&settings, read_only).limited(&limits)
+        };
+        let cases = [
+            (
+                "browse level",
+                off(
+                    BrowserSettings {
+                        level: BrowserLevel::Browse,
+                        ..flagged.clone()
+                    },
+                    false,
+                    OrganizationLimits::default(),
+                ),
+            ),
+            (
+                "read-only",
+                off(flagged.clone(), true, OrganizationLimits::default()),
+            ),
+            (
+                "show actions off",
+                off(
+                    BrowserSettings {
+                        show_actions: false,
+                        ..flagged.clone()
+                    },
+                    false,
+                    OrganizationLimits::default(),
+                ),
+            ),
+            (
+                "screenshots off",
+                off(
+                    BrowserSettings {
+                        screenshot: false,
+                        ..flagged.clone()
+                    },
+                    false,
+                    OrganizationLimits::default(),
+                ),
+            ),
+            (
+                "PII policy",
+                off(
+                    flagged.clone().under_pii_policy(true),
+                    false,
+                    OrganizationLimits::default(),
+                ),
+            ),
+            (
+                "organization block",
+                off(
+                    flagged.clone(),
+                    false,
+                    OrganizationLimits {
+                        work_from_screenshots: false,
+                        ..OrganizationLimits::default()
+                    },
+                ),
+            ),
+            (
+                "organization level cap",
+                off(
+                    flagged.clone(),
+                    false,
+                    OrganizationLimits {
+                        max_level: BrowserLevel::Browse,
+                        ..OrganizationLimits::default()
+                    },
+                ),
+            ),
+            (
+                "wildcard rule",
+                off(
+                    screenshots_on("*.officeapps.live.com"),
+                    false,
+                    OrganizationLimits::default(),
+                ),
+            ),
+        ];
+        for (name, policy) in &cases {
+            assert!(!policy.works_from_screenshots(), "{name}");
+            assert!(sent_sites(policy, true).is_empty(), "{name}");
+        }
+        let capable = off(flagged, false, OrganizationLimits::default());
+        assert!(
+            sent_sites(&capable, false).is_empty(),
+            "an extension without the capability gets no site"
+        );
+    }
+
+    #[test]
+    fn the_organization_key_for_working_from_screenshots_accepts_only_false() {
+        assert_eq!(
+            file(r#"{"work_from_screenshots":false}"#),
+            Ok(OrganizationLimits {
+                work_from_screenshots: false,
+                ..OrganizationLimits::default()
+            })
+        );
+        assert!(OrganizationLimits::default().work_from_screenshots);
+        for (json, says) in [
+            (
+                r#"{"work_from_screenshots":true}"#,
+                "work_from_screenshots can only be false",
+            ),
+            (r#"{"work_from_screenshots":"false"}"#, "invalid type"),
+            (r#"{"work_from_screenshots":0}"#, "invalid type"),
+        ] {
+            let err = file(json).err().unwrap_or_default();
+            assert!(err.contains(says), "{json}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_organization_keeps_a_site_from_being_turned_on_and_leaves_a_stored_one() {
+        let limits = OrganizationLimits {
+            work_from_screenshots: false,
+            ..OrganizationLimits::default()
+        };
+        let plain = act(ConsentMode::Careful, &[], &[]);
+        let mut turned_on = plain.clone();
+        turned_on.allowlist[0].work_from_screenshots = true;
+        let err = limits.check_change(&plain, &turned_on).err();
+        assert_eq!(
+            err,
+            Some(InvalidSettings::ScreenshotsLockedByOrganization(
+                "https://jira.example.com".into()
+            ))
+        );
+        let shown = err.map(|e| e.to_string()).unwrap_or_default();
+        assert!(shown.contains("organization"), "{shown}");
+        assert_eq!(limits.check_change(&turned_on, &turned_on), Ok(()));
+        assert_eq!(
+            OrganizationLimits::default().check_change(&plain, &turned_on),
+            Ok(())
+        );
+        let mut stored = turned_on.clone();
+        stored.allowlist.push(SiteRule {
+            site: "*.example.org".into(),
+            build_urls: false,
+            trusted: false,
+            work_from_screenshots: false,
+        });
+        assert_eq!(
+            OrganizationLimits::default()
+                .locks(&stored)
+                .work_from_screenshots,
+            ["*.example.org"]
+        );
+        assert_eq!(
+            limits.locks(&stored).work_from_screenshots,
+            ["https://wiki.example.com", "*.example.org"]
+        );
+    }
+
+    #[test]
+    fn the_extension_works_from_screenshots_only_when_it_also_announced_the_act_level() {
+        let caps = |list: &[&str]| list.iter().map(|c| (*c).to_string()).collect::<Vec<_>>();
+        assert!(announced_screenshots(&caps(&[
+            "level.act",
+            "act.screenshots"
+        ])));
+        assert!(!announced_screenshots(&caps(&["level.act"])));
+        assert!(!announced_screenshots(&caps(&[
+            "level.browse",
+            "act.screenshots"
+        ])));
     }
 
     #[test]

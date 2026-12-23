@@ -51,6 +51,9 @@ pub struct SiteRule {
     /// Trusted.
     #[serde(default)]
     pub trusted: bool,
+    /// The agent works from screenshots.
+    #[serde(default)]
+    pub work_from_screenshots: bool,
 }
 
 /// An address of the allowlist stored as its origin.
@@ -125,6 +128,12 @@ pub enum InvalidSettings {
     RelaxedLockedByOrganization,
     /// A trusted site the organization does not allow.
     TrustedLockedByOrganization(String),
+    /// A wildcard that works from screenshots.
+    ScreenshotsOnWildcard(String),
+    /// A trusted site that works from screenshots.
+    ScreenshotsOnTrustedSite(String),
+    /// Working from screenshots the organization does not allow.
+    ScreenshotsLockedByOrganization(String),
 }
 
 impl fmt::Display for InvalidSettings {
@@ -190,6 +199,21 @@ impl fmt::Display for InvalidSettings {
                 "Your organization does not allow trusted sites, so \"{site}\" cannot be \
                  trusted."
             ),
+            Self::ScreenshotsOnWildcard(site) => write!(
+                f,
+                "\"{site}\" is a wildcard. The agent can work from screenshots only on an \
+                 exact site address."
+            ),
+            Self::ScreenshotsOnTrustedSite(site) => write!(
+                f,
+                "\"{site}\" is trusted. On a site where the agent works from screenshots it \
+                 asks before every change, so the site cannot be trusted as well."
+            ),
+            Self::ScreenshotsLockedByOrganization(site) => write!(
+                f,
+                "Your organization does not allow working from screenshots, so it cannot be \
+                 turned on for \"{site}\"."
+            ),
         }
     }
 }
@@ -243,6 +267,7 @@ impl BrowserSettings {
             site: origin.as_str().to_string(),
             build_urls: false,
             trusted: false,
+            work_from_screenshots: false,
         };
         let fits = self.sites == SitesMode::Ask
             && !allowed
@@ -257,6 +282,11 @@ impl BrowserSettings {
     /// These settings under the project's PII policy.
     pub fn under_pii_policy(mut self, active: bool) -> Self {
         self.screenshot = screenshot_access(self.screenshot, active) == ScreenshotAccess::Enabled;
+        if active {
+            for rule in &mut self.allowlist {
+                rule.work_from_screenshots = false;
+            }
+        }
         self
     }
 }
@@ -366,7 +396,13 @@ pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
             if rule.trusted {
                 return Err(named(InvalidSettings::TrustedOnWildcard));
             }
+            if rule.work_from_screenshots {
+                return Err(named(InvalidSettings::ScreenshotsOnWildcard));
+            }
             format!("https://{domain}")
+        }
+        None if rule.trusted && rule.work_from_screenshots => {
+            return Err(named(InvalidSettings::ScreenshotsOnTrustedSite))
         }
         None => site.as_str().to_string(),
     };
@@ -402,6 +438,7 @@ mod tests {
                     site: (*site).to_string(),
                     build_urls: false,
                     trusted: false,
+                    work_from_screenshots: false,
                 })
                 .collect(),
             ..BrowserSettings::default()
@@ -456,6 +493,7 @@ mod tests {
                 site: "*.example.com".into(),
                 build_urls: true,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             screenshot: true,
             ..BrowserSettings::default()
@@ -463,7 +501,7 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap_or_default();
         assert_eq!(
             json,
-            r#"{"level":"browse","sites":"ask","allowlist":[{"site":"*.example.com","build_urls":true,"trusted":false}],"screenshot":true,"consent":"careful","sensitive_pages":[],"show_actions":true}"#
+            r#"{"level":"browse","sites":"ask","allowlist":[{"site":"*.example.com","build_urls":true,"trusted":false,"work_from_screenshots":false}],"screenshot":true,"consent":"careful","sensitive_pages":[],"show_actions":true}"#
         );
         let back: BrowserSettings = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(back, settings);
@@ -493,6 +531,7 @@ mod tests {
                 site: site.into(),
                 build_urls,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         }
@@ -596,6 +635,7 @@ mod tests {
                 site: "https://new.test".into(),
                 build_urls: false,
                 trusted: false,
+                work_from_screenshots: false,
             })
         );
         assert_eq!(settings.validate(), Ok(()));
@@ -818,7 +858,7 @@ mod tests {
 
     #[test]
     fn the_spec_example_round_trips() {
-        let json = r#"{"level":"act","sites":"ask","allowlist":[{"site":"https://jira.example.com","build_urls":true,"trusted":false}],"screenshot":true,"consent":"careful","sensitive_pages":["gitlab.example.com/-/user_settings/*"],"show_actions":true}"#;
+        let json = r#"{"level":"act","sites":"ask","allowlist":[{"site":"https://jira.example.com","build_urls":true,"trusted":false,"work_from_screenshots":false}],"screenshot":true,"consent":"careful","sensitive_pages":["gitlab.example.com/-/user_settings/*"],"show_actions":true}"#;
         let parsed: BrowserSettings = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(parsed.validate(), Ok(()));
         assert_eq!(serde_json::to_string(&parsed).unwrap_or_default(), json);
@@ -852,6 +892,7 @@ mod tests {
                 site: site.into(),
                 build_urls: false,
                 trusted: true,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         }
@@ -866,6 +907,71 @@ mod tests {
             InvalidSettings::TrustedOnWildcard("*.example.com".into())
         );
         assert!(err.to_string().contains("only on an exact site address"));
+    }
+
+    fn from_screenshots(site: &str, trusted: bool) -> BrowserSettings {
+        BrowserSettings {
+            allowlist: vec![SiteRule {
+                site: site.into(),
+                build_urls: false,
+                trusted,
+                work_from_screenshots: true,
+            }],
+            ..BrowserSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_stored_rule_without_the_screenshot_flag_loads_with_it_off() {
+        let parsed: BrowserSettings = serde_json::from_str(
+            r#"{"allowlist":[{"site":"https://a.example","build_urls":false,"trusted":true}]}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!parsed.allowlist[0].work_from_screenshots);
+        assert!(serde_json::from_str::<BrowserSettings>(
+            r#"{"allowlist":[{"site":"https://a.example","work_from_screenshots":"yes"}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn only_an_exact_site_that_is_not_trusted_works_from_screenshots() {
+        assert_eq!(
+            from_screenshots("https://euc-excel.officeapps.live.com", false).validate(),
+            Ok(())
+        );
+        let err = invalid(&from_screenshots("*.officeapps.live.com", false));
+        assert_eq!(
+            err,
+            InvalidSettings::ScreenshotsOnWildcard("*.officeapps.live.com".into())
+        );
+        assert_eq!(
+            err.to_string(),
+            "\"*.officeapps.live.com\" is a wildcard. The agent can work from screenshots \
+             only on an exact site address."
+        );
+        let err = invalid(&from_screenshots("https://docs.google.com", true));
+        assert_eq!(
+            err,
+            InvalidSettings::ScreenshotsOnTrustedSite("https://docs.google.com".into())
+        );
+        assert_eq!(
+            err.to_string(),
+            "\"https://docs.google.com\" is trusted. On a site where the agent works from \
+             screenshots it asks before every change, so the site cannot be trusted as well."
+        );
+    }
+
+    #[test]
+    fn a_pii_policy_turns_working_from_screenshots_off_and_an_approval_never_turns_it_on() {
+        let site = "https://euc-excel.officeapps.live.com";
+        let kept = from_screenshots(site, false).under_pii_policy(false);
+        assert!(kept.allowlist[0].work_from_screenshots);
+        let cleared = from_screenshots(site, false).under_pii_policy(true);
+        assert!(!cleared.allowlist[0].work_from_screenshots);
+        let mut settings = BrowserSettings::default();
+        assert!(settings.approve(&Origin::new(site).unwrap_or_else(|e| panic!("{e}"))));
+        assert!(!settings.allowlist[0].work_from_screenshots);
     }
 
     fn pages(patterns: &[&str]) -> BrowserSettings {

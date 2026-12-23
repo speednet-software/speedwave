@@ -483,10 +483,11 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     if carries_data && reads_elsewhere(check.session.reads(), &need.receivers) {
         return Requirement::Consent(need);
     }
-    let trusted = need
-        .receivers
-        .iter()
-        .all(|origin| check.policy.trusts(origin));
+    let trusted = !check.prepare.action.works_from_screenshot()
+        && need
+            .receivers
+            .iter()
+            .all(|origin| check.policy.trusts(origin));
     match category {
         Category::Free => Requirement::Free(None),
         Category::Always => Requirement::Consent(need),
@@ -528,15 +529,19 @@ fn url_origin(url: &PageUrl) -> Option<Origin> {
 
 fn effective_kind(reported: ActionKind, action: &ActionArgs) -> ActionKind {
     let floor = match action {
-        ActionArgs::Type(_) => ActionKind::Input,
+        ActionArgs::Type(_) | ActionArgs::TypeFocus(_) => ActionKind::Input,
         ActionArgs::Upload(_) => ActionKind::Upload,
-        ActionArgs::Select(_) | ActionArgs::DialogRespond(_) => ActionKind::Interact,
+        ActionArgs::Select(_) | ActionArgs::DialogRespond(_) | ActionArgs::PressChord(_) => {
+            ActionKind::Interact
+        }
         ActionArgs::PressKey(args) => match args.key {
             Key::Enter => ActionKind::Submit,
             Key::Backspace | Key::Delete => ActionKind::Input,
             _ => ActionKind::Interact,
         },
-        ActionArgs::Click(_) | ActionArgs::Navigate(_) => ActionKind::Navigate,
+        ActionArgs::Click(_) | ActionArgs::ClickPoint(_) | ActionArgs::Navigate(_) => {
+            ActionKind::Navigate
+        }
         ActionArgs::Hover(_) | ActionArgs::Wait(_) | ActionArgs::CloseTab(_) => ActionKind::Read,
     };
     if rank(floor) > rank(reported) {
@@ -577,6 +582,7 @@ fn action_category(check: &ActionCheck<'_>) -> Category {
             history: Some(_), ..
         }) => Category::Always,
         ActionArgs::CloseTab(_) if !opened_by_agent => Category::Always,
+        ref action if action.works_from_screenshot() => Category::Change,
         _ => Category::Free,
     }
 }
@@ -591,8 +597,9 @@ fn reads_elsewhere<'a>(reads: impl IntoIterator<Item = &'a Origin>, receivers: &
 mod tests {
     use super::*;
     use speedwave_browser_protocol::{
-        ClickArgs, EmptyBody, HistoryStep, LinkRef, MouseButton, PageUrl, PressKeyArgs, SessionId,
-        SitesMode, TabInfo, TypeArgs, UploadArgs, UploadFile, WaitArgs,
+        Chord, ClickArgs, ClickPointArgs, EmptyBody, HistoryStep, LinkRef, MouseButton, PageUrl,
+        PressChordArgs, PressKeyArgs, SessionId, SitesMode, TabInfo, TypeArgs, TypeFocusArgs,
+        UploadArgs, UploadFile, WaitArgs,
     };
 
     use crate::settings::{BrowserSettings, SiteRule};
@@ -632,6 +639,7 @@ mod tests {
                         site: (*site).into(),
                         build_urls: *site == JIRA,
                         trusted: trusted.contains(site),
+                        work_from_screenshots: false,
                     })
                     .collect(),
                 consent,
@@ -914,6 +922,38 @@ mod tests {
         )));
     }
 
+    fn screen_actions() -> [ActionArgs; 3] {
+        [
+            ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate: [812, 433],
+                click_count: 1,
+                modifiers: vec![],
+            }),
+            ActionArgs::TypeFocus(TypeFocusArgs {
+                text: "Jan\t1200\n".into(),
+            }),
+            ActionArgs::PressChord(PressChordArgs {
+                key: Chord::CtrlB,
+                repeat: 1,
+            }),
+        ]
+    }
+
+    #[test]
+    fn a_screen_action_asks_in_relaxed_mode_and_on_a_trusted_site_and_offers_the_task_answer() {
+        for consent in [ConsentMode::Careful, ConsentMode::Relaxed] {
+            let mut case = Case::new(consent, &[JIRA]);
+            assert_eq!(
+                commits(&case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 1))),
+                Some(Some(DecisionSource::Trusted))
+            );
+            for (n, action) in (2..).zip(screen_actions()) {
+                let ask = asked(case.decide("t1", &action, &report(ActionKind::Interact, JIRA, n)));
+                assert!(ask.task_allowed(), "{consent:?} {action:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_user_step_is_never_a_consent_request() {
         for (consent, trusted) in [
@@ -1079,6 +1119,7 @@ mod tests {
                     site: (*site).into(),
                     build_urls: false,
                     trusted: false,
+                    work_from_screenshots: false,
                 })
                 .collect(),
             consent: ConsentMode::Relaxed,
@@ -1138,6 +1179,7 @@ mod tests {
             site: HOME.into(),
             build_urls: false,
             trusted: false,
+            work_from_screenshots: false,
         });
         case.policy = ProjectPolicy::new(&settings, false);
         assert_eq!(

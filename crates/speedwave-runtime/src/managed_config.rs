@@ -453,7 +453,7 @@ mod tests {
     #[test]
     fn the_browser_key_is_read_and_only_tightens() {
         let (c, warnings) = policy_from_release_file(
-            r#"{"browser":{"max_level":"browse","relaxed":false,"trusted_sites":false,"sensitive_pages":["*.bank.example/admin/*"]}}"#,
+            r#"{"browser":{"max_level":"browse","relaxed":false,"trusted_sites":false,"sensitive_pages":["*.bank.example/admin/*"],"work_from_screenshots":false}}"#,
         )
         .unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -461,12 +461,14 @@ mod tests {
         assert_eq!(limits.max_level, BrowserLevel::Browse);
         assert!(!limits.relaxed);
         assert!(!limits.trusted_sites);
+        assert!(!limits.work_from_screenshots);
         assert_eq!(limits.sensitive_pages.len(), 1);
         let (c, _) = policy_from_release_file(r#"{"telemetry":{"enabled":false}}"#).unwrap();
         assert!(c.browser.is_none());
         for body in [
             r#"{"browser":{"relaxed":true}}"#,
             r#"{"browser":{"trusted_sites":true}}"#,
+            r#"{"browser":{"work_from_screenshots":true}}"#,
             r#"{"browser":{"max_levl":"view"}}"#,
             r#"{"browser":{"sensitive_pages":["https://a.example/x"]}}"#,
         ] {

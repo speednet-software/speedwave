@@ -188,10 +188,10 @@
     ],
     "isError": true
   },
-  "pressKeyTab": {
+  "pressKeyShortcut": {
     "content": [
       {
-        "text": "Error: Invalid key (received: \"Tab\"). Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.",
+        "text": "Error: Invalid key (received: \"Ctrl+V\"). Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.",
         "type": "text"
       }
     ],
@@ -228,6 +228,15 @@
     "content": [
       {
         "text": "Error: Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "screenshotsOff": {
+    "content": [
+      {
+        "text": "Error: A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots and Show what the agent does on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.",
         "type": "text"
       }
     ],

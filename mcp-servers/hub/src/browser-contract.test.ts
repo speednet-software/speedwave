@@ -284,12 +284,21 @@ describe('browser act-level error results', () => {
   });
 
   it('names a key pressKey refuses and the keys it takes', () => {
-    expect(teachingText(errors.pressKeyTab)).toBe(
+    expect(teachingText(errors.pressKeyShortcut)).toBe(
       buildTeachingMessage({
         paramName: 'key',
-        received: 'Tab',
+        received: 'Ctrl+V',
         nextStep:
           'Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.',
+      })
+    );
+  });
+
+  it('teaches where a point of a screenshot works', () => {
+    expect(teachingText(errors.screenshotsOff)).toBe(
+      buildTeachingMessage({
+        nextStep:
+          "A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots and Show what the agent does on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.",
       })
     );
   });

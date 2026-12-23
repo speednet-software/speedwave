@@ -29,6 +29,7 @@ fn the_hub_error_samples_are_current() {
                 site: "https://example.com".into(),
                 build_urls: false,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         },
@@ -56,6 +57,7 @@ fn the_hub_error_samples_are_current() {
                 screenshot,
                 policy: &view,
                 act_capable: false,
+                screenshots_capable: false,
             },
         )
     };
@@ -72,6 +74,7 @@ fn the_hub_error_samples_are_current() {
                     screenshot: ScreenshotAccess::Disabled,
                     policy,
                     act_capable,
+                    screenshots_capable: false,
                 },
             )
         };
@@ -85,6 +88,7 @@ fn the_hub_error_samples_are_current() {
                 site: "https://example.com".into(),
                 build_urls: false,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         },
@@ -141,7 +145,8 @@ fn the_hub_error_samples_are_current() {
         "actDisabled": browsing("click", json!({"tabRef": "t1", "ref": "e31"}), Reach::Session(&session), &browse),
         "updateExtension": browsing("click", json!({"tabRef": "t1", "ref": "e31"}), Reach::Session(&session), &act),
         "sensitivePagesUnchecked": browsing("readPage", json!({"tabRef": "t1"}), Reach::Session(&session), &pages),
-        "pressKeyTab": acting_with("pressKey", json!({"tabRef": "t1", "key": "Tab"}), Reach::Session(&session), &act, true),
+        "pressKeyShortcut": acting_with("pressKey", json!({"tabRef": "t1", "key": "Ctrl+V"}), Reach::Session(&session), &act, true),
+        "screenshotsOff": acting_with("click", json!({"tabRef": "t1", "coordinate": [812, 433]}), Reach::Session(&session), &act, true),
         "uploadOutsideProject": acting_with("upload", json!({"tabRef": "t1", "ref": "e50", "files": ["../poza.txt"]}), Reach::Session(&session), &act, true),
         "uploadSecret": error_result(&UploadRefusal::Secret.denial(".ssh/id_rsa")),
         "uploadTooLarge": error_result(&UploadRefusal::TooLarge.denial("big.bin")),
