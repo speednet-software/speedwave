@@ -663,18 +663,22 @@ export class Link {
     type: T,
     body: Bodies[T],
     options: { re?: string | null; session?: string | null; v?: number } = {},
-  ): Promise<Envelope> {
+  ): Promise<Envelope | null> {
     const result = this.outbound.then(async () => {
       if (this.phase === "closed") {
         throw new LinkClosed();
       }
-      const envelope = await this.writer.write(type, this.announcesScreenshots ? body : stageTwoBody(type, body), {
-        id: `e${++this.nextId}`,
-        re: options.re ?? null,
-        session: options.session ?? null,
-        v: options.v ?? this.version ?? LOCAL_RANGE.max,
-      });
-      this.port.postMessage(envelope);
+      const shaped = this.announcesScreenshots ? body : stageTwoBody(type, body);
+      let envelope: Envelope | null = null;
+      if (shaped !== null) {
+        envelope = await this.writer.write(type, shaped, {
+          id: `e${++this.nextId}`,
+          re: options.re ?? null,
+          session: options.session ?? null,
+          v: options.v ?? this.version ?? LOCAL_RANGE.max,
+        });
+        this.port.postMessage(envelope);
+      }
       return envelope;
     });
     this.outbound = result.then(
@@ -707,7 +711,7 @@ export class Link {
   }
 }
 
-function stageTwoBody<T extends FrameType>(type: T, body: Bodies[T]): Bodies[T] {
+function stageTwoBody<T extends FrameType>(type: T, body: Bodies[T]): Bodies[T] | null {
   let shaped: unknown = body;
   if (type === "op.result") {
     const { result, error } = body as OpResult;
@@ -715,8 +719,10 @@ function stageTwoBody<T extends FrameType>(type: T, body: Bodies[T]): Bodies[T] 
   } else if (type === "op.prepared") {
     const prepared = body as Bodies["op.prepared"];
     shaped = { ...prepared, error: stageTwoError(prepared.error) };
+  } else if (type === "event" && (body as Bodies["event"]).kind === "screenshots.request") {
+    shaped = null;
   }
-  return shaped as Bodies[T];
+  return shaped as Bodies[T] | null;
 }
 
 function stageTwoOutput(output: OpOutput): OpOutput {

@@ -3089,6 +3089,19 @@ test("no offer for a Desktop that does not take screenshots.request, nor for a s
   assert.deepEqual(actState().offers, []);
 });
 
+test("the link drops a screenshots.request for a Desktop that does not take it and sends the events after it", async () => {
+  for (const capabilities of [[], ["act.screenshots"]]) {
+    const desktop = await sheetPage(capabilities);
+    const link = controller.link;
+    assert.ok(link !== null);
+    await link.sendEvent("s1", { kind: "screenshots.request", tab: null, origin: SCREEN_SITE, title: null, blocker: null });
+    await link.sendEvent("s1", { kind: "site.denied", tab: null, origin: SCREEN_SITE, title: null, blocker: null });
+    await waitFor(() => desktop.events.some((e) => e["kind"] === "site.denied"));
+    assert.equal(screenshotRequests(desktop).length, capabilities.length, capabilities.join());
+    await link.close();
+  }
+});
+
 test("View only offers nothing, Browse does, and an offer is not sent once the level is View only", async () => {
   const desktop = await sheetPage();
   desktop.policy("s1", { level: "view", sites: SITES });
