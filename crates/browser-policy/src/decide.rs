@@ -99,7 +99,7 @@ static REPEAT_HINT: LazyLock<String> = LazyLock::new(|| {
 });
 const COMMANDS_HINT: &str = "Editing commands are not available: leave commands out.";
 const REGION_HINT: &str = "Pass region as [x0, y0, x1, y1], whole pixels of the last screenshot of the tab, with x1 greater than x0 and y1 greater than y0.";
-const SCREENSHOTS_OFF_HINT: &str = "A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots and Show what the agent does on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.";
+const SCREENSHOTS_OFF_HINT: &str = "A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.";
 const CAPTURE_HINT: &str = "The screenshot could not be taken with form fields painted over, so none was returned. Read the page with readPage, or call screenshot again.";
 
 /// What the calling project reaches.

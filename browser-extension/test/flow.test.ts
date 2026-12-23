@@ -3461,23 +3461,25 @@ function shotResult(res: Record<string, unknown>): Record<string, unknown> {
   return res["result"] as Record<string, unknown>;
 }
 
-test("a screenshot leaves the canvas of a page that works from screenshots unpainted and paints its form fields", async () => {
-  const desktop = await screenSession(["https://example.com"]);
-  assert.equal(shotResult(await shoot(desktop))["masked"], 1);
-  assert.deepEqual(canvas.painted[0], [SCREEN_PAGE_INPUT]);
-});
+for (const showActions of [true, false]) {
+  test(`a screenshot leaves the canvas of a page that works from screenshots unpainted and paints its form fields, show_actions ${showActions}`, async () => {
+    const desktop = await screenSession(["https://example.com"], { showActions });
+    assert.equal(shotResult(await shoot(desktop))["masked"], 1);
+    assert.deepEqual(canvas.painted[0], [SCREEN_PAGE_INPUT]);
+  });
+}
 
 async function sendPages(desktop: FakeDesktop, sites: string[], showActions = true): Promise<void> {
   desktop.send("session.pages", { sensitive_pages: [], show_actions: showActions, work_from_screenshots: sites }, { session: "s1" });
   await waitFor(() => session()?.screenshotSites.join() === sites.join() && session()?.showActions === showActions);
 }
 
-test("a screenshot paints the canvas of a page whose site does not work from screenshots, or when the actions are not shown", async () => {
+test("a screenshot paints the canvas of a page whose site does not work from screenshots", async () => {
   const desktop = await screenSession([]);
   for (const [sites, showActions] of [
     [[], true],
     [["https://docs.example.org"], true],
-    [["https://example.com"], false],
+    [["https://docs.example.org"], false],
   ] as const) {
     await sendPages(desktop, [...sites], showActions);
     canvas.painted.length = 0;

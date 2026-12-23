@@ -34,6 +34,7 @@ const NOT_COVERED = [
   'After an approval until the end of the task, a point the agent misjudges on a site that works from screenshots clicks another cell without asking you.',
   'In a project without a PII policy, a sheet with personal data or secrets reaches the model as a picture.',
   'A password box that a site draws on its canvas is not hidden on the screenshot.',
+  'With "Show what the agent does" off, the agent also clicks and types on a site that works from screenshots in a tab you are not looking at, so you do not see the spot it clicks.',
 ];
 const SCREEN_FACTS = [
   ['What it captures', 'The page you see in one tab. Not other tabs, apps or your desktop.'],
@@ -451,7 +452,7 @@ describe('BrowserSettingsComponent', () => {
     expect(field.tagName).toBe('DETAILS');
     expect(field.open).toBe(false);
     expect(field.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'What these settings do not protect against 18'
+      'What these settings do not protect against 19'
     );
     expect(el('browser-not-covered-count')?.textContent?.trim()).toBe(`${NOT_COVERED.length}`);
     const items = Array.from(field.querySelectorAll('li')).map((li) =>
@@ -1616,13 +1617,10 @@ describe('BrowserSettingsComponent', () => {
     );
     expect(rows).toEqual([
       'Needs Browse and act Change level',
-      'Needs "Show what the agent does" Turn on',
       'Needs "Screenshots of added tabs" Turn on',
     ]);
     expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(true);
 
-    await click('browser-screens-fix-show_actions');
-    expect(saved().at(-1)?.show_actions).toBe(true);
     await click('browser-screens-fix-screenshot');
     expect(saved().at(-1)?.screenshot).toBe(true);
     await click('browser-screens-fix-level');
@@ -1632,6 +1630,21 @@ describe('BrowserSettingsComponent', () => {
     expect(saved().at(-1)?.level).toBe('act');
     expect(el('browser-screens-conditions')).toBeNull();
     expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('turns a site on with "Show what the agent does" off', async () => {
+    current = view({ settings: ready({ show_actions: false }) });
+    await render();
+    await click('browser-screens-setup');
+    expect(el('browser-screens-conditions')).toBeNull();
+    expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(false);
+    await click('browser-screens-turn-on');
+    expect(saved().at(-1)?.show_actions).toBe(false);
+    expect(
+      saved()
+        .at(-1)
+        ?.allowlist.some((rule) => rule.work_from_screenshots)
+    ).toBe(true);
   });
 
   it('keeps a flagged site listed with the conditions it still needs', async () => {

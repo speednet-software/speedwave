@@ -236,7 +236,7 @@
   "screenshotsOff": {
     "content": [
       {
-        "text": "Error: A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots and Show what the agent does on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.",
+        "text": "Error: A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.",
         "type": "text"
       }
     ],

@@ -543,23 +543,18 @@ test("an act session refuses to prepare before its first session.pages frame, an
   assert.equal((await prepare(desktop, CLICK_SAVE, "p3")).error, "STALE_REF");
 });
 
-for (const [name, options] of [
-  ["without a site that works from screenshots", {}],
-  ["with the actions not shown", { screenSites: ["https://example.com"], showActions: false }],
-] as const) {
-  test(`a point, focus or chord action ${name} is ACTION_BLOCKED_BY_POLICY without touching the page`, async () => {
-    const desktop = await actSession(options);
-    const from = fake.cdpCalls.length;
-    for (const [id, action] of [
-      ["p1", { click_point: { coordinate: [10, 10], click_count: 1, modifiers: [] } }],
-      ["p2", { type_focus: { text: "Jan" } }],
-      ["p3", { press_chord: { key: "Ctrl+B", repeat: 1 } }],
-    ] as const) {
-      assert.equal((await prepare(desktop, action, id)).error, "ACTION_BLOCKED_BY_POLICY");
-    }
-    assert.deepEqual(methods(from), []);
-  });
-}
+test("a point, focus or chord action without a site that works from screenshots is ACTION_BLOCKED_BY_POLICY without touching the page", async () => {
+  const desktop = await actSession();
+  const from = fake.cdpCalls.length;
+  for (const [id, action] of [
+    ["p1", { click_point: { coordinate: [10, 10], click_count: 1, modifiers: [] } }],
+    ["p2", { type_focus: { text: "Jan" } }],
+    ["p3", { press_chord: { key: "Ctrl+B", repeat: 1 } }],
+  ] as const) {
+    assert.equal((await prepare(desktop, action, id)).error, "ACTION_BLOCKED_BY_POLICY");
+  }
+  assert.deepEqual(methods(from), []);
+});
 
 test("typing focuses the field, checks the focus and inserts the text; the agent never sees the field's value", async () => {
   const desktop = await actSession();
@@ -2168,8 +2163,8 @@ function viewMetrics(pageX = 0, pageY = 0, scale = 1): unknown {
   return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale, zoom: 1 } };
 }
 
-async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCREEN_PAGE, capabilities = ["act.screenshots"]): Promise<FakeDesktop> {
-  const desktop = await actSession({ screenSites: sites, capabilities });
+async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCREEN_PAGE, capabilities = ["act.screenshots"], showActions = true): Promise<FakeDesktop> {
+  const desktop = await actSession({ screenSites: sites, capabilities, showActions });
   page(...body);
   stage.ax = { 21: { role: "textbox", name: "Name" }, 22: { role: "generic", name: "Grid" }, 23: { role: "button", name: "Save" } };
   fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
@@ -2291,6 +2286,32 @@ test("a point click maps the image pixel to the viewport in proportion, finds th
     { x: 54, y: 14, width: 12, height: 12, color: { r: 10, g: 102, b: 194, a: 0.9 }, outlineColor: { r: 10, g: 102, b: 194, a: 0.9 } },
   );
   assert.ok(!methods(from).some((m) => ["DOM.scrollIntoViewIfNeeded", "DOM.getContentQuads", "Overlay.highlightNode"].includes(m)));
+});
+
+test("with show_actions off a point click, typing to the focus and a chord run in the background with focus emulation and leave the tab where it is", async () => {
+  const desktop = await screenPage([SCREEN_SITE], SCREEN_PAGE, ["act.screenshots"], false);
+  await screenshot(desktop);
+  hitAt(GRID);
+  stage.focused = GRID;
+  for (const [id, action] of [
+    ["p1", clickAt([60, 20])],
+    ["p2", { type_focus: { text: "Jan" } }],
+    ["p3", { press_chord: { key: "Ctrl+B", repeat: 1 } }],
+  ] as const) {
+    const report = await prepare(desktop, action, id);
+    assert.equal(report.error, null, id);
+    const from = fake.cdpCalls.length;
+    const answer = await commit(desktop, report);
+    assert.equal(answer["error"], null, `${id} ${JSON.stringify(answer)}`);
+    const calls = fake.cdpCalls.slice(from);
+    const emulation = calls.flatMap((c, at) => (c.method === "Emulation.setFocusEmulationEnabled" ? [{ at, params: c.params }] : []));
+    const sent = calls.flatMap((c, at) => (c.method.startsWith("Input.dispatch") ? [at] : []));
+    assert.deepEqual(emulation.at(0)?.params, { enabled: true }, id);
+    assert.deepEqual(emulation.at(-1)?.params, { enabled: false }, id);
+    assert.ok(sent.length > 0, id);
+    assert.ok((emulation.at(0)?.at ?? Infinity) < Math.min(...sent) && Math.max(...sent) < (emulation.at(-1)?.at ?? -1), id);
+    assert.ok(!calls.some((c) => c.method === "Page.bringToFront" || c.method.startsWith("Overlay.")), id);
+  }
 });
 
 test("a Desktop that does not announce working from screenshots gets CAPTURE_FAILED for an outdated point and an action result without the frame origin", async () => {

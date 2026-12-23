@@ -272,7 +272,7 @@ export function sessionPills(session: Pick<SessionState, "level" | "consent" | "
   return [LEVEL_TEXT[session.level], ...consent, SITES_TEXT[session.sites.mode]];
 }
 
-export function screenshotPill(session: Pick<SessionState, "level" | "showActions" | "screenshotSites">): string | null {
+export function screenshotPill(session: Pick<SessionState, "level" | "screenshotSites">): string | null {
   return screenshotSites(session).length > 0 ? "works from screenshots" : null;
 }
 

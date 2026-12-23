@@ -35,7 +35,7 @@ import { IntegrationAccessComponent } from '../../shared/integration-access/inte
 
 type LevelState = 'on' | 'saved' | 'not on yet';
 
-type ScreensCondition = 'level' | 'show_actions' | 'screenshot';
+type ScreensCondition = 'level' | 'screenshot';
 
 /** Whether a browser is paired with Desktop, and whether one of them is connected now. */
 export type BrowserLink = 'unpaired' | 'offline' | 'connected';
@@ -161,12 +161,6 @@ const SCREENS_CONDITIONS: readonly {
     met: (settings) => settings.level === 'act',
   },
   {
-    id: 'show_actions',
-    text: 'Needs "Show what the agent does"',
-    fix: 'Turn on',
-    met: (settings) => settings.show_actions,
-  },
-  {
     id: 'screenshot',
     text: 'Needs "Screenshots of added tabs"',
     fix: 'Turn on',
@@ -193,6 +187,7 @@ const NOT_COVERED: readonly string[] = [
   'After an approval until the end of the task, a point the agent misjudges on a site that works from screenshots clicks another cell without asking you.',
   'In a project without a PII policy, a sheet with personal data or secrets reaches the model as a picture.',
   'A password box that a site draws on its canvas is not hidden on the screenshot.',
+  'With "Show what the agent does" off, the agent also clicks and types on a site that works from screenshots in a tab you are not looking at, so you do not see the spot it clicks.',
 ];
 
 /** Browser settings of one project. */

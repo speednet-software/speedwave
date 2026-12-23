@@ -122,10 +122,10 @@ test("a history entry says denied by you, handed to you, or a short reason for i
   assert.deepEqual([outcomeText("INTERNAL"), outcomeTone("INTERNAL")], ["failed (INTERNAL)", "fail"]);
 });
 
-test("the pill says the session works from screenshots only while a site does at the act level with the actions shown", () => {
+test("the pill says the session works from screenshots only while a site does at the act level, with the actions shown or not", () => {
   const sites = ["https://euc-excel.officeapps.live.com"];
   assert.equal(screenshotPill({ level: "act", showActions: true, screenshotSites: sites }), "works from screenshots");
   assert.equal(screenshotPill({ level: "act", showActions: true, screenshotSites: [] }), null);
-  assert.equal(screenshotPill({ level: "act", showActions: false, screenshotSites: sites }), null);
+  assert.equal(screenshotPill({ level: "act", showActions: false, screenshotSites: sites }), "works from screenshots");
   assert.equal(screenshotPill({ level: "browse", showActions: true, screenshotSites: sites }), null);
 });

@@ -29,7 +29,7 @@ beforeEach(() => {
 });
 
 function storeSession(level: "view" | "browse" | "act"): void {
-  fake.session.data.set("session", { id: "s1", level, sites: { mode: "list", rules: [] }, tabs: [] });
+  fake.session.data.set("session", { id: "s1", level, sites: { mode: "list", rules: [] }, tabs: [], screenshotSites: [] });
 }
 
 test("a browse method is sent only for a session at the browse or act level, the releasing Fetch methods always", async () => {
@@ -400,20 +400,26 @@ test("on a Mac a chord goes with Command for Ctrl, and Ctrl itself is refused", 
   });
 });
 
-test("without a site that works from screenshots, or with the actions not shown, a chord, Tab and a shift click are refused", async () => {
+test("without a site that works from screenshots a chord, Tab and a shift click are refused", async () => {
   fake.cdp.set("Input.dispatchKeyEvent", () => ({}));
   fake.cdp.set("Input.dispatchMouseEvent", () => ({}));
-  for (const [sites, shown] of [
-    [[], true],
-    [["https://excel.example.com"], false],
-  ] as const) {
-    storeScreenSession([...sites], shown);
-    for (const params of [chordKey("rawKeyDown", "b", "KeyB", 66, 2), chordKey("rawKeyDown", "Tab", "Tab", 9, 0)]) {
-      await assert.rejects(sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", params), undefined, JSON.stringify(params));
-    }
-    await assert.rejects(
-      sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1, modifiers: 8 }),
-    );
+  storeScreenSession([]);
+  for (const params of [chordKey("rawKeyDown", "b", "KeyB", 66, 2), chordKey("rawKeyDown", "Tab", "Tab", 9, 0)]) {
+    await assert.rejects(sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", params), undefined, JSON.stringify(params));
   }
+  await assert.rejects(
+    sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1, modifiers: 8 }),
+  );
   assert.deepEqual(fake.cdpCalls, []);
+});
+
+test("with the actions not shown a site that works from screenshots still lets a chord, Tab and a shift click through", async () => {
+  fake.cdp.set("Input.dispatchKeyEvent", () => ({}));
+  fake.cdp.set("Input.dispatchMouseEvent", () => ({}));
+  storeScreenSession(["https://excel.example.com"], false);
+  for (const params of [chordKey("rawKeyDown", "b", "KeyB", 66, 2), chordKey("rawKeyDown", "Tab", "Tab", 9, 0)]) {
+    assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", params), {}, JSON.stringify(params));
+  }
+  const press = { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1, modifiers: 8 };
+  assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", press), {});
 });

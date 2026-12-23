@@ -11,7 +11,7 @@ beforeEach(() => {
     fake.addTab({ id });
     fake.attached.add(id);
   }
-  fake.session.data.set("session", { id: "s1", level: "act", sites: { mode: "list", rules: [] }, tabs: [] });
+  fake.session.data.set("session", { id: "s1", level: "act", sites: { mode: "list", rules: [] }, tabs: [], screenshotSites: [] });
   fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
 });
 

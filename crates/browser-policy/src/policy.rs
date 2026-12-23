@@ -133,7 +133,7 @@ impl ProjectPolicy {
             rules.push(site);
         }
         let level = effective_level(settings.level, read_only);
-        if level != BrowserLevel::Act || !settings.show_actions || !settings.screenshot {
+        if level != BrowserLevel::Act || !settings.screenshot {
             screenshot_sites.clear();
         }
         Self {
@@ -855,10 +855,24 @@ mod tests {
     }
 
     #[test]
-    fn a_flagged_site_works_from_screenshots_at_act_with_shown_actions_and_screenshots_on() {
+    fn a_flagged_site_works_from_screenshots_at_act_with_screenshots_on() {
         let policy = ProjectPolicy::new(&screenshots_on(EXCEL), false)
             .limited(&OrganizationLimits::default());
         assert!(policy.works_from_screenshots());
+        assert_eq!(sent_sites(&policy, true), [EXCEL]);
+    }
+
+    #[test]
+    fn a_flagged_site_works_from_screenshots_with_shown_actions_off() {
+        let hidden = BrowserSettings {
+            show_actions: false,
+            ..screenshots_on(EXCEL)
+        };
+        let policy = ProjectPolicy::new(&hidden, false).limited(&OrganizationLimits::default());
+        assert!(policy.works_from_screenshots());
+        assert!(!policy.show_actions());
+        let pages = policy.session_pages(true);
+        assert!(!pages.show_actions);
         assert_eq!(sent_sites(&policy, true), [EXCEL]);
     }
 
@@ -883,17 +897,6 @@ mod tests {
             (
                 "read-only",
                 off(flagged.clone(), true, OrganizationLimits::default()),
-            ),
-            (
-                "show actions off",
-                off(
-                    BrowserSettings {
-                        show_actions: false,
-                        ..flagged.clone()
-                    },
-                    false,
-                    OrganizationLimits::default(),
-                ),
             ),
             (
                 "screenshots off",
