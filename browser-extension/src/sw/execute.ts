@@ -150,6 +150,7 @@ export async function execute(run: Execution): Promise<OpResult> {
   const emulated =
     !("close_tab" in action) &&
     !("dialog_respond" in action) &&
+    run.watch.dialog(run.tab.tabId) === null &&
     (!run.showActions || "type" in action || "select" in action || "press_key" in action || "type_focus" in action || "press_chord" in action);
   const input = new Input(tabTarget, deadline);
   let release: (() => Promise<void>) | null = null;

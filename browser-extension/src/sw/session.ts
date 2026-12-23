@@ -756,7 +756,7 @@ async function settledOrigin(tabId: number, read: string | null, env: SessionEnv
   let origin = read;
   for (let tries = 0; origin === null && tries < ORIGIN_REREADS; tries++) {
     await new Promise((resolve) => env.clock.setTimeout(() => resolve(undefined), ORIGIN_REREAD_MS));
-    origin = await describeTab(tabId).then(
+    origin = await describeTab(tabId, ORIGIN_REREAD_MS).then(
       (summary) => summary.origin,
       () => null,
     );

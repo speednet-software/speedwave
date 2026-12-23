@@ -1515,6 +1515,23 @@ test("with show_actions off a click that opens a page dialog answers at once, an
   assert.equal(blocked.length, 0);
 });
 
+test("a dialog that opens between prepare and commit refuses the commit with DIALOG_OPEN before any focus emulation", async () => {
+  const desktop = await savePage({ showActions: false });
+  stage.focused = 31;
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => new Promise(() => undefined));
+  const report = await prepare(desktop, { press_key: { key: "ArrowDown", element: "e1" } });
+  assert.equal(report.error, null);
+  fake.onEvent.fire({ tabId: 7 }, "Page.javascriptDialogOpening", { url: PAGE_URL, message: "Leave?", type: "alert" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const from = fake.cdpCalls.length;
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "DIALOG_OPEN" });
+  assert.deepEqual(
+    fake.cdpCalls.slice(from).filter((c) => c.method === "Emulation.setFocusEmulationEnabled"),
+    [],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
 test("wait for a time, for a text or for a navigation answers whether it came", async () => {
   const desktop = await savePage();
   assert.deepEqual(await commit(desktop, await prepare(desktop, { wait: { ms: 5, text: null, navigation: null } })), {

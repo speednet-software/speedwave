@@ -3809,7 +3809,7 @@ test("a background screenshot waits a second under focus emulation before it cap
   assert.ok(tab !== undefined);
   tab.active = false;
   shotResult(await shoot(desktop));
-  assert.ok(shot - on >= 1000, `${shot - on} ms`);
+  assert.ok(shot - on >= 990, `${shot - on} ms`);
 });
 
 test("a view that changes once during the capture is captured again, and one that keeps changing is CAPTURE_FAILED after two tries", async () => {

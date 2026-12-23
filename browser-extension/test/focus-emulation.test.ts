@@ -62,3 +62,15 @@ test("letting go twice does not end another holder's focus emulation", async () 
   await action();
   assert.deepEqual(emulation().filter((c) => c === "7 false"), ["7 false"]);
 });
+
+test("letting go waits at most a second for a page that does not answer, and the next holder turns it on again", async () => {
+  const release = await emulateFocus(7, undefined);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", (call) => (call.params["enabled"] === false ? new Promise(() => undefined) : {}));
+  const started = Date.now();
+  await release();
+  const waited = Date.now() - started;
+  assert.ok(waited >= 900 && waited < 2_000, `${waited} ms`);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  await emulateFocus(7, undefined);
+  assert.deepEqual(emulation(), ["7 true", "7 false", "7 true"]);
+});
