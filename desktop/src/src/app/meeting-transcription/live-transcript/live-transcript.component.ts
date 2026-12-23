@@ -1576,6 +1576,15 @@ export class LiveTranscriptComponent {
     return target === 'new-chat' ? this.sendBlockedReason() : this.appendBlockedReason();
   }
 
+  private askWhichPrompt(target: SendTarget): Promise<TranscriptPrompt | undefined> {
+    const trigger = target === 'new-chat' ? this.sendBtn() : this.chatMenuBtn();
+    return openPromptPicker(
+      this.dialog,
+      { prompts: this.prompts.prompts(), target },
+      trigger?.nativeElement
+    );
+  }
+
   private async stage(
     sessionId: string,
     target: SendTarget,
@@ -1589,15 +1598,6 @@ export class LiveTranscriptComponent {
       this.errorOccurred.emit(e instanceof Error ? e.message : String(e));
     }
     this.sending.set(false);
-  }
-
-  private askWhichPrompt(target: SendTarget): Promise<TranscriptPrompt | undefined> {
-    const trigger = target === 'new-chat' ? this.sendBtn() : this.chatMenuBtn();
-    return openPromptPicker(
-      this.dialog,
-      { prompts: this.prompts.prompts(), target },
-      trigger?.nativeElement
-    );
   }
 
   private menuItems(): HTMLElement[] {

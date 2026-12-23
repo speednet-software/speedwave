@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ApplicationRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Dialog } from '@angular/cdk/dialog';
@@ -19,9 +19,14 @@ describe('PromptPicker', () => {
   let trigger: HTMLButtonElement;
   let result: Promise<TranscriptPrompt | undefined>;
 
-  beforeAll(() => {
-    const proto = Element.prototype as unknown as { scrollIntoView?: () => void };
-    proto.scrollIntoView ??= () => {};
+  let scrollIntoView: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    scrollIntoView = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      value: scrollIntoView,
+      configurable: true,
+    });
   });
 
   async function flush(): Promise<void> {
@@ -89,6 +94,14 @@ describe('PromptPicker', () => {
     expect(activeName()).toBe('Review');
     await press('ArrowDown');
     expect(activeName()).toBe('Weekly');
+  });
+
+  it('scrolls the active option into view when it changes', async () => {
+    await open();
+    scrollIntoView.mockClear();
+    await press('ArrowDown');
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    expect((scrollIntoView.mock.contexts.at(-1) as HTMLElement).id).toBe('prompt-picker-option-1');
   });
 
   it('jumps with Home and End', async () => {

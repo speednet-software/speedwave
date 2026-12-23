@@ -5,6 +5,7 @@ import {
   ElementRef,
   afterNextRender,
   computed,
+  effect,
   inject,
   signal,
   viewChild,
@@ -157,6 +158,11 @@ class PromptPickerComponent {
 
   constructor() {
     afterNextRender(() => this.list().nativeElement.focus());
+    effect(() =>
+      this.list()
+        .nativeElement.querySelector(`#${this.optionId(this.activeIndex())}`)
+        ?.scrollIntoView?.({ block: 'nearest' })
+    );
   }
 
   protected onKeydown(event: KeyboardEvent): void {
