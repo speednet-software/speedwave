@@ -11,7 +11,14 @@ export const VARIANTS = {
   dev: { channel: "dev", devKey: true },
 };
 
-export async function buildVariant(name, outRoot, version) {
+export async function buildAll(outRoot, version) {
+  const stampedVersion = version === undefined ? undefined : manifestVersion(version);
+  for (const name of Object.keys(VARIANTS)) {
+    await buildVariant(name, outRoot, stampedVersion);
+  }
+}
+
+async function buildVariant(name, outRoot, stampedVersion) {
   const variant = VARIANTS[name];
   const outdir = resolve(outRoot, name);
   await rm(outdir, { recursive: true, force: true });
@@ -36,10 +43,10 @@ export async function buildVariant(name, outRoot, version) {
     logLevel: "warning",
   });
   const manifestText = await readFile(join(root, "public", "manifest.json"), "utf8");
-  if (variant.devKey || version !== undefined) {
+  if (variant.devKey || stampedVersion !== undefined) {
     const manifest = JSON.parse(manifestText);
-    if (version !== undefined) {
-      manifest.version = manifestVersion(version);
+    if (stampedVersion !== undefined) {
+      manifest.version = stampedVersion;
     }
     if (variant.devKey) {
       manifest.key = (await readFile(join(root, "keys", "dev-key.pub.b64"), "utf8")).trim();
@@ -49,15 +56,6 @@ export async function buildVariant(name, outRoot, version) {
     await writeFile(join(outdir, "manifest.json"), manifestText);
   }
   return outdir;
-}
-
-export async function buildAll(outRoot, version) {
-  if (version !== undefined) {
-    manifestVersion(version);
-  }
-  for (const name of Object.keys(VARIANTS)) {
-    await buildVariant(name, outRoot, version);
-  }
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
