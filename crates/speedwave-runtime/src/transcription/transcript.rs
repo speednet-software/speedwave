@@ -676,8 +676,9 @@ mod tests {
         let pane = include_str!(
             "../../../../desktop/src/src/app/meeting-transcription/live-transcript/live-transcript.component.ts"
         );
-        let service =
-            include_str!("../../../../desktop/src/src/app/services/transcription.service.ts");
+        let prompts = include_str!(
+            "../../../../desktop/src/src/app/meeting-transcription/transcript-prompts.ts"
+        );
         assert!(
             names.contains(&format!("`{SPEAKER_LABEL} ${{id}}`")),
             "speaker-names.ts must label an unnamed diarized speaker `{SPEAKER_LABEL} N`"
@@ -687,8 +688,8 @@ mod tests {
             "live-transcript.component.ts must not prefix a speaker label with `Meeting · `"
         );
         assert!(
-            service.contains(&format!("'{SPEAKER_LABEL} N'")),
-            "transcription.service.ts SPEAKER_LABELS_PROMPT must name the labels as '{SPEAKER_LABEL} N'"
+            prompts.contains(&format!("'{SPEAKER_LABEL} N'")),
+            "transcript-prompts.ts SPEAKER_LABELS_PROMPT must name the labels as '{SPEAKER_LABEL} N'"
         );
     }
 
