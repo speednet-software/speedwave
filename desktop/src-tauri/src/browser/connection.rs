@@ -9,7 +9,7 @@ use speedwave_browser_protocol::{
     auth_transcript_hash, desktop_auth_proof, extension_auth_proof, negotiate, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
     AuthHelloBody, Body, ByeBody, ByeReason, DesktopHelloBody, Direction, EmptyBody, ErrorBody,
-    ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Level, Limits, Nonce,
+    ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Limits, Nonce,
     OpPreparedBody, OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId,
     ProofBody, SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, VersionRange,
     CAPABILITY_ACT_SCREENSHOTS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
@@ -17,7 +17,7 @@ use speedwave_browser_protocol::{
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use super::channel::{Channel, LinkCommand, OP_TIMEOUT};
+use super::channel::{Announced, Channel, LinkCommand, OP_TIMEOUT};
 use super::pairing::{PairingRecord, WINDOW};
 use super::random_bytes;
 
@@ -89,8 +89,10 @@ where
                     return self
                         .link(
                             pairing,
-                            announced_level(capabilities),
-                            announced_screenshots(capabilities),
+                            Announced {
+                                level: announced_level(capabilities),
+                                screenshots: announced_screenshots(capabilities),
+                            },
                             &hellos.ext.lost_sessions,
                         )
                         .await;
@@ -313,19 +315,12 @@ where
     async fn link(
         &mut self,
         pairing: PairingId,
-        level: Level,
-        screenshots: bool,
+        announced: Announced,
         lost_sessions: &[SessionId],
     ) -> Result<(), End> {
         let (commands_tx, mut commands) = mpsc::unbounded_channel();
-        self.channel.attach_link(
-            pairing,
-            self.id,
-            commands_tx,
-            level,
-            screenshots,
-            lost_sessions,
-        );
+        self.channel
+            .attach_link(pairing, self.id, commands_tx, announced, lost_sessions);
         let mut pending = PendingOps::default();
         let mut sweep = tokio::time::interval(OP_TIMEOUT);
         let result = loop {

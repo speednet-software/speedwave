@@ -263,7 +263,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 mod tests {
     use super::*;
     use crate::browser::channel::tests::{caller, channel};
-    use crate::browser::channel::LinkCommand;
+    use crate::browser::channel::{Announced, LinkCommand};
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -481,7 +481,10 @@ mod tests {
             PairingId::new([1; 16]),
             1,
             tx,
-            speedwave_browser_protocol::Level::Browse,
+            Announced {
+                level: speedwave_browser_protocol::Level::Browse,
+                screenshots: false,
+            },
             &[],
         );
         rx

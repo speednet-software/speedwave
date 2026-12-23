@@ -655,7 +655,6 @@ describe('BrowserSettingsComponent', () => {
             site: 'https://example.com',
             build_urls: true,
             trusted: false,
-            work_from_screenshots: false,
           },
         ],
       })
@@ -672,7 +671,6 @@ describe('BrowserSettingsComponent', () => {
             site: 'https://example.com',
             build_urls: false,
             trusted: false,
-            work_from_screenshots: false,
           },
         ],
       })
@@ -888,7 +886,6 @@ describe('BrowserSettingsComponent', () => {
         site: 'https://www.r-gol.com/buty?x=1#a',
         build_urls: true,
         trusted: false,
-        work_from_screenshots: false,
       },
     ]);
     expect(el('browser-site-row-https://www.r-gol.com')).not.toBeNull();
@@ -943,7 +940,6 @@ describe('BrowserSettingsComponent', () => {
             site: '*.example.com',
             build_urls: false,
             trusted: false,
-            work_from_screenshots: false,
           },
         ],
       })

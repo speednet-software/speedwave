@@ -394,14 +394,14 @@ pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
 }
 
 fn rule_conflict(rule: &SiteRule, site: &Site) -> Option<RuleConflict> {
-    let flags: Option<RuleConflict> = match site.wildcard_domain() {
+    let conflict: Option<RuleConflict> = match site.wildcard_domain() {
         Some(domain) => wildcard_conflict(rule, domain),
         None if rule.trusted && rule.work_from_screenshots => {
             Some(InvalidSettings::ScreenshotsOnTrustedSite)
         }
         None => None,
     };
-    flags.or_else(|| denied_site(site).then_some(InvalidSettings::DeniedSite as RuleConflict))
+    conflict.or_else(|| denied_site(site).then_some(InvalidSettings::DeniedSite as RuleConflict))
 }
 
 fn wildcard_conflict(rule: &SiteRule, domain: &str) -> Option<RuleConflict> {
