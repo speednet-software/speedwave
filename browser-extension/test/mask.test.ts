@@ -55,6 +55,10 @@ test("every masked element name counts; other documents of the snapshot do not",
   assert.equal(maskRects(tab(s), VIEW, IMAGE).length, names.length);
 });
 
+test("a fenced frame is painted like any frame owner", () => {
+  assert.deepEqual(maskRects(tab(snapshot([["FENCEDFRAME", [[10, 20, 100, 50]]]])), VIEW, IMAGE), [{ x: 6, y: 16, width: 108, height: 58 }]);
+});
+
 test("rectangles move by the scroll offset, scale to the image and take the union of a node's boxes", () => {
   const s = snapshot([["INPUT", [[10, 520, 20, 10], [40, 525, 20, 10]]]]);
   const scrolled = { ...VIEW, pageY: 500 };

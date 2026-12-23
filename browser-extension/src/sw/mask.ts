@@ -1,7 +1,7 @@
 import { asSnapshot, documentOrigins, frameOwnerIds, numbers, ownOrigin, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
-const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "CANVAS", "IFRAME", "FRAME", "OBJECT", "EMBED"]);
+const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "CANVAS", "IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"]);
 const FRAME_ELEMENTS = new Set(["IFRAME", "FRAME"]);
 const MASK_MARGIN = 4;
 const BOX_TOLERANCE = 1;
