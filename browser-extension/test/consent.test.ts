@@ -28,6 +28,7 @@ function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionStat
     sites: { mode, rules },
     sensitivePages: [],
     showActions: true,
+    screenshotSites: [],
     groupId: 1,
     nextRef: 2,
     tabs: [],

@@ -20,6 +20,7 @@ import type { KeyStore } from "./keystore.ts";
 import { disconnectCause, type NativePort } from "./native.ts";
 import { FrameReader, FrameWriter } from "./frames.ts";
 import {
+  CAPABILITY_ACT_SCREENSHOTS,
   CAPABILITY_LEVEL_ACT,
   CAPABILITY_LEVEL_BROWSE,
   failure,
@@ -637,7 +638,7 @@ export class Link {
       return;
     }
     const address = { re: call.id, session: call.session };
-    const result = await this.deps.handlers.onOpCall(call.session, body);
+    const result = this.knownToDesktop(await this.deps.handlers.onOpCall(call.session, body));
     try {
       await this.send("op.result", result, address);
     } catch (error) {
@@ -647,6 +648,11 @@ export class Link {
       const tooLargeImage = error.code === "FRAME_TOO_LARGE" && body.op === "screenshot";
       await this.send("op.result", failure(tooLargeImage ? "CAPTURE_FAILED" : "INTERNAL"), address);
     }
+  }
+
+  private knownToDesktop(result: OpResult): OpResult {
+    const screenshots = this.desktopHelloBody?.capabilities.includes(CAPABILITY_ACT_SCREENSHOTS) === true;
+    return result.error === "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY" && !screenshots ? failure("CAPTURE_FAILED") : result;
   }
 
   private send<T extends FrameType>(

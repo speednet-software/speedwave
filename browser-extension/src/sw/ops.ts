@@ -9,6 +9,7 @@ import type { NavigationEnv } from "./navigation.ts";
 import { failure, type Bodies, type ErrorCode, type Op, type OpResult, type TabInfo } from "./protocol.ts";
 import { protectedPage } from "./pages.ts";
 import { readPage } from "./read-page.ts";
+import { forgetFrame } from "./screen-frame.ts";
 import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
@@ -106,6 +107,7 @@ async function listTabs(session: SessionState, timeoutMs: number | undefined): P
 async function runBrowseOp(call: TabCall, readsPage: boolean, run: BrowseHandler): Promise<OpResult> {
   const { navigation } = call.context;
   invalidateTab(call.session.id, call.tab.ref);
+  forgetFrame(call.session.id, call.tab.ref);
   await openDownloadWindow(navigation.now());
   try {
     const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);
@@ -132,7 +134,13 @@ async function readTab(call: TabCall): Promise<OpResult> {
   const isProtected = (url: string): boolean => protectedPage(url, sensitivePages) !== null;
   const page =
     body.op === "screenshot"
-      ? { read: await screenshot(tab, context.canvas, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs), page: null }
+      ? {
+          read: await screenshot(
+            { session: session.id, tab, region: body.region ?? null, revealed: screenshotSites(session) },
+            { canvas: context.canvas, frames: context.frames, allowsFrame: framesAllowedBy(session), isProtected, timeoutMs: context.timeoutMs },
+          ),
+          page: null,
+        }
       : await readPage(tab, body.cursor, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act");
   const read = page.read;
   if (read.error !== null) {
@@ -160,6 +168,10 @@ async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | u
     return "TAB_UNAVAILABLE";
   }
   return confirmRead(session.id, tab.ref, live.origin, env, prompt);
+}
+
+function screenshotSites(session: SessionState): readonly string[] {
+  return session.level === "act" && session.showActions ? session.screenshotSites : [];
 }
 
 function framesAllowedBy(session: SessionState): (origin: string) => boolean {

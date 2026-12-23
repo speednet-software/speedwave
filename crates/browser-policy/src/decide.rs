@@ -29,6 +29,8 @@ const PROJECT_NOT_ACTIVE_HINT: &str = "This project detects personal data with a
 const CURSOR_HINT: &str = "Call readPage without cursor for the first part, then with the cursor the previous result returned.";
 const SCREENSHOT_DISABLED_HINT: &str = "Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.";
 const SCREENSHOT_PII_HINT: &str = "Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.";
+const SCREENSHOT_OUTDATED_HINT: &str = "The region is not inside the last screenshot of the tab, or the tab has no current screenshot: the page scrolled, resized or zoomed, or the agent scrolled since it was taken. Take a new screenshot and use pixels of the new image.";
+const SCREENSHOT_BROWSER_POLICY_HINT: &str = "A policy of this Chrome, set by the organization (screenshots turned off or a data loss prevention rule), blocks screenshots of this tab. Read the page with readPage; screenshots are not available in this browser.";
 const TAB_NOT_VISIBLE_HINT: &str = "The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.";
 const LINK_HINT: &str =
     "Pass the part after # of a link in the readPage text of the tab, such as e12.";
@@ -1053,6 +1055,8 @@ pub fn failure(code: ErrorCode) -> Denial {
         ErrorCode::ScreenshotDisabled => SCREENSHOT_DISABLED_HINT,
         ErrorCode::ScreenshotBlockedByPiiPolicy => SCREENSHOT_PII_HINT,
         ErrorCode::TabNotVisible => TAB_NOT_VISIBLE_HINT,
+        ErrorCode::ScreenshotOutdated => SCREENSHOT_OUTDATED_HINT,
+        ErrorCode::ScreenshotBlockedByBrowserPolicy => SCREENSHOT_BROWSER_POLICY_HINT,
         ErrorCode::CaptureFailed | ErrorCode::RedactionFailed => CAPTURE_HINT,
         ErrorCode::UrlNotFromPage => URL_NOT_FROM_PAGE_HINT,
         ErrorCode::OriginNotAllowed => ORIGIN_NOT_ALLOWED_HINT,
@@ -3173,6 +3177,16 @@ mod tests {
             (ErrorCode::BrowseDisabled, "This project lets the agent only read the tabs the user adds. Ask the user to choose Browse in the project's browser settings in Speedwave Desktop."),
             (ErrorCode::ReadOnly, "Read-only mode lets the agent only read the tabs the user adds. Ask the user to open the page and add the tab in the Speedwave panel in Chrome."),
             (ErrorCode::TabNotOpenedByAgent, "closeTab closes only tabs the agent opened with openTab. Ask the user to close this tab."),
+        ] {
+            assert_eq!(failure(code).message, text, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn the_screenshot_codes_from_the_extension_teach_their_next_step() {
+        for (code, text) in [
+            (ErrorCode::ScreenshotOutdated, "The region is not inside the last screenshot of the tab, or the tab has no current screenshot: the page scrolled, resized or zoomed, or the agent scrolled since it was taken. Take a new screenshot and use pixels of the new image."),
+            (ErrorCode::ScreenshotBlockedByBrowserPolicy, "A policy of this Chrome, set by the organization (screenshots turned off or a data loss prevention rule), blocks screenshots of this tab. Read the page with readPage; screenshots are not available in this browser."),
         ] {
             assert_eq!(failure(code).message, text, "{code:?}");
         }

@@ -121,6 +121,7 @@ export function openSession(id: string, body: Bodies["session.open"], env: Sessi
       consent: body.consent,
       sensitivePages: null,
       showActions: true,
+      screenshotSites: [],
       groupId: null,
       nextRef: 1,
       tabs: [],
@@ -160,6 +161,7 @@ export function updatePages(id: string, body: Bodies["session.pages"]): Promise<
     }
     session.sensitivePages = body.sensitive_pages;
     session.showActions = body.show_actions;
+    session.screenshotSites = body.work_from_screenshots ?? [];
     await setSession(session);
   });
 }

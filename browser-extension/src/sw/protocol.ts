@@ -152,6 +152,8 @@ export const ERROR_CODES = [
   "TAB_NOT_OPENED_BY_AGENT",
   "ACT_DISABLED",
   "ACTION_FAILED",
+  "SCREENSHOT_OUTDATED",
+  "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -273,6 +275,7 @@ export const MAX_PAGE_PATTERN_CHARS = 512;
 export const MAX_PAGE_URL_CHARS = 2048;
 export const CAPABILITY_LEVEL_BROWSE = "level.browse";
 export const CAPABILITY_LEVEL_ACT = "level.act";
+export const CAPABILITY_ACT_SCREENSHOTS = "act.screenshots";
 export const MAX_PREPARE_TTL_MS = 600_000;
 export const MAX_ACTION_TEXT_CHARS = 65_536;
 export const MAX_OPTION_CHARS = 512;

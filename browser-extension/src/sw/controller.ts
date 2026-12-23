@@ -22,6 +22,7 @@ import { mainFrameLoaded, mainFrameNavigated, requestPaused, type NavigationEnv 
 import { runOp } from "./ops.ts";
 import { PageWatch } from "./page-watch.ts";
 import { CONSENT_ANSWERS, isOrigin, type Channel, type ConsentAnswer, type ErrorCode } from "./protocol.ts";
+import { forgetFrames } from "./screen-frame.ts";
 import {
   abandonSession,
   addTab,
@@ -194,6 +195,7 @@ export function createController(deps: ControllerDeps): Controller {
           await closeSession(id);
           frames.clear();
           forgetActions();
+          forgetFrames();
         },
         onOpCall: (session, body) => trackOp(() => runOp(session, body, env, context)),
         onOpPrepare: (session, body) => trackOp(() => prepareAction(session, body, act)),
@@ -206,6 +208,7 @@ export function createController(deps: ControllerDeps): Controller {
           await abandonSession();
           frames.clear();
           forgetActions();
+          forgetFrames();
           await scheduleReconnect(current);
         },
       },
@@ -272,6 +275,7 @@ export function createController(deps: ControllerDeps): Controller {
           await endSession(env);
           frames.clear();
           forgetActions();
+          forgetFrames();
           return { ok: true, detail: "ended" };
         case "consent":
           await decideConsent(request.origin, request.address, request.allow, env, navigation.now());

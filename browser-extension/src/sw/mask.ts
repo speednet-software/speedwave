@@ -1,3 +1,4 @@
+import type { FrameBox } from "./screen-frame.ts";
 import { asSnapshot, documentOrigins, numbers, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
@@ -69,14 +70,20 @@ interface Doc {
 interface Placed {
   shift: Shift;
   nodes: MaskedNode[];
+  content: Edges | null;
 }
 
-export function maskRects(captures: readonly Capture[], viewport: Viewport, image: { width: number; height: number }): Rect[] {
+export function maskRects(
+  captures: readonly Capture[],
+  viewport: Viewport,
+  image: { width: number; height: number },
+  revealed: ReadonlySet<string> = new Set(),
+): Rect[] {
   const scaleX = image.width / viewport.clientWidth;
   const scaleY = image.height / viewport.clientHeight;
   const rects: Rect[] = [];
   const seen = new Set<string>();
-  for (const edges of captures.flatMap((capture) => maskedEdges(capture, viewport))) {
+  for (const edges of captures.flatMap((capture) => maskedEdges(capture, viewport, revealed))) {
     const left = Math.max(0, Math.floor((edges.left - viewport.pageX - MASK_MARGIN) * scaleX));
     const top = Math.max(0, Math.floor((edges.top - viewport.pageY - MASK_MARGIN) * scaleY));
     const right = Math.min(image.width, Math.ceil((edges.right - viewport.pageX + MASK_MARGIN) * scaleX));
@@ -90,12 +97,47 @@ export function maskRects(captures: readonly Capture[], viewport: Viewport, imag
   return rects;
 }
 
-function maskedEdges(capture: Capture, viewport: Viewport): Edges[] {
+export function openFrames(capture: Capture, viewport: Viewport): FrameBox[] {
+  return [...placeDocuments(capture, viewport).placed].flatMap(([doc, { content }]) =>
+    content === null
+      ? []
+      : [
+          {
+            frame: doc.frame,
+            session: doc.session,
+            origin: doc.origin,
+            content: {
+              x: content.left - viewport.pageX,
+              y: content.top - viewport.pageY,
+              width: content.right - content.left,
+              height: content.bottom - content.top,
+            },
+          },
+        ],
+  );
+}
+
+function maskedEdges(capture: Capture, viewport: Viewport, revealed: ReadonlySet<string>): Edges[] {
+  const { placed, open } = placeDocuments(capture, viewport);
+  const edges: Edges[] = [];
+  for (const [doc, { shift, nodes }] of placed) {
+    const canvasShown = doc.origin !== null && revealed.has(doc.origin);
+    for (const node of nodes) {
+      const shown = (node.name === "CANVAS" && canvasShown) || (FRAME_ELEMENTS.has(node.name) && open.has(`${doc.session ?? ""}:${node.backendId}`));
+      if (!shown) {
+        edges.push(moved(node.edges, shift));
+      }
+    }
+  }
+  return edges;
+}
+
+function placeDocuments(capture: Capture, viewport: Viewport): { placed: Map<Doc, Placed>; open: Set<string> } {
   const [main, ...docs] = documents(capture.layers);
   if (main === undefined || main.session !== null || !main.root) {
     throw new Error("unexpected DOMSnapshot shape");
   }
-  const placed = new Map<Doc, Placed>([[main, { shift: { x: 0, y: 0 }, nodes: main.read() }]]);
+  const placed = new Map<Doc, Placed>([[main, { shift: { x: 0, y: 0 }, nodes: main.read(), content: null }]]);
   const views = new Map<string | null, Shift>([[null, { x: viewport.layoutX, y: viewport.layoutY }]]);
   const open = new Set<string>();
   for (let changed = true; changed; ) {
@@ -113,15 +155,7 @@ function maskedEdges(capture: Capture, viewport: Viewport): Edges[] {
       }
     }
   }
-  const edges: Edges[] = [];
-  for (const [doc, { shift, nodes }] of placed) {
-    for (const node of nodes) {
-      if (!(FRAME_ELEMENTS.has(node.name) && open.has(`${doc.session ?? ""}:${node.backendId}`))) {
-        edges.push(moved(node.edges, shift));
-      }
-    }
-  }
-  return edges;
+  return { placed, open };
 }
 
 function documents(layers: readonly Layer[]): Doc[] {
@@ -223,8 +257,9 @@ function placeFrame(doc: Doc, owner: FrameOwner, placed: Map<Doc, Placed>, views
   } catch {
     return null;
   }
-  const content = { x: model.content.left + view.x, y: model.content.top + view.y };
-  return { placed: { shift: { x: content.x - doc.scroll.x, y: content.y - doc.scroll.y }, nodes }, view: content };
+  const content = moved(model.content, view);
+  const origin = { x: content.left, y: content.top };
+  return { placed: { shift: { x: origin.x - doc.scroll.x, y: origin.y - doc.scroll.y }, nodes, content }, view: origin };
 }
 
 function boxModel(value: unknown): { border: Edges; content: Edges; width: number; height: number } | null {

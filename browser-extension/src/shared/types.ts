@@ -67,6 +67,7 @@ export interface SessionState {
   consent: ConsentMode;
   sensitivePages: string[] | null;
   showActions: boolean;
+  screenshotSites: string[];
   groupId: number | null;
   nextRef: number;
   tabs: SessionTab[];

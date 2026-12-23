@@ -186,6 +186,8 @@ const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
   CAPTURE_FAILED: "capture failed",
   SCREENSHOT_DISABLED: "screenshots off",
   SCREENSHOT_BLOCKED_BY_PII_POLICY: "screenshots off",
+  SCREENSHOT_BLOCKED_BY_BROWSER_POLICY: "screenshots blocked by Chrome policy",
+  SCREENSHOT_OUTDATED: "screenshot out of date",
   ACTION_BLOCKED_BY_POLICY: "not allowed at this level",
   BROWSE_DISABLED: "not allowed at this level",
   ACT_DISABLED: "not allowed at this level",

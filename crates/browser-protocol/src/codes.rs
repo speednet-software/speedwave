@@ -180,6 +180,8 @@ wire_enum!(
         TabNotOpenedByAgent => "TAB_NOT_OPENED_BY_AGENT",
         ActDisabled => "ACT_DISABLED",
         ActionFailed => "ACTION_FAILED",
+        ScreenshotOutdated => "SCREENSHOT_OUTDATED",
+        ScreenshotBlockedByBrowserPolicy => "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY",
     }
 );
 

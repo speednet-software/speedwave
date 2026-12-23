@@ -726,7 +726,9 @@
         "BROWSE_DISABLED",
         "TAB_NOT_OPENED_BY_AGENT",
         "ACT_DISABLED",
-        "ACTION_FAILED"
+        "ACTION_FAILED",
+        "SCREENSHOT_OUTDATED",
+        "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY"
       ],
       "type": "string"
     },

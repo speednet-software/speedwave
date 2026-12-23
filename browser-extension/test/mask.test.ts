@@ -216,3 +216,49 @@ test("a frame whose place or fields cannot be established is painted whole", () 
     assert.deepEqual(maskRects(withChild(child, owners), VIEW, IMAGE), [PAGE_INPUT, WHOLE_FRAME], name);
   }
 });
+
+const SHEET = new Set(["https://sheet.example"]);
+
+function withCanvases(owners: Capture["owners"]): Capture[] {
+  const page = frames({ frame: "MAIN", nodes: [["CANVAS", [10, 200, 50, 40], 2], ["IFRAME", [100, 50, 200, 100], 50]] });
+  const child: Doc = {
+    frame: "F1",
+    url: "https://sheet.example/",
+    scroll: [0, 0],
+    nodes: [
+      ["CANVAS", [0, 0, 100, 60], 9],
+      ["INPUT", [0, 70, 20, 10], 10],
+      ["OBJECT", [30, 70, 20, 10], 11],
+      ["EMBED", [60, 70, 20, 10], 12],
+    ],
+  };
+  return [{ layers: [{ session: null, snapshot: page }, { session: "S1", snapshot: frames(child) }], owners }];
+}
+
+const PAGE_CANVAS = { x: 6, y: 196, width: 58, height: 48 };
+const FRAME_FIELDS = [
+  { x: 98, y: 118, width: 28, height: 18 },
+  { x: 128, y: 118, width: 28, height: 18 },
+  { x: 158, y: 118, width: 28, height: 18 },
+];
+
+test("a canvas is left unpainted only in a document whose origin works from screenshots; its fields, objects and embeds stay painted", () => {
+  assert.deepEqual(maskRects(withCanvases([OWNER]), VIEW, IMAGE, SHEET), [PAGE_CANVAS, ...FRAME_FIELDS]);
+  assert.deepEqual(maskRects(withCanvases([OWNER]), VIEW, IMAGE, new Set(["https://example.com"])), [
+    { x: 98, y: 48, width: 108, height: 68 },
+    ...FRAME_FIELDS,
+  ]);
+});
+
+test("without a site that works from screenshots every canvas is painted as before", () => {
+  assert.deepEqual(maskRects(withCanvases([OWNER]), VIEW, IMAGE), [PAGE_CANVAS, { x: 98, y: 48, width: 108, height: 68 }, ...FRAME_FIELDS]);
+});
+
+test("a frame of a site that works from screenshots stays painted whole when the read rule did not let it through", () => {
+  assert.deepEqual(maskRects(withCanvases([]), VIEW, IMAGE, SHEET), [PAGE_CANVAS, WHOLE_FRAME]);
+});
+
+test("a password field in a document that works from screenshots stays painted", () => {
+  const page = frames({ url: "https://sheet.example/", frame: "MAIN", nodes: [["INPUT", [10, 10, 20, 10], 1], ["CANVAS", [0, 100, 100, 50], 2]] });
+  assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [] }], VIEW, IMAGE, SHEET), [PAGE_INPUT]);
+});
