@@ -250,7 +250,6 @@ fn restore_one_project(
     project: &str,
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<(), String> {
-    crate::containers_cmd::wait_for_pending_teardown(project);
     crate::integrations_cmd::ensure_project_images_built(rt, project)?;
 
     use crate::types::IntoAnyhow;
@@ -515,21 +514,6 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
                 bundle::save_bundle_state(&state).map_err(|e| e.to_string())?;
             }
 
-            match config::load_user_config() {
-                Ok(cfg) => {
-                    for project in crate::containers_cmd::crashed_teardown_intents() {
-                        if cfg.active_project.as_deref() == Some(project.as_str()) {
-                            continue;
-                        }
-                        log::info!("converging crash-interrupted teardown of '{project}'");
-                        crate::containers_cmd::spawn_background_teardown(project);
-                    }
-                }
-                Err(e) => {
-                    log::warn!("skipping teardown convergence, config unreadable: {e}");
-                }
-            }
-
             log::info!("no reconcile changes needed, setting images Ready");
             release_image_waiters(app_handle);
             return Ok(());
@@ -662,17 +646,6 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
             config::SpeedwaveUserConfig::default()
         }
     };
-
-    for project in crate::containers_cmd::crashed_teardown_intents() {
-        if user_config.active_project.as_deref() == Some(project.as_str()) {
-            continue;
-        }
-        if state.pending_running_projects.contains(&project) {
-            continue;
-        }
-        log::info!("converging crash-interrupted teardown of '{project}' (id-changed path)");
-        crate::containers_cmd::spawn_background_teardown(project);
-    }
 
     let mut projects = state.pending_running_projects.clone();
     let running_projects = list_running_projects(&rt, &user_config)?;
@@ -985,7 +958,6 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
 
     crate::WATCHDOG_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
     crate::session_refresh::stop_sync();
-    crate::containers_cmd::drain_pending_teardowns();
 
     let ide_bridge = ctx.ide_bridge.clone();
     let plugin_bridges = ctx.plugin_bridges.clone();
@@ -1120,25 +1092,6 @@ mod tests {
     }
 
     #[test]
-    fn restore_one_project_joins_pending_teardown_first() {
-        let source = include_str!("reconcile.rs");
-        let fn_start = source
-            .find("fn restore_one_project(")
-            .expect("restore_one_project must exist");
-        let body = &source[fn_start..fn_start + 1200];
-        let wait_pos = body
-            .find("wait_for_pending_teardown")
-            .expect("restore must join an in-flight teardown of the project");
-        let build_pos = body
-            .find("ensure_project_images_built")
-            .expect("restore must build images");
-        assert!(
-            wait_pos < build_pos,
-            "teardown join must precede any restore work"
-        );
-    }
-
-    #[test]
     fn restore_projects_skips_unconfigured_projects_before_restoring() {
         let source = include_str!("reconcile.rs");
         let skip_start = source
@@ -1186,78 +1139,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn exit_cleanup_drains_background_teardowns() {
-        let source = include_str!("reconcile.rs");
-        let fn_start = source
-            .find("pub(crate) fn run_exit_cleanup(")
-            .expect("run_exit_cleanup must exist");
-        let body = &source[fn_start..fn_start + 1500];
-        assert!(
-            body.contains("drain_pending_teardowns"),
-            "graceful exit must join in-flight teardowns before container cleanup"
-        );
-    }
-
-    #[test]
-    fn no_change_branch_converges_only_recorded_teardown_intents() {
-        let source = include_str!("reconcile.rs");
-        assert!(
-            source.contains("crashed_teardown_intents()"),
-            "convergence must use persisted intents, never ps-vs-active diffing \
-             (which killed legitimate CLI-run projects)"
-        );
-        let removed_marker = format!("converging {} project", "orphaned");
-        assert!(
-            !source.contains(&removed_marker),
-            "the ps-diff orphan sweep must stay removed"
-        );
-    }
-
-    #[test]
-    fn teardown_convergence_skips_when_config_unreadable() {
-        let source = include_str!("reconcile.rs");
-        let anchor = source
-            .find("bundle matches but reconcile state dirty")
-            .expect("convergence block must exist");
-        let window = &source[anchor..anchor + 1400];
-        let load_pos = window
-            .find("match config::load_user_config()")
-            .expect("convergence must branch on the config load result");
-        let intents_pos = window
-            .find("crashed_teardown_intents()")
-            .expect("convergence must read persisted intents");
-        assert!(
-            load_pos < intents_pos,
-            "config must be resolved once, before iterating intents"
-        );
-        assert!(
-            window.contains("skipping teardown convergence"),
-            "the Err arm must skip convergence instead of tearing down blindly"
-        );
-    }
-
-    #[test]
-    fn id_changed_branch_also_converges_teardown_intents() {
-        let source = include_str!("reconcile.rs");
-
-        let anchor = source
-            .find("failed to load user config, using pending list only")
-            .expect("id-changed convergence block must exist");
-        let window = &source[anchor..anchor + 1500];
-        assert!(
-            window.contains("crashed_teardown_intents()"),
-            "id-changed path must read persisted teardown intents"
-        );
-        assert!(
-            window.contains("(id-changed path)"),
-            "id-changed convergence block must be labelled so it is distinguishable from the no-change block"
-        );
-        assert!(
-            window.contains("pending_running_projects.contains"),
-            "id-changed convergence must skip projects about to be restored (teardown vs restore race)"
-        );
-    }
     use serial_test::serial;
 
     #[test]

@@ -1,12 +1,14 @@
 use speedwave_runtime::api::runtime::LockedRuntime;
 use speedwave_runtime::api::update;
 
+use super::pii_ner::SessionDetector;
 use crate::project_command::ProjectContext;
 use crate::redact_err;
 
 pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
     let project_name = &project.name;
     out!("Updating containers for project '{}'...", project_name);
+    let _detector = SessionDetector::ensure(&project, &runtime);
     match update::update_containers(&runtime, project_name) {
         Ok(result) => {
             out!(

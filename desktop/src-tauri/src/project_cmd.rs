@@ -43,7 +43,7 @@ pub(crate) async fn switch_project(
     app: tauri::AppHandle,
     chat_state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<(), String> {
-    use containers_cmd::{spawn_background_teardown, switch_project_core, SwitchResult};
+    use containers_cmd::{switch_project_core, StartedBySwitch, SwitchResult};
 
     let Ok(_transition_guard) = PROJECT_TRANSITION_LOCK.try_lock() else {
         return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
@@ -64,61 +64,63 @@ pub(crate) async fn switch_project(
         serde_json::json!({ "project": name }),
     );
 
-    let prev_clone = previous.clone();
     let new_clone = name.clone();
+    let started_by_switch = StartedBySwitch::default();
+    let started_in_task = started_by_switch.clone();
     let switch_task = tokio::task::spawn_blocking(move || {
         if let Err(e) = containers_cmd::ensure_images_ready() {
             return SwitchResult::failed(e, None);
         }
         let rt = speedwave_runtime::api::runtime::detect_runtime();
-        switch_project_core(&prev_clone, &new_clone, &rt, &|proj, rt| {
-            check_project(proj)?;
-            if containers_cmd::project_llm_is_unconfigured(proj)? {
-                log::info!(
-                    "switch_project: '{proj}' has no LLM provider — skipping container start"
-                );
-                return Ok(());
-            }
-            if let Err(sanitized) = integrations_cmd::ensure_project_images_built(rt, proj) {
-                return Err(format!("Image build failed: {sanitized}"));
-            }
-            use crate::types::IntoAnyhow;
-            rt.transaction(proj, |rt| -> anyhow::Result<()> {
-                containers_cmd::render_and_save_compose(proj).into_anyhow()?;
-                speedwave_runtime::api::runtime::compose_validate_with_retry(rt, proj)?;
-                rt.compose_up(proj)?;
-                Ok(())
-            })
-            .map_err(|e| e.to_string())
-        })
+        switch_project_core(
+            &new_clone,
+            &rt,
+            &started_in_task,
+            &containers_cmd::sync_host_services,
+            &|proj, rt| {
+                check_project(proj)?;
+                if containers_cmd::project_llm_is_unconfigured(proj)? {
+                    log::info!(
+                        "switch_project: '{proj}' has no LLM provider — skipping container start"
+                    );
+                    return Ok(());
+                }
+                if let Err(sanitized) = integrations_cmd::ensure_project_images_built(rt, proj) {
+                    return Err(format!("Image build failed: {sanitized}"));
+                }
+                use crate::types::IntoAnyhow;
+                rt.transaction(proj, |rt| -> anyhow::Result<()> {
+                    containers_cmd::render_and_save_compose(proj).into_anyhow()?;
+                    speedwave_runtime::api::runtime::compose_validate_with_retry(rt, proj)?;
+                    rt.compose_up(proj)?;
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())
+            },
+        )
     });
     let switch_result = containers_cmd::finish_switch_task(
         switch_task,
         &name,
+        &started_by_switch,
         containers_cmd::teardown_new_project,
     )
     .await;
 
-    let pending_teardown = match switch_result {
-        SwitchResult::Failed {
-            error,
-            cleanup_error,
-        } => {
-            let full_error =
-                rollback_and_emit_failed(&app, previous, &error, cleanup_error.as_deref());
-            return Err(full_error);
-        }
-        SwitchResult::Succeeded { teardown } => teardown,
-    };
+    if let SwitchResult::Failed {
+        error,
+        cleanup_error,
+    } = switch_result
+    {
+        let full_error = rollback_and_emit_failed(&app, previous, &error, cleanup_error.as_deref());
+        return Err(full_error);
+    }
 
     let registry = chat_state.inner().clone();
     if let Err(je) = tokio::task::spawn_blocking(move || clear_chat_sessions(&registry)).await {
         log::warn!("clearing the chat sessions after the project switch did not finish: {je}");
     }
 
-    if let Some(prev) = pending_teardown {
-        spawn_background_teardown(prev);
-    }
     crate::browser::sync_with_active_project();
 
     let _ = app.emit(
