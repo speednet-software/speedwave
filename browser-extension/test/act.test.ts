@@ -6,7 +6,7 @@ import { actionDigest } from "../src/sw/action-digest.ts";
 import { base64urlDecode, base64urlEncode } from "../src/sw/bytes.ts";
 import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
-import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_CONTENTS, SELECT_OPTIONS, TEXT_FINGERPRINT, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
+import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_CONTENTS, SELECT_OPTIONS, TEXT_FINGERPRINT, VIEW_CDP_METHODS, VISIBILITY_STATE } from "../src/sw/debugger.ts";
 import { FrameSessions } from "../src/sw/frame-sessions.ts";
 import { PageWatch } from "../src/sw/page-watch.ts";
 import { serialized } from "../src/sw/session.ts";
@@ -193,7 +193,10 @@ async function commit(desktop: FakeDesktop, report: Bodies["op.prepared"]): Prom
 
 function inputs(): CdpCall[] {
   return fake.cdpCalls.filter(
-    (c) => c.method.startsWith("Input.") || c.method === "DOM.setFileInputFiles" || c.method === "Runtime.callFunctionOn",
+    (c) =>
+      c.method.startsWith("Input.") ||
+      c.method === "DOM.setFileInputFiles" ||
+      (c.method === "Runtime.callFunctionOn" && c.params["functionDeclaration"] !== VISIBILITY_STATE),
   );
 }
 
@@ -2170,6 +2173,9 @@ async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCR
   stage.ax = { 21: { role: "textbox", name: "Name" }, 22: { role: "generic", name: "Grid" }, 23: { role: "button", name: "Save" } };
   fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
   fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 5 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "doc-1" } }));
+  fake.cdp.set("Runtime.callFunctionOn", () => ({ result: { type: "string", value: "visible" } }));
   return desktop;
 }
 

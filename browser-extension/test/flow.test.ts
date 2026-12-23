@@ -1098,7 +1098,7 @@ test("a page that scrolls, navigates or fails during the capture gives CAPTURE_F
   fake.cdp.set("Page.getLayoutMetrics", () => metrics());
   let snapshots = 0;
   fake.cdp.set("DOMSnapshot.captureSnapshot", () =>
-    shotSnapshot(10, ++snapshots === 1 ? "https://example.com/" : "https://other.example/"),
+    shotSnapshot(10, ++snapshots % 2 === 1 ? "https://example.com/" : "https://other.example/"),
   );
   assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "CAPTURE_FAILED" });
   fake.cdp.set("DOMSnapshot.captureSnapshot", () => shotSnapshot(10));
@@ -3452,7 +3452,15 @@ async function screenSession(sites: string[], options: ScreenOptions = {}): Prom
   fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage());
   fake.cdp.set("Page.getLayoutMetrics", () => metrics());
   fake.cdp.set("Page.captureScreenshot", () => ({ data: SHOT_PNG }));
+  showDocument("visible");
   return desktop;
+}
+
+function showDocument(state: "visible" | "hidden"): void {
+  fake.cdp.set("DOM.getNodeForLocation", () => ({ backendNodeId: 1, frameId: "MAIN" }));
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 5 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "doc-1" } }));
+  fake.cdp.set("Runtime.callFunctionOn", () => ({ result: { type: "string", value: state } }));
 }
 
 async function shoot(desktop: FakeDesktop, region?: [number, number, number, number]): Promise<Record<string, unknown>> {
@@ -3696,6 +3704,78 @@ test("a screenshot of a page that works from screenshots in a minimised window i
   shotResult(await shoot(desktop));
   assert.deepEqual(focusEmulation(), ["emulation true", "Page.captureScreenshot", "emulation false"]);
   assert.equal(fake.windows.get(1)?.state, "minimized");
+});
+
+test("a screenshot of the active tab of a covered window, on a page that works from screenshots, is taken under focus emulation", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  showDocument("hidden");
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["Page.captureScreenshot", "emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(fake.tabs.get(7)?.active, true);
+  const asked = fake.cdpCalls.find((c) => c.method === "Runtime.callFunctionOn");
+  assert.deepEqual(asked?.params["objectId"], "doc-1");
+});
+
+test("a covered window of a page that does not work from screenshots is captured as before", async () => {
+  const desktop = await screenSession(["https://docs.example.org"]);
+  showDocument("hidden");
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["Page.captureScreenshot"]);
+});
+
+test("a session where no site works from screenshots does not ask the page whether it is visible", async () => {
+  const desktop = await screenSession([]);
+  showDocument("hidden");
+  shotResult(await shoot(desktop));
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Runtime.callFunctionOn" || c.method === "Page.createIsolatedWorld"));
+});
+
+test("a background screenshot waits a second under focus emulation before it captures", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  let on = 0;
+  let shot = 0;
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", (call) => {
+    on = call.params["enabled"] === true ? Date.now() : on;
+    return {};
+  });
+  fake.cdp.set("Page.captureScreenshot", () => {
+    shot = Date.now();
+    return { data: SHOT_PNG };
+  });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  shotResult(await shoot(desktop));
+  assert.ok(shot - on >= 1000, `${shot - on} ms`);
+});
+
+test("a view that changes once during the capture is captured again, and one that keeps changing is CAPTURE_FAILED after two tries", async () => {
+  const desktop = await screenSession([]);
+  let calls = 0;
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics(++calls === 2 ? 40 : 0));
+  shotResult(await shoot(desktop));
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.captureScreenshot").length, 2);
+  const from = fake.cdpCalls.length;
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics(++calls % 2 === 0 ? 40 : 0));
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.equal(fake.cdpCalls.slice(from).filter((c) => c.method === "Page.captureScreenshot").length, 2);
+});
+
+test("a tab of a page that works from screenshots that leaves the front during the capture is captured again in the background", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  let shots = 0;
+  fake.cdp.set("Page.captureScreenshot", () => {
+    shots += 1;
+    const tab = fake.tabs.get(7);
+    assert.ok(tab !== undefined);
+    tab.active = false;
+    return { data: SHOT_PNG };
+  });
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["Page.captureScreenshot", "emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(shots, 2);
 });
 
 test("a screenshot of a tab in front takes no focus emulation", async () => {

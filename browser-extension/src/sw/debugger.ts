@@ -100,7 +100,10 @@ export const SELECT_CONTENTS = `function () {
   selection.removeAllRanges();
   selection.addRange(range);
 }`;
-const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS];
+export const VISIBILITY_STATE = `function () {
+  return this.ownerDocument.visibilityState;
+}`;
+const WORLD_FUNCTIONS = [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS, VISIBILITY_STATE];
 export const CDP_COMMAND_TIMEOUT_MS = 20_000;
 const BLOCKED_ATTACH = /another debugger|chrome-extension:\/\//i;
 const EXTENSION_FRAME_URL = /^chrome-extension:\/\/([a-p]{32})\//;

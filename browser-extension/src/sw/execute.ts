@@ -1,13 +1,14 @@
 import { goTo, type BrowseContext } from "./browse.ts";
 import { chordEvent, keyCap, onMac, SHIFT_MODIFIER } from "./chords.ts";
 import type { Deadline } from "./deadline.ts";
-import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
 import { holdsText } from "./classify.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
 import { emulateFocus } from "./focus-emulation.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes, soleFocus, type FocusHit } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
+import { callInWorld as inWorld, WorldRefusal } from "./world.ts";
 import { selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
@@ -515,35 +516,10 @@ async function textFingerprint(target: ActionTarget, deadline: Deadline): Promis
 }
 
 async function callInWorld(target: ActionTarget, functionDeclaration: string, argument: string[] | null, deadline: Deadline): Promise<unknown> {
-  const session = target.session;
-  const world = await sendCommand(
-    session,
-    "Page.createIsolatedWorld",
-    { frameId: target.frameId, worldName: ISOLATED_WORLD },
-    deadline.left(),
-  );
-  const executionContextId = numberField(world, "executionContextId");
-  if (executionContextId === null) {
-    throw new Stop("NOT_ACTIONABLE");
-  }
-  const resolved = await sendCommand(session, "DOM.resolveNode", { backendNodeId: target.node, executionContextId }, deadline.left());
-  const objectId = stringField(field(resolved, "object"), "objectId");
-  if (objectId === null) {
-    throw new Stop("NOT_ACTIONABLE");
-  }
   try {
-    const answer = await sendCommand(
-      session,
-      "Runtime.callFunctionOn",
-      { objectId, functionDeclaration, arguments: argument === null ? [] : [{ value: argument }], returnByValue: true },
-      deadline.left(),
-    );
-    if (field(answer, "exceptionDetails") !== undefined) {
-      throw new Stop("NOT_ACTIONABLE");
-    }
-    return field(field(answer, "result"), "value");
-  } finally {
-    await sendCommand(session, "Runtime.releaseObject", { objectId }).catch(() => undefined);
+    return await inWorld({ session: target.session, frameId: target.frameId, node: target.node }, functionDeclaration, argument, () => deadline.left());
+  } catch (error) {
+    throw error instanceof WorldRefusal ? new Stop("NOT_ACTIONABLE") : error;
   }
 }
 

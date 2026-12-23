@@ -1,6 +1,6 @@
 import { base64urlEncode } from "./bytes.ts";
 import type { CanvasPort, Size } from "./canvas.ts";
-import { CdpFailure, CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
+import { CdpFailure, CdpTimeout, sendCommand, SNAPSHOT_PARAMS, VISIBILITY_STATE, type CdpTarget } from "./debugger.ts";
 import { emulateFocus } from "./focus-emulation.ts";
 import { FrameScope } from "./frame-scope.ts";
 import { adFrames, adFramesIn, frameTrees, type FrameSessions } from "./frame-sessions.ts";
@@ -23,9 +23,10 @@ import {
   type ScreenFrame,
   type ShotPage,
 } from "./screen-frame.ts";
-import { asSnapshot, documentOrigins, documentUrls, stringAt, type Snapshot } from "./snapshot.ts";
+import { asSnapshot, documentOrigins, documentUrls, numbers, stringAt, type Snapshot } from "./snapshot.ts";
 import { mainDocumentOrigin } from "./text.ts";
 import { field, numberField, stringField } from "./unknown.ts";
+import { callInWorld } from "./world.ts";
 import type { SessionTab } from "../shared/types.ts";
 
 const JPEG_QUALITY = 0.7;
@@ -36,7 +37,7 @@ const SHRINK_STEP = 0.99;
 const BLOCKED_BY_POLICY = /restricted by policy/i;
 const CROP_VIEW: Size = { width: 128, height: 80 };
 const CROP_ZOOM = 2.5;
-const BACKGROUND_SETTLE_MS = 300;
+const BACKGROUND_SETTLE_MS = 1000;
 
 interface ShotRequest {
   session: string;
@@ -90,12 +91,16 @@ interface Taken {
   behind: boolean;
 }
 
+type Retry = "none" | "again" | "behind";
+
 class CaptureError extends Error {
   readonly code: ErrorCode;
+  readonly retry: Retry;
 
-  constructor(code: ErrorCode) {
+  constructor(code: ErrorCode, retry: Retry) {
     super(code);
     this.code = code;
+    this.retry = retry;
   }
 }
 
@@ -124,8 +129,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Shown> {
   if (region !== null) {
     checkRegion(heldFrame(session, tab.ref), region);
   }
-  const { shot, behind } = await inView(request, env);
-  await checkShown(shot, tab.tabId, behind, env);
+  const { shot } = await shown(request, env);
   const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport, shot.page) ?? fail("SCREENSHOT_OUTDATED"), region);
   const image = await redact(env.canvas, shot, new Set(request.revealed), (size) => modelPlace(crop, shot.viewport, size));
   if (region === null && shot.page.loader !== null) {
@@ -159,8 +163,7 @@ function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: ScreenRegion):
 }
 
 async function cropAround({ tab, frame, coordinate, revealed }: CropRequest, env: ShotEnv): Promise<Crop> {
-  const { shot, behind } = await inView({ tab, revealed }, env);
-  await checkShown(shot, tab.tabId, behind, env);
+  const { shot } = await shown({ tab, revealed }, env);
   const point = placeOnView(frame, { metrics: shot.viewport, page: shot.page }, coordinate) ?? fail("SCREENSHOT_OUTDATED");
   const view = cropRect(point, shot.viewport);
   const to = { width: Math.round(view.width * CROP_ZOOM), height: Math.round(view.height * CROP_ZOOM) };
@@ -178,20 +181,35 @@ function within(value: number, max: number): number {
   return Math.min(Math.max(0, value), max);
 }
 
-async function inView({ tab, revealed }: Pick<ShotRequest, "tab" | "revealed">, env: ShotEnv): Promise<Taken> {
+async function shown(request: Pick<ShotRequest, "tab" | "revealed">, env: ShotEnv): Promise<Taken> {
   let taken: Taken;
-  if (await visible(tab.tabId)) {
-    taken = { shot: await capture(tab, revealed, env), behind: false };
-  } else {
-    taken = { shot: await inBackground(tab, revealed, env), behind: true };
+  try {
+    taken = await shownOnce(request, env, false);
+  } catch (error) {
+    if (!(error instanceof CaptureError) || error.retry === "none") {
+      throw error;
+    }
+    taken = await shownOnce(request, env, error.retry === "behind");
   }
   return taken;
 }
 
-async function inBackground(tab: SessionTab, revealed: readonly string[], env: ShotEnv): Promise<Shot> {
-  if (revealed.length === 0 || !(await flaggedPage(tab, revealed, env))) {
+async function shownOnce(request: Pick<ShotRequest, "tab" | "revealed">, env: ShotEnv, covered: boolean): Promise<Taken> {
+  const taken = await inView(request, env, covered);
+  await checkShown(taken, request, env);
+  return taken;
+}
+
+async function inView({ tab, revealed }: Pick<ShotRequest, "tab" | "revealed">, env: ShotEnv, covered: boolean): Promise<Taken> {
+  const front = !covered && (await visible(tab.tabId));
+  const behind = !front && revealed.length > 0 && (await flaggedPage(tab, revealed, env));
+  if (!front && !behind) {
     fail("TAB_NOT_VISIBLE");
   }
+  return { shot: behind ? await inBackground(tab, revealed, env) : await capture(tab, revealed, env), behind };
+}
+
+async function inBackground(tab: SessionTab, revealed: readonly string[], env: ShotEnv): Promise<Shot> {
   const release = await emulateFocus(tab.tabId, env.timeoutMs).catch((error: unknown) => fail(error instanceof CdpTimeout ? "TIMEOUT" : "TAB_NOT_VISIBLE"));
   try {
     await sleep(BACKGROUND_SETTLE_MS);
@@ -234,7 +252,7 @@ async function visible(tabId: number): Promise<boolean> {
   }
 }
 
-async function checkShown(shot: Shot, tabId: number, behind: boolean, env: ShotEnv): Promise<void> {
+async function checkShown({ shot, behind }: Taken, { tab, revealed }: Pick<ShotRequest, "tab" | "revealed">, env: ShotEnv): Promise<void> {
   const urls = shot.rounds.flatMap((round) => round.urls);
   if (urls.some((u) => u === null)) {
     fail("CAPTURE_FAILED");
@@ -242,13 +260,34 @@ async function checkShown(shot: Shot, tabId: number, behind: boolean, env: ShotE
   if (urls.flatMap((u) => u ?? []).some(env.isProtected)) {
     fail("USER_STEP");
   }
-  if (!behind && !(await visible(tabId))) {
-    fail("TAB_NOT_VISIBLE");
+  if (!behind && !(await visible(tab.tabId))) {
+    retry("TAB_NOT_VISIBLE", "again");
+  }
+  if (!behind && revealed.length > 0 && !(await documentVisible(shot, tab.tabId, env.timeoutMs)) && (await flaggedPage(tab, revealed, env))) {
+    retry("TAB_NOT_VISIBLE", "behind");
   }
 }
 
+async function documentVisible(shot: Shot, tabId: number, timeoutMs: number | undefined): Promise<boolean> {
+  let state: unknown = null;
+  try {
+    const main = asSnapshot(shot.rounds[0]?.capture.layers[0]?.snapshot);
+    const doc = main.documents[0];
+    const node = numbers(field(field(doc, "nodes"), "backendNodeId"))[0];
+    const frameId = stringAt(main.strings, field(doc, "frameId"));
+    state = node === undefined || frameId === "" ? null : await callInWorld({ session: { tabId }, frameId, node }, VISIBILITY_STATE, null, () => timeoutMs);
+  } catch {
+    state = null;
+  }
+  return state === "visible";
+}
+
 function fail(code: ErrorCode): never {
-  throw new CaptureError(code);
+  throw new CaptureError(code, "none");
+}
+
+function retry(code: ErrorCode, how: Retry): never {
+  throw new CaptureError(code, how);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -294,7 +333,7 @@ async function capture(tab: SessionTab, revealed: readonly string[], env: ShotEn
   const second = await round();
   const after = await metrics();
   if (!sameMetrics(before, after) || !samePage(first.page, second.page)) {
-    fail("CAPTURE_FAILED");
+    retry("CAPTURE_FAILED", "again");
   }
   return { viewport: before, rounds: [first, second], png: pngBytes(shot), page: first.page };
 }
