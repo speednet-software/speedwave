@@ -58,7 +58,7 @@ export interface BrowserSiteRule {
   site: string;
   build_urls: boolean;
   trusted: boolean;
-  work_from_screenshots: boolean;
+  work_from_screenshots?: boolean;
 }
 
 /** Browser settings of a project. */

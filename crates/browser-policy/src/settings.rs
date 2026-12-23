@@ -52,7 +52,7 @@ pub struct SiteRule {
     #[serde(default)]
     pub trusted: bool,
     /// The agent works from screenshots.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub work_from_screenshots: bool,
 }
 
@@ -501,7 +501,7 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap_or_default();
         assert_eq!(
             json,
-            r#"{"level":"browse","sites":"ask","allowlist":[{"site":"*.example.com","build_urls":true,"trusted":false,"work_from_screenshots":false}],"screenshot":true,"consent":"careful","sensitive_pages":[],"show_actions":true}"#
+            r#"{"level":"browse","sites":"ask","allowlist":[{"site":"*.example.com","build_urls":true,"trusted":false}],"screenshot":true,"consent":"careful","sensitive_pages":[],"show_actions":true}"#
         );
         let back: BrowserSettings = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(back, settings);
@@ -858,7 +858,7 @@ mod tests {
 
     #[test]
     fn the_spec_example_round_trips() {
-        let json = r#"{"level":"act","sites":"ask","allowlist":[{"site":"https://jira.example.com","build_urls":true,"trusted":false,"work_from_screenshots":false}],"screenshot":true,"consent":"careful","sensitive_pages":["gitlab.example.com/-/user_settings/*"],"show_actions":true}"#;
+        let json = r#"{"level":"act","sites":"ask","allowlist":[{"site":"https://jira.example.com","build_urls":true,"trusted":false}],"screenshot":true,"consent":"careful","sensitive_pages":["gitlab.example.com/-/user_settings/*"],"show_actions":true}"#;
         let parsed: BrowserSettings = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(parsed.validate(), Ok(()));
         assert_eq!(serde_json::to_string(&parsed).unwrap_or_default(), json);
@@ -932,6 +932,22 @@ mod tests {
             r#"{"allowlist":[{"site":"https://a.example","work_from_screenshots":"yes"}]}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn the_screenshot_flag_is_written_only_when_on() {
+        let old_shape = r#"{"level":"browse","sites":"ask","allowlist":[{"site":"https://a.example","build_urls":false,"trusted":true}],"screenshot":false,"consent":"careful","sensitive_pages":[],"show_actions":true}"#;
+        let parsed: BrowserSettings =
+            serde_json::from_str(old_shape).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            serde_json::to_string(&parsed).unwrap_or_default(),
+            old_shape
+        );
+        assert_eq!(
+            serde_json::to_string(&from_screenshots("https://a.example", false).allowlist[0])
+                .unwrap_or_default(),
+            r#"{"site":"https://a.example","build_urls":false,"trusted":false,"work_from_screenshots":true}"#
+        );
     }
 
     #[test]
