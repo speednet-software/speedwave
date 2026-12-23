@@ -230,6 +230,12 @@ impl ProjectPolicy {
         !self.screenshot_sites.is_empty()
     }
 
+    pub(crate) fn works_from_screenshots_on(&self, origin: &Origin) -> bool {
+        self.screenshot_sites
+            .iter()
+            .any(|site| site.as_str() == origin.as_str())
+    }
+
     pub(crate) fn url_target(&self, url: &PageUrl) -> Result<UrlTarget, ErrorCode> {
         let parsed = Url::parse(url.as_str()).map_err(|_| ErrorCode::UrlNotFromPage)?;
         let origin = Origin::new(parsed.origin().ascii_serialization())

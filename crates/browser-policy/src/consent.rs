@@ -446,6 +446,11 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     if let Some(step) = report.user_step {
         return Requirement::UserStep(step);
     }
+    if check.prepare.action.works_from_screenshot()
+        && !check.policy.works_from_screenshots_on(&report.frame_origin)
+    {
+        return Requirement::Refuse(ErrorCode::ActionBlockedByPolicy);
+    }
     let built = match built_address(check) {
         Ok(built) => built,
         Err(code) => return Requirement::Refuse(code),
@@ -639,10 +644,11 @@ mod tests {
                         site: (*site).into(),
                         build_urls: *site == JIRA,
                         trusted: trusted.contains(site),
-                        work_from_screenshots: false,
+                        work_from_screenshots: *site == EXCEL,
                     })
                     .collect(),
                 consent,
+                screenshot: true,
                 ..BrowserSettings::default()
             },
             false,
@@ -940,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_action_asks_in_relaxed_mode_and_on_a_trusted_site_and_offers_the_task_answer() {
+    fn a_screen_action_asks_in_relaxed_mode_and_offers_the_task_answer() {
         for consent in [ConsentMode::Careful, ConsentMode::Relaxed] {
             let mut case = Case::new(consent, &[JIRA]);
             assert_eq!(
@@ -948,10 +954,51 @@ mod tests {
                 Some(Some(DecisionSource::Trusted))
             );
             for (n, action) in (2..).zip(screen_actions()) {
-                let ask = asked(case.decide("t1", &action, &report(ActionKind::Interact, JIRA, n)));
+                let ask =
+                    asked(case.decide("t4", &action, &report(ActionKind::Interact, EXCEL, n)));
                 assert!(ask.task_allowed(), "{consent:?} {action:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_screen_action_in_a_document_of_a_site_that_does_not_work_from_screenshots_is_refused() {
+        let mut case = Case::new(ConsentMode::Relaxed, &[JIRA]);
+        for (n, action) in (1..).zip(screen_actions()) {
+            for (tab_name, top, frame) in [("t1", JIRA, JIRA), ("t4", EXCEL, WIKI)] {
+                let in_frame = PreparedReport {
+                    frame_origin: origin(frame),
+                    ..report(ActionKind::Interact, top, n)
+                };
+                assert_eq!(
+                    case.decide(tab_name, &action, &in_frame),
+                    ActionVerdict::Refuse(ErrorCode::ActionBlockedByPolicy),
+                    "{action:?} {frame}"
+                );
+            }
+        }
+        let screen_page_in_frame = PreparedReport {
+            frame_origin: origin(EXCEL),
+            ..report(ActionKind::Interact, WIKI, 9)
+        };
+        assert!(is_question(&case.decide(
+            "t3",
+            &screen_actions()[0],
+            &screen_page_in_frame
+        )));
+    }
+
+    #[test]
+    fn a_user_step_under_a_screen_action_stays_the_person_s_step_on_any_site() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let step = PreparedReport {
+            user_step: Some(UserStep::Password),
+            ..report(ActionKind::Input, JIRA, 1)
+        };
+        assert_eq!(
+            case.decide("t1", &screen_actions()[1], &step),
+            ActionVerdict::UserStep(UserStep::Password)
+        );
     }
 
     #[test]
