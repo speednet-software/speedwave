@@ -1,5 +1,5 @@
 import { activity, type NowRow } from "./activity.ts";
-import { actionCard, button, el, siteCard, stepCard, waitingSection } from "./components.ts";
+import { actionCard, button, el, offerCard, siteCard, stepCard, waitingSection } from "./components.ts";
 import { connectionProblem, dock, expiryText, noSession, pairingCode, pairingSteps, statusStrip, tabsSection, topBar, type Message } from "./layout.ts";
 import { agentState, answerFlash, connectionLabel, errorText, FLASH_MS, linkText, screenshotPill, sessionPills, siteFlash, stopText } from "./view.ts";
 import { paintCrop } from "./crop.ts";
@@ -37,6 +37,13 @@ async function request(req: PanelRequest): Promise<PanelResponse> {
 async function run(req: PanelRequest, success: string): Promise<void> {
   const response = await request(req);
   show(response.ok ? { text: success, error: false } : { text: response.error, error: true });
+}
+
+async function quietly(req: PanelRequest): Promise<void> {
+  const response = await request(req);
+  if (!response.ok) {
+    show({ text: response.error, error: true });
+  }
 }
 
 function show(next: Message): void {
@@ -81,7 +88,7 @@ async function render(): Promise<void> {
   const session = (items[SESSION_KEYS.session] as SessionState | undefined) ?? null;
   const waiting = session === null && items[SESSION_KEYS.pendingTabs] !== undefined;
   const active = items[SESSION_KEYS.activeProject] as string | null | undefined;
-  const act = (items[SESSION_KEYS.act] as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [] };
+  const act = (items[SESSION_KEYS.act] as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [], offers: [] };
   const ready = link.state === "ready";
   codeExpiresAt = link.state === "code" ? link.expiresAt : null;
   const project = session?.projectLabel ?? (typeof active === "string" ? active : null);
@@ -104,7 +111,8 @@ async function render(): Promise<void> {
   const state = agentState({ halted: session.halted, asking, step: ownSteps.length > 0, running: running !== null });
   const marked = screenshotPill(session);
   fill(strip, [state, session.level, session.consent, session.sites.mode, marked], () => [statusStrip(state, sessionPills(session), marked)]);
-  fill(alerts, [session, requests, ownSteps, ready, link.error], () => alertSections(session, act, ready, link.error));
+  const offers = act.offers.filter((o) => o.session === session.id);
+  fill(alerts, [session, requests, ownSteps, offers, ready, link.error], () => alertSections(session, act, ready, link.error));
   steps.show({ entries: act.history.filter((h) => h.session === session.id), now: nowRow(running, requests[0]?.view ?? null) });
   fill(tabs, [session.tabs, session.offered, session.halted, session.projectLabel, ready], () => tabSections(session, ready));
   const opened = fill(footer, [state, session.tabs.length, confirmingEnd, message], () => [
@@ -215,6 +223,17 @@ function alertSections(session: SessionState, act: ActState, ready: boolean, err
         section.append(stepCard(step, tab.title === "" ? tab.origin : tab.title));
       }
     }
+    sections.push(section);
+  }
+  for (const offer of act.offers.filter((o) => o.session === session.id)) {
+    const section = el("section", undefined, "attention");
+    section.append(
+      offerCard(offer, ready, (setUp) =>
+        setUp
+          ? run({ cmd: "screenshots", origin: offer.origin, setUp }, "Sent to Speedwave Desktop.")
+          : quietly({ cmd: "screenshots", origin: offer.origin, setUp }),
+      ),
+    );
     sections.push(section);
   }
   if (session.downloadBlocked) {

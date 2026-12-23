@@ -5,6 +5,7 @@ const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "CANVAS", "IFRAM
 const FRAME_ELEMENTS = new Set(["IFRAME", "FRAME"]);
 const MASK_MARGIN = 4;
 const BOX_TOLERANCE = 1;
+const CANVAS_SHARE = 0.25;
 
 export interface Rect {
   x: number;
@@ -126,6 +127,19 @@ export function openFrames(capture: Capture, viewport: Viewport): FrameBox[] {
   );
 }
 
+export function canvasSites(capture: Capture, viewport: Viewport, revealed: ReadonlySet<string>): string[] {
+  const areas = new Map<string, number>();
+  for (const [doc, { shift, nodes }] of placeDocuments(capture, viewport).placed) {
+    const origin = doc.urlOrigin;
+    if (origin !== null && !revealed.has(origin)) {
+      const area = nodes.filter((node) => node.name === "CANVAS").reduce((sum, node) => sum + visibleArea(moved(node.edges, shift), viewport), 0);
+      areas.set(origin, (areas.get(origin) ?? 0) + area);
+    }
+  }
+  const least = CANVAS_SHARE * viewport.clientWidth * viewport.clientHeight;
+  return [...areas].filter(([, area]) => area >= least).map(([origin]) => origin);
+}
+
 function maskedEdges(capture: Capture, viewport: Viewport, revealed: ReadonlySet<string>): Edges[] {
   const { placed, open } = placeDocuments(capture, viewport);
   const edges: Edges[] = [];
@@ -139,6 +153,12 @@ function maskedEdges(capture: Capture, viewport: Viewport, revealed: ReadonlySet
     }
   }
   return edges;
+}
+
+function visibleArea(edges: Edges, viewport: Viewport): number {
+  const width = Math.min(edges.right - viewport.pageX, viewport.clientWidth) - Math.max(edges.left - viewport.pageX, 0);
+  const height = Math.min(edges.bottom - viewport.pageY, viewport.clientHeight) - Math.max(edges.top - viewport.pageY, 0);
+  return Math.max(0, width) * Math.max(0, height);
 }
 
 function placeDocuments(capture: Capture, viewport: Viewport): { placed: Map<Doc, Placed>; open: Set<string> } {

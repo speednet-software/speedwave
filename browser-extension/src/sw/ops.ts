@@ -12,6 +12,7 @@ import { protectedPage } from "./pages.ts";
 import { readPage } from "./read-page.ts";
 import { forgetFrame, heldFrame, measureView, onSite, placeOnView, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { screenshot } from "./screenshot.ts";
+import { offerScreenshots } from "./screenshot-offer.ts";
 import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { framesAllowedBy, screenshotSites } from "./verdict.ts";
@@ -165,13 +166,16 @@ async function readTab(call: TabCall): Promise<OpResult> {
   const page =
     body.op === "screenshot"
       ? {
-          read: await screenshot(
+          ...(await screenshot(
             { session: session.id, tab, region: body.region ?? null, revealed: screenshotSites(session) },
             { canvas: context.canvas, frames: context.frames, allowsFrame: framesAllowedBy(session), isProtected, timeoutMs: context.timeoutMs },
-          ),
+          )),
           page: null,
         }
-      : await readPage(tab, body.cursor, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act");
+      : {
+          ...(await readPage(tab, body.cursor, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act")),
+          canvasSites: [],
+        };
   const read = page.read;
   if (read.error !== null) {
     return failure((await currentRefusal(session.id, tab.ref)) ?? read.error);
@@ -186,6 +190,7 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (page.page !== null) {
     await recordRead(session.id, tab.ref, page.page);
   }
+  await offerScreenshots(session.id, tab, page.canvasSites, env);
   return read;
 }
 

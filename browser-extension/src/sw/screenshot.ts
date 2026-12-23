@@ -3,7 +3,7 @@ import type { CanvasPort, Size } from "./canvas.ts";
 import { CdpFailure, CdpTimeout, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { FrameScope } from "./frame-scope.ts";
 import { adFrames, adFramesIn, frameTrees, type FrameSessions } from "./frame-sessions.ts";
-import { maskRects, openFrames, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
+import { canvasSites, maskRects, openFrames, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
 import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenPoint, type ScreenRegion, type ScreenshotResult } from "./protocol.ts";
 import { childCaptures } from "./read-page.ts";
@@ -65,6 +65,11 @@ interface ShotEnv {
   timeoutMs: number | undefined;
 }
 
+interface Shown {
+  read: OpResult;
+  canvasSites: readonly string[];
+}
+
 interface Round {
   capture: Capture;
   urls: (string[] | null)[];
@@ -87,12 +92,12 @@ class CaptureError extends Error {
   }
 }
 
-export async function screenshot(request: ShotRequest, env: ShotEnv): Promise<OpResult> {
-  let outcome: OpResult;
+export async function screenshot(request: ShotRequest, env: ShotEnv): Promise<Shown> {
+  let outcome: Shown;
   try {
-    outcome = { result: await shotResult(request, env), error: null };
+    outcome = await shotResult(request, env);
   } catch (error) {
-    outcome = failure(error instanceof CaptureError ? error.code : "INTERNAL");
+    outcome = { read: failure(error instanceof CaptureError ? error.code : "INTERNAL"), canvasSites: [] };
   }
   return outcome;
 }
@@ -107,7 +112,7 @@ export async function pointCrop(request: CropRequest, env: ShotEnv): Promise<Cro
   return outcome;
 }
 
-async function shotResult(request: ShotRequest, env: ShotEnv): Promise<ScreenshotResult> {
+async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Shown> {
   const { session, tab, region } = request;
   if (region !== null) {
     checkRegion(heldFrame(session, tab.ref), region);
@@ -128,7 +133,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Screensho
     });
   }
   const origins = visibleFrameOrigins(shot);
-  return {
+  const result: ScreenshotResult = {
     tab: tab.ref,
     origin: shot.page.origin,
     image: base64urlEncode(image.jpeg),
@@ -137,6 +142,7 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Screensho
     masked: image.masked,
     ...(origins.length === 0 ? {} : { frame_origins: origins }),
   };
+  return { read: { result, error: null }, canvasSites: region === null ? hiddenCanvases(shot, request.revealed) : [] };
 }
 
 function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: ScreenRegion): void {
@@ -459,6 +465,11 @@ function viewMasks(shot: Shot, revealed: readonly string[]): Rect[] {
     { width: clientWidth, height: clientHeight },
     new Set(revealed),
   );
+}
+
+function hiddenCanvases(shot: Shot, revealed: readonly string[]): readonly string[] {
+  const [first] = shot.rounds;
+  return first === undefined ? [] : canvasSites(first.capture, shot.viewport, new Set(revealed));
 }
 
 function visibleFrameOrigins(shot: Shot): string[] {

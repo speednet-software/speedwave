@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { maskRects, type Capture } from "../src/sw/mask.ts";
+import { canvasSites, maskRects, type Capture } from "../src/sw/mask.ts";
 
 type Box = [number, number, number, number];
 
@@ -274,4 +274,29 @@ test("a canvas in an about:blank or about:srcdoc frame of a page that works from
     main.nodes["contentDocumentIndex"] = { index: [2], value: [1] };
     assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [OWNER] }], VIEW, IMAGE, SHEET), [{ x: 98, y: 48, width: 108, height: 68 }], url);
   }
+});
+
+function page(...nodes: [string, Box, number][]): Capture {
+  return { layers: [{ session: null, snapshot: frames({ frame: "MAIN", nodes }) }], owners: [] };
+}
+
+test("a document whose painted canvases cover a quarter of the view or more is a site to offer working from screenshots", () => {
+  assert.deepEqual(canvasSites(page(["CANVAS", [0, 0, 400, 75], 1]), VIEW, new Set()), ["https://example.com"]);
+  assert.deepEqual(canvasSites(page(["CANVAS", [0, 0, 400, 74], 1]), VIEW, new Set()), []);
+  assert.deepEqual(canvasSites(page(["CANVAS", [0, 0, 400, 40], 1], ["CANVAS", [0, 50, 400, 40], 2]), VIEW, new Set()), ["https://example.com"]);
+  assert.deepEqual(canvasSites(page(["INPUT", [0, 0, 400, 300], 1]), VIEW, new Set()), []);
+});
+
+test("only the part of a canvas inside the view counts", () => {
+  assert.deepEqual(canvasSites(page(["CANVAS", [0, 250, 400, 200], 1]), VIEW, new Set()), []);
+  assert.deepEqual(canvasSites(page(["CANVAS", [0, 500, 400, 200], 1]), { ...VIEW, pageY: 400 }, new Set()), ["https://example.com"]);
+});
+
+test("a document that already works from screenshots or a frame painted whole is no site to offer", () => {
+  assert.deepEqual(canvasSites(page(["CANVAS", [0, 0, 400, 300], 1]), VIEW, new Set(["https://example.com"])), []);
+  const child = frames({ frame: "F1", url: "https://sheet.example/", scroll: [0, 0], nodes: [["CANVAS", [0, 0, 196, 96], 9]] });
+  const big = { ...VIEW, clientWidth: 200, clientHeight: 150 };
+  const capture = (owners: Capture["owners"]): Capture => ({ layers: [{ session: null, snapshot: PAGE }, { session: "S1", snapshot: child }], owners });
+  assert.deepEqual(canvasSites(capture([OWNER]), big, new Set()), ["https://sheet.example"]);
+  assert.deepEqual(canvasSites(capture([]), big, new Set()), []);
 });

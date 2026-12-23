@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { actionCard, siteCard, stepCard, waitingSection, type CropPainter } from "../src/panel/components.ts";
+import { actionCard, offerCard, siteCard, stepCard, waitingSection, type CropPainter } from "../src/panel/components.ts";
 import type { ActionArgs, ConsentAnswer } from "../src/sw/protocol.ts";
 import type { ActionRequest, ActionView, PointCrop, ShownCrop } from "../src/shared/types.ts";
 import { FakeElement, installFakeDocument } from "./support/fake-dom.ts";
@@ -375,4 +375,45 @@ test("typing to the focus shows the whole text and a chord how often it is press
   const chord = card(request({ press_chord: { key: "Tab", repeat: 12 } }, { kind: "interact", name: "" }), PROJECT_1);
   assert.equal(chord.one("verb").textContent, "press Tab 12 times");
   assert.equal(chord.tags("canvas").length, 0);
+});
+
+const EXCEL = "https://euc-excel.officeapps.live.com";
+const SHAREPOINT = "https://speednetpl-my.sharepoint.com";
+
+test("the offer to work from screenshots names the frame's site and the tab's site and answers only on a click", () => {
+  const answers: boolean[] = [];
+  const node = offerCard({ session: "s1", tab: "t1", origin: EXCEL, tabOrigin: SHAREPOINT }, true, (setUp) => answers.push(setUp)) as unknown as FakeElement;
+  assert.equal(node.one("request-label").textContent, "The agent needs");
+  assert.equal(node.one("request-action").textContent, "To work from screenshots here");
+  assert.equal(node.one("offer-text").textContent, "The agent cannot read this spreadsheet as text.");
+  assert.deepEqual(
+    node.tags("dt").map((d) => d.textContent),
+    ["Site", "In tab"],
+  );
+  assert.deepEqual(
+    node.tags("dd").map((d) => d.textContent),
+    [EXCEL, SHAREPOINT],
+  );
+  assert.deepEqual(buttons(node), ["Set up in Speedwave", "Not now"]);
+  assert.equal(node.one("offer-note").textContent, "Nothing changes until you turn it on there.");
+  assert.deepEqual(answers, []);
+  for (const b of node.tags("button")) {
+    b.click();
+  }
+  assert.deepEqual(answers, [true, false]);
+});
+
+test("the offer leaves out the tab's site when the canvas is in the tab's own document, and waits for the connection to set up", () => {
+  const node = offerCard({ session: "s1", tab: "t1", origin: EXCEL, tabOrigin: EXCEL }, false, () => undefined) as unknown as FakeElement;
+  assert.deepEqual(
+    node.tags("dt").map((d) => d.textContent),
+    ["Site"],
+  );
+  assert.deepEqual(
+    node.tags("button").map((b) => [b.textContent, b.disabled]),
+    [
+      ["Set up in Speedwave", true],
+      ["Not now", false],
+    ],
+  );
 });

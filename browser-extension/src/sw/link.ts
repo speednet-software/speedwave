@@ -167,6 +167,10 @@ export class Link {
     return this.wasReady;
   }
 
+  get announcesScreenshots(): boolean {
+    return this.desktopHelloBody?.capabilities.includes(CAPABILITY_ACT_SCREENSHOTS) === true;
+  }
+
   whenClosed(): Promise<void> {
     return this.closing ?? Promise.resolve();
   }
@@ -651,8 +655,7 @@ export class Link {
   }
 
   private knownToDesktop(result: OpResult): OpResult {
-    const screenshots = this.desktopHelloBody?.capabilities.includes(CAPABILITY_ACT_SCREENSHOTS) === true;
-    return result.error === "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY" && !screenshots ? failure("CAPTURE_FAILED") : result;
+    return result.error === "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY" && !this.announcesScreenshots ? failure("CAPTURE_FAILED") : result;
   }
 
   private send<T extends FrameType>(

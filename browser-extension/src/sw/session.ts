@@ -29,6 +29,7 @@ const PROJECT_CHANGED = "The project changed. Check the project shown and add th
 
 interface SessionLink {
   readonly isReady: boolean;
+  readonly announcesScreenshots: boolean;
   requestSession(projectLabel: string): Promise<void>;
   sendEvent(session: string, body: Bodies["event"]): Promise<void>;
   sendSessionClose(session: string, reason: SessionCloseReason): Promise<void>;

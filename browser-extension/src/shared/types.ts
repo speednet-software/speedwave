@@ -138,11 +138,19 @@ export interface HistoryEntry {
   origin: string;
 }
 
+export interface ScreenshotOffer {
+  session: string;
+  tab: string;
+  origin: string;
+  tabOrigin: string;
+}
+
 export interface ActState {
   requests: ActionRequest[];
   steps: UserStepNote[];
   now: { session: string; view: ActionView } | null;
   history: HistoryEntry[];
+  offers: ScreenshotOffer[];
 }
 
 export type PanelRequest =
@@ -156,7 +164,8 @@ export type PanelRequest =
   | { cmd: "resume" }
   | { cmd: "end" }
   | { cmd: "consent"; origin: string; address: string | null; allow: boolean }
-  | { cmd: "answer"; consentId: string; digest: string; answer: ConsentAnswer };
+  | { cmd: "answer"; consentId: string; digest: string; answer: ConsentAnswer }
+  | { cmd: "screenshots"; origin: string; setUp: boolean };
 
 export type PanelResponse = { ok: true; detail: string } | { ok: false; error: string };
 

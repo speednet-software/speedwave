@@ -3,7 +3,7 @@ import { consentCopy, cropNotice, fileName, originParts, requestCopy, sizeText, 
 import type { ConsentAnswer } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
 import { byAction, lengthText, type PerAction } from "../shared/descriptions.ts";
-import type { ActionRequest, ActionView, PendingConsent, PointCrop, ShownCrop, UserStepNote } from "../shared/types.ts";
+import type { ActionRequest, ActionView, PendingConsent, PointCrop, ScreenshotOffer, ShownCrop, UserStepNote } from "../shared/types.ts";
 
 type Tone = "primary" | "secondary" | "ghost" | "danger";
 
@@ -164,6 +164,25 @@ export function siteCard(
   return card;
 }
 
+export function offerCard(offer: ScreenshotOffer, ready: boolean, onAnswer: (setUp: boolean) => unknown): HTMLElement {
+  const card = el("div", undefined, "card");
+  const sites: [string, HTMLElement][] = [["Site", originDetail(offer.origin)]];
+  if (offer.tabOrigin !== offer.origin) {
+    sites.push(["In tab", originDetail(offer.tabOrigin)]);
+  }
+  const decision = el("div", undefined, "offer-actions");
+  decision.append(button("Set up in Speedwave", ready, "primary", () => onAnswer(true)), button("Not now", true, "ghost", () => onAnswer(false)));
+  card.append(
+    el("p", "The agent needs", "request-label"),
+    el("p", "To work from screenshots here", "request-action"),
+    el("p", "The agent cannot read this spreadsheet as text.", "offer-text"),
+    context(sites),
+    decision,
+    el("p", "Nothing changes until you turn it on there.", "offer-note small muted"),
+  );
+  return card;
+}
+
 export function stepCard(note: UserStepNote, tabTitle: string): HTMLElement {
   const card = el("div", undefined, "card");
   const text = el("p");
@@ -258,6 +277,12 @@ function context(rows: readonly (readonly [string, HTMLElement])[]): HTMLElement
   for (const [term, value] of rows) {
     node.append(el("dt", term), value);
   }
+  return node;
+}
+
+function originDetail(origin: string): HTMLElement {
+  const node = el("dd");
+  node.append(originLine(origin));
   return node;
 }
 

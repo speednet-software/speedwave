@@ -1,10 +1,12 @@
 import { showWaitingActions } from "./badge.ts";
-import { SESSION_KEYS, type ActionRequest, type ActionView, type ActState, type HistoryEntry, type UserStepNote } from "../shared/types.ts";
+import { SESSION_KEYS, type ActionRequest, type ActionView, type ActState, type HistoryEntry, type ScreenshotOffer, type UserStepNote } from "../shared/types.ts";
 
 const MAX_REQUESTS = 20;
 const MAX_HISTORY = 50;
+const MAX_OFFERS = 5;
 
-const state: ActState = { requests: [], steps: [], now: null, history: [] };
+const state: ActState = { requests: [], steps: [], now: null, history: [], offers: [] };
+const settledOffers = new Set<string>();
 
 export function showRequest(request: ActionRequest): Promise<void> {
   const at = state.requests.findIndex((r) => r.consentId === request.consentId);
@@ -45,7 +47,27 @@ export function clearStep(session: string, tab: string): Promise<void> {
 
 export function forgetSteps(keep: (sessionId: string) => boolean): Promise<void> {
   state.steps = state.steps.filter((s) => keep(s.session));
+  state.offers = state.offers.filter((o) => keep(o.session));
   return publish();
+}
+
+export function showOffer(offer: ScreenshotOffer): Promise<void> {
+  const key = offerKey(offer.session, offer.origin);
+  if (settledOffers.has(key) || state.offers.some((o) => offerKey(o.session, o.origin) === key)) {
+    return Promise.resolve();
+  }
+  state.offers = [...state.offers, offer].slice(-MAX_OFFERS);
+  return publish();
+}
+
+export async function takeOffer(session: string, origin: string): Promise<ScreenshotOffer | null> {
+  const offer = state.offers.find((o) => o.session === session && o.origin === origin) ?? null;
+  if (offer !== null) {
+    settledOffers.add(offerKey(session, origin));
+    state.offers = state.offers.filter((o) => o !== offer);
+    await publish();
+  }
+  return offer;
 }
 
 export function showNow(session: string, view: ActionView | null): Promise<void> {
@@ -77,7 +99,13 @@ export function resetActPanel(): Promise<void> {
   state.steps = [];
   state.now = null;
   state.history = [];
+  state.offers = [];
+  settledOffers.clear();
   return publish();
+}
+
+function offerKey(session: string, origin: string): string {
+  return `${session}\u0000${origin}`;
 }
 
 function otherSteps(session: string, tab: string): UserStepNote[] {

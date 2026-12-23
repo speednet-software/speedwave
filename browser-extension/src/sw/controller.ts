@@ -23,6 +23,7 @@ import { runOp } from "./ops.ts";
 import { PageWatch } from "./page-watch.ts";
 import { CONSENT_ANSWERS, isOrigin, type Channel, type ConsentAnswer, type ErrorCode } from "./protocol.ts";
 import { forgetFrames } from "./screen-frame.ts";
+import { answerOffer } from "./screenshot-offer.ts";
 import {
   abandonSession,
   addTab,
@@ -285,6 +286,9 @@ export function createController(deps: ControllerDeps): Controller {
         case "answer":
           await answerConsent(request.consentId, request.digest, request.answer, act);
           return { ok: true, detail: request.answer };
+        case "screenshots":
+          await answerOffer(request.origin, request.setUp, env);
+          return { ok: true, detail: request.setUp ? "sent" : "dismissed" };
       }
     },
     tabRemoved: async (tabId) => {
@@ -323,6 +327,10 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   if (cmd === "consent") {
     const { origin, address, allow } = value as { origin?: unknown; address?: unknown; allow?: unknown };
     return typeof origin === "string" && isOrigin(origin) && (address === null || typeof address === "string") && typeof allow === "boolean";
+  }
+  if (cmd === "screenshots") {
+    const { origin, setUp } = value as { origin?: unknown; setUp?: unknown };
+    return typeof origin === "string" && isOrigin(origin) && typeof setUp === "boolean";
   }
   if (cmd === "answer") {
     const { consentId, digest, answer } = value as { consentId?: unknown; digest?: unknown; answer?: unknown };

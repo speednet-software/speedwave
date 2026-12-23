@@ -522,6 +522,23 @@ p {
   color: var(--ink);
 }
 
+.offer-text {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+
+.offer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+
+.offer-note {
+  margin: 0;
+}
+
 .crop-holder {
   margin: 0 0 6px;
 }

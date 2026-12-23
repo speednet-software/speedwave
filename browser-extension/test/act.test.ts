@@ -94,12 +94,12 @@ function latestDesktop(options: Partial<ConstructorParameters<typeof FakeDesktop
   return desktop;
 }
 
-async function actSession(options: { showActions?: boolean; pages?: boolean; screenSites?: string[] } = {}): Promise<FakeDesktop> {
+async function actSession(options: { showActions?: boolean; pages?: boolean; screenSites?: string[]; capabilities?: string[] } = {}): Promise<FakeDesktop> {
   await controller.start();
   latestDesktop();
   await waitFor(() => status().state === "unpaired");
   await controller.handlePanelRequest({ cmd: "pair" });
-  const desktop = latestDesktop({ pairingWindowOpen: true });
+  const desktop = latestDesktop({ pairingWindowOpen: true, capabilities: options.capabilities ?? [] });
   await waitFor(() => status().state === "code");
   assert.ok(desktop.confirm(status().code ?? ""));
   await waitFor(() => status().state === "ready" && fake.session.data.has("active_project"));
@@ -1811,7 +1811,7 @@ test("in ask mode a navigate to a new site raises the site approval at the prepa
 });
 
 function actState(): ActState {
-  return (fake.session.data.get("act") as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [] };
+  return (fake.session.data.get("act") as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [], offers: [] };
 }
 
 function askConsent(desktop: FakeDesktop, report: Bodies["op.prepared"], consentId = "k1", taskAllowed = true, digest?: string): void {
@@ -2808,4 +2808,80 @@ test("typing to the focus and a chord ask without a crop and take no screenshot 
     [null, null],
   );
   assert.equal(captures(), before);
+});
+
+const SHEET_PAGE: DomNode[] = [["CANVAS", { $id: 22, $box: "0,0,100,30" }]];
+
+async function sheetPage(capabilities = ["act.screenshots"]): Promise<FakeDesktop> {
+  const desktop = await actSession({ capabilities });
+  page(...SHEET_PAGE);
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
+  return desktop;
+}
+
+function screenshotRequests(desktop: FakeDesktop): unknown[] {
+  return desktop.events.filter((e) => e["kind"] === "screenshots.request");
+}
+
+test("a screenshot that paints a large canvas offers working from screenshots on its site, and nothing goes to Desktop before a click", async () => {
+  const desktop = await sheetPage();
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  assert.deepEqual(actState().offers, [{ session: "s1", tab: "t1", origin: SCREEN_SITE, tabOrigin: SCREEN_SITE }]);
+  await settle();
+  assert.deepEqual(screenshotRequests(desktop), []);
+});
+
+test("Set up in Speedwave sends one screenshots.request with the extension's origin, and the site is not offered again in the session", async () => {
+  const desktop = await sheetPage();
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "screenshots", origin: SCREEN_SITE, setUp: true }), { ok: true, detail: "sent" });
+  await waitFor(() => screenshotRequests(desktop).length === 1);
+  assert.deepEqual(screenshotRequests(desktop), [{ kind: "screenshots.request", tab: null, origin: SCREEN_SITE, title: null, blocker: null }]);
+  assert.deepEqual(actState().offers, []);
+  await assert.rejects(controller.handlePanelRequest({ cmd: "screenshots", origin: SCREEN_SITE, setUp: true }), /no longer waiting/);
+  await screenshot(desktop);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+  assert.equal(screenshotRequests(desktop).length, 1);
+});
+
+test("Not now sends nothing and the site is not offered again in the session", async () => {
+  const desktop = await sheetPage();
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "screenshots", origin: SCREEN_SITE, setUp: false }), { ok: true, detail: "dismissed" });
+  assert.deepEqual(actState().offers, []);
+  await screenshot(desktop);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+  assert.deepEqual(screenshotRequests(desktop), []);
+});
+
+test("a site the panel did not offer cannot be sent, whatever origin the panel names", async () => {
+  const desktop = await sheetPage();
+  await assert.rejects(controller.handlePanelRequest({ cmd: "screenshots", origin: "https://evil.example", setUp: true }), /no longer waiting/);
+  await settle();
+  assert.deepEqual(screenshotRequests(desktop), []);
+});
+
+test("no offer for a Desktop that does not take screenshots.request, nor for a site that already works from screenshots", async () => {
+  const older = await sheetPage([]);
+  await screenshot(older);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+  await flagSites(older, [SCREEN_SITE]);
+  await screenshot(older);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+});
+
+test("the offers of a session go when it ends", async () => {
+  const desktop = await sheetPage();
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  await controller.handlePanelRequest({ cmd: "end" });
+  await waitFor(() => actState().offers.length === 0);
 });

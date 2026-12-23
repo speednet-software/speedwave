@@ -10,6 +10,7 @@ const sent: unknown[] = [];
 const env: SessionEnv = {
   link: {
     isReady: true,
+    announcesScreenshots: false,
     requestSession: async () => undefined,
     sendEvent: async (_session, body) => {
       sent.push(body);
