@@ -1,7 +1,7 @@
 use crate::defaults;
 use crate::git_allowlist::GitForgeService;
 use crate::transcript_prompts::{
-    validate as validate_transcript_prompts, TranscriptPrompt, TranscriptPromptsError,
+    validated as validated_transcript_prompts, TranscriptPrompt, TranscriptPromptsError,
 };
 use serde::{Deserialize, Serialize};
 use speedwave_access_policy::AccessMode;
@@ -1784,7 +1784,7 @@ impl SpeedwaveUserConfig {
         self.ui.get_or_insert_with(Default::default).keep_awake = Some(enabled);
     }
 
-    /// The saved transcript prompts; none saved reads as an empty list (top-level only).
+    /// The saved transcript prompts.
     pub fn transcript_prompts(&self) -> Vec<TranscriptPrompt> {
         self.ui
             .as_ref()
@@ -1792,12 +1792,12 @@ impl SpeedwaveUserConfig {
             .unwrap_or_default()
     }
 
-    /// Replaces the transcript prompts; a list that breaks a limit changes nothing.
+    /// Replaces the transcript prompts.
     pub fn set_transcript_prompts(
         &mut self,
         prompts: Vec<TranscriptPrompt>,
     ) -> Result<(), TranscriptPromptsError> {
-        validate_transcript_prompts(&prompts)?;
+        let prompts = validated_transcript_prompts(prompts)?;
         self.ui
             .get_or_insert_with(Default::default)
             .transcript_prompts = Some(prompts);
@@ -3125,6 +3125,14 @@ mod tests {
         let result = cfg.set_transcript_prompts(vec![prompt("a", "t"), prompt("A ", "t")]);
         assert_eq!(result, Err(TranscriptPromptsError::DuplicateName(1)));
         assert_eq!(serde_json::to_string(&cfg).expect("serialize"), before);
+    }
+
+    #[test]
+    fn whitespace_padding_of_a_transcript_prompt_is_not_stored() {
+        let mut cfg = SpeedwaveUserConfig::default();
+        cfg.set_transcript_prompts(vec![prompt(" Daily ", "\n text \n")])
+            .expect("valid");
+        assert_eq!(cfg.transcript_prompts(), vec![prompt("Daily", "text")]);
     }
 
     #[test]

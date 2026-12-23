@@ -7,12 +7,12 @@ const MAX_PROMPTS: usize = 20;
 const NAME_CHARS: std::ops::RangeInclusive<usize> = 1..=60;
 const TEXT_CHARS: std::ops::RangeInclusive<usize> = 1..=10_000;
 
-/// A named chat prompt pasted after a meeting recording.
+/// A named chat prompt.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct TranscriptPrompt {
-    /// Label shown in the prompt list.
+    /// The prompt's name.
     pub name: String,
-    /// Text put into the chat composer.
+    /// The prompt's text.
     pub text: String,
 }
 
@@ -25,16 +25,16 @@ impl fmt::Debug for TranscriptPrompt {
     }
 }
 
-/// Why a list of transcript prompts is rejected; carries positions, never prompt content.
+/// Why a prompt list is rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscriptPromptsError {
-    /// The list is longer than the limit.
+    /// The list is too long.
     TooMany,
-    /// The name at this position is empty or too long after trimming.
+    /// The name at this position has a bad length.
     NameLength(usize),
-    /// The text at this position is empty or too long after trimming.
+    /// The text at this position has a bad length.
     TextLength(usize),
-    /// The name at this position repeats an earlier one.
+    /// The name at this position is a repeat.
     DuplicateName(usize),
 }
 
@@ -63,24 +63,49 @@ impl fmt::Display for TranscriptPromptsError {
 
 impl std::error::Error for TranscriptPromptsError {}
 
-pub(crate) fn validate(prompts: &[TranscriptPrompt]) -> Result<(), TranscriptPromptsError> {
+pub(crate) fn validated(
+    prompts: Vec<TranscriptPrompt>,
+) -> Result<Vec<TranscriptPrompt>, TranscriptPromptsError> {
+    validate(&prompts)?;
+    Ok(prompts
+        .iter()
+        .map(|p| TranscriptPrompt {
+            name: trimmed(&p.name).to_string(),
+            text: trimmed(&p.text).to_string(),
+        })
+        .collect())
+}
+
+fn validate(prompts: &[TranscriptPrompt]) -> Result<(), TranscriptPromptsError> {
     if prompts.len() > MAX_PROMPTS {
         return Err(TranscriptPromptsError::TooMany);
     }
     let mut seen = HashSet::new();
-    for (i, prompt) in prompts.iter().enumerate() {
-        let name = prompt.name.trim();
-        if !NAME_CHARS.contains(&name.chars().count()) {
-            return Err(TranscriptPromptsError::NameLength(i));
-        }
-        if !TEXT_CHARS.contains(&prompt.text.trim().chars().count()) {
-            return Err(TranscriptPromptsError::TextLength(i));
-        }
-        if !seen.insert(name.to_lowercase()) {
-            return Err(TranscriptPromptsError::DuplicateName(i));
-        }
+    prompts
+        .iter()
+        .enumerate()
+        .try_for_each(|(i, prompt)| check(i, prompt, &mut seen))
+}
+
+fn check(
+    index: usize,
+    prompt: &TranscriptPrompt,
+    seen: &mut HashSet<String>,
+) -> Result<(), TranscriptPromptsError> {
+    let name = trimmed(&prompt.name);
+    if !NAME_CHARS.contains(&name.chars().count()) {
+        Err(TranscriptPromptsError::NameLength(index))
+    } else if !TEXT_CHARS.contains(&trimmed(&prompt.text).chars().count()) {
+        Err(TranscriptPromptsError::TextLength(index))
+    } else if !seen.insert(name.to_lowercase()) {
+        Err(TranscriptPromptsError::DuplicateName(index))
+    } else {
+        Ok(())
     }
-    Ok(())
+}
+
+fn trimmed(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
 #[cfg(test)]
@@ -206,6 +231,28 @@ mod tests {
             validate(&[prompt("Daily note", "t"), prompt("Daily notes", "t")]),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_byte_order_mark_counts_as_padding() {
+        assert_eq!(
+            validate(&[prompt("\u{feff}", "t")]),
+            Err(TranscriptPromptsError::NameLength(0))
+        );
+        assert_eq!(validate(&[prompt("n", "\u{feff}t\u{feff}")]), Ok(()));
+    }
+
+    #[test]
+    fn validated_stores_the_trimmed_name_and_text() {
+        let stored = validated(vec![prompt("  Daily \n", "\u{feff} text\r\n")]).unwrap();
+        assert_eq!(stored, vec![prompt("Daily", "text")]);
+    }
+
+    #[test]
+    fn a_text_padded_with_megabytes_of_whitespace_is_stored_as_its_one_character() {
+        let padded = format!("a{}", " ".repeat(10_000_000));
+        let stored = validated(vec![prompt("n", &padded)]).unwrap();
+        assert_eq!(stored[0].text, "a");
     }
 
     #[test]
