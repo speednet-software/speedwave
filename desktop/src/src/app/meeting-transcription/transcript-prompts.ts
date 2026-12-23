@@ -7,6 +7,8 @@ const TRANSCRIPT_PROMPT_NAME_MAX_CHARS = 60;
 export const TRANSCRIPT_PROMPT_TEXT_MAX_CHARS = 10000;
 export const TRANSCRIPT_PROMPTS_FRAGMENT = 'section-transcription-prompts';
 
+const PADDING = /[\s\u0085]/;
+
 const BUILT_IN_PROMPTS: Record<Language, string> = {
   pl:
     'W załączniku transkrypt spotkania. Przygotuj zwięzłe podsumowanie: najważniejsze wątki, ' +
@@ -120,26 +122,11 @@ export function trimmedLength(text: string): number {
  * @param text - the text.
  */
 export function trimmedText(text: string): string {
-  return text.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '');
-}
-
-function nameError(name: string, repeated: boolean): Pick<PromptErrors, 'name'> {
-  const length = trimmedLength(name);
-  let message: string | undefined;
-  if (length === 0) message = 'Name is required';
-  else if (length > TRANSCRIPT_PROMPT_NAME_MAX_CHARS)
-    message = `Name can have up to ${TRANSCRIPT_PROMPT_NAME_MAX_CHARS} characters`;
-  else if (repeated) message = 'Another prompt already has this name';
-  return message === undefined ? {} : { name: message };
-}
-
-function textError(text: string): Pick<PromptErrors, 'text'> {
-  const length = trimmedLength(text);
-  let message: string | undefined;
-  if (length === 0) message = 'Prompt text is required';
-  else if (length > TRANSCRIPT_PROMPT_TEXT_MAX_CHARS)
-    message = `Prompt text can have up to ${TRANSCRIPT_PROMPT_TEXT_MAX_CHARS.toLocaleString('en-US')} characters`;
-  return message === undefined ? {} : { text: message };
+  let start = 0;
+  let end = text.length;
+  while (start < end && PADDING.test(text[start])) start++;
+  while (end > start && PADDING.test(text[end - 1])) end--;
+  return text.slice(start, end);
 }
 
 function speakerLabelsPrompt(session: TranscriptSession): string {
@@ -165,4 +152,23 @@ function unnamedSentence(text: NamedSpeakersText, unnamed: string[]): string {
   if (unnamed.length === 1) sentence = text.one(unnamed[0]);
   else if (unnamed.length > 1) sentence = text.many(unnamed.join(', '));
   return sentence;
+}
+
+function nameError(name: string, repeated: boolean): Pick<PromptErrors, 'name'> {
+  const length = trimmedLength(name);
+  let message: string | undefined;
+  if (length === 0) message = 'Name is required';
+  else if (length > TRANSCRIPT_PROMPT_NAME_MAX_CHARS)
+    message = `Name can have up to ${TRANSCRIPT_PROMPT_NAME_MAX_CHARS} characters`;
+  else if (repeated) message = 'Another prompt already has this name';
+  return message === undefined ? {} : { name: message };
+}
+
+function textError(text: string): Pick<PromptErrors, 'text'> {
+  const length = trimmedLength(text);
+  let message: string | undefined;
+  if (length === 0) message = 'Prompt text is required';
+  else if (length > TRANSCRIPT_PROMPT_TEXT_MAX_CHARS)
+    message = `Prompt text can have up to ${TRANSCRIPT_PROMPT_TEXT_MAX_CHARS.toLocaleString('en-US')} characters`;
+  return message === undefined ? {} : { text: message };
 }

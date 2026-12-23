@@ -5,6 +5,7 @@ import {
   composeTranscriptPrompt,
   promptErrors,
   trimmedLength,
+  trimmedText,
 } from './transcript-prompts';
 import { makeTranscriptSession } from '../testing/transcript-session';
 import type { Segment, TranscriptPrompt } from '../models/transcript';
@@ -149,5 +150,19 @@ describe('trimmedLength', () => {
   it('counts code points of the trimmed text', () => {
     expect(trimmedLength('  \u{1F600}a \n')).toBe(2);
     expect(trimmedLength('')).toBe(0);
+  });
+});
+
+describe('trimmedText', () => {
+  it('trims a long run of whitespace in linear time', () => {
+    const padded = 'a' + ' '.repeat(200_000) + 'b';
+    const started = performance.now();
+    expect(trimmedText(padded)).toBe(padded);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('trims the characters the backend trims, at both ends only', () => {
+    expect(trimmedText('\u0085\ufeff \u00a0a b\u2028\ufeff\u0085')).toBe('a b');
+    expect(trimmedText('   ')).toBe('');
   });
 });
