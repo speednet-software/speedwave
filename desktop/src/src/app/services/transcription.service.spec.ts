@@ -7,6 +7,7 @@ import {
   TranscriptionService,
 } from './transcription.service';
 import { TauriService } from './tauri.service';
+import { TranscriptPromptsService } from './transcript-prompts.service';
 import { CHAT_TAB_CLOSED, ChatStateService } from './chat-state.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
@@ -1279,6 +1280,20 @@ describe('TranscriptionService', () => {
       expect(mockChat.tab('tab-1').composerPromptDraft()).toContain('podsumowanie');
       expect(mockChat.tab('tab-1').stagedTranscript()?.markdown).toBe('# Meeting transcript');
       expect(mockChat.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('stages the text of the only own prompt instead of the built-in one', async () => {
+      await TestBed.inject(TranscriptPromptsService).save([{ name: 'Weekly', text: 'Own text.' }]);
+      await svc.stageForChat('sess-1');
+      expect(mockChat.tab('tab-1').composerPromptDraft()).toBe('Own text.');
+    });
+
+    it('stages the prompt the user chose among several', async () => {
+      const weekly = { name: 'Weekly', text: 'Own text.' };
+      const retro = { name: 'Retro', text: 'Retro text.' };
+      await TestBed.inject(TranscriptPromptsService).save([weekly, retro]);
+      await svc.stageForChat('sess-1', 'new-chat', retro);
+      expect(mockChat.tab('tab-1').composerPromptDraft()).toBe('Retro text.');
     });
 
     it('adds one speaker-label sentence to the prompt only for a diarized transcript, in both languages', async () => {

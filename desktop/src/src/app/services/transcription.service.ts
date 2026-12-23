@@ -16,14 +16,15 @@ import type {
   StartAck,
   SubscribeAck,
   TranscriptEvent,
+  TranscriptPrompt,
   TranscriptSession,
   TranscriptSummary,
 } from '../models/transcript';
-import { effectiveSegments, isSessionOngoing } from '../models/transcript';
+import { isSessionOngoing } from '../models/transcript';
 import { recordingName } from '../meeting-transcription/recording-format';
-import { speakersOf, uniqueSpeakerNames } from '../meeting-transcription/speaker-names';
 import { ChatStateService } from './chat-state.service';
 import { TauriService } from './tauri.service';
+import { TranscriptPromptsService } from './transcript-prompts.service';
 import {
   deleteTranscript,
   deleteTranscriptionModel,
@@ -86,82 +87,6 @@ const TRANSCRIPTS_CHANGED_EVENT = 'transcripts_changed';
 /** Where a transcript send lands: a fresh conversation, or the one on screen. */
 export type SendTarget = 'new-chat' | 'current-chat';
 
-/** Default prompt loaded into the chat composer with a staged transcript, per session language. */
-const TRANSCRIPT_PROMPT_DEFAULTS: Record<Language, string> = {
-  pl:
-    'W załączniku transkrypt spotkania. Przygotuj zwięzłe podsumowanie: najważniejsze wątki, ' +
-    'podjęte decyzje i listę zadań (kto, co, na kiedy — jeśli padło). ' +
-    'Transkrypt może zawierać błędy rozpoznawania mowy; niejasne fragmenty oznacz.',
-  en:
-    'Attached is a meeting transcript. Write a concise summary: key topics, decisions made, ' +
-    'and an action item list (who, what, by when — where stated). ' +
-    'The transcript may contain speech-recognition errors; flag unclear fragments.',
-};
-
-const SPEAKER_LABELS_PROMPT: Record<Language, string> = {
-  pl:
-    " Etykiety 'Speaker N' są przybliżone; imiona przypisuj tylko na podstawie treści " +
-    'i zaznacz niepewne przypisania.',
-  en:
-    " 'Speaker N' labels are approximate; assign names only on evidence in the text " +
-    'and flag uncertain attributions.',
-};
-
-const NAMED_SPEAKERS_PROMPT: Record<
-  Language,
-  {
-    named: (names: string) => string;
-    one: (label: string) => string;
-    many: (labels: string) => string;
-    approximate: string;
-  }
-> = {
-  pl: {
-    named: (names) => ` Imiona mówców (${names}) podał użytkownik: traktuj je jako pewne.`,
-    one: (label) => ` ${label} nie ma imienia; nazywaj tę osobę tą etykietą i nie zgaduj imienia.`,
-    many: (labels) =>
-      ` ${labels} nie mają imion; nazywaj te osoby ich etykietami i nie zgaduj imion.`,
-    approximate:
-      ' Etykiety są przybliżone: jedna osoba może dostać dwie etykiety, a jedna etykieta może ' +
-      'objąć dwie osoby.',
-  },
-  en: {
-    named: (names) => ` Speaker names (${names}) were set by the user: treat them as certain.`,
-    one: (label) =>
-      ` ${label} is unnamed; refer to that speaker by the label and do not guess a name.`,
-    many: (labels) =>
-      ` ${labels} are unnamed; refer to them by their labels and do not guess names.`,
-    approximate:
-      ' Labels are approximate: one person can get two labels and one label can cover two people.',
-  },
-};
-
-function speakerLabelsPrompt(session: TranscriptSession): string {
-  const segments = effectiveSegments(session);
-  const speakers = speakersOf(segments, session.named_speakers ?? {});
-  const named = speakers.flatMap((s) => (s.name ? [s.name] : []));
-  if (named.length === 0) return SPEAKER_LABELS_PROMPT[session.language];
-  const unnamed = speakers
-    .filter((s) => !s.name)
-    .sort((a, b) => a.id - b.id)
-    .map((s) => s.label);
-  const text = NAMED_SPEAKERS_PROMPT[session.language];
-  return (
-    text.named(uniqueSpeakerNames(named).join(', ')) +
-    unnamedSentence(text, unnamed) +
-    text.approximate
-  );
-}
-
-function unnamedSentence(
-  text: (typeof NAMED_SPEAKERS_PROMPT)[Language],
-  unnamed: string[]
-): string {
-  if (unnamed.length === 0) return '';
-  if (unnamed.length === 1) return text.one(unnamed[0]);
-  return text.many(unnamed.join(', '));
-}
-
 function readStored(key: string): string | null {
   try {
     return localStorage.getItem(key);
@@ -187,6 +112,7 @@ const sameJson = <T>(a: T, b: T): boolean => JSON.stringify(a) === JSON.stringif
 export class TranscriptionService {
   private readonly tauri = inject(TauriService);
   private readonly chatState = inject(ChatStateService);
+  private readonly prompts = inject(TranscriptPromptsService);
   private readonly log = inject(LoggerService);
 
   private readonly activeSignal = signal<TranscriptSession | null>(null);
@@ -670,21 +596,23 @@ export class TranscriptionService {
   }
 
   /**
-   * Stages the transcript for the chat composer: the default prompt goes into the text field, the
+   * Stages the transcript for the chat composer: the prompt goes into the text field, the
    * markdown rides along with whatever the user sends next.
    * @param sessionId - the session to stage.
    * @param target - `'new-chat'` (default) opens a new chat first; `'current-chat'` keeps the tab that was active.
+   * @param prompt - the prompt the user chose; without one the first own prompt, else the built-in one.
    */
-  async stageForChat(sessionId: string, target: SendTarget = 'new-chat'): Promise<void> {
+  async stageForChat(
+    sessionId: string,
+    target: SendTarget = 'new-chat',
+    prompt?: TranscriptPrompt
+  ): Promise<void> {
     const originTabId = this.chatState.activeTabId();
     const [session, md] = await Promise.all([this.get(sessionId), this.getMarkdown(sessionId)]);
     const tabId = target === 'new-chat' ? await this.chatState.openNewChat() : originTabId;
     const store = this.chatState.claimTab(tabId);
     store.stageTranscript({ markdown: md, name: recordingName(session) });
-    store.composerPromptDraft.set(
-      TRANSCRIPT_PROMPT_DEFAULTS[session.language] +
-        (session.models_used.diarization ? speakerLabelsPrompt(session) : '')
-    );
+    store.composerPromptDraft.set(this.prompts.compose(session, prompt));
   }
 
   /** The single best model for this hardware + its download state. */
