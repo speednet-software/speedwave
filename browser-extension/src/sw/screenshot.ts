@@ -14,6 +14,7 @@ import {
   rememberFrame,
   sameMetrics,
   samePage,
+  shotPage,
   viewPoint,
   type Metrics,
   type ScreenFrame,
@@ -89,7 +90,14 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Screensho
   const crop = region === null ? null : viewRect(currentFrame(session, tab.ref, shot.viewport, shot.page) ?? fail("SCREENSHOT_OUTDATED"), region);
   const image = await redact(env.canvas, shot, new Set(request.revealed), crop);
   if (region === null && shot.page.loader !== null) {
-    rememberFrame(session, tab.ref, { width: image.width, height: image.height, metrics: shot.viewport, page: shot.page, frames: steadyFrames(shot) });
+    rememberFrame(session, tab.ref, {
+      width: image.width,
+      height: image.height,
+      metrics: shot.viewport,
+      page: shot.page,
+      frames: steadyFrames(shot),
+      masked: viewMasks(shot, request.revealed),
+    });
   }
   const origins = visibleFrameOrigins(shot);
   return {
@@ -248,11 +256,10 @@ async function captureFrames(tabId: number, snapshot: unknown, origin: string, e
     ...layers.map((layer) => documentUrls(layer.snapshot)),
     ...children.flatMap((c) => (c.capture.url === null ? [] : [[c.capture.url]])),
   ];
-  const loader = stringField(field(field(trees[0], "frameTree"), "frame"), "loaderId");
   return {
     capture: { layers, owners },
     urls,
-    page: { origin, url: urls[0]?.[0] ?? "", loader },
+    page: shotPage(snapshot, trees[0]) ?? fail("CAPTURE_FAILED"),
   };
 }
 
@@ -386,6 +393,16 @@ function steadyFrames(shot: Shot): FrameBox[] {
   const key = (box: FrameBox): string => JSON.stringify(box);
   const later = new Set((second ?? []).map(key));
   return (first ?? []).filter((box) => later.has(key(box)));
+}
+
+function viewMasks(shot: Shot, revealed: readonly string[]): Rect[] {
+  const { clientWidth, clientHeight } = shot.viewport;
+  return maskRects(
+    shot.rounds.map((round) => round.capture),
+    shot.viewport,
+    { width: clientWidth, height: clientHeight },
+    new Set(revealed),
+  );
 }
 
 function visibleFrameOrigins(shot: Shot): string[] {

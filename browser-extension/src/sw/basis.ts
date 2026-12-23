@@ -2,10 +2,18 @@ import { ABSENT, concatBytes, listHeader, lp, lpField, PRESENT, u32, utf8 } from
 import { fieldStep, holdsCardNumber, type Classification, type FormContext, type FormField, type TargetNode } from "./classify.ts";
 import { sha256 } from "./crypto.ts";
 import { parseUrl } from "./origin.ts";
+import type { Metrics } from "./screen-frame.ts";
 import { charCount } from "../shared/chars.ts";
 
 const LABEL_BASIS = "speedwave-browser-basis-v1";
 const LENGTH_ONLY = Uint8Array.of(2);
+const LABEL_POINT = "screen-point";
+
+interface PointBasis {
+  x: number;
+  y: number;
+  metrics: Metrics;
+}
 
 interface BasisInput {
   classification: Classification;
@@ -14,6 +22,7 @@ interface BasisInput {
   destinationOrigin: string | null;
   target: TargetNode | null;
   form: FormContext | null;
+  point?: PointBasis;
 }
 
 export function basisDigest(input: BasisInput): Promise<Uint8Array> {
@@ -26,6 +35,7 @@ export function basisDigest(input: BasisInput): Promise<Uint8Array> {
     lpField(input.destinationOrigin),
     targetBytes(input.target),
     formBytes(input.form),
+    ...(input.point === undefined ? [] : [pointBytes(input.point)]),
   );
 }
 
@@ -63,4 +73,13 @@ function fieldBytes(field: FormField): Uint8Array {
   const secret = fieldStep(field) !== null || holdsCardNumber(field.value);
   const value = secret ? concatBytes(LENGTH_ONLY, u32(charCount(field.value))) : concatBytes(PRESENT, lp(field.value));
   return concatBytes(lp(String(field.backendNodeId)), value, lpField(field.checked === null ? null : String(field.checked)));
+}
+
+function pointBytes({ x, y, metrics }: PointBasis): Uint8Array {
+  const { pageX, pageY, layoutX, layoutY, clientWidth, clientHeight, zoom } = metrics;
+  return concatBytes(
+    lp(LABEL_POINT),
+    ...[x, y, pageX, pageY, layoutX, layoutY, clientWidth, clientHeight].map((n) => lp(String(n))),
+    lpField(zoom === null ? null : String(zoom)),
+  );
 }

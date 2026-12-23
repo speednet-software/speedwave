@@ -56,6 +56,7 @@ const CONSENT_PATH = /oauth|authori[sz]e|consent/i;
 const DESTRUCTIVE_ATTRIBUTE = /delete|remove|destroy|trash|discard/i;
 const CARD_DIGITS = /\d(?:[ -]?\d){12,18}/g;
 const TEXT_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel", "number", "password"]);
+const HEAVIER_THAN_INPUT: ReadonlySet<ActionKind> = new Set<ActionKind>(["submit", "delete"]);
 
 export function classify(input: ClassifyInput): Classification {
   const judged = judge(input);
@@ -68,8 +69,17 @@ function judge(input: ClassifyInput): Classification {
   if ("click" in action) {
     return activation(input, false);
   }
+  if ("click_point" in action) {
+    return pointing(input);
+  }
   if ("type" in action) {
     return typing(input, action.type.text);
+  }
+  if ("type_focus" in action) {
+    return typingLines(input, action.type_focus.text);
+  }
+  if ("press_chord" in action) {
+    return action.press_chord.key === "Shift+Enter" ? enter(input) : free("interact");
   }
   if ("select" in action) {
     return typing(input, "");
@@ -184,6 +194,18 @@ function typing(input: ClassifyInput, text: string): Classification {
     return step("input", "payment");
   }
   return free("input");
+}
+
+function pointing(input: ClassifyInput): Classification {
+  const own = input.target === null ? null : fieldStep(input.target);
+  return own === null ? activation(input, false) : step("input", own);
+}
+
+function typingLines(input: ClassifyInput, text: string): Classification {
+  const typed = typing(input, text);
+  const entered = text.includes("\n") ? enter(input) : null;
+  const weightier = entered !== null && typed.userStep === null && (entered.userStep !== null || HEAVIER_THAN_INPUT.has(entered.kind));
+  return weightier ? entered : typed;
 }
 
 function dialogAccept(message: string): Classification {

@@ -32,4 +32,5 @@ export interface Gathered {
   role: string;
   row: string;
   fields: FieldLength[];
+  point: { x: number; y: number } | null;
 }

@@ -100,6 +100,7 @@ export interface OpArguments {
   direction?: "up" | "down";
   newSite?: boolean;
   region?: [number, number, number, number];
+  coordinate?: [number, number];
 }
 
 export interface FakeDesktopOptions {
@@ -280,6 +281,7 @@ export class FakeDesktop {
       direction: args.direction ?? null,
       ...(args.newSite === true ? { new_site: true } : {}),
       ...(args.region === undefined ? {} : { region: args.region }),
+      ...(args.coordinate === undefined ? {} : { coordinate: args.coordinate }),
     };
     return this.send("op.call", body, { session }).id;
   }

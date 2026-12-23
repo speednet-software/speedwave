@@ -406,7 +406,7 @@ export class Link {
       protocol_max: LOCAL_RANGE.max,
       ext_version: this.deps.extVersion,
       channel: this.deps.channel,
-      capabilities: [CAPABILITY_LEVEL_BROWSE, CAPABILITY_LEVEL_ACT],
+      capabilities: [CAPABILITY_LEVEL_BROWSE, CAPABILITY_LEVEL_ACT, CAPABILITY_ACT_SCREENSHOTS],
       ext_install_id: await getOrCreateInstallId(),
       pairing_id: pairingId,
       browser: this.deps.browser,

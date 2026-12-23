@@ -27,6 +27,7 @@ export interface FrameBox {
   frame: string;
   session: string | null;
   origin: string | null;
+  urlOrigin: string | null;
   content: Rect;
 }
 
@@ -114,6 +115,7 @@ export function openFrames(capture: Capture, viewport: Viewport): FrameBox[] {
             frame: doc.frame,
             session: doc.session,
             origin: doc.origin,
+            urlOrigin: doc.urlOrigin,
             content: {
               x: content.left - viewport.pageX,
               y: content.top - viewport.pageY,

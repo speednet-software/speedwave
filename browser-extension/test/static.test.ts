@@ -138,7 +138,7 @@ test("sendCommand checks the allowlist, the level and the parameters before it c
   const body = source.slice(start, source.indexOf("\n}\n", start));
   const call = body.indexOf("chrome.debugger.sendCommand");
   assert.ok(call > 0);
-  for (const check of ["CDP_METHODS", "neededLevel(method, params)", "reaches(", "checkParams(method, params)"]) {
+  for (const check of ["CDP_METHODS", "neededLevel(method, params)", "reaches(", "checkParams(method, params, "]) {
     assert.ok(body.indexOf(check) > 0 && body.indexOf(check) < call, check);
   }
   assert.equal(source.match(/chrome\.debugger\.sendCommand/g)?.length, 1);

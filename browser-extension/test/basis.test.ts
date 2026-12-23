@@ -114,3 +114,18 @@ test("a password, code or card field enters the basis by its length only", async
   assert.equal(await secret("4111 1111 1111 1111", {}), await secret("5500 0000 0000 0004", {}));
   assert.notEqual(await secret("4111 1111 1111 1112", {}), await secret("5500 0000 0000 0005", {}));
 });
+
+test("the point and the view metrics of a point action enter the basis", async () => {
+  const metrics = { pageX: 0, pageY: 0, layoutX: 0, layoutY: 0, clientWidth: 100, clientHeight: 50, zoom: 1 };
+  const at = await hex(basis({ point: { x: 60, y: 20, metrics } }));
+  assert.notEqual(at, await hex(basis()));
+  for (const point of [
+    { x: 61, y: 20, metrics },
+    { x: 60, y: 20, metrics: { ...metrics, pageY: 30 } },
+    { x: 60, y: 20, metrics: { ...metrics, zoom: 1.25 } },
+    { x: 60, y: 20, metrics: { ...metrics, zoom: null } },
+  ]) {
+    assert.notEqual(await hex(basis({ point })), at, JSON.stringify(point));
+  }
+  assert.equal(await hex(basis({ point: { x: 60, y: 20, metrics: { ...metrics } } })), at);
+});

@@ -629,3 +629,36 @@ test("every action on a credential, sensitive or CAPTCHA page is a user step, cl
   };
   assert.equal(classify(input({ action: away, pageUrl: tokens, frameUrl: tokens })).userStep, null);
 });
+
+test("a point click is judged like a click, and on a password, code or card field it is the person's step", () => {
+  const point: ActionArgs = { click_point: { coordinate: [10, 10], click_count: 1, modifiers: [] } };
+  assert.deepEqual(classify(input({ action: point, target: node("Delete") })), EXPECTED.delete);
+  assert.deepEqual(classify(input({ action: point, target: node("", { role: "generic", tag: "canvas" }) })), EXPECTED.interact);
+  assert.deepEqual(classify(input({ action: point, target: node("Password", { role: "textbox", tag: "input", inputType: "password" }) })), {
+    kind: "input",
+    userStep: "password",
+  });
+});
+
+test("typing into the focus is judged as typing, and a line break in it also as Enter", () => {
+  const box = node("Reply", { role: "textbox", tag: "textarea" });
+  const typed = (text: string, extra: Partial<ClassifyInput> = {}): Classification =>
+    classify(input({ action: { type_focus: { text } }, target: box, ...extra }));
+  assert.deepEqual(typed("Jan\t1200"), { kind: "input", userStep: null });
+  assert.deepEqual(typed("Jan\n"), EXPECTED.submit);
+  assert.deepEqual(typed("Jan\n", { form: form([field("x")], { defaultButtonName: "Zapłać" }) }), EXPECTED.pay);
+  assert.deepEqual(typed("Jan", { target: node("Password", { role: "textbox", tag: "input", inputType: "password" }) }), {
+    kind: "input",
+    userStep: "password",
+  });
+  assert.deepEqual(classify(input({ action: { type_focus: { text: "Jan\n" } }, target: node("", { role: "generic", tag: "canvas" }) })), {
+    kind: "input",
+    userStep: null,
+  });
+});
+
+test("a chord is an interaction, Shift+Enter is judged as Enter", () => {
+  const box = node("Reply", { role: "textbox", tag: "textarea" });
+  assert.deepEqual(classify(input({ action: { press_chord: { key: "Ctrl+B", repeat: 1 } }, target: box })), EXPECTED.interact);
+  assert.deepEqual(classify(input({ action: { press_chord: { key: "Shift+Enter", repeat: 1 } }, target: box })), EXPECTED.submit);
+});

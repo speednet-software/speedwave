@@ -12,10 +12,10 @@ import type { ActionTarget, Gathered } from "./action-target.ts";
 import { gather, type GatherContext } from "./gather.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import type { PageWatch } from "./page-watch.ts";
-import { failure, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
-import { forgetFrame } from "./screen-frame.ts";
+import { failure, worksFromScreenshot, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
+import { forgetFrame, heldFrame, type ScreenFrame } from "./screen-frame.ts";
 import { actionFailure, confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
-import { getSession } from "./state.ts";
+import { getSession, screenshotSites } from "./state.ts";
 import { targetVerdict } from "./verdict.ts";
 import { actionDescription } from "../shared/descriptions.ts";
 import type { ActionRequest, ActionView, SessionState, SessionTab } from "../shared/types.ts";
@@ -38,6 +38,8 @@ interface Prepared {
   target: ActionTarget | null;
   userStep: UserStep | null;
   view: ActionView;
+  frame: ScreenFrame | null;
+  point: { x: number; y: number } | null;
 }
 
 type Live = { session: SessionState; tab: SessionTab } | { error: ErrorCode };
@@ -51,15 +53,16 @@ const committing = new Map<string, Promise<unknown>>();
 export async function prepareAction(sessionId: string, body: Bodies["op.prepare"], context: ActContext): Promise<Bodies["op.prepared"]> {
   const refused = (error: ErrorCode): Bodies["op.prepared"] => ({ prepare_id: body.prepare_id, report: null, error });
   dropExpired(context.navigation.now());
-  if ("click_point" in body.action || "type_focus" in body.action || "press_chord" in body.action) {
-    return refused("NOT_ACTIONABLE");
+  if (worksFromScreenshot(body.action) && screenshotSites(await serialized(getSession)).length === 0) {
+    return refused("ACTION_BLOCKED_BY_POLICY");
   }
   const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);
   const live = await liveTab(sessionId, body.tab, context, deadline);
   if ("error" in live) {
     return refused(live.error);
   }
-  const gathered = await gatherFocus(body.action, gatherContext(live.session, live.tab, context, deadline));
+  const frame = heldFrame(sessionId, body.tab);
+  const gathered = await gatherFocus(body.action, gatherContext(live.session, live.tab, context, deadline, frame));
   if (typeof gathered === "string") {
     return refused(gathered);
   }
@@ -87,6 +90,8 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
     target: gathered.target,
     userStep,
     view,
+    frame,
+    point: gathered.point,
   });
   if (userStep !== null) {
     await addHistory({ session: sessionId, text: actionDescription(view), outcome: "user_step", origin: view.topOrigin, at: context.navigation.now() });
@@ -248,7 +253,7 @@ async function liveTab(sessionId: string, ref: string, context: ActContext, dead
   return current === null || now === undefined ? { error: "TAB_NOT_IN_SESSION" } : { session: current, tab: now };
 }
 
-function gatherContext(session: SessionState, tab: SessionTab, context: ActContext, deadline: Deadline): GatherContext {
+function gatherContext(session: SessionState, tab: SessionTab, context: ActContext, deadline: Deadline, frame: ScreenFrame | null): GatherContext {
   return {
     sessionId: session.id,
     tab,
@@ -257,11 +262,12 @@ function gatherContext(session: SessionState, tab: SessionTab, context: ActConte
     allowsFrame: (origin) => targetVerdict(session, origin, null).refusal === null,
     dialog: context.watch.dialog(tab.tabId),
     timeoutMs: () => deadline.left(),
+    screen: { frame, sites: screenshotSites(session) },
   };
 }
 
 async function gatherFocus(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {
-  if (!("press_key" in action) || action.press_key.element !== null) {
+  if (!looksUpFocus(action)) {
     return gather(action, context);
   }
   const tab = { tabId: context.tab.tabId };
@@ -275,6 +281,10 @@ async function gatherFocus(action: ActionArgs, context: GatherContext): Promise<
   } finally {
     await sendCommand(tab, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
   }
+}
+
+function looksUpFocus(action: ActionArgs): boolean {
+  return ("press_key" in action && action.press_key.element === null) || "type_focus" in action || "press_chord" in action;
 }
 
 function approvedDestination(action: Bodies["op.prepare"]["action"], gathered: Gathered): Promise<ErrorCode | null> {
@@ -338,7 +348,7 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
     invalidateTab(entry.session, entry.tab);
   }
   const { session, tab } = live;
-  const gatherFrom = gatherContext(session, tab, context, deadline);
+  const gatherFrom = gatherContext(session, tab, context, deadline, entry.frame);
   const check = async (): Promise<Gathered | ErrorCode> => {
     const fresh = await gather(entry.body.action, { ...gatherFrom, dialog: context.watch.dialog(tab.tabId) });
     if (typeof fresh === "string") {
@@ -362,7 +372,8 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
       browse: { env: context.env, navigation: context.navigation, deadline },
       allowsFrame: gatherFrom.allowsFrame,
       frames: context.frames,
-      highlighted: entry.target,
+      highlighted: worksFromScreenshot(entry.body.action) ? null : entry.target,
+      marker: entry.point,
       check,
     });
   } finally {

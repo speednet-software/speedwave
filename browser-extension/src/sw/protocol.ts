@@ -198,6 +198,7 @@ export const ACTIONS = [
   "press_chord",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
+const SCREEN_ACTIONS = ["click_point", "type_focus", "press_chord"] as const satisfies readonly Action[];
 export const ACTION_KINDS = ["read", "interact", "navigate", "input", "submit", "delete", "upload"] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 export const USER_STEPS = [
@@ -402,6 +403,10 @@ export type ActionArgs =
   | { click_point: { coordinate: ScreenPoint; click_count: number; modifiers: Modifier[] } }
   | { type_focus: { text: string } }
   | { press_chord: { key: Chord; repeat: number } };
+
+export function worksFromScreenshot(action: ActionArgs): boolean {
+  return SCREEN_ACTIONS.some((name) => name in action);
+}
 
 interface PreparedReport {
   kind: ActionKind;

@@ -1,5 +1,10 @@
-import type { FrameBox, Viewport } from "./mask.ts";
-import { field, numberField } from "./unknown.ts";
+import { sendCommand, type CdpTarget } from "./debugger.ts";
+import type { FrameBox, Rect, Viewport } from "./mask.ts";
+import { webOrigin } from "./origin.ts";
+import type { ScreenPoint } from "./protocol.ts";
+import { documentUrls } from "./snapshot.ts";
+import { mainDocumentOrigin } from "./text.ts";
+import { field, numberField, stringField } from "./unknown.ts";
 
 export interface Metrics extends Viewport {
   zoom: number | null;
@@ -17,6 +22,19 @@ export interface ScreenFrame {
   metrics: Metrics;
   page: ShotPage;
   frames: readonly FrameBox[];
+  masked: readonly Rect[];
+}
+
+interface View {
+  metrics: Metrics;
+  page: ShotPage;
+}
+
+export interface PlacedPoint {
+  x: number;
+  y: number;
+  masked: boolean;
+  documentOrigin: string | null;
 }
 
 let held: { session: string; tabs: Map<string, ScreenFrame> } | null = null;
@@ -34,7 +52,7 @@ export function heldFrame(session: string, tab: string): ScreenFrame | null {
 
 export function currentFrame(session: string, tab: string, metrics: Metrics, page: ShotPage): ScreenFrame | null {
   const frame = heldFrame(session, tab);
-  const valid = frame !== null && sameMetrics(frame.metrics, metrics) && samePage(frame.page, page);
+  const valid = frame !== null && shows(frame, { metrics, page });
   if (frame !== null && !valid) {
     forgetFrame(session, tab);
   }
@@ -49,6 +67,49 @@ export function forgetFrame(session: string, tab: string): void {
 
 export function forgetFrames(): void {
   held = null;
+}
+
+export function shows(frame: ScreenFrame, view: View): boolean {
+  return sameMetrics(frame.metrics, view.metrics) && samePage(frame.page, view.page);
+}
+
+export async function measureView(tab: CdpTarget, snapshot: unknown, timeoutMs: number | undefined): Promise<View | null> {
+  const metrics = layoutMetrics(await sendCommand(tab, "Page.getLayoutMetrics", {}, timeoutMs));
+  const page = shotPage(snapshot, await sendCommand(tab, "Page.getFrameTree", {}, timeoutMs));
+  return metrics === null || page === null ? null : { metrics, page };
+}
+
+export function placePoint(frame: ScreenFrame, [x, y]: ScreenPoint): PlacedPoint | null {
+  const view = x < frame.width && y < frame.height ? viewPoint(frame, x, y) : null;
+  if (view === null) {
+    return null;
+  }
+  const holder = frame.frames.filter((box) => holds(box.content, view)).sort((a, b) => area(a.content) - area(b.content))[0];
+  return {
+    ...view,
+    masked: frame.masked.some((rect) => holds(rect, view)),
+    documentOrigin: holder === undefined ? webOrigin(frame.page.url) : holder.urlOrigin,
+  };
+}
+
+export function processRoots(frame: ScreenFrame, point: { x: number; y: number }): FrameBox[] {
+  const outer = new Map<string, FrameBox>();
+  for (const box of frame.frames) {
+    const known = box.session === null ? undefined : outer.get(box.session);
+    if (box.session !== null && holds(box.content, point) && (known === undefined || area(box.content) > area(known.content))) {
+      outer.set(box.session, box);
+    }
+  }
+  return [...outer.values()].sort((a, b) => area(b.content) - area(a.content));
+}
+
+export function shotPage(snapshot: unknown, tree: unknown): ShotPage | null {
+  const origin = mainDocumentOrigin(snapshot);
+  return origin === null ? null : { origin, url: documentUrls(snapshot)?.[0] ?? "", loader: mainLoader(tree) };
+}
+
+export function mainLoader(tree: unknown): string | null {
+  return stringField(field(field(tree, "frameTree"), "frame"), "loaderId");
 }
 
 export function viewPoint(frame: ScreenFrame, x: number, y: number): { x: number; y: number } | null {
@@ -85,4 +146,12 @@ export function sameMetrics(a: Metrics, b: Metrics): boolean {
     a.clientHeight === b.clientHeight &&
     a.zoom === b.zoom
   );
+}
+
+function holds(rect: Rect, point: { x: number; y: number }): boolean {
+  return point.x >= rect.x && point.y >= rect.y && point.x < rect.x + rect.width && point.y < rect.y + rect.height;
+}
+
+function area(rect: Rect): number {
+  return rect.width * rect.height;
 }

@@ -9,7 +9,8 @@ import type { FrameSessions } from "./frame-sessions.ts";
 import type { OpenDialog } from "./page-watch.ts";
 import { resolveHref, resolveLink } from "./links.ts";
 import { webOrigin } from "./origin.ts";
-import type { ActionArgs, ErrorCode } from "./protocol.ts";
+import { worksFromScreenshot, type ActionArgs, type ErrorCode, type ScreenPoint } from "./protocol.ts";
+import { layoutMetrics, measureView, placePoint, processRoots, shows, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { actionFailure } from "./session.ts";
 import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
@@ -24,6 +25,7 @@ export interface GatherContext {
   allowsFrame(origin: string): boolean;
   dialog: OpenDialog | null;
   timeoutMs(): number;
+  screen: { frame: ScreenFrame | null; sites: readonly string[] };
 }
 
 interface Located {
@@ -35,6 +37,12 @@ interface Located {
   linkUrl: string | null;
   nearbyText: string;
   name: string;
+}
+
+interface PointHit {
+  located: Located;
+  point: PlacedPoint;
+  metrics: Metrics;
 }
 
 interface AxFacts {
@@ -62,6 +70,7 @@ const MAX_TARGET_TEXT = 1_000;
 const MAX_NEARBY_TEXT = 1_000;
 const DOCUMENT_NODE = 9;
 const EDITING_KEYS: ReadonlySet<string> = new Set(["Enter", "Backspace", "Delete"]);
+const FRAME_OWNERS = new Set(["IFRAME", "FRAME"]);
 
 export async function gather(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {
   try {
@@ -106,7 +115,13 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
   }
   const passwords: string[] = [];
   let located: Located | null = null;
-  if ("click" in action || "type" in action || "select" in action || "hover" in action || "upload" in action) {
+  let hit: PointHit | null = null;
+  if ("click_point" in action) {
+    hit = await locatePoint(action.click_point.coordinate, page, topOrigin, context, passwords);
+    located = hit.located;
+  } else if ("type_focus" in action || "press_chord" in action) {
+    located = await onlyFocused(page, topOrigin, context, passwords);
+  } else if ("click" in action || "type" in action || "select" in action || "hover" in action || "upload" in action) {
     located = await locate(elementArgument(action), page, topOrigin, context, passwords);
   } else if ("press_key" in action) {
     located =
@@ -140,6 +155,9 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     dialogMessage: null,
     sensitivePages: context.sensitivePages,
   });
+  if (worksFromScreenshot(action) && classification.userStep === null && !onScreenSite(located, hit, context)) {
+    throw new Refusal("NOT_ACTIONABLE");
+  }
   const basis = await basisDigest({
     classification,
     topOrigin,
@@ -147,6 +165,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     destinationOrigin,
     target: located?.node ?? null,
     form: located?.form ?? null,
+    ...(hit === null ? {} : { point: { x: hit.point.x, y: hit.point.y, metrics: hit.metrics } }),
   });
   return {
     classification,
@@ -162,7 +181,103 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     role: located?.node.role ?? "",
     row: located?.nearbyText ?? "",
     fields: located?.form?.fields.map((f) => ({ name: f.name, length: charCount(f.value) })) ?? [],
+    point: hit === null ? null : { x: hit.point.x, y: hit.point.y },
   };
+}
+
+async function locatePoint(coordinate: ScreenPoint, page: Snapshot, topOrigin: string, context: GatherContext, passwords: string[]): Promise<PointHit> {
+  const frame = context.screen.frame;
+  const view = frame === null ? null : await measureView({ tabId: context.tab.tabId }, page, context.timeoutMs());
+  const point = frame === null || view === null || !shows(frame, view) ? null : placePoint(frame, coordinate);
+  if (frame === null || view === null || point === null) {
+    throw new Refusal("SCREENSHOT_OUTDATED");
+  }
+  const located = await nodeAt(point, frame, view.metrics, page, topOrigin, context, passwords);
+  return { located, point, metrics: view.metrics };
+}
+
+async function nodeAt(
+  point: PlacedPoint,
+  frame: ScreenFrame,
+  metrics: Metrics,
+  page: Snapshot,
+  topOrigin: string,
+  context: GatherContext,
+  passwords: string[],
+): Promise<Located> {
+  let session: CdpTarget = { tabId: context.tab.tabId };
+  let snapshot = page;
+  let frameId: string | null = null;
+  let node = await nodeUnder(session, point, { x: 0, y: 0 }, metrics, context);
+  for (const box of processRoots(frame, point)) {
+    const child = context.frames.list(context.tab.tabId).find((c) => c.sessionId === box.session);
+    if (!ownsFrame(snapshot, node) || child === undefined) {
+      break;
+    }
+    session = { tabId: context.tab.tabId, sessionId: child.sessionId };
+    frameId = child.targetId;
+    snapshot = await capture(session, context);
+    node = await nodeUnder(session, point, box.content, await frameScroll(session, context), context);
+  }
+  if (findNode(snapshot, node) === null) {
+    throw new Refusal("SCREENSHOT_OUTDATED");
+  }
+  return describe(snapshot, session, frameId, node, topOrigin, context, passwords);
+}
+
+async function nodeUnder(session: CdpTarget, point: PlacedPoint, origin: { x: number; y: number }, scroll: Metrics, context: GatherContext): Promise<number> {
+  const hit = await sendCommand(
+    session,
+    "DOM.getNodeForLocation",
+    {
+      x: Math.floor(point.x - origin.x + scroll.pageX),
+      y: Math.floor(point.y - origin.y + scroll.pageY),
+      includeUserAgentShadowDOM: false,
+      ignorePointerEventsNone: false,
+    },
+    context.timeoutMs(),
+  );
+  const node = numberField(hit, "backendNodeId");
+  if (node === null) {
+    throw new Refusal("NOT_ACTIONABLE");
+  }
+  return node;
+}
+
+async function frameScroll(session: CdpTarget, context: GatherContext): Promise<Metrics> {
+  const scroll = layoutMetrics(await sendCommand(session, "Page.getLayoutMetrics", {}, context.timeoutMs()));
+  if (scroll === null) {
+    throw new Refusal("NOT_ACTIONABLE");
+  }
+  return scroll;
+}
+
+function ownsFrame(snapshot: Snapshot, node: number): boolean {
+  const found = findNode(snapshot, node);
+  const doc = found === null ? undefined : snapshot.documents[found.doc];
+  return found !== null && FRAME_OWNERS.has(new DocView(doc, snapshot.strings, new Set()).nameOf(found.index));
+}
+
+async function onlyFocused(page: Snapshot, topOrigin: string, context: GatherContext, passwords: string[]): Promise<Located> {
+  await context.frames.arm(context.tab.tabId, context.timeoutMs());
+  const { hits, droppedFrame } = await focusedNodes(context.tab.tabId, context.frames, context.timeoutMs);
+  const [hit] = hits;
+  if (droppedFrame || hits.length !== 1 || hit === undefined) {
+    throw new Refusal("NOT_ACTIONABLE");
+  }
+  const snapshot = hit.frame === null ? page : await capture(hit.session, context);
+  const located = await describeFocused(snapshot, hit.session, hit.frame, hit.node, topOrigin, context, passwords);
+  if (located === null) {
+    throw new Refusal("NOT_ACTIONABLE");
+  }
+  return located;
+}
+
+function onScreenSite(located: Located | null, hit: PointHit | null, context: GatherContext): boolean {
+  const sites = context.screen.sites;
+  const own = located === null ? null : webOrigin(located.frameUrl);
+  const shown = hit === null || (!hit.point.masked && hit.point.documentOrigin !== null && sites.includes(hit.point.documentOrigin));
+  return own !== null && sites.includes(own) && shown;
 }
 
 async function pageAction(action: ActionArgs, context: GatherContext): Promise<Gathered> {
@@ -201,6 +316,7 @@ async function pageAction(action: ActionArgs, context: GatherContext): Promise<G
     role: "",
     row: "",
     fields: [],
+    point: null,
   };
 }
 

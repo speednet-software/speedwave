@@ -24,6 +24,7 @@ const SITES = { mode: "list", rules: ["https://example.com", "*.example.org"] } 
 let fake: FakeChrome;
 let keyStore: MemoryKeyStore;
 let controller: Controller;
+let canvas: RecordingCanvas;
 let now = 1_000_000;
 
 interface Ax {
@@ -49,7 +50,7 @@ function testController(extra: Partial<ControllerDeps> = {}): Controller {
     keyStore,
     randomBytes,
     generateKeyPair: generateEcdhKeyPair,
-    canvas: new RecordingCanvas(),
+    canvas,
     now: () => now,
     ...extra,
   });
@@ -58,6 +59,7 @@ function testController(extra: Partial<ControllerDeps> = {}): Controller {
 beforeEach(() => {
   fake = installFakeChrome();
   keyStore = new MemoryKeyStore();
+  canvas = new RecordingCanvas();
   now = 1_000_000;
   controller = testController();
   fake.onRemoved.addListener((tabId) => void controller.tabRemoved(tabId));
@@ -92,7 +94,7 @@ function latestDesktop(options: Partial<ConstructorParameters<typeof FakeDesktop
   return desktop;
 }
 
-async function actSession(options: { showActions?: boolean; pages?: boolean } = {}): Promise<FakeDesktop> {
+async function actSession(options: { showActions?: boolean; pages?: boolean; screenSites?: string[] } = {}): Promise<FakeDesktop> {
   await controller.start();
   latestDesktop();
   await waitFor(() => status().state === "unpaired");
@@ -107,7 +109,8 @@ async function actSession(options: { showActions?: boolean; pages?: boolean } = 
   desktop.openSession("s1", "speedwave", null, { level: "act", sites: SITES });
   await waitFor(() => desktop.events.length === 1);
   if (options.pages !== false) {
-    desktop.send("session.pages", { sensitive_pages: [], show_actions: options.showActions ?? true }, { session: "s1" });
+    const flags = options.screenSites === undefined ? {} : { work_from_screenshots: options.screenSites };
+    desktop.send("session.pages", { sensitive_pages: [], show_actions: options.showActions ?? true, ...flags }, { session: "s1" });
     await waitFor(() => session()?.sensitivePages !== null);
   }
   return desktop;
@@ -540,18 +543,23 @@ test("an act session refuses to prepare before its first session.pages frame, an
   assert.equal((await prepare(desktop, CLICK_SAVE, "p3")).error, "STALE_REF");
 });
 
-test("an extension that does not work from screenshots refuses a point, focus or chord action without touching the page", async () => {
-  const desktop = await savePage();
-  const from = fake.cdpCalls.length;
-  for (const [id, action] of [
-    ["p1", { click_point: { coordinate: [10, 10], click_count: 1, modifiers: [] } }],
-    ["p2", { type_focus: { text: "Jan" } }],
-    ["p3", { press_chord: { key: "Ctrl+B", repeat: 1 } }],
-  ] as const) {
-    assert.equal((await prepare(desktop, action, id)).error, "NOT_ACTIONABLE");
-  }
-  assert.deepEqual(methods(from), []);
-});
+for (const [name, options] of [
+  ["without a site that works from screenshots", {}],
+  ["with the actions not shown", { screenSites: ["https://example.com"], showActions: false }],
+] as const) {
+  test(`a point, focus or chord action ${name} is ACTION_BLOCKED_BY_POLICY without touching the page`, async () => {
+    const desktop = await actSession(options);
+    const from = fake.cdpCalls.length;
+    for (const [id, action] of [
+      ["p1", { click_point: { coordinate: [10, 10], click_count: 1, modifiers: [] } }],
+      ["p2", { type_focus: { text: "Jan" } }],
+      ["p3", { press_chord: { key: "Ctrl+B", repeat: 1 } }],
+    ] as const) {
+      assert.equal((await prepare(desktop, action, id)).error, "ACTION_BLOCKED_BY_POLICY");
+    }
+    assert.deepEqual(methods(from), []);
+  });
+}
 
 test("typing focuses the field, checks the focus and inserts the text; the agent never sees the field's value", async () => {
   const desktop = await actSession();
@@ -2144,4 +2152,366 @@ test("a main-frame navigation of the tab clears its user step", async () => {
   assert.equal(actState().steps.length, 1, "a frame's navigation keeps the step");
   fake.onEvent.fire({ tabId: 7 }, "Page.frameNavigated", { frame: { id: "main", url: "https://example.com/signed-in" } });
   await waitFor(() => actState().steps.length === 0);
+});
+
+const SCREEN_SITE = "https://example.com";
+const SCREEN_PAGE: DomNode[] = [
+  ["INPUT", { $id: 21, "aria-label": "Name", $box: "10,10,20,10" }],
+  ["CANVAS", { $id: 22, $box: "40,10,50,30" }],
+  ["BUTTON", { $id: 23, $box: "0,40,30,10" }, "Save"],
+];
+const GRID = 22;
+
+function viewMetrics(pageX = 0, pageY = 0): unknown {
+  const viewport = { pageX, pageY, clientWidth: 100, clientHeight: 50 };
+  return { cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1, zoom: 1 } };
+}
+
+async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCREEN_PAGE): Promise<FakeDesktop> {
+  const desktop = await actSession({ screenSites: sites });
+  page(...body);
+  stage.ax = { 21: { role: "textbox", name: "Name" }, 22: { role: "generic", name: "Grid" }, 23: { role: "button", name: "Save" } };
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
+  return desktop;
+}
+
+async function flagSites(desktop: FakeDesktop, sites: string[]): Promise<void> {
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: true, work_from_screenshots: sites }, { session: "s1" });
+  await waitFor(() => session()?.screenshotSites.join() === sites.join());
+}
+
+async function screenshot(desktop: FakeDesktop): Promise<void> {
+  assert.equal((await result(desktop, desktop.call("s1", "screenshot", "t1")))["error"], null);
+}
+
+function clickAt(coordinate: [number, number], clickCount = 1, modifiers: string[] = []): Record<string, unknown> {
+  return { click_point: { coordinate, click_count: clickCount, modifiers } };
+}
+
+function hitAt(node: number): void {
+  stage.hit = () => node;
+}
+
+test("a point click without a screenshot of the tab, outside its image or after the view or the page changed is SCREENSHOT_OUTDATED and sends no input", async () => {
+  const desktop = await screenPage();
+  hitAt(GRID);
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p0")).error, "SCREENSHOT_OUTDATED");
+  await screenshot(desktop);
+  for (const [id, point] of [
+    ["p1", [100, 20]],
+    ["p2", [60, 50]],
+  ] as const) {
+    assert.equal((await prepare(desktop, clickAt([...point]), id)).error, "SCREENSHOT_OUTDATED", point.join());
+  }
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(0, 30));
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p3")).error, "SCREENSHOT_OUTDATED");
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L2" } } });
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p4")).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point on a painted part of the screenshot or in a document of a site that does not work from screenshots is NOT_ACTIONABLE", async () => {
+  const desktop = await screenPage();
+  await screenshot(desktop);
+  hitAt(21);
+  assert.equal((await prepare(desktop, clickAt([15, 15]), "p1")).error, "NOT_ACTIONABLE");
+  hitAt(23);
+  assert.equal((await prepare(desktop, clickAt([10, 45]), "p2")).error, null);
+  await flagSites(desktop, ["https://docs.example.org"]);
+  await screenshot(desktop);
+  assert.equal((await prepare(desktop, clickAt([10, 45]), "p3")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point click maps the image pixel to the viewport in proportion, finds the node there and presses it with shift and a double click", async () => {
+  const desktop = await screenPage();
+  canvas.width = 200;
+  canvas.height = 100;
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(30, 1200));
+  await screenshot(desktop);
+  hitAt(GRID);
+  const report = await prepare(desktop, clickAt([120, 40], 2, ["shift"]));
+  assert.equal(report.error, null);
+  assert.deepEqual([report.report?.kind, report.report?.frame_origin, report.report?.user_step], ["interact", SCREEN_SITE, null]);
+  assert.deepEqual(fake.cdpCalls.find((c) => c.method === "DOM.getNodeForLocation")?.params, {
+    x: 90,
+    y: 1220,
+    includeUserAgentShadowDOM: false,
+    ignorePointerEventsNone: false,
+  });
+  const from = fake.cdpCalls.length;
+  assert.deepEqual(await commit(desktop, report), {
+    result: {
+      tab: "t1",
+      origin: SCREEN_SITE,
+      effect: "none",
+      selected: null,
+      dialog: null,
+      target: { role: "generic", name: "Grid" },
+      length_before: null,
+      length_after: null,
+      frame_origin: SCREEN_SITE,
+    },
+    error: null,
+  });
+  const press = { x: 60, y: 20, button: "left", modifiers: 8 };
+  assert.deepEqual(
+    inputs().map((c) => c.params),
+    [
+      { type: "mouseMoved", x: 60, y: 20, modifiers: 8 },
+      { type: "mousePressed", ...press, clickCount: 1 },
+      { type: "mouseReleased", ...press, clickCount: 1 },
+      { type: "mousePressed", ...press, clickCount: 2 },
+      { type: "mouseReleased", ...press, clickCount: 2 },
+    ],
+  );
+  assert.ok(inputs().every((c) => c.sessionId === undefined));
+  assert.deepEqual(
+    fake.cdpCalls.find((c) => c.method === "Overlay.highlightRect")?.params,
+    { x: 54, y: 14, width: 12, height: 12, color: { r: 10, g: 102, b: 194, a: 0.9 }, outlineColor: { r: 10, g: 102, b: 194, a: 0.9 } },
+  );
+  assert.ok(!methods(from).some((m) => ["DOM.scrollIntoViewIfNeeded", "DOM.getContentQuads", "Overlay.highlightNode"].includes(m)));
+});
+
+test("a point click whose node, view or page changed between prepare and commit sends no input", async () => {
+  const desktop = await screenPage();
+  await screenshot(desktop);
+  hitAt(GRID);
+  const moved = await prepare(desktop, clickAt([60, 20]), "p1");
+  hitAt(23);
+  assert.deepEqual(await commit(desktop, moved), { result: null, error: "TARGET_CHANGED" });
+  await screenshot(desktop);
+  hitAt(GRID);
+  const scrolled = await prepare(desktop, clickAt([60, 20]), "p2");
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(0, 30));
+  assert.deepEqual(await commit(desktop, scrolled), { result: null, error: "SCREENSHOT_OUTDATED" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point action committed without a prepare, with another digest or after the prepare expired sends no input event", async () => {
+  const desktop = await screenPage();
+  await screenshot(desktop);
+  hitAt(GRID);
+  assert.deepEqual(await result(desktop, desktop.commit("s1", "never", Buffer.alloc(32).toString("base64url"))), {
+    result: null,
+    error: "NOT_PREPARED",
+  });
+  const report = await prepare(desktop, clickAt([60, 20]));
+  assert.deepEqual(await result(desktop, desktop.commit("s1", "p1", Buffer.alloc(32, 1).toString("base64url"))), {
+    result: null,
+    error: "NOT_PREPARED",
+  });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "NOT_PREPARED" });
+  const late = await prepare(desktop, clickAt([60, 20]), "p2", 1_000);
+  now += 1_001;
+  assert.deepEqual(await commit(desktop, late), { result: null, error: "PREPARE_EXPIRED" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a password field under the point or holding the focus is the person's step", async () => {
+  const desktop = await screenPage([SCREEN_SITE], [["INPUT", { $id: 21, type: "password", "aria-label": "Password", $box: "10,10,20,10" }]]);
+  await screenshot(desktop);
+  hitAt(21);
+  const under = await prepare(desktop, clickAt([15, 15]), "p1");
+  assert.equal(under.report?.user_step, "password", JSON.stringify(under));
+  stage.focused = 21;
+  assert.equal((await prepare(desktop, { type_focus: { text: "x" } }, "p2")).report?.user_step, "password");
+});
+
+test("a point over a frame of another process is resolved in the frame session through the owner's content box", async () => {
+  const frameSite = "https://docs.example.org";
+  const desktop = await screenPage([frameSite], [["IFRAME", { $id: 50, $box: "40,10,50,30" }]]);
+  const child = domSnapshot({ url: `${frameSite}/sheet`, frameId: "T-S1", body: [["CANVAS", { $id: 7, $box: "0,0,46,26" }]] }) as {
+    documents: Record<string, unknown>[];
+  };
+  Object.assign(child.documents[0] ?? {}, { scrollOffsetX: 0, scrollOffsetY: 0 });
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: `${frameSite}/sheet`, parent: null }]);
+  fake.sessionSnapshots.set("S1", child);
+  fake.cdp.set("DOM.getFrameOwner", (call) => (call.sessionId === undefined && call.params["frameId"] === "T-S1" ? { backendNodeId: 50 } : {}));
+  const quad = (l: number, t: number, w: number, h: number): number[] => [l, t, l + w, t, l + w, t + h, l, t + h];
+  fake.cdp.set("DOM.getBoxModel", () => ({ model: { border: quad(40, 10, 50, 30), content: quad(42, 12, 46, 26), width: 50, height: 30 } }));
+  fake.cdp.set("Page.getLayoutMetrics", (call) => viewMetrics(0, call.sessionId === undefined ? 0 : 100));
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  stage.hit = null;
+  fake.cdp.set("DOM.getNodeForLocation", (call) => ({ backendNodeId: call.sessionId === undefined ? 50 : 7, frameId: "main" }));
+  await screenshot(desktop);
+  const report = await prepare(desktop, clickAt([50, 20]));
+  assert.equal(report.error, null);
+  assert.equal(report.report?.frame_origin, frameSite);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => [c.sessionId ?? null, c.params["x"], c.params["y"]]),
+    [
+      [null, 50, 20],
+      ["S1", 8, 108],
+    ],
+  );
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => [c.sessionId ?? null, c.params["type"], c.params["x"], c.params["y"]]),
+    [
+      [null, "mouseMoved", 50, 20],
+      [null, "mousePressed", 50, 20],
+      [null, "mouseReleased", 50, 20],
+    ],
+  );
+});
+
+function keyLog(): unknown[] {
+  return fake.cdpCalls
+    .filter((c) => ["Input.dispatchKeyEvent", "Accessibility.getFullAXTree", "Page.getFrameTree"].includes(c.method))
+    .map((c) => (c.method === "Input.dispatchKeyEvent" ? `${String(c.params["type"])} ${String(c.params["key"])}` : c.method));
+}
+
+test("typing without a ref needs exactly one focused node, in a document of a site that works from screenshots", async () => {
+  const desktop = await screenPage();
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p1")).error, "NOT_ACTIONABLE");
+  stage.focused = GRID;
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p2")).error, null);
+  await flagSites(desktop, ["https://docs.example.org"]);
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p3")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+test("typing without a ref sends key events, a line break as Enter and a tab as Tab, and checks the focus at the start, after each Enter and Tab and at the end", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  const report = await prepare(desktop, { type_focus: { text: "ab\tc\nd" } });
+  const from = keyLog().length;
+  const answer = await commit(desktop, report);
+  assert.equal(answer["error"], null, JSON.stringify(answer));
+  assert.deepEqual((answer["result"] as Record<string, unknown>)["target"], { role: "generic", name: "Grid" });
+  const log = keyLog().slice(from);
+  const tree = "Page.getFrameTree";
+  const focus = "Accessibility.getFullAXTree";
+  assert.deepEqual(log, [
+    focus,
+    tree,
+    tree,
+    "keyDown a",
+    "keyUp a",
+    tree,
+    "keyDown b",
+    "keyUp b",
+    tree,
+    "rawKeyDown Tab",
+    "keyUp Tab",
+    focus,
+    tree,
+    "keyDown c",
+    "keyUp c",
+    tree,
+    "keyDown Enter",
+    "keyUp Enter",
+    focus,
+    tree,
+    "keyDown d",
+    "keyUp d",
+    focus,
+  ]);
+  const enter = inputs().find((c) => c.params["key"] === "Enter")?.params;
+  assert.deepEqual(enter, { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+});
+
+test("a focus that moves to another node during typing stops it at the next Enter or Tab", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp" && call.params["key"] === "Tab") {
+      stage.focused = 21;
+    }
+    return {};
+  });
+  const report = await prepare(desktop, { type_focus: { text: "ab\tcd" } });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.deepEqual(
+    inputs().map((c) => `${String(c.params["type"])} ${String(c.params["key"])}`),
+    ["keyDown a", "keyUp a", "keyDown b", "keyUp b", "rawKeyDown Tab", "keyUp Tab"],
+  );
+});
+
+test("typing stops before the next character when the tab shows another page", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp") {
+      fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L2" } } });
+    }
+    return {};
+  });
+  const report = await prepare(desktop, { type_focus: { text: "abc" } });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.deepEqual(inputs().length, 2);
+});
+
+test("a chord goes to the focused node as one key with its modifiers as often as repeat says, Ctrl as Command on a Mac", async () => {
+  const desktop = await screenPage();
+  assert.equal((await prepare(desktop, { press_chord: { key: "Ctrl+B", repeat: 1 } }, "p0")).error, "NOT_ACTIONABLE");
+  stage.focused = GRID;
+  const report = await prepare(desktop, { press_chord: { key: "Ctrl+B", repeat: 3 } });
+  assert.equal((await commit(desktop, report))["error"], null);
+  const bold = { key: "b", code: "KeyB", windowsVirtualKeyCode: 66, modifiers: 2 };
+  assert.deepEqual(
+    inputs().map((c) => c.params),
+    [1, 2, 3].flatMap(() => [
+      { type: "rawKeyDown", ...bold },
+      { type: "keyUp", ...bold },
+    ]),
+  );
+  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" }, configurable: true });
+  try {
+    const mac = await prepare(desktop, { press_chord: { key: "Ctrl+Shift+ArrowDown", repeat: 1 } }, "p2");
+    assert.equal((await commit(desktop, mac))["error"], null);
+  } finally {
+    if (before !== undefined) {
+      Object.defineProperty(globalThis, "navigator", before);
+    }
+  }
+  assert.deepEqual(inputs().at(-1)?.params, { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 12 });
+});
+
+test("scroll with a coordinate turns the wheel at that point of the last screenshot and drops it", async () => {
+  const desktop = await screenPage();
+  const wheel = (coordinate: [number, number]): Promise<Record<string, unknown>> =>
+    result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down", coordinate }));
+  assert.deepEqual(await wheel([60, 20]), { result: null, error: "SCREENSHOT_OUTDATED" });
+  await screenshot(desktop);
+  assert.deepEqual(await wheel([15, 15]), { result: null, error: "NOT_ACTIONABLE" });
+  await screenshot(desktop);
+  assert.deepEqual(await wheel([60, 20]), { result: { tab: "t1", origin: SCREEN_SITE }, error: null });
+  assert.deepEqual(fake.cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params), [
+    { type: "mouseWheel", x: 60, y: 20, deltaX: 0, deltaY: 40 },
+  ]);
+  assert.deepEqual(await wheel([60, 20]), { result: null, error: "SCREENSHOT_OUTDATED" });
+});
+
+test("scroll with a coordinate in a session without a site that works from screenshots is ACTION_BLOCKED_BY_POLICY", async () => {
+  const desktop = await savePage();
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down", coordinate: [10, 10] })), {
+    result: null,
+    error: "ACTION_BLOCKED_BY_POLICY",
+  });
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent").length, 0);
+});
+
+test("a point action's consent window offers the task answer Desktop allows, shows the point and the node under it, and its answer goes to Desktop", async () => {
+  const desktop = await screenPage();
+  await screenshot(desktop);
+  hitAt(GRID);
+  const report = await prepare(desktop, clickAt([60, 20]));
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  const [shown] = actState().requests;
+  assert.equal(shown?.taskAllowed, true);
+  assert.deepEqual(shown?.view.action, clickAt([60, 20]));
+  assert.equal(shown?.view.name, "Grid");
+  assert.equal(shown?.view.frameOrigin, SCREEN_SITE);
+  const digest = report.report?.action_digest ?? "";
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "once" }), { ok: true, detail: "once" });
+  await waitFor(() => desktop.answers.length === 1);
+  assert.deepEqual(desktop.answers, [{ session: "s1", consent_id: "k1", action_digest: digest, answer: "once" }]);
+  assert.equal((await commit(desktop, report))["error"], null);
 });

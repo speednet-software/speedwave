@@ -157,7 +157,7 @@ test("handshake fills ext.hello and an unpaired extension closes the connection 
   const hello = body(desktop, "ext.hello");
   assert.equal(hello["channel"], "dev");
   assert.equal(hello["pairing_id"], null);
-  assert.deepEqual(hello["capabilities"], ["level.browse", "level.act"]);
+  assert.deepEqual(hello["capabilities"], ["level.browse", "level.act", "act.screenshots"]);
   assert.deepEqual(hello["browser"], { brand: "Google Chrome", major: 159 });
   assert.deepEqual(hello["limits"], { max_frame_to_extension: 524288, max_frame_to_desktop: 8388608 });
   assert.match(String(hello["ext_install_id"]), /^[0-9a-f-]{36}$/);

@@ -1,6 +1,7 @@
+import { isChordEvent, onMac } from "./chords.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
 import { DIALOG_KINDS, hasControlCharacter, type DialogKind, type Level } from "./protocol.ts";
-import { getSession } from "./state.ts";
+import { getSession, screenshotSites } from "./state.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 
 export const CDP_PROTOCOL_VERSION = "1.3";
@@ -67,6 +68,7 @@ const MOUSE_EVENTS = new Set(["mouseMoved", "mousePressed", "mouseReleased"]);
 const KEY_EVENTS = new Set(["keyDown", "keyUp", "rawKeyDown"]);
 const isolatedWorlds = new Set<string>();
 const TAB_KEY_CODE = 9;
+const SHIFT_MODIFIER = 8;
 export const ISOLATED_WORLD = "speedwave";
 export const SELECT_OPTIONS = `function (values) {
   const wanted = new Set(values);
@@ -179,10 +181,11 @@ export async function sendCommand(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const needed = neededLevel(method, params);
-    if (needed !== null && !reaches((await getSession())?.level, needed)) {
+    const session = needed === null ? null : await getSession();
+    if (needed !== null && !reaches(session?.level, needed)) {
       throw new Error(`CDP method needs a session at the ${needed} level`);
     }
-    checkParams(method, params);
+    checkParams(method, params, screenshotSites(session).length > 0);
     if (method === "DOM.resolveNode" && !isolatedWorlds.has(worldKey(target, params["executionContextId"]))) {
       throw new Error("DOM.resolveNode resolves a node only into the extension's isolated world of this session");
     }
@@ -236,7 +239,7 @@ function reaches(level: Level | undefined, needed: Level): boolean {
   return level !== undefined && LEVEL_ORDER.indexOf(level) >= LEVEL_ORDER.indexOf(needed);
 }
 
-function checkParams(method: CdpMethod, params: Record<string, unknown>): void {
+function checkParams(method: CdpMethod, params: Record<string, unknown>, screenWork: boolean): void {
   const refuse = (why: string): never => {
     throw new Error(`${method} ${why}`);
   };
@@ -245,20 +248,19 @@ function checkParams(method: CdpMethod, params: Record<string, unknown>): void {
       if (params["type"] !== "mouseWheel" && !MOUSE_EVENTS.has(String(params["type"]))) {
         refuse("takes only mouseWheel, mouseMoved, mousePressed and mouseReleased");
       }
-      if ((params["modifiers"] ?? 0) !== 0) {
-        refuse("takes no modifiers");
+      if (!mouseModifiers(params, screenWork)) {
+        refuse("takes no modifiers but shift on a pointer event of a session that works from screenshots");
       }
       return;
     case "Input.dispatchKeyEvent":
       if (
         !KEY_EVENTS.has(String(params["type"])) ||
-        (params["modifiers"] ?? 0) !== 0 ||
         "commands" in params ||
-        isTab(params) ||
         !keyText(params, "text") ||
-        !keyText(params, "unmodifiedText")
+        !keyText(params, "unmodifiedText") ||
+        (((params["modifiers"] ?? 0) !== 0 || isTab(params)) && !(screenWork && isChordEvent(params, onMac(navigator.userAgent))))
       ) {
-        refuse("takes a key event without modifiers, commands, Tab or a control character");
+        refuse("takes a key event without commands or a control character, with modifiers or Tab only as a listed chord");
       }
       return;
     case "Runtime.callFunctionOn":
@@ -294,6 +296,11 @@ function checkParams(method: CdpMethod, params: Record<string, unknown>): void {
     default:
       return;
   }
+}
+
+function mouseModifiers(params: Record<string, unknown>, screenWork: boolean): boolean {
+  const modifiers = params["modifiers"] ?? 0;
+  return modifiers === 0 || (screenWork && modifiers === SHIFT_MODIFIER && params["type"] !== "mouseWheel");
 }
 
 export function cdpErrorCode(error: unknown): number | null {
