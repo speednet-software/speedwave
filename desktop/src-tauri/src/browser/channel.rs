@@ -14,9 +14,9 @@ use speedwave_browser_policy::{
     act_output, action_pending, action_unconfirmed, closed_tab_output, decide, error_result,
     failure, list_tabs_output, read_page_output, refusal_in, screenshot_result, success_result,
     tab_output, upload_action, user_step_denial, Access, ActCall, ActionCheck, ActionVerdict,
-    Arrival, BrowserLevel, CallTime, ContentNonce, Decision, Denial, Navigation, PlannedAction,
-    ProjectConsents, ProjectFile, ProjectPolicy, Reach, ScreenshotAccess, Session, Settlement,
-    SiteWait, Tool, UploadRefusal,
+    Announced, Arrival, BrowserLevel, CallTime, ContentNonce, Decision, Denial, Navigation,
+    PlannedAction, ProjectConsents, ProjectFile, ProjectPolicy, Reach, ScreenshotAccess, Session,
+    Settlement, SiteWait, Tool, UploadRefusal,
 };
 use speedwave_browser_protocol::{
     instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentMode as WireConsent,
@@ -92,18 +92,6 @@ struct Link {
     conn: u64,
     tx: mpsc::UnboundedSender<LinkCommand>,
     announced: Announced,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Announced {
-    pub(super) level: Level,
-    pub(super) screenshots: bool,
-}
-
-impl Announced {
-    fn acts(&self) -> bool {
-        self.level == Level::Act
-    }
 }
 
 struct OpenSession {
@@ -1980,6 +1968,13 @@ pub(super) mod tests {
         PairingId::new([id; 16])
     }
 
+    pub(in crate::browser) fn without_screenshots(level: Level) -> Announced {
+        Announced {
+            level,
+            screenshots: false,
+        }
+    }
+
     pub(in crate::browser) fn caller(project: &str, screenshot: ScreenshotAccess) -> Caller {
         Caller {
             project: project.into(),
@@ -1997,10 +1992,7 @@ pub(super) mod tests {
             pairing(id),
             u64::from(id),
             tx,
-            Announced {
-                level: Level::Browse,
-                screenshots: false,
-            },
+            without_screenshots(Level::Browse),
             &[],
         );
         assert_eq!(drain(&mut rx), ["project.active"]);
@@ -2106,10 +2098,7 @@ pub(super) mod tests {
                 pairing(id),
                 u64::from(id),
                 tx,
-                Announced {
-                    level: Level::Browse,
-                    screenshots: false,
-                },
+                without_screenshots(Level::Browse),
                 &[],
             );
             rx
@@ -2427,10 +2416,7 @@ pub(super) mod tests {
             pairing(1),
             9,
             tx,
-            Announced {
-                level: Level::Browse,
-                screenshots: false,
-            },
+            without_screenshots(Level::Browse),
             &[session],
         );
         assert!(sessions(&channel).is_empty());
@@ -3162,16 +3148,7 @@ pub(super) mod tests {
         announced: Level,
     ) -> (mpsc::UnboundedReceiver<LinkCommand>, SessionId) {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        channel.attach_link(
-            pairing(1),
-            1,
-            tx,
-            Announced {
-                level: announced,
-                screenshots: false,
-            },
-            &[],
-        );
+        channel.attach_link(pairing(1), 1, tx, without_screenshots(announced), &[]);
         assert_eq!(drain(&mut rx), ["project.active"]);
         let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         channel.event(
@@ -3205,31 +3182,15 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
         let (tx, _rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(
-            pairing(1),
-            1,
-            tx,
-            Announced {
-                level: Level::Browse,
-                screenshots: false,
-            },
-            &[],
-        );
+        b.channel
+            .attach_link(pairing(1), 1, tx, without_screenshots(Level::Browse), &[]);
         let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.level, Level::Browse);
         assert_eq!(rules(&grant.sites), ["*.example.com"]);
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(
-            pairing(2),
-            2,
-            tx,
-            Announced {
-                level: Level::View,
-                screenshots: false,
-            },
-            &[],
-        );
+        b.channel
+            .attach_link(pairing(2), 2, tx, without_screenshots(Level::View), &[]);
         b.channel
             .set_projects(Some("other".into()), projects(&["demo", "other"]));
         b.channel.open_session(&pairing(2)).unwrap();
@@ -3282,16 +3243,8 @@ pub(super) mod tests {
         );
         assert!(!b.channel.act_available());
         let (tx, _rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(
-            pairing(1),
-            1,
-            tx,
-            Announced {
-                level: Level::Browse,
-                screenshots: false,
-            },
-            &[],
-        );
+        b.channel
+            .attach_link(pairing(1), 1, tx, without_screenshots(Level::Browse), &[]);
         assert!(!b.channel.act_available());
         let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.level, Level::Browse);
@@ -3310,16 +3263,8 @@ pub(super) mod tests {
             false,
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(
-            pairing(1),
-            1,
-            tx,
-            Announced {
-                level: Level::Act,
-                screenshots: false,
-            },
-            &[],
-        );
+        b.channel
+            .attach_link(pairing(1), 1, tx, without_screenshots(Level::Act), &[]);
         let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.consent, WireConsent::Ask);
         let _ = policies(&mut rx);
@@ -3511,16 +3456,8 @@ pub(super) mod tests {
         assert_eq!(text(&mine), refusal(ErrorCode::TabNotOpenedByAgent));
 
         let (tx, rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(
-            pairing(1),
-            3,
-            tx,
-            Announced {
-                level: Level::Browse,
-                screenshots: false,
-            },
-            &[],
-        );
+        b.channel
+            .attach_link(pairing(1), 3, tx, without_screenshots(Level::Browse), &[]);
         let (closed, sent) = answered(
             &b,
             rx,
@@ -4254,16 +4191,7 @@ pub(super) mod tests {
             },
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
-        channel.attach_link(
-            pairing(1),
-            1,
-            tx,
-            Announced {
-                level: Level::Act,
-                screenshots: false,
-            },
-            &[],
-        );
+        channel.attach_link(pairing(1), 1, tx, without_screenshots(Level::Act), &[]);
         assert_eq!(drain(&mut rx), ["project.active"]);
         let grant = channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.level, Level::Act);
@@ -4442,16 +4370,8 @@ pub(super) mod tests {
             false,
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(
-            pairing(1),
-            1,
-            tx,
-            Announced {
-                level: Level::Act,
-                screenshots: false,
-            },
-            &[],
-        );
+        b.channel
+            .attach_link(pairing(1), 1, tx, without_screenshots(Level::Act), &[]);
         b.channel.open_session(&pairing(1)).unwrap();
         assert_eq!(
             drain(&mut rx),
@@ -4476,16 +4396,8 @@ pub(super) mod tests {
         assert_eq!(sent.len(), 1, "the changed list goes out once");
         assert!(sent[0].sensitive_pages.is_empty());
         let (tx, mut stage_one) = mpsc::unbounded_channel();
-        b.channel.attach_link(
-            pairing(2),
-            2,
-            tx,
-            Announced {
-                level: Level::Browse,
-                screenshots: false,
-            },
-            &[],
-        );
+        b.channel
+            .attach_link(pairing(2), 2, tx, without_screenshots(Level::Browse), &[]);
         b.channel
             .set_projects(Some("other".into()), projects(&["demo", "other"]));
         b.channel.open_session(&pairing(2)).unwrap();

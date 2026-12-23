@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use speedwave_browser_journal::RevokedBy;
-use speedwave_browser_policy::{announced_level, announced_screenshots};
+use speedwave_browser_policy::{announced, Announced};
 use speedwave_browser_protocol::{
     auth_transcript_hash, desktop_auth_proof, extension_auth_proof, negotiate, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
@@ -17,7 +17,7 @@ use speedwave_browser_protocol::{
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use super::channel::{Announced, Channel, LinkCommand, OP_TIMEOUT};
+use super::channel::{Channel, LinkCommand, OP_TIMEOUT};
 use super::pairing::{PairingRecord, WINDOW};
 use super::random_bytes;
 
@@ -85,14 +85,10 @@ where
                 Body::PairRequest(request) => self.pair(&hellos, request).await?,
                 Body::AuthHello(auth) => {
                     let pairing = self.authenticate(&hellos, &frame, auth).await?;
-                    let capabilities = &hellos.ext.capabilities;
                     return self
                         .link(
                             pairing,
-                            Announced {
-                                level: announced_level(capabilities),
-                                screenshots: announced_screenshots(capabilities),
-                            },
+                            announced(&hellos.ext.capabilities),
                             &hellos.ext.lost_sessions,
                         )
                         .await;

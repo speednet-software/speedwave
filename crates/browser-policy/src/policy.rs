@@ -72,6 +72,15 @@ impl Default for OrganizationLimits {
     }
 }
 
+/// What an extension announced in `ext.hello`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Announced {
+    /// The highest level.
+    pub level: Level,
+    /// Whether it works from screenshots.
+    pub screenshots: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
@@ -367,8 +376,24 @@ impl PolicyFile {
     }
 }
 
-/// The highest level an extension announced in `ext.hello`.
-pub fn announced_level(capabilities: &[String]) -> Level {
+impl Announced {
+    /// Whether it announced the act level.
+    pub fn acts(&self) -> bool {
+        self.level == Level::Act
+    }
+}
+
+/// What an extension announced through its capabilities.
+pub fn announced(capabilities: &[String]) -> Announced {
+    let level = announced_level(capabilities);
+    Announced {
+        level,
+        screenshots: level == Level::Act
+            && capabilities.iter().any(|c| c == CAPABILITY_ACT_SCREENSHOTS),
+    }
+}
+
+fn announced_level(capabilities: &[String]) -> Level {
     let has = |capability: &str| capabilities.iter().any(|c| c == capability);
     if has(CAPABILITY_LEVEL_ACT) {
         Level::Act
@@ -377,12 +402,6 @@ pub fn announced_level(capabilities: &[String]) -> Level {
     } else {
         Level::View
     }
-}
-
-/// Whether an extension announced working from screenshots.
-pub fn announced_screenshots(capabilities: &[String]) -> bool {
-    announced_level(capabilities) == Level::Act
-        && capabilities.iter().any(|c| c == CAPABILITY_ACT_SCREENSHOTS)
 }
 
 fn can_be_a_rule(origin: &Origin) -> bool {
@@ -583,13 +602,13 @@ mod tests {
     #[test]
     fn the_announced_level_is_the_highest_capability() {
         let caps = |list: &[&str]| list.iter().map(|c| (*c).to_string()).collect::<Vec<_>>();
-        assert_eq!(announced_level(&caps(&[])), Level::View);
-        assert_eq!(announced_level(&caps(&["level.browse"])), Level::Browse);
-        assert_eq!(
-            announced_level(&caps(&["level.browse", "level.act"])),
-            Level::Act
-        );
-        assert_eq!(announced_level(&caps(&["level.acts", "x"])), Level::View);
+        let level = |list: &[&str]| announced(&caps(list)).level;
+        assert_eq!(level(&[]), Level::View);
+        assert_eq!(level(&["level.browse"]), Level::Browse);
+        assert_eq!(level(&["level.browse", "level.act"]), Level::Act);
+        assert_eq!(level(&["level.acts", "x"]), Level::View);
+        assert!(announced(&caps(&["level.act"])).acts());
+        assert!(!announced(&caps(&["level.browse"])).acts());
     }
 
     #[test]
@@ -999,15 +1018,10 @@ mod tests {
     #[test]
     fn the_extension_works_from_screenshots_only_when_it_also_announced_the_act_level() {
         let caps = |list: &[&str]| list.iter().map(|c| (*c).to_string()).collect::<Vec<_>>();
-        assert!(announced_screenshots(&caps(&[
-            "level.act",
-            "act.screenshots"
-        ])));
-        assert!(!announced_screenshots(&caps(&["level.act"])));
-        assert!(!announced_screenshots(&caps(&[
-            "level.browse",
-            "act.screenshots"
-        ])));
+        let screenshots = |list: &[&str]| announced(&caps(list)).screenshots;
+        assert!(screenshots(&["level.act", "act.screenshots"]));
+        assert!(!screenshots(&["level.act"]));
+        assert!(!screenshots(&["level.browse", "act.screenshots"]));
     }
 
     #[test]

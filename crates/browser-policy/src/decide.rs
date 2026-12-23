@@ -3185,8 +3185,11 @@ mod tests {
     #[test]
     fn the_screenshot_codes_from_the_extension_teach_their_next_step() {
         for (code, text) in [
-            (ErrorCode::ScreenshotOutdated, "The region is not inside the last screenshot of the tab, or the tab has no current screenshot: the page scrolled, resized or zoomed, or the agent scrolled since it was taken. Take a new screenshot and use pixels of the new image."),
-            (ErrorCode::ScreenshotBlockedByBrowserPolicy, "A policy of this Chrome, set by the organization (screenshots turned off or a data loss prevention rule), blocks screenshots of this tab. Read the page with readPage; screenshots are not available in this browser."),
+            (ErrorCode::ScreenshotOutdated, SCREENSHOT_OUTDATED_HINT),
+            (
+                ErrorCode::ScreenshotBlockedByBrowserPolicy,
+                SCREENSHOT_BROWSER_POLICY_HINT,
+            ),
         ] {
             assert_eq!(failure(code).message, text, "{code:?}");
         }
