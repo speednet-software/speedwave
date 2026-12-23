@@ -26,8 +26,7 @@ const CONTROL_COMMAND_RE = /^\/(model|effort) +(\S+)$/;
 const RENAME_COMMAND_RE = /^\/rename \s*\S/;
 
 /**
- * True for `/model <id>`, `/effort <level>` or `/rename <name>` (any non-empty name, spaces included).
- * Mirrors the Rust SSOT `speedwave_runtime::slash::parse_control_command`: a literal space after the command, never `\s+`.
+ * True for a control command.
  * @param text - Raw composer text to test.
  */
 export function isControlShaped(text: string): boolean {

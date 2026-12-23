@@ -1087,7 +1087,7 @@ export class ChatSessionStore {
   /**
    * Records the title announced for a session.
    * @param sessionId - The session the title belongs to.
-   * @param title - The title, or null when the transcript holds none.
+   * @param title - The title.
    */
   applyTitle(sessionId: string, title: string | null): void {
     this._titledSession.set({ sessionId, title });

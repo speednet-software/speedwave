@@ -49,12 +49,12 @@ export function chatTabRow(id: string, store: ChatSessionStore, active: boolean)
 }
 
 function tabTitle(store: ChatSessionStore): string {
-  const title = store.title();
-  if (title) return title;
-  const firstUser = store.messagesFromState().find((m) => m.role === 'user');
-  if (!firstUser) return 'New chat';
-  const text = blocksToPlainText(firstUser.blocks);
-  return text ? text : 'New chat';
+  let result = store.title();
+  if (!result) {
+    const firstUser = store.messagesFromState().find((m) => m.role === 'user');
+    result = firstUser ? blocksToPlainText(firstUser.blocks) : '';
+  }
+  return result || 'New chat';
 }
 
 function truncateTitle(text: string): string {
@@ -69,9 +69,11 @@ function tabTooltip(
   unseen: ChatSessionEventKind | null
 ): string | null {
   const truncated = fullTitle !== title ? fullTitle : null;
-  if (unseen && truncated) return `${UNSEEN_LABELS[unseen]}: ${truncated}`;
-  if (unseen) return UNSEEN_LABELS[unseen];
-  return truncated;
+  let tooltip = truncated;
+  if (unseen) {
+    tooltip = truncated ? `${UNSEEN_LABELS[unseen]}: ${truncated}` : UNSEEN_LABELS[unseen];
+  }
+  return tooltip;
 }
 
 function tabAriaLabel(
