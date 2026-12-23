@@ -1,0 +1,319 @@
+{
+  "cases": [
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": null
+    },
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": "password"
+    },
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": "one_time_code"
+    },
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": "payment"
+    },
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": "captcha"
+    },
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": "grant"
+    },
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": "show_password"
+    },
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": "credential_page"
+    },
+    {
+      "field_step": false,
+      "kind": "read",
+      "user_step": "sensitive_page"
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": null
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": "password"
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": "one_time_code"
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": "payment"
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": "captcha"
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": "grant"
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": "show_password"
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": "credential_page"
+    },
+    {
+      "field_step": false,
+      "kind": "interact",
+      "user_step": "sensitive_page"
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": null
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": "password"
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": "one_time_code"
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": "payment"
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": "captcha"
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": "grant"
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": "show_password"
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": "credential_page"
+    },
+    {
+      "field_step": false,
+      "kind": "navigate",
+      "user_step": "sensitive_page"
+    },
+    {
+      "field_step": false,
+      "kind": "input",
+      "user_step": null
+    },
+    {
+      "field_step": true,
+      "kind": "input",
+      "user_step": "password"
+    },
+    {
+      "field_step": true,
+      "kind": "input",
+      "user_step": "one_time_code"
+    },
+    {
+      "field_step": true,
+      "kind": "input",
+      "user_step": "payment"
+    },
+    {
+      "field_step": false,
+      "kind": "input",
+      "user_step": "captcha"
+    },
+    {
+      "field_step": false,
+      "kind": "input",
+      "user_step": "grant"
+    },
+    {
+      "field_step": false,
+      "kind": "input",
+      "user_step": "show_password"
+    },
+    {
+      "field_step": false,
+      "kind": "input",
+      "user_step": "credential_page"
+    },
+    {
+      "field_step": false,
+      "kind": "input",
+      "user_step": "sensitive_page"
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": null
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": "password"
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": "one_time_code"
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": "payment"
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": "captcha"
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": "grant"
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": "show_password"
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": "credential_page"
+    },
+    {
+      "field_step": false,
+      "kind": "submit",
+      "user_step": "sensitive_page"
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": null
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": "password"
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": "one_time_code"
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": "payment"
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": "captcha"
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": "grant"
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": "show_password"
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": "credential_page"
+    },
+    {
+      "field_step": false,
+      "kind": "delete",
+      "user_step": "sensitive_page"
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": null
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": "password"
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": "one_time_code"
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": "payment"
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": "captcha"
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": "grant"
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": "show_password"
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": "credential_page"
+    },
+    {
+      "field_step": false,
+      "kind": "upload",
+      "user_step": "sensitive_page"
+    }
+  ]
+}

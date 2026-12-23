@@ -77,9 +77,12 @@ import {
   CONSENT_MODES,
   SKIP_REASONS,
   TITLE_MAX_LENGTH,
+  type ActionKind,
   type AnyFrame,
+  type UserStep,
 } from "../src/sw/protocol.ts";
 import { actionDigest } from "../src/sw/action-digest.ts";
+import { isFieldStep } from "../src/sw/classify.ts";
 import { allows, denied } from "../src/sw/sites.ts";
 import { sameHmacKey } from "./support/keys.ts";
 import { ROOT } from "./support/source.ts";
@@ -134,7 +137,12 @@ interface DigestFixture {
   cases: { name: string; body: string; action_digest: string }[];
 }
 
+interface FieldStepFixture {
+  cases: { kind: ActionKind; user_step: UserStep | null; field_step: boolean }[];
+}
+
 const sites = readJson<SitesFixture>("fixtures/sites-v1.json");
+const fieldSteps = readJson<FieldStepFixture>("fixtures/field-steps-v1.json");
 const digests = readJson<DigestFixture>("fixtures/action-digest-v1.json");
 const vector = readJson<CryptoVector>("fixtures/crypto-v1.json");
 const validCases = readJson<ValidCase[]>("fixtures/frames-valid.json");
@@ -270,6 +278,13 @@ test("the action digest of every case of the protocol digest fixture reproduces"
   }
   const unique = new Set(digests.cases.map((c) => c.action_digest));
   assert.equal(unique.size, digests.cases.length);
+});
+
+test("the extension takes a step for the person's own field exactly where Desktop does", () => {
+  assert.equal(fieldSteps.cases.length, ACTION_KINDS.length * (USER_STEPS.length + 1));
+  for (const c of fieldSteps.cases) {
+    assert.equal(isFieldStep({ kind: c.kind, userStep: c.user_step }), c.field_step, `${c.kind} ${String(c.user_step)}`);
+  }
 });
 
 test("the prepared report and the commit of the valid fixtures carry the digest of the prepared typing", async () => {

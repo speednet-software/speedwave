@@ -437,22 +437,22 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     if tab_origin != Some(&report.top_origin) {
         return Requirement::Refuse(ErrorCode::TabNotInSession);
     }
+    let screen_blocked = check.prepare.action.works_from_screenshot()
+        && !check.policy.works_from_screenshots_on(&report.frame_origin);
+    let field_step = report
+        .user_step
+        .is_some_and(|step| step.is_field_step(report.kind));
+    if screen_blocked && !field_step {
+        return Requirement::Refuse(ErrorCode::ActionBlockedByPolicy);
+    }
     let mut receivers = vec![report.frame_origin.clone()];
     receivers.extend(report.destination_origin.clone());
     receivers.dedup();
     if let Some(off_list) = receivers.iter().find(|origin| !check.policy.allows(origin)) {
         return off_list_requirement(check, off_list);
     }
-    let screen_blocked = check.prepare.action.works_from_screenshot()
-        && !check.policy.works_from_screenshots_on(&report.frame_origin);
-    if let Some(step) = report
-        .user_step
-        .filter(|step| !screen_blocked || is_field_step(report.kind, *step))
-    {
+    if let Some(step) = report.user_step {
         return Requirement::UserStep(step);
-    }
-    if screen_blocked {
-        return Requirement::Refuse(ErrorCode::ActionBlockedByPolicy);
     }
     let built = match built_address(check) {
         Ok(built) => built,
@@ -515,14 +515,6 @@ fn off_list_requirement(check: &ActionCheck<'_>, origin: &Origin) -> Requirement
     } else {
         Requirement::Refuse(ErrorCode::OriginNotAllowed)
     }
-}
-
-fn is_field_step(kind: ActionKind, step: UserStep) -> bool {
-    kind == ActionKind::Input
-        && matches!(
-            step,
-            UserStep::Password | UserStep::OneTimeCode | UserStep::Payment
-        )
 }
 
 fn built_address(check: &ActionCheck<'_>) -> Result<Option<Origin>, ErrorCode> {
@@ -997,6 +989,40 @@ mod tests {
             &screen_actions()[0],
             &screen_page_in_frame
         )));
+    }
+
+    #[test]
+    fn a_screen_action_in_a_document_of_a_site_outside_the_list_is_refused_without_a_question() {
+        for consent in [ConsentMode::Careful, ConsentMode::Relaxed] {
+            let mut case = Case::new(consent, &[]);
+            case.policy = ProjectPolicy::new(
+                &BrowserSettings {
+                    level: BrowserLevel::Act,
+                    sites: SitesMode::Ask,
+                    allowlist: vec![SiteRule {
+                        site: EXCEL.into(),
+                        build_urls: false,
+                        trusted: false,
+                        work_from_screenshots: true,
+                    }],
+                    consent,
+                    screenshot: true,
+                    ..BrowserSettings::default()
+                },
+                false,
+            );
+            for (n, action) in (1..).zip(screen_actions()) {
+                let off_list = PreparedReport {
+                    frame_origin: origin("https://elsewhere.example.net"),
+                    ..report(ActionKind::Interact, EXCEL, n)
+                };
+                assert_eq!(
+                    case.decide("t4", &action, &off_list),
+                    ActionVerdict::Refuse(ErrorCode::ActionBlockedByPolicy),
+                    "{consent:?} {action:?}"
+                );
+            }
+        }
     }
 
     #[test]

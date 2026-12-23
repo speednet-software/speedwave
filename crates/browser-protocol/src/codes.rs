@@ -327,6 +327,14 @@ wire_enum!(
     }
 );
 
+impl UserStep {
+    /// Whether the step is the person's own entry in a field.
+    pub fn is_field_step(self, kind: ActionKind) -> bool {
+        kind == ActionKind::Input
+            && matches!(self, Self::Password | Self::OneTimeCode | Self::Payment)
+    }
+}
+
 wire_enum!(
     /// Consent answer.
     ConsentAnswer {

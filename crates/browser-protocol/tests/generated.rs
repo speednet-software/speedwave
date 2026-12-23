@@ -343,6 +343,24 @@ fn action_digest_vector() -> Value {
     json!({ "session": session().as_str(), "basis": basis().to_text(), "cases": cases })
 }
 
+fn field_steps_vector() -> Value {
+    let cases: Vec<Value> = ActionKind::ALL
+        .iter()
+        .flat_map(|kind| {
+            std::iter::once(None)
+                .chain(UserStep::ALL.iter().copied().map(Some))
+                .map(move |step| {
+                    json!({
+                        "kind": kind.as_str(),
+                        "user_step": step.map(UserStep::as_str),
+                        "field_step": step.is_some_and(|s| s.is_field_step(*kind)),
+                    })
+                })
+        })
+        .collect();
+    json!({ "cases": cases })
+}
+
 fn typing_report(user_step: Option<UserStep>) -> PreparedReport {
     let typing = prepares().swap_remove(2).1;
     PreparedReport {
@@ -2829,6 +2847,10 @@ fn the_fixture_files_are_current() {
     check_generated(
         "fixtures/action-digest-v1.json",
         &pretty(&action_digest_vector()),
+    );
+    check_generated(
+        "fixtures/field-steps-v1.json",
+        &pretty(&field_steps_vector()),
     );
 }
 
