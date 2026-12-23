@@ -1,4 +1,4 @@
-import { isChordEvent, onMac, SHIFT_MODIFIER } from "./chords.ts";
+import { isChordEvent, onMac, SHIFT_MODIFIER, TAB_KEY_CODE } from "./chords.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
 import { DIALOG_KINDS, hasControlCharacter, type DialogKind, type Level } from "./protocol.ts";
 import { getSession } from "./state.ts";
@@ -68,7 +68,6 @@ const LEVEL_ORDER: readonly Level[] = ["view", "browse", "act"];
 const MOUSE_EVENTS = new Set(["mouseMoved", "mousePressed", "mouseReleased"]);
 const KEY_EVENTS = new Set(["keyDown", "keyUp", "rawKeyDown"]);
 const isolatedWorlds = new Set<string>();
-const TAB_KEY_CODE = 9;
 export const ISOLATED_WORLD = "speedwave";
 export const SELECT_OPTIONS = `function (values) {
   const wanted = new Set(values);

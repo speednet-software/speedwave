@@ -37,6 +37,11 @@ export async function focusedNodes(tabId: number, frames: FrameSessions, timeout
   return { hits, droppedFrame };
 }
 
+export function soleFocus(lookup: FocusLookup): FocusHit | null {
+  const [hit] = lookup.hits;
+  return lookup.droppedFrame || lookup.hits.length !== 1 || hit === undefined ? null : hit;
+}
+
 async function axTree(tabId: number, frames: FrameSessions, session: CdpTarget, timeoutMs: number): Promise<unknown> {
   try {
     return await sendCommand(session, "Accessibility.getFullAXTree", {}, timeoutMs);

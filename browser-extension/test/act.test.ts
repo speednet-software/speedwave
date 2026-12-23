@@ -2424,6 +2424,7 @@ test("typing without a ref sends key events, a line break as Enter and a tab as 
   assert.deepEqual(log, [
     focus,
     tree,
+    focus,
     tree,
     "keyDown a",
     "keyUp a",
@@ -2555,6 +2556,105 @@ test("a chord series follows the focus to another node of a document of a site t
       .filter((entry) => entry !== "Page.getFrameTree"),
     [focus, focus, "rawKeyDown Tab", "keyUp Tab", focus, "rawKeyDown Tab", "keyUp Tab", focus],
   );
+});
+
+const OWNER = 50;
+const INNER = 60;
+
+function pageWithChildFrame(childUrl: string): void {
+  const snapshot = domSnapshot(
+    { url: PAGE_URL, body: [["IFRAME", { $id: OWNER, $box: "0,0,10,10" }], ...SCREEN_PAGE] },
+    { url: childUrl, frameId: "F1", body: [["DIV", { $id: INNER }]] },
+  ) as { documents: { nodes: Record<string, unknown> }[] };
+  const main = snapshot.documents[0];
+  assert.ok(main !== undefined);
+  main.nodes["contentDocumentIndex"] = { index: [3], value: [1] };
+  fake.snapshots.set(7, snapshot);
+}
+
+function moveFocusAfterFirstKey(node: number): void {
+  let sent = 0;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp" && ++sent === 1) {
+      stage.focused = node;
+    }
+    return {};
+  });
+}
+
+for (const url of ["about:srcdoc", "about:blank"]) {
+  test(`a Tab that moves the focus into an ${url} child document stops the chord series, whatever origin the document inherits`, async () => {
+    const desktop = await screenPage();
+    pageWithChildFrame(url);
+    stage.focused = GRID;
+    moveFocusAfterFirstKey(INNER);
+    const report = await prepare(desktop, { press_chord: { key: "Tab", repeat: 3 } });
+    assert.equal(report.error, null);
+    assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+    assert.deepEqual(
+      inputs().map((c) => `${String(c.params["type"])} ${String(c.params["key"])}`),
+      ["rawKeyDown Tab", "keyUp Tab"],
+    );
+  });
+}
+
+test("typing without a ref into an about:srcdoc document is NOT_ACTIONABLE", async () => {
+  const desktop = await screenPage();
+  pageWithChildFrame("about:srcdoc");
+  stage.focused = INNER;
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } })).error, "NOT_ACTIONABLE");
+});
+
+test("a frame element holding the focus is no target: typing without a ref is NOT_ACTIONABLE and a chord series stops when the focus moves there", async () => {
+  const desktop = await screenPage();
+  pageWithChildFrame(`${SCREEN_SITE}/inner`);
+  stage.focused = OWNER;
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p0")).error, "NOT_ACTIONABLE");
+  stage.focused = GRID;
+  moveFocusAfterFirstKey(OWNER);
+  const report = await prepare(desktop, { press_chord: { key: "Tab", repeat: 3 } });
+  assert.equal(report.error, null);
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.equal(inputs().length, 2);
+});
+
+test("a chord series attaches new frames before each read of the focus", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  const report = await prepare(desktop, { press_chord: { key: "Shift+ArrowDown", repeat: 2 } });
+  const from = fake.cdpCalls.length;
+  assert.equal((await commit(desktop, report))["error"], null);
+  const log = fake.cdpCalls
+    .slice(from)
+    .filter((c) => ["Target.setAutoAttach", "Accessibility.getFullAXTree", "Input.dispatchKeyEvent"].includes(c.method))
+    .map((c) => (c.method === "Target.setAutoAttach" ? `attach ${String(c.params["autoAttach"])}` : c.method))
+    .filter((entry, i, all) => entry !== all[i - 1] || entry === "Accessibility.getFullAXTree");
+  const series = log.slice(log.indexOf("Input.dispatchKeyEvent") - 3);
+  assert.deepEqual(series, [
+    "attach false",
+    "attach true",
+    "Accessibility.getFullAXTree",
+    "Input.dispatchKeyEvent",
+    "attach false",
+    "attach true",
+    "Accessibility.getFullAXTree",
+    "Input.dispatchKeyEvent",
+    "attach false",
+    "attach true",
+    "Accessibility.getFullAXTree",
+  ]);
+});
+
+test("a chord series whose focus stays on one node reads that node's document once", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  const report = await prepare(desktop, { press_chord: { key: "Shift+ArrowDown", repeat: 5 } });
+  const from = fake.cdpCalls.length;
+  assert.equal((await commit(desktop, report))["error"], null);
+  const calls = fake.cdpCalls.slice(from);
+  const firstKey = calls.findIndex((c) => c.method === "Input.dispatchKeyEvent");
+  const snapshots = calls.slice(firstKey).filter((c) => c.method === "DOMSnapshot.captureSnapshot");
+  assert.equal(snapshots.length, 0);
 });
 
 for (const [name, action] of [

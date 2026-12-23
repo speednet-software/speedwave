@@ -10,7 +10,7 @@ import type { NavigationEnv } from "./navigation.ts";
 import { failure, type Bodies, type ErrorCode, type Op, type OpResult, type TabInfo } from "./protocol.ts";
 import { protectedPage } from "./pages.ts";
 import { readPage } from "./read-page.ts";
-import { forgetFrame, heldFrame, measureView, onSite, pinched, placePoint, shows, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
+import { forgetFrame, heldFrame, measureView, onSite, placeOnView, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { screenshot } from "./screenshot.ts";
 import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
@@ -129,10 +129,10 @@ async function scrollAt(call: TabCall, browse: BrowseContext): Promise<OpResult>
 }
 
 async function wheelPoint({ session, tab, body, frame }: TabCall, deadline: Deadline): Promise<PlacedPoint | ErrorCode | null> {
-  const sites = screenshotSites(session);
   if (body.coordinate === undefined) {
     return null;
   }
+  const sites = screenshotSites(session);
   if (sites.length === 0) {
     return "ACTION_BLOCKED_BY_POLICY";
   }
@@ -143,7 +143,7 @@ async function wheelPoint({ session, tab, body, frame }: TabCall, deadline: Dead
   try {
     const target = { tabId: tab.tabId };
     const view = await measureView(target, await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, deadline.left()), deadline.left());
-    placed = (view !== null && !pinched(view.metrics) && shows(frame, view) ? placePoint(frame, body.coordinate) : null) ?? "SCREENSHOT_OUTDATED";
+    placed = placeOnView(frame, view, body.coordinate) ?? "SCREENSHOT_OUTDATED";
   } catch (error) {
     placed = error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE";
   }

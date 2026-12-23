@@ -1,5 +1,4 @@
-import { webOrigin } from "./origin.ts";
-import { asSnapshot, documentOrigins, numbers, stringAt } from "./snapshot.ts";
+import { asSnapshot, documentOrigins, numbers, ownOrigin, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
 const MASKED_ELEMENTS = new Set(["INPUT", "TEXTAREA", "SELECT", "CANVAS", "IFRAME", "FRAME", "OBJECT", "EMBED"]);
@@ -194,7 +193,7 @@ function layerDocs(layer: Layer): Doc[] {
       root: index === 0,
       frame: stringAt(strings, field(doc, "frameId")),
       origin: origins[index] ?? null,
-      urlOrigin: webOrigin(stringAt(strings, field(doc, "documentURL"))),
+      urlOrigin: ownOrigin(snapshot, index),
       scroll: scrollX === null || scrollY === null ? null : { x: scrollX, y: scrollY },
       read: () => maskedNodes(doc, strings),
     };

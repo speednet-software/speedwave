@@ -2,10 +2,16 @@ import { webOrigin } from "./origin.ts";
 import { field } from "./unknown.ts";
 
 const INHERITING_URL = /^about:(blank|srcdoc)([?#]|$)/;
+const FRAME_OWNERS = new Set(["IFRAME", "FRAME"]);
 
 export interface Snapshot {
   strings: string[];
   documents: unknown[];
+}
+
+interface NodeAt {
+  doc: number;
+  index: number;
 }
 
 export function asSnapshot(value: unknown): Snapshot {
@@ -71,9 +77,27 @@ export function documentOrigins(snapshot: Snapshot): (string | null)[] {
   return snapshot.documents.map((_, index) => originOf(index, new Set()));
 }
 
+export function ownOrigin(snapshot: Snapshot, doc: number): string | null {
+  return webOrigin(stringAt(snapshot.strings, field(snapshot.documents[doc], "documentURL")));
+}
+
+export function findNode(snapshot: Snapshot, node: number): NodeAt | null {
+  const doc = snapshot.documents.findIndex((d) => backendIds(d).includes(node));
+  return doc === -1 ? null : { doc, index: backendIds(snapshot.documents[doc]).indexOf(node) };
+}
+
+export function ownsFrame(snapshot: Snapshot, at: NodeAt): boolean {
+  const names = numbers(field(field(snapshot.documents[at.doc], "nodes"), "nodeName"));
+  return FRAME_OWNERS.has(stringAt(snapshot.strings, names[at.index]).toUpperCase());
+}
+
 export function rare(doc: unknown, key: string): Map<number, number> {
   const data = field(field(doc, "nodes"), key);
   const index = numbers(field(data, "index"));
   const value = numbers(field(data, "value"));
   return new Map(index.map((node, i) => [node, value[i] ?? -1]));
+}
+
+function backendIds(doc: unknown): number[] {
+  return numbers(field(field(doc, "nodes"), "backendNodeId"));
 }

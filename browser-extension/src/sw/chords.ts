@@ -12,19 +12,21 @@ interface KeyCap {
   key: string;
   code: string;
   keyCode: number;
+  text?: string;
 }
 
-type KeyName = Key | "Tab" | "A" | "F2" | "Z" | "Y" | "B" | "I" | "U" | "5";
+type LastKey<C extends string> = C extends `${string}+${infer Rest}` ? LastKey<Rest> : C;
+type KeyName = Key | LastKey<Chord>;
 
 export const SHIFT_MODIFIER = 8;
 const CTRL = 2;
 const META = 4;
 const MAC = /\bMacintosh\b/;
-const ENTER_TEXT = "\r";
+export const TAB_KEY_CODE = 9;
 
 const KEY_CAPS: Record<KeyName, KeyCap> = {
-  Tab: { key: "Tab", code: "Tab", keyCode: 9 },
-  Enter: { key: "Enter", code: "Enter", keyCode: 13 },
+  Tab: { key: "Tab", code: "Tab", keyCode: TAB_KEY_CODE },
+  Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
   Home: { key: "Home", code: "Home", keyCode: 36 },
   End: { key: "End", code: "End", keyCode: 35 },
   ArrowUp: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
@@ -55,7 +57,7 @@ export function chordEvent(chord: Chord, mac: boolean): KeyEvent {
   }
   const modifiers = parts.slice(0, -1).reduce((sum, part) => sum | (part === "Shift" ? SHIFT_MODIFIER : mac ? META : CTRL), 0);
   const event: KeyEvent = { key: cap.key, code: cap.code, windowsVirtualKeyCode: cap.keyCode, modifiers };
-  return cap.key === "Enter" ? { ...event, text: ENTER_TEXT } : event;
+  return cap.text === undefined ? event : { ...event, text: cap.text };
 }
 
 export function keyCap(key: Key): KeyCap {

@@ -1,6 +1,5 @@
 import { sendCommand, type CdpTarget } from "./debugger.ts";
 import type { FrameBox, Rect, Viewport } from "./mask.ts";
-import { webOrigin } from "./origin.ts";
 import type { ScreenPoint } from "./protocol.ts";
 import { documentUrls } from "./snapshot.ts";
 import { mainDocumentOrigin } from "./text.ts";
@@ -70,27 +69,14 @@ export function forgetFrames(): void {
   held = null;
 }
 
-export function shows(frame: ScreenFrame, view: View): boolean {
-  return sameMetrics(frame.metrics, view.metrics) && samePage(frame.page, view.page);
-}
-
 export async function measureView(tab: CdpTarget, snapshot: unknown, timeoutMs: number | undefined): Promise<View | null> {
   const metrics = layoutMetrics(await sendCommand(tab, "Page.getLayoutMetrics", {}, timeoutMs));
   const page = shotPage(snapshot, await sendCommand(tab, "Page.getFrameTree", {}, timeoutMs));
   return metrics === null || page === null ? null : { metrics, page };
 }
 
-export function placePoint(frame: ScreenFrame, [x, y]: ScreenPoint): PlacedPoint | null {
-  const view = x < frame.width && y < frame.height ? viewPoint(frame, x, y) : null;
-  if (view === null) {
-    return null;
-  }
-  const holder = frame.frames.filter((box) => holds(box.content, view)).sort((a, b) => area(a.content) - area(b.content))[0];
-  return {
-    ...view,
-    masked: frame.masked.some((rect) => holds(rect, view)),
-    documentOrigin: holder === undefined ? webOrigin(frame.page.url) : holder.urlOrigin,
-  };
+export function placeOnView(frame: ScreenFrame, view: View | null, coordinate: ScreenPoint): PlacedPoint | null {
+  return view !== null && !pinched(view.metrics) && shows(frame, view) ? placePoint(frame, coordinate) : null;
 }
 
 export function onSite(point: PlacedPoint, sites: readonly string[]): boolean {
@@ -158,6 +144,18 @@ export function sameMetrics(a: Metrics, b: Metrics): boolean {
     a.zoom === b.zoom &&
     a.scale === b.scale
   );
+}
+
+function shows(frame: ScreenFrame, view: View): boolean {
+  return sameMetrics(frame.metrics, view.metrics) && samePage(frame.page, view.page);
+}
+
+function placePoint(frame: ScreenFrame, [x, y]: ScreenPoint): PlacedPoint | null {
+  const view = x < frame.width && y < frame.height ? viewPoint(frame, x, y) : null;
+  const holder = view === null ? undefined : frame.frames.filter((box) => holds(box.content, view)).sort((a, b) => area(a.content) - area(b.content))[0];
+  return view === null
+    ? null
+    : { ...view, masked: frame.masked.some((rect) => holds(rect, view)), documentOrigin: holder === undefined ? frame.page.origin : holder.urlOrigin };
 }
 
 function holds(rect: Rect, point: { x: number; y: number }): boolean {

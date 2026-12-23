@@ -5,7 +5,7 @@ import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_
 import { holdsText } from "./classify.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
-import { focusedNodes, type FocusHit } from "./focus.ts";
+import { focusedNodes, soleFocus, type FocusHit } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import { selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
@@ -30,7 +30,7 @@ import { actionFailure, confirmRead, describeTab, event, notify, refusal, serial
 import { mainLoader } from "./screen-frame.ts";
 import { getSession } from "./state.ts";
 import { screenshotSites } from "./verdict.ts";
-import { asSnapshot, documentOrigins, numbers } from "./snapshot.ts";
+import { asSnapshot, findNode, ownOrigin, ownsFrame } from "./snapshot.ts";
 import { childCaptures } from "./read-page.ts";
 import { extractPage } from "./text.ts";
 import { field, numberField, stringField } from "./unknown.ts";
@@ -104,6 +104,27 @@ class Input {
 
   failureCode(cause: ErrorCode): ErrorCode {
     return this.sent ? "INPUT_UNCONFIRMED" : cause;
+  }
+}
+
+class FocusWatch {
+  private known: { hit: FocusHit; origin: string } | null = null;
+  private readonly run: Execution;
+
+  constructor(run: Execution) {
+    this.run = run;
+  }
+
+  async origin(expected: ActionTarget | null): Promise<string> {
+    const { tab, frames, browse } = this.run;
+    await frames.arm(tab.tabId, browse.deadline.left());
+    const hit = soleFocus(await focusedNodes(tab.tabId, frames, () => browse.deadline.left()));
+    if (hit === null || (expected !== null && !sameNode(hit, expected.node, expected.session))) {
+      throw new Stop("TARGET_CHANGED");
+    }
+    const known = this.known !== null && sameNode(this.known.hit, hit.node, hit.session) ? this.known : { hit, origin: await documentOrigin(hit, browse.deadline) };
+    this.known = known;
+    return known.origin;
   }
 }
 
@@ -592,11 +613,11 @@ async function onlyFocusForKey(run: Execution, target: ActionTarget | null): Pro
 }
 
 async function sendKey(input: Input, key: Key): Promise<void> {
-  const { code, keyCode } = keyCap(key);
+  const { code, keyCode, text } = keyCap(key);
   const down =
-    key === "Enter"
-      ? { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text: "\r", unmodifiedText: "\r" }
-      : { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode };
+    text === undefined
+      ? { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode }
+      : { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text, unmodifiedText: text };
   await input.send("Input.dispatchKeyEvent", down);
   await input.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
 }
@@ -630,45 +651,46 @@ async function typeFocus(run: Execution, input: Input, gathered: Gathered, text:
   }
   const loader = await pageLoader(run);
   const mac = onMac(navigator.userAgent);
+  const watch = new FocusWatch(run);
+  let origin = await watch.origin(target);
   for (const character of text) {
-    await checkAlive(run, loader, gathered.frameOrigin);
+    await checkAlive(run, loader, origin);
     if (character === "\n" || character === "\t") {
       await (character === "\n" ? sendKey(input, "Enter") : sendChord(input, "Tab", mac));
-      await checkFocus(run, target);
+      origin = await watch.origin(target);
     } else {
       await input.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
       await input.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
     }
   }
-  await checkFocus(run, target);
+  await watch.origin(target);
   return screenDetail(gathered);
 }
 
 async function pressChord(run: Execution, input: Input, gathered: Gathered, args: { key: Chord; repeat: number }): Promise<Detail> {
   const loader = await pageLoader(run);
   const mac = onMac(navigator.userAgent);
+  const watch = new FocusWatch(run);
   for (let time = 0; time < args.repeat; time++) {
-    await checkAlive(run, loader, await focusedOrigin(run));
+    await checkAlive(run, loader, await watch.origin(null));
     await sendChord(input, args.key, mac);
   }
-  await checkAlive(run, loader, await focusedOrigin(run));
+  await checkAlive(run, loader, await watch.origin(null));
   return screenDetail(gathered);
 }
 
-async function focusedOrigin(run: Execution): Promise<string> {
-  const { hits, droppedFrame } = await focusedNodes(run.tab.tabId, run.frames, () => run.browse.deadline.left());
-  const [hit] = hits;
-  const origin = droppedFrame || hits.length !== 1 || hit === undefined ? null : await nodeOrigin(hit, run.browse.deadline);
+function sameNode(hit: FocusHit, node: number, session: CdpTarget): boolean {
+  return hit.node === node && hit.session.sessionId === session.sessionId;
+}
+
+async function documentOrigin(hit: FocusHit, deadline: Deadline): Promise<string> {
+  const snapshot = asSnapshot(await sendCommand(hit.session, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, deadline.left()));
+  const at = findNode(snapshot, hit.node);
+  const origin = at === null || ownsFrame(snapshot, at) ? null : ownOrigin(snapshot, at.doc);
   if (origin === null) {
     throw new Stop("TARGET_CHANGED");
   }
   return origin;
-}
-
-async function nodeOrigin(hit: FocusHit, deadline: Deadline): Promise<string | null> {
-  const snapshot = asSnapshot(await sendCommand(hit.session, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, deadline.left()));
-  const doc = snapshot.documents.findIndex((d) => numbers(field(field(d, "nodes"), "backendNodeId")).includes(hit.node));
-  return documentOrigins(snapshot)[doc] ?? null;
 }
 
 async function sendChord(input: Input, chord: Chord, mac: boolean): Promise<void> {
@@ -690,12 +712,6 @@ async function checkAlive(run: Execution, loader: string | null, origin: string)
     throw new Stop(refused);
   }
   if (loader === null || (await pageLoader(run)) !== loader) {
-    throw new Stop("TARGET_CHANGED");
-  }
-}
-
-async function checkFocus(run: Execution, target: ActionTarget): Promise<void> {
-  if (!(await onlyFocus(run, target))) {
     throw new Stop("TARGET_CHANGED");
   }
 }

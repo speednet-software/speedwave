@@ -4,15 +4,15 @@ import { classify, isFieldStep, type FormContext, type FormField, type TargetNod
 import { sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { DocView } from "./doc-view.ts";
 import { elementOf, fieldKey } from "./elements.ts";
-import { focusedNodes } from "./focus.ts";
+import { focusedNodes, soleFocus } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { OpenDialog } from "./page-watch.ts";
 import { resolveHref, resolveLink } from "./links.ts";
 import { webOrigin } from "./origin.ts";
 import { worksFromScreenshot, type ActionArgs, type ErrorCode, type ScreenPoint } from "./protocol.ts";
-import { layoutMetrics, measureView, onSite, pinched, placePoint, processRoots, shows, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
+import { layoutMetrics, measureView, onSite, placeOnView, processRoots, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { actionFailure } from "./session.ts";
-import { asSnapshot, documentOrigins, numbers, rare, stringAt, type Snapshot } from "./snapshot.ts";
+import { asSnapshot, documentOrigins, findNode, numbers, ownOrigin, ownsFrame, rare, stringAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 import { charCount } from "../shared/chars.ts";
 import type { SessionTab } from "../shared/types.ts";
@@ -34,6 +34,7 @@ interface Located {
   form: FormContext | null;
   frameUrl: string;
   frameOrigin: string;
+  ownOrigin: string | null;
   linkUrl: string | null;
   nearbyText: string;
   name: string;
@@ -70,7 +71,6 @@ const MAX_TARGET_TEXT = 1_000;
 const MAX_NEARBY_TEXT = 1_000;
 const DOCUMENT_NODE = 9;
 const EDITING_KEYS: ReadonlySet<string> = new Set(["Enter", "Backspace", "Delete"]);
-const FRAME_OWNERS = new Set(["IFRAME", "FRAME"]);
 
 export async function gather(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {
   try {
@@ -188,7 +188,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
 async function locatePoint(coordinate: ScreenPoint, page: Snapshot, topOrigin: string, context: GatherContext, passwords: string[]): Promise<PointHit> {
   const frame = context.screen.frame;
   const view = frame === null ? null : await measureView({ tabId: context.tab.tabId }, page, context.timeoutMs());
-  const point = frame === null || view === null || pinched(view.metrics) || !shows(frame, view) ? null : placePoint(frame, coordinate);
+  const point = frame === null ? null : placeOnView(frame, view, coordinate);
   if (frame === null || view === null || point === null) {
     throw new Refusal("SCREENSHOT_OUTDATED");
   }
@@ -211,7 +211,8 @@ async function nodeAt(
   let node = await nodeUnder(session, point, { x: 0, y: 0 }, metrics, context);
   for (const box of processRoots(frame, point)) {
     const child = context.frames.list(context.tab.tabId).find((c) => c.sessionId === box.session);
-    if (!ownsFrame(snapshot, node) || child === undefined) {
+    const at = findNode(snapshot, node);
+    if (at === null || !ownsFrame(snapshot, at) || child === undefined) {
       break;
     }
     session = { tabId: context.tab.tabId, sessionId: child.sessionId };
@@ -252,21 +253,15 @@ async function frameScroll(session: CdpTarget, context: GatherContext): Promise<
   return scroll;
 }
 
-function ownsFrame(snapshot: Snapshot, node: number): boolean {
-  const found = findNode(snapshot, node);
-  const doc = found === null ? undefined : snapshot.documents[found.doc];
-  return found !== null && FRAME_OWNERS.has(new DocView(doc, snapshot.strings, new Set()).nameOf(found.index));
-}
-
 async function onlyFocused(page: Snapshot, topOrigin: string, context: GatherContext, passwords: string[]): Promise<Located> {
   await context.frames.arm(context.tab.tabId, context.timeoutMs());
-  const { hits, droppedFrame } = await focusedNodes(context.tab.tabId, context.frames, context.timeoutMs);
-  const [hit] = hits;
-  if (droppedFrame || hits.length !== 1 || hit === undefined) {
+  const hit = soleFocus(await focusedNodes(context.tab.tabId, context.frames, context.timeoutMs));
+  if (hit === null) {
     throw new Refusal("NOT_ACTIONABLE");
   }
   const snapshot = hit.frame === null ? page : await capture(hit.session, context);
-  const located = await describeFocused(snapshot, hit.session, hit.frame, hit.node, topOrigin, context, passwords);
+  const at = findNode(snapshot, hit.node);
+  const located = at === null || ownsFrame(snapshot, at) ? null : await describeFocused(snapshot, hit.session, hit.frame, hit.node, topOrigin, context, passwords);
   if (located === null) {
     throw new Refusal("NOT_ACTIONABLE");
   }
@@ -275,7 +270,7 @@ async function onlyFocused(page: Snapshot, topOrigin: string, context: GatherCon
 
 function onScreenSite(located: Located | null, hit: PointHit | null, context: GatherContext): boolean {
   const sites = context.screen.sites;
-  const own = located === null ? null : webOrigin(located.frameUrl);
+  const own = located?.ownOrigin ?? null;
   const shown = hit === null || onSite(hit.point, sites);
   return own !== null && sites.includes(own) && shown;
 }
@@ -456,20 +451,11 @@ async function describe(
     form: formIndex === null ? null : facts.form(formIndex, base, frameUrl),
     frameUrl,
     frameOrigin,
+    ownOrigin: ownOrigin(snapshot, found.doc),
     linkUrl: href === null ? null : resolveHref(href, base),
     nearbyText: around === null ? "" : view.visibleText(around, MAX_NEARBY_TEXT),
     name: formField ? target.name : target.name || target.text,
   };
-}
-
-function findNode(snapshot: Snapshot, node: number): { doc: number; index: number } | null {
-  for (let doc = 0; doc < snapshot.documents.length; doc++) {
-    const index = numbers(field(field(snapshot.documents[doc], "nodes"), "backendNodeId")).indexOf(node);
-    if (index !== -1) {
-      return { doc, index };
-    }
-  }
-  return null;
 }
 
 async function axFacts(session: CdpTarget, node: number, context: GatherContext): Promise<AxFacts> {
