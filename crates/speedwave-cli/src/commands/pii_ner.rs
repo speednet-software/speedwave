@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use speedwave_runtime::api::pii_ner_service::{
-    demand_for_start, project_wants_ner, DetectorHost, Guardian,
+    demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHost, Guardian,
 };
 use speedwave_runtime::api::runtime::LockedRuntime;
 
@@ -14,11 +14,19 @@ pub(super) struct SessionDetector {
 }
 
 impl SessionDetector {
-    pub(super) fn ensure(project: &ProjectContext, runtime: &LockedRuntime) -> Self {
+    pub(super) fn ensure_for_start(project: &ProjectContext, runtime: &LockedRuntime) -> Self {
+        Self::ensure_with(project, || demand_for_start(runtime, &project.name))
+    }
+
+    pub(super) fn ensure_for_attach(project: &ProjectContext, runtime: &LockedRuntime) -> Self {
+        Self::ensure_with(project, || demand_for_attach(runtime, &project.name))
+    }
+
+    fn ensure_with(project: &ProjectContext, demand: impl FnOnce() -> Demand) -> Self {
         let host = Arc::new(DetectorHost::without_firewall_rule());
         let mut guardian = None;
         if project_wants_ner(&project.user_config, &project.name) {
-            if let Err(e) = host.ensure(|| demand_for_start(runtime, &project.name)) {
+            if let Err(e) = host.ensure(demand) {
                 err!(
                     "Warning: the PII NER detector could not start: {}",
                     redact_err(&e)

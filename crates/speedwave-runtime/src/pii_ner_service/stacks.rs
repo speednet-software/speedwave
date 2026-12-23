@@ -5,25 +5,28 @@ use crate::config::SpeedwaveUserConfig;
 use crate::runtime::LockedRuntime;
 
 pub(super) fn demand_for_running_stacks(runtime: &LockedRuntime) -> Demand {
-    match crate::config::load_user_config() {
-        Ok(config) => {
-            let running = running_ner_projects(runtime, &config);
-            demand_in(crate::consts::data_dir(), &running, |_| true)
-        }
-        Err(e) => {
-            log::warn!("PII NER demand not evaluated, user config unreadable: {e}");
-            Demand::None
-        }
-    }
+    demand_of_running(runtime, |running| {
+        demand_in(crate::consts::data_dir(), running, |_| true)
+    })
 }
 
-/// What the running stacks and the starting project ask of the detector.
+/// What the running stacks and a project that re-renders its own stack ask of the detector.
 pub fn demand_for_start(runtime: &LockedRuntime, project: &str) -> Demand {
+    demand_of_running(runtime, |running| {
+        demand_for_start_in(crate::consts::data_dir(), project, running)
+    })
+}
+
+/// What the running stacks and a project that keeps its own running stack as it is ask of the detector.
+pub fn demand_for_attach(runtime: &LockedRuntime, project: &str) -> Demand {
+    demand_of_running(runtime, |running| {
+        demand_for_attach_in(crate::consts::data_dir(), project, running)
+    })
+}
+
+fn demand_of_running(runtime: &LockedRuntime, demand: impl FnOnce(&[String]) -> Demand) -> Demand {
     match crate::config::load_user_config() {
-        Ok(config) => {
-            let running = running_ner_projects(runtime, &config);
-            demand_for_start_in(crate::consts::data_dir(), project, &running)
-        }
+        Ok(config) => demand(&running_ner_projects(runtime, &config)),
         Err(e) => {
             log::warn!("PII NER demand not evaluated, user config unreadable: {e}");
             Demand::None
@@ -42,7 +45,11 @@ pub fn project_wants_ner(config: &SpeedwaveUserConfig, project: &str) -> bool {
 
 fn running_ner_projects(runtime: &LockedRuntime, config: &SpeedwaveUserConfig) -> Vec<String> {
     let mut running = Vec::new();
-    if runtime.is_available() {
+    let any_wants_ner = config
+        .projects
+        .iter()
+        .any(|entry| project_wants_ner(config, &entry.name));
+    if any_wants_ner && runtime.is_available() {
         running = config
             .projects
             .iter()
@@ -79,6 +86,16 @@ fn demand_for_start_in(data_dir: &Path, project: &str, running: &[String]) -> De
     stacks.push(StackNer {
         address_rendered: false,
     });
+    Demand::from_stacks(&stacks)
+}
+
+fn demand_for_attach_in(data_dir: &Path, project: &str, running: &[String]) -> Demand {
+    let mut stacks: Vec<StackNer> = running
+        .iter()
+        .filter(|other| other.as_str() != project)
+        .map(|other| stack_of(data_dir, other))
+        .collect();
+    stacks.push(stack_of(data_dir, project));
     Demand::from_stacks(&stacks)
 }
 
@@ -171,6 +188,34 @@ mod tests {
         );
         assert_eq!(
             demand_for_start_in(tmp.path(), "starting", &[]),
+            Demand::Free
+        );
+    }
+
+    #[test]
+    fn a_project_that_attaches_to_its_own_running_stack_keeps_the_rendered_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        render_compose_of(
+            tmp.path(),
+            "attached",
+            Some("http://host.docker.internal:50123"),
+        );
+        assert_eq!(
+            demand_for_attach_in(tmp.path(), "attached", &names(&["attached"])),
+            Demand::Pinned
+        );
+        assert_eq!(
+            demand_for_start_in(tmp.path(), "attached", &names(&["attached"])),
+            Demand::Free
+        );
+    }
+
+    #[test]
+    fn a_project_that_attaches_without_a_rendered_address_asks_for_a_free_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        render_compose_of(tmp.path(), "attached", None);
+        assert_eq!(
+            demand_for_attach_in(tmp.path(), "attached", &names(&["attached"])),
             Demand::Free
         );
     }

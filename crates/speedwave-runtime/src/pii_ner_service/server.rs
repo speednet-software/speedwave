@@ -201,41 +201,9 @@ fn unavailable(reason: &str) -> Response {
 }
 
 #[cfg(test)]
-pub(super) mod fake {
-    use super::{Span, SpanDetector};
-    use speedwave_pii_ner::Label;
-
-    pub(in crate::pii_ner_service) struct FakeDetector;
-
-    impl SpanDetector for FakeDetector {
-        fn detect_batch(&self, texts: &[&str]) -> Result<Vec<Vec<Span>>, String> {
-            Ok(texts
-                .iter()
-                .map(|t| {
-                    t.find("Kowalski")
-                        .map(|start| {
-                            vec![Span {
-                                start,
-                                end: start + "Kowalski".len(),
-                                label: Label::Surname,
-                                confidence: 0.99,
-                            }]
-                        })
-                        .unwrap_or_default()
-                })
-                .collect())
-        }
-
-        fn description(&self) -> String {
-            "fake".into()
-        }
-    }
-}
-
-#[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
-    use super::fake::FakeDetector;
+    use super::super::test_support::FakeDetector;
     use super::*;
     use axum::body::Body;
     use axum::http::Request;

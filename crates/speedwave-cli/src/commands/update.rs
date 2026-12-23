@@ -8,7 +8,7 @@ use crate::redact_err;
 pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
     let project_name = &project.name;
     out!("Updating containers for project '{}'...", project_name);
-    let _detector = SessionDetector::ensure(&project, &runtime);
+    let _detector = SessionDetector::ensure_for_start(&project, &runtime);
     match update::update_containers(&runtime, project_name) {
         Ok(result) => {
             out!(

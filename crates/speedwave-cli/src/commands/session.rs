@@ -138,7 +138,7 @@ fn attach_to_running_stack(project: &ProjectContext, runtime: &LockedRuntime) ->
             container_name: project_claude_container_name(&project.name),
             flags: resolved.flags,
             _paste_watcher: PasteWatcher::spawn(project.dir.clone()),
-            detector: SessionDetector::ensure(project, runtime),
+            detector: SessionDetector::ensure_for_attach(project, runtime),
         });
     }
     attached
@@ -148,7 +148,7 @@ pub(super) fn bring_up(
     project: &ProjectContext,
     runtime: &LockedRuntime,
 ) -> anyhow::Result<Started> {
-    let detector = SessionDetector::ensure(project, runtime);
+    let detector = SessionDetector::ensure_for_start(project, runtime);
     let inputs = compose_inputs::gather(project, runtime)?;
 
     if !inputs.prereq_violations.is_empty() {

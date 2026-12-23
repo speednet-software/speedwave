@@ -345,8 +345,8 @@ async fn serve(
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
-    use super::super::server::fake::FakeDetector;
     use super::super::server::SpanDetector;
+    use super::super::test_support::FakeDetector;
     use super::*;
     use crate::mirror_relay::recorder::{calls_for_port, RelayOp};
 

@@ -330,7 +330,7 @@ pub mod api {
     /// Items of `pii_ner_service` that other crates use.
     pub mod pii_ner_service {
         pub use crate::pii_ner_service::{
-            demand_for_start, project_wants_ner, Demand, DetectorHost, Guardian,
+            demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHost, Guardian,
         };
     }
     /// Items of `pii_policy` that other crates use.

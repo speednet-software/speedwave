@@ -432,7 +432,7 @@ pub async fn add_project(
                     log::info!("'{proj}' has no LLM provider — skipping container start");
                     return Ok(());
                 }
-                sync_host_services(proj);
+                sync_host_services_for_start(proj);
                 log::info!("starting containers for project={proj}");
                 setup_wizard::start_containers(proj).map_err(|e| {
                     log::error!("failed to start containers: {e:#}");
@@ -471,6 +471,11 @@ pub async fn add_project(
 }
 
 pub(crate) fn sync_host_services(project: &str) {
+    crate::pii_ner_service::ensure_for_attach(project);
+    crate::browser::sync_with_active_project();
+}
+
+fn sync_host_services_for_start(project: &str) {
     crate::pii_ner_service::ensure_for_start(project);
     crate::browser::sync_with_active_project();
 }
