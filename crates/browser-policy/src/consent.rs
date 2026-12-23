@@ -68,7 +68,7 @@ pub enum ActionVerdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsentAsk {
     digest: Digest,
-    task_origin: Option<Origin>,
+    task_scope: Option<TaskScope>,
     full_address: bool,
     reads: BTreeSet<Origin>,
 }
@@ -99,7 +99,7 @@ pub enum AnswerRefused {
 #[derive(Debug, Clone, Default)]
 pub struct ProjectConsents {
     tabs: BTreeMap<TabRef, TabAction>,
-    task: BTreeMap<Origin, TaskGrant>,
+    task: BTreeMap<TaskScope, TaskGrant>,
     settled: VecDeque<(ConsentId, Settlement)>,
 }
 
@@ -125,6 +125,18 @@ struct TaskGrant {
     consent: ConsentId,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TaskScope {
+    origin: Origin,
+    target: Target,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    Element,
+    Screen,
+}
+
 enum Requirement {
     Free(Option<DecisionSource>),
     Consent(Need),
@@ -134,7 +146,7 @@ enum Requirement {
 }
 
 struct Need {
-    task_origin: Option<Origin>,
+    task_scope: Option<TaskScope>,
     full_address: bool,
     carries_data: bool,
     receivers: Vec<Origin>,
@@ -163,7 +175,7 @@ impl CallTime {
 impl ConsentAsk {
     /// Whether the task answer is offered.
     pub fn task_allowed(&self) -> bool {
-        self.task_origin.is_some()
+        self.task_scope.is_some()
     }
 
     /// Whether the request shows the whole address.
@@ -232,7 +244,7 @@ impl ProjectConsents {
         }
         ActionVerdict::Ask(ConsentAsk {
             digest,
-            task_origin: need.task_origin,
+            task_scope: need.task_scope,
             full_address: need.full_address,
             reads: check.session.reads().clone(),
         })
@@ -282,15 +294,15 @@ impl ProjectConsents {
             held.request = Some(request);
             return Err(AnswerRefused::OtherAction);
         }
-        let source = match (answer, request.ask.task_origin.clone()) {
+        let source = match (answer, request.ask.task_scope.clone()) {
             (ConsentAnswer::Deny, _) => DecisionSource::Denied,
             (ConsentAnswer::Once, _) => {
                 held.once = Some((request.deadline, request.id.clone()));
                 DecisionSource::Once
             }
-            (ConsentAnswer::Task, Some(origin)) => {
+            (ConsentAnswer::Task, Some(scope)) => {
                 self.task.insert(
-                    origin,
+                    scope,
                     TaskGrant {
                         until: now + TASK_CONSENT,
                         reads: request.ask.reads,
@@ -399,9 +411,9 @@ impl ProjectConsents {
 
     fn task_covers(&self, need: &Need, session: &Session) -> Option<ConsentId> {
         let grant = need
-            .task_origin
+            .task_scope
             .as_ref()
-            .and_then(|origin| self.task.get(origin))?;
+            .and_then(|scope| self.task.get(scope))?;
         let new_reads = session
             .reads()
             .iter()
@@ -460,7 +472,7 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     };
     let once = |full_address| {
         Requirement::Consent(Need {
-            task_origin: None,
+            task_scope: None,
             full_address,
             carries_data: true,
             receivers: Vec::new(),
@@ -479,9 +491,17 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     if let Some(origin) = built {
         receivers = vec![origin];
     }
+    let target = if check.prepare.action.works_from_screenshot() {
+        Target::Screen
+    } else {
+        Target::Element
+    };
     let need = Need {
-        task_origin: match receivers.as_slice() {
-            [only] => Some(only.clone()),
+        task_scope: match receivers.as_slice() {
+            [only] => Some(TaskScope {
+                origin: only.clone(),
+                target,
+            }),
             _ => None,
         },
         full_address: false,
@@ -2086,6 +2106,107 @@ mod tests {
             Some(Some(DecisionSource::Task)),
             "a click carries no data"
         );
+    }
+
+    #[test]
+    fn a_task_consent_for_an_element_action_does_not_cover_a_screen_action() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        assert_eq!(
+            case.ask_and_answer(
+                "t4",
+                &typing(),
+                &report(ActionKind::Input, EXCEL, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(DecisionSource::Task)
+        );
+        for (n, action) in (2..).zip(screen_actions()) {
+            let ask = asked(case.decide("t4", &action, &report(ActionKind::Interact, EXCEL, n)));
+            assert!(ask.task_allowed(), "{action:?}");
+        }
+        assert_eq!(
+            commits(&case.decide("t4", &typing(), &report(ActionKind::Input, EXCEL, 9))),
+            Some(Some(DecisionSource::Task))
+        );
+    }
+
+    #[test]
+    fn a_task_consent_for_a_screen_action_covers_later_screen_actions_on_its_site_only() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let [point, ..] = screen_actions();
+        assert_eq!(
+            case.ask_and_answer(
+                "t4",
+                &point,
+                &report(ActionKind::Interact, EXCEL, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(DecisionSource::Task)
+        );
+        for (n, action) in (2..).zip(screen_actions()) {
+            assert_eq!(
+                commits(&case.decide("t4", &action, &report(ActionKind::Interact, EXCEL, n))),
+                Some(Some(DecisionSource::Task)),
+                "{action:?}"
+            );
+        }
+        assert!(is_question(&case.decide(
+            "t4",
+            &typing(),
+            &report(ActionKind::Input, EXCEL, 6)
+        )));
+        case.later(14);
+        assert!(
+            commits(&case.decide("t4", &point, &report(ActionKind::Interact, EXCEL, 7))).is_some()
+        );
+        case.later(1);
+        assert!(is_question(&case.decide(
+            "t4",
+            &point,
+            &report(ActionKind::Interact, EXCEL, 8)
+        )));
+    }
+
+    #[test]
+    fn a_task_consent_for_a_screen_action_ends_for_typing_after_a_read_elsewhere() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let [point, type_focus, _] = screen_actions();
+        assert_eq!(
+            case.ask_and_answer(
+                "t4",
+                &point,
+                &report(ActionKind::Interact, EXCEL, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(DecisionSource::Task)
+        );
+        case.read("t3", WIKI);
+        assert!(is_question(&case.decide(
+            "t4",
+            &type_focus,
+            &report(ActionKind::Input, EXCEL, 2)
+        )));
+        assert_eq!(
+            commits(&case.decide("t4", &point, &report(ActionKind::Interact, EXCEL, 3))),
+            Some(Some(DecisionSource::Task)),
+            "a point click carries no data"
+        );
+    }
+
+    #[test]
+    fn a_once_consent_runs_a_point_click_one_time() {
+        let mut case = Case::new(ConsentMode::Relaxed, &[]);
+        let [point, ..] = screen_actions();
+        let action = report(ActionKind::Interact, EXCEL, 1);
+        assert_eq!(
+            case.ask_and_answer("t4", &point, &action, ConsentAnswer::Once),
+            Ok(DecisionSource::Once)
+        );
+        assert_eq!(
+            commits(&case.decide("t4", &point, &action)),
+            Some(Some(DecisionSource::Once))
+        );
+        assert!(is_question(&case.decide("t4", &point, &action)));
     }
 
     #[test]
